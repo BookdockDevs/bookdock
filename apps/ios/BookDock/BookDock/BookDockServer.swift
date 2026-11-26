@@ -181,7 +181,130 @@ final class BookDockServer {
 
     struct TrashPreferences: Codable { let enabled: Bool? }
     struct Information: Decodable { let version: String }
-    struct ReadingSummary: Codable { let totalSeconds: Int; let todaySeconds: Int; let totalBooks: Int }
+    struct ReadingSummaryScope: Codable {
+        let totalSeconds: Int
+        let totalBooks: Int
+        let totalDays: Int
+        let longestStreak: Int
+        var finishedBooks: Int? = nil
+        var finishedRounds: Int? = nil
+        var totalWordsRead: Int? = nil
+    }
+    struct ReadingSummary: Codable {
+        let totalSeconds: Int
+        let todaySeconds: Int
+        let totalBooks: Int
+        var totalDays: Int? = nil
+        var currentStreak: Int? = nil
+        var longestStreak: Int? = nil
+        var weekSeconds: Int? = nil
+        var prevWeekSeconds: Int? = nil
+        var totalWordsRead: Int? = nil
+        var firstRecordedDate: String? = nil
+        var scope: ReadingSummaryScope? = nil
+    }
+    struct ReadingDailyItem: Decodable, Identifiable, Hashable {
+        let date: String
+        let durationSeconds: Int
+        var id: String { date }
+    }
+    struct ReadingHourlyItem: Decodable, Identifiable, Hashable {
+        let hour: Int
+        let durationSeconds: Int
+        let days: Int?
+        var id: Int { hour }
+    }
+    struct ReadingBookStatItem: Decodable, Identifiable, Hashable {
+        let bookId: String
+        let title: String
+        let author: String?
+        let coverKey: String?
+        let coverPaletteId: String?
+        let coverPaletteKey: String?
+        let progress: Double?
+        let durationSeconds: Int
+        let days: Int?
+        let readStatus: ReaderReadStatus?
+        var id: String { bookId }
+    }
+    struct ReadingCategoryStatItem: Decodable, Identifiable, Hashable {
+        let categoryPath: [String]?
+        let name: String?
+        let parentName: String?
+        let durationSeconds: Int
+        let bookCount: Int
+        var id: String { categoryPath?.joined(separator: "/") ?? "__uncategorized__" }
+    }
+    struct ReadingTagStatItem: Decodable, Identifiable, Hashable {
+        let name: String
+        let durationSeconds: Int
+        let bookCount: Int?
+        var id: String { name }
+    }
+    struct ReadingBookOverview: Decodable {
+        struct Round: Decodable, Identifiable {
+            let id: String
+            let ordinal: Int
+            let status: String
+            let totalSeconds: Int
+        }
+        struct Ledger: Decodable {
+            let rounds: [Round]
+            let coverage: Double
+            let totalSeconds: Int
+            let readingDays: Int
+            let totalWordsRead: Int?
+            let earliestDate: String?
+        }
+        struct Stats: Decodable {
+            let totalSeconds: Int
+            let readingDays: Int
+            let daily: [ReadingDailyItem]
+            let remainingSeconds: Double?
+        }
+        struct SessionsPage: Decodable {
+            let items: [ReaderTime]
+        }
+        let ledger: Ledger
+        let stats: Stats
+        let sessions: SessionsPage
+    }
+    struct ServerArchiveBook: Decodable, Identifiable, Hashable {
+        let bookVersionId: String
+        let title: String?
+        let author: String?
+        let coverKey: String?
+        let coverPaletteId: String?
+        let coverPaletteKey: String?
+        let imported: Bool?
+        let format: String?
+        let readStatus: ReaderReadStatus?
+        let highlights: Int
+        let bookmarks: Int
+        let ideas: Int
+        let reviews: Int
+        let total: Int
+        let durationSeconds: Int?
+        let readingDays: Int?
+        let progress: Double?
+        let lastRecordAt: Int?
+
+        var id: String { bookVersionId }
+    }
+    struct ServerArchiveAnnotation: Decodable, Identifiable, Hashable {
+        let id: String
+        let type: ReaderMarkType
+        let cfiRange: String?
+        let cfiAnchor: String?
+        let text: String?
+        let note: String?
+        let chapter: String?
+        let style: String?
+        let color: String?
+        let revisionId: String?
+        let locationAvailable: Bool?
+        let createdAt: Int?
+    }
     struct UploadResult: Decodable {
         struct Corresponding: Decodable { let id: String; let title: String }
         let data: ServerBook
@@ -325,8 +448,50 @@ final class BookDockServer {
         return try await readingMutation("PUT", ["settings"], ["library": [kind.rawValue + "Sort": value]])
     }
 
-    func readingSummary(today: String) async throws -> ReadingSummary {
-        try await get(["reading-records", "summary"], query: [URLQueryItem(name: "today", value: today)])
+    func readingSummary(today: String, from: String? = nil, to: String? = nil) async throws -> ReadingSummary {
+        var query = [URLQueryItem(name: "today", value: today)]
+        if let from { query.append(URLQueryItem(name: "from", value: from)) }
+        if let to { query.append(URLQueryItem(name: "to", value: to)) }
+        return try await get(["reading-records", "summary"], query: query)
+    }
+
+    func readingDaily(from: String? = nil, to: String? = nil) async throws -> [ReadingDailyItem] {
+        var query: [URLQueryItem] = []
+        if let from { query.append(URLQueryItem(name: "from", value: from)) }
+        if let to { query.append(URLQueryItem(name: "to", value: to)) }
+        return try await get(["reading-records", "daily"], query: query)
+    }
+
+    func readingHourly(from: String? = nil, to: String? = nil, timezone: String = TimeZone.current.identifier) async throws -> [ReadingHourlyItem] {
+        var query = [URLQueryItem(name: "timezone", value: timezone)]
+        if let from { query.append(URLQueryItem(name: "from", value: from)) }
+        if let to { query.append(URLQueryItem(name: "to", value: to)) }
+        return try await get(["reading-records", "hourly"], query: query)
+    }
+
+    func readingByBook(from: String? = nil, to: String? = nil) async throws -> [ReadingBookStatItem] {
+        var query: [URLQueryItem] = []
+        if let from { query.append(URLQueryItem(name: "from", value: from)) }
+        if let to { query.append(URLQueryItem(name: "to", value: to)) }
+        return try await get(["reading-records", "by-book"], query: query)
+    }
+
+    func readingByCategory(from: String? = nil, to: String? = nil) async throws -> [ReadingCategoryStatItem] {
+        var query: [URLQueryItem] = []
+        if let from { query.append(URLQueryItem(name: "from", value: from)) }
+        if let to { query.append(URLQueryItem(name: "to", value: to)) }
+        return try await get(["reading-records", "by-category"], query: query)
+    }
+
+    func readingByTag(from: String? = nil, to: String? = nil) async throws -> [ReadingTagStatItem] {
+        var query: [URLQueryItem] = []
+        if let from { query.append(URLQueryItem(name: "from", value: from)) }
+        if let to { query.append(URLQueryItem(name: "to", value: to)) }
+        return try await get(["reading-records", "by-tag"], query: query)
+    }
+
+    func readingBookOverview(bookID: String, limit: Int = 50) async throws -> ReadingBookOverview {
+        try await get(["reading-records", "book", bookID, "overview"], query: [URLQueryItem(name: "limit", value: String(limit))])
     }
 
     func books(filter: BookQueryFilter = BookQueryFilter(), trash: Bool = false, limit: Int? = nil) async throws -> [ServerBook] {
@@ -924,6 +1089,37 @@ final class BookDockServer {
         struct Page: Decodable { let items: [ReaderTime] }
         let page: Page = try await get(["reading-records", "book", book, "sessions"])
         return page.items
+    }
+
+    func archiveBooks() async throws -> [ServerArchiveBook] {
+        struct ArchiveBooksPage: Decodable {
+            let entries: [ServerArchiveBook]
+            let page: Int
+            let hasMore: Bool
+        }
+        var result: [ServerArchiveBook] = []
+        var page = 1
+        while true {
+            let response: ArchiveBooksPage = try await get(
+                ["archive", "books"],
+                query: [
+                    URLQueryItem(name: "page", value: String(page)),
+                    URLQueryItem(name: "pageSize", value: "50"),
+                    URLQueryItem(name: "sort", value: "recent")
+                ]
+            )
+            result.append(contentsOf: response.entries)
+            if !response.hasMore || response.entries.isEmpty || page >= 10 { return result }
+            page += 1
+        }
+    }
+
+    func archiveBookAnnotations(bookVersionID: String) async throws -> [ServerArchiveAnnotation] {
+        struct DetailEnvelope: Decodable {
+            let annotations: [ServerArchiveAnnotation]
+        }
+        let detail: DetailEnvelope = try await get(["archive", "books", bookVersionID])
+        return detail.annotations
     }
 
     private func readingScope(_ content: ReadingContent) throws -> (book: String, revision: String) {

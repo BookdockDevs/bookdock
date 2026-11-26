@@ -12,6 +12,30 @@ struct DirectorySortPreference: Codable, Equatable {
 
 enum DirectoryKind: String, Codable, CaseIterable { case shelf, category, tag }
 
+enum ArchiveModule: String, Codable, CaseIterable, Identifiable {
+    case readingNow
+    case summary
+    case books
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .readingNow: return bookDockText("正在读")
+        case .summary: return bookDockText("阅读统计")
+        case .books: return bookDockText("书籍档案")
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .readingNow: return "book"
+        case .summary: return "chart.bar"
+        case .books: return "books.vertical"
+        }
+    }
+}
+
 struct AppPreferences: Codable {
     enum Language: String, Codable, CaseIterable {
         case automatic, chinese = "zh-Hans", english = "en"
@@ -35,6 +59,23 @@ struct AppPreferences: Codable {
     var defaultImportDestination: BookImportDestination = .device
     var normalizeTitle = true
     var directorySort: [DirectoryKind: DirectorySortPreference] = [:]
+    var hiddenArchiveModules: Set<ArchiveModule> = []
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        language = try container.decodeIfPresent(Language.self, forKey: .language) ?? .automatic
+        appearance = try container.decodeIfPresent(Appearance.self, forKey: .appearance) ?? .automatic
+        defaultImportDestination = try container.decodeIfPresent(BookImportDestination.self, forKey: .defaultImportDestination) ?? .device
+        normalizeTitle = try container.decodeIfPresent(Bool.self, forKey: .normalizeTitle) ?? true
+        directorySort = try container.decodeIfPresent([DirectoryKind: DirectorySortPreference].self, forKey: .directorySort) ?? [:]
+        hiddenArchiveModules = try container.decodeIfPresent(Set<ArchiveModule>.self, forKey: .hiddenArchiveModules) ?? []
+    }
+
+    var visibleArchiveModules: [ArchiveModule] {
+        ArchiveModule.allCases.filter { !hiddenArchiveModules.contains($0) }
+    }
 
     private static let key = "bookdock.app.preferences"
 

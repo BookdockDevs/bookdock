@@ -117,11 +117,17 @@ struct RootTabView: View {
                     Label(bookDockText("书库"), systemImage: "books.vertical")
                 }
 
+            ArchiveView(model: model, isPreview: isPreview)
+                .tabItem {
+                    Label(bookDockText("档案"), systemImage: "book.pages")
+                }
+
             SettingsView(model: model, showConnectSheet: $showConnectSheet)
                 .tabItem {
                     Label(bookDockText("设置"), systemImage: "gearshape")
                 }
         }
+        .tint(.primary)
     }
 }
 
