@@ -32,7 +32,7 @@ import { useAuthStore } from '@/stores/auth.store'
 import { localLibraryRepository as repository } from './repository'
 import { processLocalEpub } from './epub-editor'
 import { processEpubInWorker } from './epub-editor-worker'
-import { prepareEditedLocalTxt, prepareLocalTxt } from './prepare-txt'
+import { prepareEditedLocalTxt, prepareLocalTxt } from '../../reader-core/prepare-txt'
 import { prepareEditedTxtInWorker, prepareTxtInWorker } from './prepare-txt-worker'
 
 vi.mock('@/api/client', async (original) => ({ ...await original<typeof import('@/api/client')>(), apiGet: vi.fn(), apiPost: vi.fn(), apiPut: vi.fn(), apiPatch: vi.fn(), apiDelete: vi.fn(), apiUpload: vi.fn() }))

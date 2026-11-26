@@ -1033,6 +1033,19 @@ describe('trash disabled mode (routes)', () => {
     expect(libraryBookOf(db, book.id)!.deletedAt).not.toBeNull()
   })
 
+  it('only permanently deletes the same trash entry when a timestamp is supplied', async () => {
+    const deletedAt = Date.now() - 1000
+    const book = seedBook(db, ownerId, { deletedAt })
+    mem.files.set(book.filePath, Buffer.from('x'))
+    const app = createApp()
+    const path = `/api/v1/books/${book.id}/permanent`
+    expect((await app.request(`${path}?expectedDeletedAt=invalid`, { method: 'DELETE' })).status).toBe(400)
+    expect((await app.request(`${path}?expectedDeletedAt=${deletedAt - 1}`, { method: 'DELETE' })).status).toBe(404)
+    expect(libraryBookOf(db, book.id)?.deletedAt).toBe(deletedAt)
+    expect((await app.request(`${path}?expectedDeletedAt=${deletedAt}`, { method: 'DELETE' })).status).toBe(200)
+    expect(libraryBookOf(db, book.id)).toBeUndefined()
+  })
+
   it('rejects trash listing, restore and empty-trash with TRASH_DISABLED when off', async () => {
     setTrashSettings({ autoCleanDays: 30, enabled: false })
     const book = seedBook(db, ownerId, { deletedAt: Date.now() })

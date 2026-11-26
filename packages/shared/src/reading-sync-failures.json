@@ -1,0 +1,17 @@
+{
+  "codes": {
+    "READING_PROGRESS_CONFLICT": "progressConflict",
+    "READER_REVISION_CHANGED": "revisionChanged",
+    "FORBIDDEN": "permission"
+  },
+  "status": {
+    "400": "rejected",
+    "403": "permission",
+    "404": "permission",
+    "409": "rejected",
+    "410": "permission",
+    "413": "rejected",
+    "422": "rejected"
+  },
+  "deleteAlreadyApplied": "ANNOTATION_NOT_FOUND"
+}

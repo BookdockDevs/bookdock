@@ -1,6 +1,6 @@
 import type { EditorTxtSaveReq } from '@bookdock/shared'
 
-import type { decodeLocalTxt, PreparedLocalTxt } from './prepare-txt'
+import type { decodeLocalTxt, PreparedLocalTxt } from '../../reader-core/prepare-txt'
 
 export type TxtWorkerInput =
   | { operation?: 'prepare'; file: Blob; fileName: string; title: string; contentId: string }

@@ -1,0 +1,497 @@
+import SwiftUI
+
+private extension View {
+    @ViewBuilder
+    func readerGlass<S: InsettableShape>(in shape: S) -> some View {
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular.interactive(), in: shape)
+        } else {
+            self
+                .background(.ultraThinMaterial, in: shape)
+                .overlay(
+                    shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                )
+                .shadow(color: .black.opacity(0.10), radius: 12, y: 4)
+        }
+    }
+}
+
+struct ReaderMarginalOverlay: View {
+    let bookTitle: String
+    let chapterTitle: String?
+    let fraction: Double?
+    let inkColor: Color
+
+    private var progressLabel: String? {
+        guard let fraction else { return nil }
+        let percent = min(100, max(0, Int((fraction * 100).rounded())))
+        return "\(percent)%"
+    }
+
+    var body: some View {
+        VStack {
+            HStack {
+                Text(chapterTitle?.isEmpty == false ? chapterTitle! : bookTitle)
+                    .lineLimit(1)
+                Spacer()
+            }
+            .font(.caption2)
+            .foregroundStyle(inkColor.opacity(0.45))
+            .padding(.horizontal, 20)
+            .padding(.top, 4)
+
+            Spacer()
+
+            HStack {
+                if let progressLabel {
+                    Text(progressLabel)
+                        .monospacedDigit()
+                }
+                Spacer()
+                Text(Date.now, format: .dateTime.hour().minute())
+                    .monospacedDigit()
+            }
+            .font(.caption2)
+            .foregroundStyle(inkColor.opacity(0.45))
+            .padding(.horizontal, 20)
+            .padding(.bottom, 4)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+struct ReaderTopBar: View {
+    let busy: Bool
+    let timerRunning: Bool
+    let timerLocked: Bool
+    let canBookmark: Bool
+    let onClose: () -> Void
+    let onBookmark: () -> Void
+    let onToggleTimer: () -> Void
+
+    var body: some View {
+        HStack {
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+            }
+            .disabled(busy || timerLocked)
+            .readerGlass(in: Circle())
+            .accessibilityLabel(bookDockText("关闭"))
+
+            Spacer()
+
+            HStack(spacing: 2) {
+                Button(action: onBookmark) {
+                    Image(systemName: "bookmark")
+                        .font(.body.weight(.medium))
+                        .frame(width: 42, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .disabled(!canBookmark || busy)
+                .accessibilityLabel(bookDockText("添加书签"))
+
+                Menu {
+                    Button {
+                        onToggleTimer()
+                    } label: {
+                        // Intentional iOS adaptation: explicit start/stop menu label paired with
+                        // a confirmation dialog, instead of Web's click-to-save / long-press-to-discard hint.
+                        Label(
+                            timerRunning ? bookDockText("结束计时") : bookDockText("开始计时"),
+                            systemImage: "timer"
+                        )
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.body.weight(.medium))
+                        .frame(width: 42, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(bookDockText("更多操作"))
+            }
+            .padding(.horizontal, 4)
+            .readerGlass(in: Capsule())
+        }
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+    }
+}
+
+struct ReaderTimerPill: View {
+    let timerRunning: Bool
+    let timerStart: Date?
+    let busy: Bool
+    let onToggleTimer: () -> Void
+
+    var body: some View {
+        Button(action: onToggleTimer) {
+            Group {
+                if timerRunning, let timerStart {
+                    HStack(spacing: 6) {
+                        Image(systemName: "timer")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                        Text(timerStart, style: .timer)
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                    .readerGlass(in: Capsule())
+                } else {
+                    Image(systemName: "timer")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Circle())
+                        .readerGlass(in: Circle())
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+        .accessibilityLabel(timerRunning ? bookDockText("结束计时") : bookDockText("开始计时"))
+    }
+}
+
+struct ReaderBottomBar: View {
+    let hasChapters: Bool
+    let onContents: () -> Void
+    let onRecords: () -> Void
+    let onAppearance: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            tabButton(
+                systemImage: "list.bullet",
+                label: bookDockText("目录"),
+                disabled: !hasChapters,
+                action: onContents
+            )
+
+            tabButton(
+                systemImage: "highlighter",
+                label: bookDockText("笔记"),
+                disabled: false,
+                action: onRecords
+            )
+
+            // Intentional iOS adaptation: labeled "排版" instead of Web's "阅读设置"
+            // to distinguish from the app-level "设置" tab.
+            tabButton(
+                systemImage: "textformat.size",
+                label: bookDockText("排版"),
+                disabled: false,
+                action: onAppearance
+            )
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .readerGlass(in: Capsule())
+        .padding(.horizontal, 28)
+        .padding(.bottom, 6)
+    }
+
+    private func tabButton(
+        systemImage: String,
+        label: String,
+        disabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.title3)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .contentShape(Rectangle())
+        }
+        .foregroundStyle(disabled ? Color.secondary.opacity(0.4) : Color.primary)
+        .disabled(disabled)
+        .accessibilityLabel(label)
+    }
+}
+
+struct ReaderSelectionBubble: View {
+    let rect: CGRect?
+    let busy: Bool
+    var initialShowStyleBar = false
+    let onHighlight: (ReaderHighlightStyle, ReaderHighlightColor) -> Void
+    let onNote: () -> Void
+    let onCopy: () -> Void
+
+    @State private var showStyleBar: Bool
+    @State private var memory: ReaderHighlightMemory
+    @State private var selectedStyle: ReaderHighlightStyle
+    @State private var selectedColor: ReaderHighlightColor
+
+    init(
+        rect: CGRect?,
+        busy: Bool,
+        initialShowStyleBar: Bool = false,
+        onHighlight: @escaping (ReaderHighlightStyle, ReaderHighlightColor) -> Void,
+        onNote: @escaping () -> Void,
+        onCopy: @escaping () -> Void
+    ) {
+        self.rect = rect
+        self.busy = busy
+        self.initialShowStyleBar = initialShowStyleBar
+        self.onHighlight = onHighlight
+        self.onNote = onNote
+        self.onCopy = onCopy
+        let loaded = ReaderPreferencesStore.loadHighlightMemory()
+        _showStyleBar = State(initialValue: initialShowStyleBar)
+        _memory = State(initialValue: loaded)
+        _selectedStyle = State(initialValue: loaded.style)
+        _selectedColor = State(initialValue: loaded.color(for: loaded.style))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let target = resolvedPosition(in: geo.size)
+            VStack(spacing: 8) {
+                if showStyleBar {
+                    styleBarContent
+                        .transition(.scale(scale: 0.92).combined(with: .opacity))
+                }
+                bubbleContent
+            }
+            .animation(.snappy(duration: 0.18), value: showStyleBar)
+            .position(x: target.x, y: target.y)
+        }
+    }
+
+    private var bubbleContent: some View {
+        HStack(spacing: 0) {
+            Button {
+                if showStyleBar {
+                    commitHighlight(style: selectedStyle, color: selectedColor)
+                } else {
+                    showStyleBar = true
+                }
+            } label: {
+                Text(bookDockText("划线"))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(showStyleBar ? Color.accentColor : Color.primary)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+            }
+            .disabled(busy)
+
+            Divider()
+                .frame(height: 16)
+
+            Button(action: onNote) {
+                Text(bookDockText("想法"))
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+            }
+            .disabled(busy)
+
+            Divider()
+                .frame(height: 16)
+
+            Button(action: onCopy) {
+                Text(bookDockText("复制"))
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+            }
+        }
+        .foregroundStyle(.primary)
+        .readerGlass(in: Capsule())
+    }
+
+    private var styleBarContent: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 4) {
+                ForEach(ReaderHighlightStyle.allCases) { style in
+                    let active = selectedStyle == style
+                    Button {
+                        selectedStyle = style
+                        selectedColor = memory.color(for: style)
+                    } label: {
+                        HighlightStyleGlyph(style: style, color: selectedColor.color)
+                            .frame(width: 30, height: 30)
+                            .background(
+                                active ? Color.primary.opacity(0.12) : Color.clear,
+                                in: Circle()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(style.label)
+                }
+            }
+
+            Divider()
+                .frame(height: 18)
+
+            HStack(spacing: 8) {
+                ForEach(ReaderHighlightColor.allCases) { item in
+                    let active = selectedColor == item
+                    Button {
+                        commitHighlight(style: selectedStyle, color: item)
+                    } label: {
+                        Circle()
+                            .fill(item.color)
+                            .frame(width: 20, height: 20)
+                            .padding(3)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(active ? Color.primary.opacity(0.7) : Color.clear, lineWidth: 1.5)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(item.label)
+                    .disabled(busy)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .readerGlass(in: Capsule())
+    }
+
+    private func commitHighlight(style: ReaderHighlightStyle, color: ReaderHighlightColor) {
+        var next = memory
+        next.remember(style: style, color: color)
+        memory = next
+        ReaderPreferencesStore.saveHighlightMemory(next)
+        onHighlight(style, color)
+    }
+
+    private func resolvedPosition(in size: CGSize) -> CGPoint {
+        let halfWidth: CGFloat = showStyleBar ? 148 : 112
+        let safeMinX = halfWidth + 12
+        let safeMaxX = max(safeMinX, size.width - halfWidth - 12)
+        let extraHeight: CGFloat = showStyleBar ? 24 : 0
+
+        guard let rect, rect.width > 0 || rect.height > 0 else {
+            return CGPoint(x: size.width / 2, y: max(110, size.height * 0.42))
+        }
+
+        let clampedX = min(max(rect.midX, safeMinX), safeMaxX)
+        let aboveY = rect.minY - 34 - extraHeight
+        let belowY = rect.maxY + 34 + extraHeight
+        let minTopY: CGFloat = 72 + extraHeight
+        let y = aboveY >= minTopY ? aboveY : min(size.height - 140, belowY)
+        return CGPoint(x: clampedX, y: y)
+    }
+}
+
+private struct HighlightStyleGlyph: View {
+    let style: ReaderHighlightStyle
+    let color: Color
+
+    var body: some View {
+        switch style {
+        case .highlight:
+            Text("A")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(color.opacity(0.32), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+        case .underline:
+            VStack(spacing: 1) {
+                Text("A")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Capsule()
+                    .fill(color)
+                    .frame(width: 14, height: 2)
+            }
+        case .squiggly:
+            VStack(spacing: 1) {
+                Text("A")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                SquigglyLineShape()
+                    .stroke(color, style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+                    .frame(width: 15, height: 3.5)
+            }
+        }
+    }
+}
+
+private struct SquigglyLineShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let waves = 3
+        let step = rect.width / CGFloat(waves * 2)
+        let midY = rect.midY
+        path.move(to: CGPoint(x: 0, y: midY))
+        for i in 0..<(waves * 2) {
+            let x = CGFloat(i + 1) * step
+            let controlX = CGFloat(i) * step + step * 0.5
+            let controlY = i.isMultiple(of: 2) ? rect.minY : rect.maxY
+            path.addQuadCurve(to: CGPoint(x: x, y: midY), control: CGPoint(x: controlX, y: controlY))
+        }
+        return path
+    }
+}
+
+#if DEBUG
+#Preview("阅读器悬浮栏") {
+    ZStack {
+        Color(red: 0.98, green: 0.96, blue: 0.90)
+            .ignoresSafeArea()
+
+        VStack(alignment: .leading, spacing: 14) {
+            Text("第一章 科学边界")
+                .font(.title3.bold())
+            Text("汪淼觉得，科学边界的聚会比他预想的还要安静。窗外的暮色顺着百叶窗缝隙落进房间，茶杯里的热气缓缓升起。")
+                .font(.body)
+                .lineSpacing(6)
+            Spacer()
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 96)
+
+        ReaderSelectionBubble(
+            rect: CGRect(x: 80, y: 195, width: 220, height: 28),
+            busy: false,
+            initialShowStyleBar: true,
+            onHighlight: { _, _ in },
+            onNote: {},
+            onCopy: {}
+        )
+
+        VStack(spacing: 10) {
+            ReaderTopBar(
+                busy: false,
+                timerRunning: true,
+                timerLocked: false,
+                canBookmark: true,
+                onClose: {},
+                onBookmark: {},
+                onToggleTimer: {}
+            )
+
+            Spacer()
+
+            HStack {
+                Spacer()
+                ReaderTimerPill(
+                    timerRunning: true,
+                    timerStart: Date().addingTimeInterval(-126),
+                    busy: false,
+                    onToggleTimer: {}
+                )
+                .padding(.trailing, 16)
+            }
+
+            ReaderBottomBar(
+                hasChapters: true,
+                onContents: {},
+                onRecords: {},
+                onAppearance: {}
+            )
+        }
+    }
+}
+#endif

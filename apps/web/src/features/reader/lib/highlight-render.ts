@@ -5,7 +5,7 @@
 
 import type { HighlightSegment, ManualYieldInterval } from '@/lib/highlight-match'
 
-import { MAX_HIGHLIGHT_PARAGRAPHS, MAX_HIGHLIGHT_TEXT_LENGTH } from './highlight-engine'
+import { MAX_HIGHLIGHT_PARAGRAPHS, MAX_HIGHLIGHT_TEXT_LENGTH } from '@/reader-core/highlight-engine'
 
 export interface HighlightTextNode {
   node: Text

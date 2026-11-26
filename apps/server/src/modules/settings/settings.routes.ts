@@ -14,6 +14,7 @@ import {
 } from './settings.service'
 import { revokeLegadoAccessKey } from '../books/legado-access.service'
 import { effectiveUploadMaxBytes } from '../auth/auth.service'
+import { AppError } from '../../middleware/error'
 import type { IntegrationsSettings, ProfileSettings, SettingsRes, TrashSettings } from '@bookdock/shared'
 
 const settingsRoutes = new Hono()
@@ -45,11 +46,15 @@ settingsRoutes.put('/', async (c) => {
   if (!parsed.success) {
     return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid input', details: parsed.error.flatten() } }, 400)
   }
-  const { trash, library, profile, integrations, ...ui } = parsed.data
+  const { trash, library, profile, integrations, expectedReadingConfig, ...ui } = parsed.data
+  const current = getSettings(user.id)
+  if (expectedReadingConfig !== undefined && expectedReadingConfig !== (current?.readingConfig ?? null)) {
+    throw new AppError('READING_CONFIG_CONFLICT', 'Reading settings changed on another client')
+  }
   // Merge instead of replace so partial clients (e.g. a trash-only update)
   // never wipe the reader preferences stored under the ui key
   if (Object.keys(ui).length > 0) {
-    updateSettings(user.id, { ...(getSettings(user.id) ?? {}), ...ui } as SettingsRes)
+    updateSettings(user.id, { ...(current ?? {}), ...ui } as SettingsRes)
   }
   if (library) {
     // Spread the whole object rather than re-listing every field: a hand-written

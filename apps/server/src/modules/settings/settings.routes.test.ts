@@ -115,6 +115,38 @@ describe('Settings routes - Integrations', () => {
   })
 })
 
+describe('Settings routes - conditional reading settings', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('rejects a stale reading config before any settings write', async () => {
+    vi.mocked(settingsService.getSettings).mockReturnValue({ readingConfig: '{"global":{"fontSize":26}}' })
+    const response = await createApp().request('http://test/api/v1/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expectedReadingConfig: '{"global":{}}',
+        readingConfig: '{"global":{"lineHeight":1.8}}',
+        coverFit: 'crop',
+      }),
+    })
+    expect(response.status).toBe(409)
+    expect((await response.json()).error.code).toBe('READING_CONFIG_CONFLICT')
+    expect(settingsService.updateSettings).not.toHaveBeenCalled()
+  })
+
+  it('accepts null for a missing config and persists only the new settings', async () => {
+    vi.mocked(settingsService.getSettings).mockReturnValue({ coverFit: 'crop' })
+    const readingConfig = '{"global":{"fontSize":28}}'
+    const response = await createApp().request('http://test/api/v1/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedReadingConfig: null, readingConfig }),
+    })
+    expect(response.status).toBe(200)
+    expect(settingsService.updateSettings).toHaveBeenCalledWith('u1', { coverFit: 'crop', readingConfig })
+  })
+})
+
 describe('Settings routes - reader shortcuts', () => {
   beforeEach(() => vi.clearAllMocks())
 

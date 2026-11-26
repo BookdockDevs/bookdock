@@ -1292,6 +1292,17 @@ export const interactionReceipts = sqliteTable('interaction_receipts', {
   requestUnique: uniqueIndex('interaction_receipts_request_unique').on(table.userId, table.domain, table.requestId),
 }))
 
+export const ideaCreateReceipts = sqliteTable('idea_create_receipts', {
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  requestId: text('request_id').notNull(),
+  bookVersionId: text('book_version_id').notNull().references(() => bookVersions.id, { onDelete: 'cascade' }),
+  payloadHash: text('payload_hash').notNull(),
+  ideaId: text('idea_id').notNull(),
+}, (table) => ({
+  pk: primaryKey({ columns: [table.userId, table.requestId] }),
+  bookIdx: index('idea_create_receipts_book_idx').on(table.bookVersionId),
+}))
+
 export const storageConnections = sqliteTable('storage_connections', {
   id: text('id').primaryKey(),
   userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),

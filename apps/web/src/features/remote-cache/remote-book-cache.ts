@@ -7,6 +7,7 @@ import type {
   Chapter,
   ReadingProgressRes,
   ReadingProgressUpdateReq,
+  ReadingSyncRejection,
   TextReplacementRes,
 } from '@bookdock/shared'
 
@@ -58,7 +59,9 @@ export type OfflineNoteOp =
       type: 'create'
       tempId: string
       body: AnnotationCreateReq
+      submitted?: boolean
       pendingImageIds?: string[]
+      uploadedImages?: Record<string, string>
       optimistic: AnnotationRes
       createdAt: number
     }
@@ -75,6 +78,10 @@ export type OfflineNoteOp =
       noteId: string
       deletedAt: number
     }
+
+type RejectedReadingOperation =
+  | { type: 'progress'; reason: ReadingSyncRejection; operation: OfflinePendingProgress }
+  | { type: 'note'; reason: ReadingSyncRejection; operation: OfflineNoteOp }
 
 export function remoteCacheScopeKey(userId: string | null | undefined): string {
   return userId ? `user:${userId}` : 'guest'
@@ -251,14 +258,33 @@ export class RemoteBookCacheRepository {
     })
   }
 
-  async clearPendingProgress(scopeKey: string, bookId: string, expectedUpdatedAt: number): Promise<void> {
-    await this.transaction(['outbox'], 'readwrite', async (tx) => {
-      const store = tx.objectStore('outbox')
+  async finishPendingProgress(entry: OfflinePendingProgress, result: ReadingProgressRes | ReadingSyncRejection | null): Promise<void> {
+    await this.transaction(['outbox', 'books'], 'readwrite', async (tx) => {
+      const { scopeKey, bookId } = entry
+      const outbox = tx.objectStore('outbox')
       const key = progressOutboxKey(scopeKey, bookId)
-      const current = await request<OfflinePendingProgress | undefined>(store.get(key))
-      if (current && current.updatedAt <= expectedUpdatedAt) {
-        await request(store.delete(key))
+      const current = await request<OfflinePendingProgress | undefined>(outbox.get(key))
+      if (current && (entry.body.requestId ? current.body.requestId === entry.body.requestId : current.updatedAt === entry.updatedAt)) {
+        await request(outbox.delete(key))
       }
+      if (typeof result === 'string') {
+        const keys = `rejected:${bookKey(scopeKey, bookId)}`
+        const rejected = await request<RejectedReadingOperation[] | undefined>(outbox.get(keys)) ?? []
+        await request(outbox.put([...rejected, { type: 'progress', reason: result, operation: entry }], keys))
+      } else if (result) {
+        const books = tx.objectStore('books')
+        const key = bookKey(scopeKey, bookId)
+        const book = await request<CachedRemoteBookRecord | undefined>(books.get(key))
+        if (book && (book.progress?.updatedAt ?? 0) <= result.updatedAt) {
+          await request(books.put({ ...book, progress: result }, key))
+        }
+      }
+    })
+  }
+
+  async getRejectedOperations(scopeKey: string, bookId: string): Promise<RejectedReadingOperation[]> {
+    return this.transaction(['outbox'], 'readonly', async (tx) => {
+      return await request<RejectedReadingOperation[] | undefined>(tx.objectStore('outbox').get(`rejected:${bookKey(scopeKey, bookId)}`)) ?? []
     })
   }
 
@@ -280,18 +306,36 @@ export class RemoteBookCacheRepository {
     })
   }
 
+  async acknowledgeOutboxImage(scopeKey: string, bookId: string, opId: string, imageId: string, uploadedId: string): Promise<void> {
+    await this.transaction(['outbox'], 'readwrite', async (tx) => {
+      const store = tx.objectStore('outbox')
+      const key = notesOutboxKey(scopeKey, bookId)
+      const current = await request<OfflineNoteOp[] | undefined>(store.get(key)) ?? []
+      const operation = current.find((op) => op.opId === opId)
+      if (operation?.type !== 'create') return
+      operation.uploadedImages = { ...operation.uploadedImages, [imageId]: uploadedId }
+      await request(store.put(current, key))
+    })
+  }
+
   async getPendingNoteOps(scopeKey: string, bookId: string): Promise<OfflineNoteOp[]> {
     return this.transaction(['outbox'], 'readonly', async (tx) => {
       return await request<OfflineNoteOp[] | undefined>(tx.objectStore('outbox').get(notesOutboxKey(scopeKey, bookId))) ?? []
     })
   }
 
-  async replacePendingNoteOps(scopeKey: string, bookId: string, ops: OfflineNoteOp[]): Promise<void> {
-    await this.transaction(['outbox'], 'readwrite', async (tx) => {
-      const store = tx.objectStore('outbox')
+  async beginNoteCreate(scopeKey: string, bookId: string, opId: string): Promise<Extract<OfflineNoteOp, { type: 'create' }> | undefined> {
+    return this.transaction(['outbox'], 'readwrite', async (tx) => {
+      const outbox = tx.objectStore('outbox')
       const key = notesOutboxKey(scopeKey, bookId)
-      if (ops.length === 0) await request(store.delete(key))
-      else await request(store.put(ops, key))
+      const current = await request<OfflineNoteOp[] | undefined>(outbox.get(key)) ?? []
+      const op = current.find((item) => item.opId === opId)
+      if (op?.type !== 'create') return undefined
+      if (!op.submitted) {
+        op.submitted = true
+        await request(outbox.put(current, key))
+      }
+      return op
     })
   }
 
@@ -302,13 +346,20 @@ export class RemoteBookCacheRepository {
     tempId: string,
     created: AnnotationRes,
   ): Promise<OfflineNoteOp[]> {
-    return this.transaction(['outbox', 'books'], 'readwrite', async (tx) => {
+    return this.transaction(['outbox', 'books', 'files'], 'readwrite', async (tx) => {
       const outbox = tx.objectStore('outbox')
       const key = notesOutboxKey(scopeKey, bookId)
       const current = await request<OfflineNoteOp[] | undefined>(outbox.get(key)) ?? []
       const next: OfflineNoteOp[] = []
       for (const op of current) {
-        if (op.opId === opId) continue
+        if (op.opId === opId) {
+          if (op.type === 'create') {
+            for (const imageId of op.pendingImageIds ?? []) {
+              await request(tx.objectStore('files').delete(outboxImageKey(scopeKey, bookId, imageId)))
+            }
+          }
+          continue
+        }
         if (op.type === 'update' && op.noteId === tempId) {
           next.push({ ...op, noteId: created.id })
         } else if (op.type === 'delete' && op.noteId === tempId) {
@@ -324,23 +375,37 @@ export class RemoteBookCacheRepository {
       const bKey = bookKey(scopeKey, bookId)
       const snapshot = await request<CachedRemoteBookRecord | undefined>(books.get(bKey))
       if (snapshot) {
-        const replaced = snapshot.notes.some((n) => n.id === tempId)
-          ? snapshot.notes.map((n) => (n.id === tempId ? created : n))
-          : [...snapshot.notes, created]
+        const replaced = [...snapshot.notes.filter((note) => note.id !== tempId && note.id !== created.id), created]
         await request(books.put({ ...snapshot, notes: replaced }, bKey))
       }
       return next
     })
   }
 
-  async removeCompletedNoteOp(scopeKey: string, bookId: string, opId: string): Promise<OfflineNoteOp[]> {
-    return this.transaction(['outbox'], 'readwrite', async (tx) => {
-      const store = tx.objectStore('outbox')
+  async finishNoteOp(scopeKey: string, bookId: string, operation: OfflineNoteOp,
+    result: AnnotationRes | ReadingSyncRejection | null): Promise<OfflineNoteOp[]> {
+    return this.transaction(['outbox', 'books'], 'readwrite', async (tx) => {
+      const outbox = tx.objectStore('outbox')
       const key = notesOutboxKey(scopeKey, bookId)
-      const current = await request<OfflineNoteOp[] | undefined>(store.get(key)) ?? []
-      const next = current.filter((op) => op.opId !== opId)
-      if (next.length === 0) await request(store.delete(key))
-      else await request(store.put(next, key))
+      const current = await request<OfflineNoteOp[] | undefined>(outbox.get(key)) ?? []
+      const next = current.filter((op) => op.opId !== operation.opId && !(typeof result === 'string' &&
+        operation.type === 'create' && op.type !== 'create' && op.noteId === operation.tempId))
+      if (next.length) await request(outbox.put(next, key))
+      else await request(outbox.delete(key))
+      if (typeof result === 'string') {
+        const rejectedKey = `rejected:${bookKey(scopeKey, bookId)}`
+        const rejected = await request<RejectedReadingOperation[] | undefined>(outbox.get(rejectedKey)) ?? []
+        const removed = current.filter((op) => !next.includes(op))
+        if (!removed.some((op) => op.opId === operation.opId)) removed.push(operation)
+        await request(outbox.put([...rejected, ...removed.map((op) => ({ type: 'note', reason: result, operation: op }))], rejectedKey))
+      } else if (operation.type !== 'create') {
+        const books = tx.objectStore('books')
+        const key = bookKey(scopeKey, bookId)
+        const book = await request<CachedRemoteBookRecord | undefined>(books.get(key))
+        if (book) await request(books.put({ ...book, notes: result
+          ? book.notes.map((note) => note.id === result.id ? result : note)
+          : book.notes.filter((note) => note.id !== operation.noteId) }, key))
+      }
       return next
     })
   }
@@ -354,7 +419,7 @@ export class RemoteBookCacheRepository {
       const imagesToDelete: string[] = []
 
       if (op.type === 'update') {
-        const createIdx = current.findIndex((item) => item.type === 'create' && item.tempId === op.noteId)
+        const createIdx = current.findIndex((item) => item.type === 'create' && !item.submitted && item.tempId === op.noteId)
         if (createIdx >= 0) {
           const prev = current[createIdx]!
           if (prev.type === 'create') {
@@ -390,7 +455,7 @@ export class RemoteBookCacheRepository {
           }
         }
       } else if (op.type === 'delete') {
-        const createIdx = current.findIndex((item) => item.type === 'create' && item.tempId === op.noteId)
+        const createIdx = current.findIndex((item) => item.type === 'create' && !item.submitted && item.tempId === op.noteId)
         if (createIdx >= 0) {
           const [removed] = current.splice(createIdx, 1)
           if (removed?.type === 'create' && removed.pendingImageIds?.length) {

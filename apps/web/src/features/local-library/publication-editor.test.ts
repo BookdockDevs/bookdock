@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { EditorTxtSaveReq } from '@bookdock/shared'
 
-import { prepareEditedLocalTxt, prepareLocalTxt } from './prepare-txt'
+import { prepareEditedLocalTxt, prepareLocalTxt } from '../../reader-core/prepare-txt'
 import { prepareEditedTxtInWorker } from './prepare-txt-worker'
 import { saveLocalTxt } from './publication-editor'
 import { LocalLibraryRepository } from './repository'

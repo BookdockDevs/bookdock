@@ -88,8 +88,9 @@ export function useCreateAnnotation(bookId: string) {
         return local.createNote({ ...body, ...(replaceAnnotationIds?.length ? { replaceAnnotationIds } : {}) }, commandId)
       }
       const pendingImageIds = (body.imageIds ?? []).filter((id) => id.startsWith('pending-image_'))
+      const requestId = body.type === 'note' && pendingImageIds.length === 0 ? body.requestId ?? localRecordId() : undefined
       const serverImageIds = (body.imageIds ?? []).filter((id) => !id.startsWith('pending-image_'))
-      const queueOfflineCreate = async () => {
+      const queueOfflineCreate = async (submitted = false) => {
         const now = Date.now()
         const tempId = `pending-note_${localRecordId()}`
         const optimistic: AnnotationRes = {
@@ -113,8 +114,10 @@ export function useCreateAnnotation(bookId: string) {
           opId: localRecordId(),
           type: 'create',
           tempId,
+          ...(submitted ? { submitted } : {}),
           body: {
             ...body,
+            ...(requestId ? { requestId } : {}),
             ...(serverImageIds.length > 0 ? { imageIds: serverImageIds } : {}),
             ...(pendingImageIds.length > 0 && serverImageIds.length === 0 ? { imageIds: undefined } : {}),
             ...(replaceAnnotationIds?.length ? { replaceAnnotationIds } : {}),
@@ -132,10 +135,12 @@ export function useCreateAnnotation(bookId: string) {
       try {
         return await apiPost<{ data: AnnotationRes }>(withReveal(`/annotations/book/${bookId}`), {
           ...body,
+          ...(userId ? { expectedUserId: userId } : {}),
+          ...(requestId ? { requestId } : {}),
           ...(replaceAnnotationIds?.length ? { replaceAnnotationIds } : {}),
         })
       } catch (error) {
-        if (canQueueOffline && isOfflineOrNetworkError(error)) return queueOfflineCreate()
+        if (canQueueOffline && isOfflineOrNetworkError(error)) return queueOfflineCreate(true)
         throw error
       }
     },

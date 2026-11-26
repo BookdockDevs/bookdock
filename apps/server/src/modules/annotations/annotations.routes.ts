@@ -38,6 +38,7 @@ annotationRoutes.post('/book/:bookId', async (c) => {
   if (!parsed.success) {
     return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid input', details: parsed.error.flatten() } }, 400)
   }
+  if (parsed.data.expectedUserId && parsed.data.expectedUserId !== user.id) throw new AppError('FORBIDDEN')
   const annotation = await createAnnotation(user.id, bookId, parsed.data, c.req.query('showHidden') === '1')
   return c.json({ data: annotation }, 201)
 })

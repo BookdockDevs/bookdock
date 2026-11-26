@@ -1,0 +1,113 @@
+import { describe, expect, it } from 'vitest'
+
+import { resolveNativeAppearancePatch, resolveNativeReadingTheme } from './native-appearance'
+
+const personal = JSON.stringify({
+  version: 3,
+  palettes: [{ id: 'personal', name: 'Personal', colors: { bg: '#ffeecc', fg: '#111111', primary: '#887766' } }],
+  css: [], highlights: [],
+  themes: [{ id: 'day', name: 'Day', cards: { paletteId: 'personal', cssId: null, highlightIds: [] } }],
+})
+
+const instance = JSON.stringify({
+  palettes: [{ id: 'instance', name: 'Instance', colors: { bg: '#112233', fg: '#eeeeee', primary: '#99aabb' }, wallpaperAssetId: 'wall' }],
+  css: [{ id: 'ink', name: 'Ink', contentCss: 'p { color: #eeddcc; }', uiCss: '', assets: [] }],
+  highlights: [{ id: 'match', name: 'Match', pattern: 'verified', enabled: true, isRegex: false }],
+  themes: [{ id: 'evening', name: 'Evening', cards: { paletteId: 'instance', cssId: 'ink', highlightIds: ['match'] } }],
+})
+
+const readingConfig = JSON.stringify({
+  global: { readingThemeMode: 'system', lightReadingThemeId: 'day', darkReadingThemeId: 'evening', fontSize: 23 },
+  presets: [{ id: 'large', name: 'Large', snapshot: { fontSize: 34 } }],
+})
+
+describe('native appearance', () => {
+  it('starts from mobile defaults while exposing the account libraries and named presets', () => {
+    const source = { readingConfig, customThemes: personal, instanceThemes: instance }
+    const light = resolveNativeReadingTheme(source, false)
+    const dark = resolveNativeReadingTheme(source, true)
+    expect(light.layout).toMatchObject({ fontSize: 18, lineHeight: 1.6, readingMode: 'page', horizontalPadding: 16 })
+    expect(light.theme.colors.bg).toBe('#F4F4F4')
+    expect(dark.theme.colors.bg).toBe('#111111')
+    expect(light.presets).toContainEqual({ id: 'large', name: 'Large' })
+    expect(light.themes.map(theme => theme.id)).toEqual(expect.arrayContaining(['day', 'evening']))
+  })
+
+  it('uses an explicitly activated preset and then local book overrides without changing the theme', () => {
+    const deviceConfig = JSON.stringify({ global: { lightReadingThemeId: 'day', darkReadingThemeId: 'evening' } })
+    const source = { readingConfig, deviceConfig, customThemes: personal, instanceThemes: instance }
+    const bookSettings = JSON.stringify({ boundPresetId: 'large', layout: { lineHeight: 2.2 } })
+    expect(resolveNativeReadingTheme({ ...source, bookSettings }, false).layout.fontSize).toBe(18)
+    const resolved = resolveNativeReadingTheme({ ...source, bookSettings, activePresetId: 'large' }, false)
+    expect(resolved.layout).toMatchObject({ fontSize: 34, lineHeight: 2.2 })
+    expect(resolved.theme.colors.bg).toBe('#ffeecc')
+    expect(resolveNativeReadingTheme(source, true).theme).toMatchObject({
+      colors: { bg: '#112233' },
+      wallpaperAssetId: 'wall',
+      contentCss: 'p { color: #eeddcc; }',
+      highlightRules: [{ id: 'match', enabled: true }],
+    })
+  })
+
+  it('overlays a partial device preset without resetting other mobile defaults', () => {
+    const source = {
+      deviceConfig: JSON.stringify({
+        global: { readingMode: 'scroll', scrollHorizontalPadding: 28, pageHorizontalPadding: 12 },
+        presets: [{ id: 'device', name: 'Device', snapshot: { fontWeight: 500, pageHorizontalPadding: 24 } }],
+      }),
+      bookSettings: JSON.stringify({ layout: { paragraphSpacing: 0.7 } }),
+      activePresetId: 'device',
+    }
+    expect(resolveNativeReadingTheme(source, false).layout).toMatchObject({
+      readingMode: 'scroll',
+      fontWeight: 500,
+      horizontalPadding: 28,
+      paragraphSpacing: 0.7,
+    })
+  })
+
+  it('applies themes to the current slot while preserving the local mode and independent book slots', () => {
+    const source = { readingConfig, customThemes: personal, instanceThemes: instance }
+    expect(resolveNativeReadingTheme(source, true, 'evening').themePatch).toEqual(expect.objectContaining({
+      darkReadingThemeId: 'evening', darkPaletteId: null, appearanceCssMode: 'follow',
+    }))
+    expect(resolveNativeReadingTheme(source, false, 'evening', true).themePatch).toEqual(expect.objectContaining({
+      selections: { light: { themeId: 'evening', paletteId: null } }, css: { mode: 'follow' },
+    }))
+    const forced = resolveNativeReadingTheme({ ...source, deviceConfig: JSON.stringify({
+      global: { readingThemeMode: 'light', lightReadingThemeId: 'day' },
+    }) }, true)
+    expect(forced.mode).toBe('light')
+    expect(forced.slot).toBe('light')
+    expect(forced.theme.colors.bg).toBe('#ffeecc')
+  })
+
+  it('exposes palettes, css cards, highlight rules and builds mix-and-match patches', () => {
+    const source = { readingConfig, customThemes: personal, instanceThemes: instance }
+    const resolved = resolveNativeReadingTheme(source, false)
+    expect(resolved.palettes.map(item => item.id)).toEqual(expect.arrayContaining(['paper', 'personal', 'instance']))
+    expect(resolved.cssCards).toEqual([{ id: 'ink', name: 'Ink' }])
+    expect(resolved.highlightCards).toEqual([{ id: 'match', name: 'Match' }])
+    expect(resolved.effectivePaletteId).toBe('paper')
+    expect(resolved.cssMode).toBe('follow')
+    expect(resolved.effectiveCssId).toBeNull()
+    expect(resolved.effectiveHighlightIds).toEqual([])
+
+    expect(resolveNativeAppearancePatch(source, false, { kind: 'palette', id: 'personal' })).toEqual({ lightPaletteId: 'personal' })
+    expect(resolveNativeAppearancePatch(source, true, { kind: 'palette', id: 'instance' }, true)).toEqual({
+      selections: { dark: { themeId: null, paletteId: 'instance' } },
+    })
+    expect(resolveNativeAppearancePatch(source, false, { kind: 'css', mode: 'card', id: 'ink' })).toEqual({
+      appearanceCssMode: 'card', appearanceCssId: 'ink',
+    })
+    expect(resolveNativeAppearancePatch(source, false, { kind: 'css', mode: 'off' }, true)).toEqual({
+      css: { mode: 'off' },
+    })
+    expect(resolveNativeAppearancePatch(source, false, { kind: 'highlight', id: 'match' })).toEqual({
+      highlightAdds: ['match'], highlightRemoves: [],
+    })
+    expect(resolveNativeAppearancePatch(source, false, { kind: 'highlight', id: 'match' }, true)).toEqual({
+      highlights: { adds: ['match'], removes: [] },
+    })
+  })
+})

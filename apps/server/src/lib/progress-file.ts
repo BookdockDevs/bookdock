@@ -32,6 +32,8 @@ export interface ProgressFileData {
   /** Reading-speed samples; stored server-side, computed client-side. */
   rateSamples?: RateSample[]
   updatedAt: number
+  writeRequestId?: string
+  writeRequestHash?: string
   historicalPositions?: Array<{
     progressRevisionId: string | null
     coverageRevisionId?: string | null

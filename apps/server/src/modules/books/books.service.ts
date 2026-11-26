@@ -4137,7 +4137,7 @@ export async function purgeAllExpiredTrash() {
   }
 }
 
-export async function deleteBook(userId: string, bookId: string, opts?: { deleteUserData?: boolean }) {
+export async function deleteBook(userId: string, bookId: string, opts?: { deleteUserData?: boolean; expectedDeletedAt?: number }) {
   const db = getDb()
   const storage = getStorage()
   // Removing your own card never requires the source to still be readable:
@@ -4146,6 +4146,9 @@ export async function deleteBook(userId: string, bookId: string, opts?: { delete
   const book = await resolvePrivateBook(userId, bookId, { allowDeleted: true, skipSourceCheck: true, showHidden: true })
   const { libraryBookId } = resolveLibraryBook(userId, bookId)
   const work = db.select().from(libraryBooks).where(eq(libraryBooks.id, libraryBookId)).get()!
+  if (opts?.expectedDeletedAt !== undefined && work.deletedAt !== opts.expectedDeletedAt) {
+    throw new AppError('BOOK_NOT_FOUND', 'Book is no longer in the same trash entry')
+  }
   const deleteUserData = opts?.deleteUserData === true || (work.deletedAt !== null && work.meta.pendingUserDataDeletion === true)
 
   const privateLinks = db.select().from(libraryBookVersions)

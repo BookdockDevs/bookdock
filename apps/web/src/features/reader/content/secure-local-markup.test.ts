@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { securePublicationMarkup } from './secure-publication-markup'
+
+import { fromRange, parse, toRange } from '../../../../public/foliate-js/epubcfi.js'
+
+import { securePublicationMarkup } from '../../../reader-core/secure-publication-markup'
 
 describe('untrusted EPUB markup', () => {
   it('blocks scripts, active documents, event handlers and refresh while retaining resources and CFI neighbors', () => {
@@ -16,6 +19,26 @@ describe('untrusted EPUB markup', () => {
     expect(doc.querySelector('a')?.getAttribute('epub:type')).toBe('noteref')
     expect(doc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content')).toContain("script-src 'none'")
     expect(output).not.toContain('url=https://example.com')
+  })
+
+  it('restores a selected range across CFI-preserving publication sanitization', () => {
+    const source = '<html xmlns="http://www.w3.org/1999/xhtml"><head/><body><script>ignored()</script><form><p>Before</p></form><p id="target" onclick="ignored()">Read this passage again.</p></body></html>'
+    const parsePublication = (markup: string) => new DOMParser().parseFromString(markup, 'application/xhtml+xml')
+    const original = parsePublication(source)
+    const sanitized = parsePublication(securePublicationMarkup(source, 'application/xhtml+xml'))
+    const selection = original.createRange()
+    const text = original.querySelector('#target')!.firstChild!
+    selection.setStart(text, 5)
+    selection.setEnd(text, 17)
+    const cfi = fromRange(selection)
+
+    const restored = toRange(sanitized, parse(cfi))
+    expect(restored.toString()).toBe(selection.toString())
+    const reverse = toRange(original, parse(fromRange(restored)))
+    expect(reverse.toString()).toBe(selection.toString())
+    expect(reverse.startContainer).toBe(text)
+    expect(reverse.startOffset).toBe(selection.startOffset)
+    expect(reverse.endOffset).toBe(selection.endOffset)
   })
 
   it('sanitizes SVG active content without removing its image geometry', () => {

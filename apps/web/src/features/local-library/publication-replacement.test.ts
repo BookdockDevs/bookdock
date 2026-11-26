@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ClientBook } from '@bookdock/shared'
 
 import { getProgressRestoreTarget } from '../reader/lib/progress-restoration'
-import { prepareEditedLocalTxt, prepareLocalTxt } from './prepare-txt'
+import { prepareEditedLocalTxt, prepareLocalTxt } from '../../reader-core/prepare-txt'
 import { openLocalReaderSession } from './reader-session'
 import { localLibraryRepository as repository } from './repository'
 

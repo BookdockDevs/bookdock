@@ -1,4 +1,4 @@
-import { classificationValueKey } from '@bookdock/shared'
+import { classificationValueKey, mergeBasicReadingSummary } from '@bookdock/shared'
 import type {
   ClientReadingBookView,
   ReadingRecordCategoryItem,
@@ -28,12 +28,10 @@ export function mergeReadingSummaries(
     ...remote,
     wordState: remote.wordState ?? device.wordState,
     firstRecordedDate: earlier,
-    totalSeconds: sum((s) => s.totalSeconds),
+    ...mergeBasicReadingSummary(remote, device),
     undatedDurationSeconds: sum((s) => s.undatedDurationSeconds),
     referenceDurationSeconds: sum((s) => s.referenceDurationSeconds),
-    totalBooks: sum((s) => s.totalBooks),
     totalDays: max((s) => s.totalDays),
-    todaySeconds: sum((s) => s.todaySeconds),
     currentStreak: max((s) => s.currentStreak),
     longestStreak: max((s) => s.longestStreak),
     weekSeconds: sum((s) => s.weekSeconds),

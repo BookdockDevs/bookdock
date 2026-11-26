@@ -17,6 +17,8 @@ data/
 *.njsproj
 *.sln
 *.sw?
+xcuserdata/
+*.xcuserstate
 
 # CLI coding tools
 .agent/

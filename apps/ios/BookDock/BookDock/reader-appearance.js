@@ -1,0 +1,258 @@
+import {
+  FONT_OPTIONS, HighlightEngine, applyDocHighlights, applyManualYield, collectCssAssetRefs,
+  collectHighlightParagraphs, collectThemeFontRefs, collectYieldIntervals, createDocHighlightLayer,
+  composeMarginalLine, countWords, resolveNativeReadingTheme, rewriteThemeFontRefs, validateContentCss,
+} from './reader-core.js'
+
+const systemFonts = new Map(FONT_OPTIONS.map(font => [font.id, font.value]))
+
+export function createReaderAppearance(reader, request, source, onThemeBackground) {
+  const resourceURLs = new Map()
+  const layers = new WeakMap()
+  let workerURL
+  let generation = 0
+  let rules = []
+  let manualMarks = []
+  let currentStyles
+  let currentFlow
+  let geometry
+  let marginalLayout
+  let clock
+  let resizeFrame
+  let lastOptions
+  const wordCounts = new WeakMap()
+
+  function updateMarginals() {
+    if (!marginalLayout || reader.isFixedLayout) return
+    const { header, footer, fontSize } = marginalLayout
+    const location = reader.lastLocation
+    const chapter = location?.chapterLocation
+    let chapterWordCount
+    if (header.includes('chapterWordCount') || footer.includes('chapterWordCount')) {
+      const content = reader.renderer.getContents().find(item => item.index === location?.section?.current)
+      if (content?.doc?.body) {
+        if (!wordCounts.has(content.doc)) wordCounts.set(content.doc, countWords(content.doc.body.textContent ?? ''))
+        chapterWordCount = wordCounts.get(content.doc)
+      }
+    }
+    const context = {
+      bookTitle: window.publicationInput.title ?? '',
+      chapterTitle: location?.tocItem?.label ?? '',
+      chapterFraction: currentFlow === 'scrolled' ? location?.sectionFraction : (chapter?.total > 0 ? chapter.current / chapter.total : undefined),
+      bookFraction: location?.fraction,
+      chapterWordCount,
+    }
+    reader.renderer.setMarginals({
+      header: composeMarginalLine(header, context), footer: composeMarginalLine(footer, context), fontSize,
+      configuredHeader: header.map(field => field !== 'none'), configuredFooter: footer.map(field => field !== 'none'),
+    })
+  }
+
+  const highlights = new HighlightEngine(() => new Worker(workerURL))
+
+  async function resource(kind, id, cacheOnly) {
+    const key = `${kind}/${id}`
+    if (!resourceURLs.has(key)) {
+      resourceURLs.set(key, request('theme-resource', { kind, id, cacheOnly }).then(({ mime, base64 }) => {
+        const binary = atob(base64)
+        const bytes = Uint8Array.from(binary, char => char.charCodeAt(0))
+        return URL.createObjectURL(new Blob([bytes], { type: mime }))
+      }).catch(() => {
+        if (cacheOnly) resourceURLs.delete(key)
+        return null
+      }))
+    }
+    return [id, await resourceURLs.get(key)]
+  }
+
+  async function paint() {
+    const stamp = generation
+    const work = rules
+    for (const { doc, index, overlayer } of reader.renderer?.getContents() ?? []) {
+      if (!doc?.body || stamp !== generation) continue
+      let state = layers.get(doc)
+      if (!state || state.stamp !== stamp) {
+        if (!work.length && !state) continue
+        const paragraphs = work.length ? collectHighlightParagraphs(doc) : []
+        const pending = work.length ? highlights.run(paragraphs.map(item => item.text), work) : Promise.resolve([])
+        state = { stamp, layer: state?.layer ?? createDocHighlightLayer(), paragraphs, pending }
+        layers.set(doc, state)
+      }
+      if (state.overlayer === overlayer && state.marks === manualMarks) continue
+      state.overlayer = overlayer
+      const marks = manualMarks
+      state.marks = marks
+      const segments = await state.pending
+      if (stamp !== generation || state.marks !== marks || state.overlayer !== overlayer ||
+          !reader.renderer.getContents().some(item => item.doc === doc)) continue
+      const annotations = marks.flatMap(({ value, style }) => {
+        const target = reader.resolveNavigation(value.split('|', 1)[0])
+        if (target?.index !== index || typeof target.anchor !== 'function') return []
+        const range = target.anchor(doc)
+        return typeof range?.comparePoint === "function" ? [{ range, line: style !== 'highlight', background: style === 'highlight' }] : []
+      })
+      const yields = annotations.length ? collectYieldIntervals(state.paragraphs, annotations) : []
+      const visible = annotations.length ? segments.map((item, index) => applyManualYield(item, yields[index] ?? [])) : segments
+      applyDocHighlights(doc, state.paragraphs, visible, state.layer, overlayer)
+    }
+  }
+
+  function resize() {
+    if (!lastOptions || !geometry || reader.isFixedLayout) return
+    cancelAnimationFrame(resizeFrame)
+    resizeFrame = requestAnimationFrame(() => void apply(lastOptions).catch(() => {}))
+  }
+  window.addEventListener('resize', resize)
+
+  async function apply(options, restore = true) {
+    lastOptions = options
+    const stamp = ++generation
+    highlights.dispose()
+    if (Object.prototype.hasOwnProperty.call(options, 'source')) source = options.source
+    const { theme, layout, ...preferences } = resolveNativeReadingTheme(source, options.systemDark)
+    const { bg, fg, pageBg, outsideBg } = theme.colors
+    const css = theme.contentCss ?? ''
+    const allowedAssets = new Set((theme.assets ?? []).map(asset => asset.id))
+    const images = new Set(collectCssAssetRefs(css).filter(id => allowedAssets.has(id)))
+    if (theme.wallpaperAssetId) images.add(theme.wallpaperAssetId)
+
+    const allowedFonts = new Set(source?.availableFonts)
+    const fonts = [...new Set([layout.fontFamily, layout.cjkFontFamily, ...collectThemeFontRefs(css)])]
+      .filter(id => allowedFonts.has(id))
+    const nextRules = theme.highlightRules ?? []
+    const worker = nextRules.some(rule => rule.isRegex) && !workerURL
+      ? fetch('reader-highlight-worker.js').then(response => response.blob()).then(blob => {
+        workerURL = URL.createObjectURL(new Blob([blob], { type: 'text/javascript' }))
+      }).catch(() => {})
+      : Promise.resolve()
+    const [imageResources, fontResources] = await Promise.all([
+      Promise.all([...images].map(id => resource('image', id, !restore))),
+      Promise.all(fonts.map(id => resource('font', id, !restore))),
+      worker,
+    ])
+    if (stamp !== generation) return
+    rules = nextRules
+    onThemeBackground(bg)
+
+    const imageURLs = new Map(imageResources)
+    const fontStacks = new Map()
+    const fontFaces = []
+    for (const [id, url] of fontResources) {
+      if (!url) continue
+      const alias = `"bd-native-font-${fontStacks.size}"`
+      fontStacks.set(id, alias)
+      fontFaces.push(`@font-face{font-family:${alias};src:url("${url}");font-display:swap}`)
+    }
+    const compiled = validateContentCss(css, { resolve: id => imageURLs.get(id) ?? null }).scopedCss
+    const contentCss = rewriteThemeFontRefs(compiled, fontStacks)
+    const bounded = (value, low, high, fallback) => Number.isFinite(value) ? Math.max(low, Math.min(high, value)) : fallback
+    const fontSize = bounded(layout.fontSize, 12, 64, 18)
+    const lineHeight = bounded(layout.lineHeight, 1, 3, 1.6)
+    const scrolling = layout.readingMode === 'scroll'
+    const background = scrolling ? (pageBg ?? bg) : bg
+    const outside = scrolling ? (outsideBg ?? bg) : bg
+    document.documentElement.style.backgroundColor = outside
+    if (reader.isFixedLayout) {
+      if (restore) void paint()
+      return { ...layout, ...preferences, fontSize, lineHeight, scrolling: false, background: outside, foreground: fg, fixed: true }
+    }
+    const flow = scrolling ? 'scrolled' : 'paginated'
+    const wallpaper = imageURLs.get(theme.wallpaperAssetId)
+    const opacity = theme.wallpaperOpacity ?? 1
+    const wallpaperCss = wallpaper
+      ? `background-image:linear-gradient(${background}${alpha(1 - opacity)},${background}${alpha(1 - opacity)}),url("${wallpaper}");background-size:cover;background-position:center;`
+      : ''
+    const fontFamily = [...new Set([layout.fontFamily, layout.cjkFontFamily])].map(id =>
+      fontStacks.get(id) ?? systemFonts.get(id) ?? '').filter(Boolean).join(', ')
+    const isText = window.publicationInput.format === 'txt'
+    const forceFont = isText || layout.overrideBookFont
+    const forceLayout = isText || layout.overrideBookLayout
+    const inset = bounded(layout.horizontalPadding, 0, 120, 0)
+    const vertical = bounded(layout.verticalPadding, 0, 120, 0)
+    const cap = window.innerWidth >= 600 && layout.pageWidth > 0 ? Math.max(320, layout.pageWidth) : 100000
+    const showHeader = layout.showHeader
+    const showFooter = layout.showFooter
+    const header = showHeader ? [layout.headerLeft, layout.headerCenter, layout.headerRight] : ['none', 'none', 'none']
+    const footer = showFooter ? [layout.footerLeft, layout.footerCenter, layout.footerRight] : ['none', 'none', 'none']
+    // iOS keeps header/footer typography proportional to body text so desktop
+    // presets cannot push uneditable font sizes into compact safe-area bars.
+    const nextMarginals = { header, footer, fontSize: 0 }
+    const gutter = scrolling ? 0 : Math.min(inset, window.innerWidth * 0.2)
+    const pageMargin = scrolling ? 0 : Math.min(vertical, window.innerHeight * 0.25)
+    const nextGeometry = JSON.stringify([gutter, pageMargin, cap, showHeader, showFooter, nextMarginals, layout.pageAnimation, options.reduceMotion])
+    const styles = `${fontFaces.join('\n')}
+      html { background-color: ${background} !important; ${wallpaperCss} }
+      body { background: transparent !important; color: ${fg} !important; }
+      body, p, li, blockquote { font-size: ${fontSize}px !important; font-weight: ${layout.fontWeight};
+        line-height: ${lineHeight} !important;
+        ${fontFamily ? `font-family: ${fontFamily};` : ''} }
+      ${forceFont && fontFamily ? `body *:not(pre, code, kbd):not(pre *, code *, kbd *) { font-family: ${fontFamily} !important; }` : ''}
+      ${forceLayout ? `p, li, blockquote, dd { letter-spacing: ${layout.letterSpacing}px !important;
+        text-indent: ${layout.indent}em !important; margin-bottom: ${layout.paragraphSpacing}em !important;
+        text-align: ${layout.textAlignJustify ? 'justify' : 'start'} !important; }
+      [data-bd-chapter-title] { text-align: ${layout.chapterTitleAlign} !important;
+        font-size: ${layout.chapterTitleSize}rem !important; margin: ${layout.chapterTitleTopSpacing}em 0 ${layout.chapterTitleBottomSpacing}em !important;
+        text-indent: 0 !important; }` : ''}
+      body { padding: ${scrolling ? `clamp(0px, ${vertical}px, 25vh) min(${inset}px, 20vw)` : '0'} !important; }
+      ${contentCss}`
+    const anchor = restore ? reader.lastLocation?.cfi : null
+    const changed = currentStyles !== styles || currentFlow !== flow || geometry !== nextGeometry
+    if (currentFlow !== flow || geometry !== nextGeometry) {
+      const { renderer } = reader
+      renderer.setAttribute('flow', flow)
+      renderer.removeAttribute('snap-turn')
+      renderer.removeAttribute('no-continuous-scroll')
+      renderer.toggleAttribute('continuous', scrolling)
+      renderer.toggleAttribute('animated', layout.pageAnimation && !options.reduceMotion)
+      renderer.setAttribute('max-inline-size', String(cap))
+      renderer.setAttribute('gutter', `${gutter}px`)
+      renderer.setAttribute('top-margin', `${pageMargin}px`)
+      renderer.setAttribute('bottom-margin', `${pageMargin}px`)
+      renderer.toggleAttribute('show-header', showHeader)
+      renderer.toggleAttribute('show-footer', showFooter)
+      marginalLayout = nextMarginals
+      updateMarginals()
+      clearTimeout(clock)
+      if (header.includes('time') || footer.includes('time')) {
+        const tick = () => {
+          updateMarginals()
+          clock = setTimeout(tick, 60_000 - Date.now() % 60_000)
+        }
+        tick()
+      }
+      renderer.style.color = fg
+    }
+    if (currentStyles !== styles) reader.renderer.setStyles(styles)
+    currentStyles = styles
+    currentFlow = flow
+    geometry = nextGeometry
+    if (anchor && changed) {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      if (stamp === generation) await reader.goTo(anchor)
+    }
+    if (stamp !== generation) return
+    if (restore) void paint()
+    return { ...layout, ...preferences, fontSize, lineHeight, scrolling, background: outside, foreground: fg, fixed: false }
+  }
+
+  return {
+    apply,
+    refresh: paint,
+    updateMarginals,
+    setManualMarks(marks) {
+      manualMarks = marks
+      return paint()
+    },
+    dispose() {
+      generation++
+      clearTimeout(clock)
+      cancelAnimationFrame(resizeFrame)
+      window.removeEventListener('resize', resize)
+      highlights.dispose()
+      if (workerURL) URL.revokeObjectURL(workerURL)
+      for (const url of resourceURLs.values()) void url.then(value => value && URL.revokeObjectURL(value))
+    },
+  }
+}
+
+const alpha = value => Math.round(value * 255).toString(16).padStart(2, '0')

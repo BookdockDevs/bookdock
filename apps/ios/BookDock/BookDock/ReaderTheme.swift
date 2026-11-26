@@ -1,0 +1,164 @@
+import Foundation
+
+struct ReaderTheme: Codable, Equatable {
+    var readingConfig: String? = nil
+    var deviceConfig: String? = nil
+    var customThemes: String? = nil
+    var instanceThemes: String? = nil
+    var bookSettings: String? = nil
+    var availableFonts: [String] = []
+    var availableFontNames: [String: String]? = nil
+    var activePresetId: String? = nil
+
+    private static let deviceConfigKey = "bookdock.reader.deviceConfig"
+
+    static func device(for content: ReadingContent) -> Self {
+        Self().withDeviceSettings(for: content, account: nil)
+    }
+
+    func withDeviceSettings(for content: ReadingContent, account: ServerAccount?) -> Self {
+        var theme = self
+        theme.deviceConfig = Self.deviceSettings()
+        theme.bookSettings = Self.deviceBookSettings(for: content)
+        theme.activePresetId = Self.activePreset(for: account)
+        return theme
+    }
+
+    private static func legacyFields(_ appearance: ReaderAppearance) -> [String: Any] {
+        [
+            "fontSize": appearance.fontSize, "lineHeight": appearance.lineHeight,
+            "readingMode": appearance.scrolling ? "scroll" : "page",
+        ]
+    }
+
+    private static func deviceSettings() -> String? {
+        let defaults = UserDefaults.standard
+        if let saved = defaults.string(forKey: deviceConfigKey) { return saved }
+        let legacy = ReaderPreferencesStore.loadGlobalAppearance()
+        var global = legacyFields(legacy)
+        let showMarginals = legacy.marginalsVisible ?? ReaderPreferencesStore.loadShowHeaderFooter()
+        global["showHeader"] = showMarginals
+        global["showFooter"] = showMarginals
+        if legacy.palette != .system {
+            let isNight = legacy.palette == .night
+            global["readingThemeMode"] = isNight ? "dark" : "light"
+            global[isNight ? "darkReadingThemeId" : "lightReadingThemeId"] = legacy.palette.rawValue
+        }
+        let presets = ReaderPreferencesStore.loadCustomPresets().map { preset in
+            [
+                "id": preset.id, "name": preset.name, "snapshot": [
+                    "fontSize": preset.fontSize, "lineHeight": preset.lineHeight,
+                    "readingMode": preset.scrolling ? "scroll" : "page",
+                ],
+            ] as [String: Any]
+        }
+        let value = try? serialize(["global": global, "presets": presets])
+        defaults.set(value, forKey: deviceConfigKey)
+        return value
+    }
+
+    static func deviceBookSettings(for content: ReadingContent) -> String? {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: content.bookKey + ".deviceSettings"),
+           var settings = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            settings.removeValue(forKey: "presetBindings")
+            settings.removeValue(forKey: "boundPresetId")
+            return settings.isEmpty ? nil : try? serialize(settings)
+        }
+        let legacy = ReaderPreferencesStore.loadEffectiveAppearance(bookKey: content.bookKey)
+        guard legacy.isBookOverride else { return nil }
+        var groups: [String: Any] = [
+            "font": ["fontSize": legacy.appearance.fontSize],
+            "layout": ["lineHeight": legacy.appearance.lineHeight],
+            "display": ["readingMode": legacy.appearance.scrolling ? "scroll" : "page"],
+        ]
+        if legacy.appearance.palette != .system {
+            groups["theme"] = ["selections": ["light": ["themeId": legacy.appearance.palette.rawValue, "paletteId": NSNull()]]]
+        }
+        return try? serialize(groups)
+    }
+
+    static func saveDeviceBookSettings(_ settings: [String: Any], for content: ReadingContent) throws {
+        let data = try JSONSerialization.data(withJSONObject: settings)
+        UserDefaults.standard.set(data, forKey: content.bookKey + ".deviceSettings")
+        ReaderPreferencesStore.clearBookOverride(bookKey: content.bookKey)
+    }
+
+    static func updateDeviceConfig(_ edit: (inout [String: Any]) throws -> Void) throws -> String {
+        var config = try configObject(deviceSettings())
+        try edit(&config)
+        let encoded = try serialize(config)
+        UserDefaults.standard.set(encoded, forKey: deviceConfigKey)
+        return encoded
+    }
+
+    var availablePresets: [ReaderPresetItem] {
+        var items = [ReaderPresetItem]()
+        for (raw, fromAccount) in [(deviceConfig, false), (readingConfig, true)] {
+            guard let presets = ((try? Self.configObject(raw))?["presets"] as? [[String: Any]]) else { continue }
+            for preset in presets {
+                guard let id = preset["id"] as? String, let name = preset["name"] as? String,
+                      let fields = preset["snapshot"] as? [String: Any] else { continue }
+                items.removeAll { $0.id == id }
+                items.append(ReaderPresetItem(id: id, name: name, fontSize: fields["fontSize"] as? Int ?? 18,
+                    lineHeight: fields["lineHeight"] as? Double ?? 1.6, scrolling: fields["readingMode"] as? String == "scroll",
+                    palette: .system, isBuiltIn: false, fromAccount: fromAccount))
+            }
+        }
+        return items
+    }
+
+    static func activePreset(for account: ServerAccount?) -> String? {
+        UserDefaults.standard.string(forKey: presetKey(for: account))
+    }
+
+    static func activatePreset(_ id: String?, for account: ServerAccount?) {
+        UserDefaults.standard.set(id, forKey: presetKey(for: account))
+    }
+
+    private static func presetKey(for account: ServerAccount?) -> String {
+        "bookdock.reader.activePreset." + scope(for: account)
+    }
+
+    private static func scope(for account: ServerAccount?) -> String {
+        account.map { ReadingContent.hash([$0.instance.absoluteString, $0.id]) } ?? "device"
+    }
+
+    static func configObject(_ source: String?) throws -> [String: Any] {
+        guard let source else { return ["global": [String: Any](), "presets": [[String: Any]]()] }
+        guard let object = try JSONSerialization.jsonObject(with: Data(source.utf8)) as? [String: Any],
+              object["global"] is [String: Any] else { throw ServerError.invalidResponse }
+        return object
+    }
+
+    static func serialize(_ object: [String: Any]) throws -> String {
+        guard JSONSerialization.isValidJSONObject(object),
+              let value = String(data: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+                                 encoding: .utf8) else { throw ServerError.invalidResponse }
+        return value
+    }
+
+    static func editPreset(_ id: String, fields: [String: Any], in config: inout [String: Any]) throws {
+        guard var presets = config["presets"] as? [[String: Any]],
+              let index = presets.firstIndex(where: { $0["id"] as? String == id }),
+              let snapshot = presets[index]["snapshot"] as? [String: Any] else {
+            throw ServerError.invalidResponse
+        }
+        presets[index]["snapshot"] = snapshot.merging(fields) { _, edited in edited }
+        config["presets"] = presets
+    }
+
+    static func bookObject(_ source: String?) -> [String: Any] {
+        guard let source else { return [:] }
+        return (try? JSONSerialization.jsonObject(with: Data(source.utf8))) as? [String: Any] ?? [:]
+    }
+
+    static func editDefaults(_ fields: [String: Any], in config: inout [String: Any]) {
+        config["global"] = (config["global"] as? [String: Any] ?? [:]).merging(fields) { _, edited in edited }
+    }
+}
+
+struct ReaderThemeResource: Codable {
+    let mime: String
+    let data: Data
+}

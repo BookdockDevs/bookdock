@@ -1,5 +1,6 @@
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
+import { permanentBookDeleteQuerySchema } from '@bookdock/shared'
 import { appendContentSchema, batchOrganizeSchema, batchSelectionSchema, CONTENT_EDITOR_MAX_REQUEST_BYTES, editorEpubSaveSchema, editorTxtSaveSchema, LOCAL_IMPORT_MAX_IMAGES, LOCAL_IMPORT_MAX_PAYLOAD_BYTES, localBookDuplicateCheckSchema, localBookImportPayloadSchema, privateBatchTrashSchema, privateBatchUpdateSchema, paginationSchema, bookMembershipSchema, bookUploadOptionsSchema, bookFormatSchema, bookUpdateSchema, bookSaveSchema, readerBookSettingsPatchSchema, readRevisionSchema, reTocSchema, tocPreviewSchema, parseCategoryQuery } from '@bookdock/shared'
 import {
   listBooks,
@@ -553,7 +554,9 @@ booksRoutes.delete('/:id/permanent', async (c) => {
   if (!user) throw new AppError('UNAUTHORIZED', 'Login required')
   const id = c.req.param('id')
   const deleteUserData = c.req.query('deleteUserData') === 'true'
-  await deleteBook(user.id, id, { deleteUserData })
+  const query = permanentBookDeleteQuerySchema.safeParse(c.req.query())
+  if (!query.success) throw new AppError('VALIDATION_ERROR', 'Invalid trash timestamp')
+  await deleteBook(user.id, id, { deleteUserData, ...query.data })
   return c.json({ data: null })
 })
 

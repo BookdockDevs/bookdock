@@ -1,0 +1,206 @@
+import Foundation
+import JavaScriptCore
+
+struct DeviceCatalogMembership: Codable {
+    var shelfId: String?
+    var categoryPath: [String]?
+    var tags: [String] = []
+}
+
+struct DeviceCatalogOrganization: Codable {
+    struct Shelf: Codable, Identifiable {
+        let id: String
+        var name: String
+        var pinned: Bool
+        var hidden: Bool
+        var sortOrder: Int
+        let createdAt: Int
+        var updatedAt: Int
+    }
+
+    struct ValueState: Codable {
+        let kind: Kind
+        let value: String
+        var pinned: Bool
+        var hidden: Bool
+        var sortOrder: Int
+        let createdAt: Int
+        var updatedAt: Int
+
+        enum Kind: String, Codable { case category, tag }
+    }
+
+    var version = 0
+    var shelves: [Shelf] = []
+    var valueState: [ValueState] = []
+}
+
+struct DeviceCatalogStore {
+    struct Snapshot: Codable {
+        var organization = DeviceCatalogOrganization()
+        var membership: [String: DeviceCatalogMembership] = [:]
+    }
+
+    struct Projection: Decodable {
+        var shelves: [ServerShelf] = []
+        var categories: [ServerCategory] = []
+        var tags: [ServerTag] = []
+        var visibleIDs: Set<String> = []
+    }
+
+    struct Sortable: Encodable {
+        let id: String
+        let name: String
+        let bookCount: Int
+        let createdAt: Int
+        let updatedAt: Int
+        let pinned: Bool
+    }
+
+    struct Filter: Encodable {
+        var shelfId: String?
+        var categoryPath: [String]?
+        var tag: String?
+    }
+
+    struct BookOrderValue: Encodable {
+        let id: String
+        var text: String? = nil
+        var number: Double? = nil
+    }
+
+    private struct Row: Encodable {
+        let id: String
+        let membership: DeviceCatalogMembership
+    }
+
+    private let file: URL
+    private static let engine: JSValue? = {
+        guard let url = Bundle.main.url(forResource: "native-catalog", withExtension: "js"),
+              let script = try? String(contentsOf: url, encoding: .utf8), let context = JSContext() else { return nil }
+        context.evaluateScript(script)
+        return context.objectForKeyedSubscript("BookDockCatalog")
+    }()
+
+    init(file: URL = DeviceBook.library.appendingPathComponent(".catalog.json")) {
+        self.file = file
+    }
+
+    func load() throws -> Snapshot {
+        do { return try JSONDecoder().decode(Snapshot.self, from: Data(contentsOf: file)) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return Snapshot() }
+    }
+
+    func project(_ snapshot: Snapshot, books: [DeviceBook], accountShelves: [DeviceCatalogOrganization.Shelf] = []) throws -> Projection {
+        var organization = snapshot.organization
+        organization.shelves.append(contentsOf: accountShelves)
+        return try call("project", organization, rows(snapshot, books: books))
+    }
+
+    func matchingIDs(_ snapshot: Snapshot, books: [DeviceBook], filter: Filter) throws -> Set<String> {
+        try call("matchingIDs", rows(snapshot, books: books), filter)
+    }
+
+    func matchingServerBooks(_ books: [ServerBook], filter: Filter) throws -> [ServerBook] {
+        guard filter.shelfId != nil || filter.categoryPath != nil || filter.tag != nil else { return books }
+        let rows = books.map { Row(id: $0.id, membership: .init(shelfId: $0.shelfId, categoryPath: $0.categoryPath, tags: $0.tags ?? [])) }
+        let ids: Set<String> = try call("matchingIDs", rows, filter)
+        return books.filter { ids.contains($0.id) }
+    }
+
+    func order(_ rows: [Sortable], preference: DirectorySortPreference?) throws -> [String] {
+        struct RowID: Decodable { let id: String }
+        let sorted: [RowID] = try call("sortSidebarItems", rows, preference)
+        return sorted.map(\.id)
+    }
+
+    func orderBooks(_ rows: [BookOrderValue], direction: BookSortOrder) throws -> [String] {
+        try call("sortBookIDs", rows, direction.rawValue)
+    }
+
+    func removeMembership(_ bookID: UUID) throws {
+        var snapshot = try load()
+        guard snapshot.membership.removeValue(forKey: bookID.uuidString) != nil else { return }
+        try save(snapshot)
+    }
+
+    func readingSummary(_ records: [ReaderDeviceRecords], today: String, remote: BookDockServer.ReadingSummary?) throws -> BookDockServer.ReadingSummary {
+        struct Sessions: Encodable { let sessions: [ReaderTime] }
+        let local: BookDockServer.ReadingSummary = try call("projectBasicDeviceReadingSummary", records.map { Sessions(sessions: $0.sessions) }, today)
+        guard let remote else { return local }
+        return try call("mergeBasicReadingSummary", remote, local)
+    }
+
+    func setMembership(_ membership: DeviceCatalogMembership, for book: DeviceBook, accountShelfIDs: Set<String> = []) throws {
+        let currentBook = try DeviceLibrary.book(book.id)
+        guard currentBook.deletedAt == nil, currentBook.catalogRemoved != true else { throw CocoaError(.fileNoSuchFile) }
+        var snapshot = try load()
+        let validated: DeviceCatalogMembership = try call("validateMembership", membership)
+        let bookID = book.id.uuidString
+        if let id = validated.shelfId, snapshot.membership[bookID]?.shelfId != id, !accountShelfIDs.contains(id),
+           !snapshot.organization.shelves.contains(where: { $0.id == id }) {
+            throw CatalogError.unknownShelf
+        }
+        snapshot.membership[bookID] = validated
+        try save(snapshot)
+    }
+
+    @discardableResult
+    func createShelf(_ name: String) throws -> DeviceCatalogOrganization.Shelf {
+        var snapshot = try load()
+        let id = "device:" + UUID().uuidString
+        let now = Int(Date().timeIntervalSince1970 * 1_000)
+        let shelf: DeviceCatalogOrganization.Shelf = try call("createDeviceShelf", snapshot.organization, id, name, now)
+        snapshot.organization.shelves.append(shelf)
+        try saveOrganization(snapshot.organization, expectedVersion: snapshot.organization.version)
+        return shelf
+    }
+
+    func saveOrganization(_ organization: DeviceCatalogOrganization, expectedVersion: Int) throws {
+        var snapshot = try load()
+        guard snapshot.organization.version == expectedVersion else { throw CatalogError.conflict }
+        var validated: DeviceCatalogOrganization = try call("validateDeviceOrganization", organization)
+        let removedShelves = Set(snapshot.organization.shelves.map(\.id)).subtracting(validated.shelves.map(\.id))
+        for (book, var membership) in snapshot.membership {
+            if let shelf = membership.shelfId, removedShelves.contains(shelf) {
+                membership.shelfId = nil
+                snapshot.membership[book] = membership
+            }
+        }
+        validated.version = expectedVersion + 1
+        snapshot.organization = validated
+        try save(snapshot)
+    }
+
+    private func rows(_ snapshot: Snapshot, books: [DeviceBook]) -> [Row] {
+        books.map { Row(id: $0.id.uuidString, membership: snapshot.membership[$0.id.uuidString] ?? DeviceCatalogMembership()) }
+    }
+
+    private func save(_ snapshot: Snapshot) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
+    }
+
+    private func call<Result: Decodable>(_ name: String, _ arguments: any Encodable...) throws -> Result {
+        guard let engine = Self.engine, let context = engine.context else { throw CatalogError.unavailable }
+        let encoder = JSONEncoder()
+        let values = try arguments.map { try JSONSerialization.jsonObject(with: encoder.encode($0), options: [.fragmentsAllowed]) }
+        context.exception = nil
+        guard let result = engine.invokeMethod(name, withArguments: values), context.exception == nil,
+              let object = result.toObject() else { throw CatalogError.invalidInput }
+        return try JSONDecoder().decode(Result.self, from: JSONSerialization.data(withJSONObject: object, options: [.fragmentsAllowed]))
+    }
+
+    private enum CatalogError: LocalizedError {
+        case unavailable, invalidInput, unknownShelf, conflict
+
+        var errorDescription: String? {
+            switch self {
+            case .unavailable: return bookDockText("本机目录组件不可用。")
+            case .invalidInput: return bookDockText("目录内容不符合 BookDock 的格式要求。")
+            case .unknownShelf: return bookDockText("所选书架已不存在。")
+            case .conflict: return bookDockText("目录已更改，请刷新后再试。")
+            }
+        }
+    }
+}

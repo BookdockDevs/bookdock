@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { PreparedLocalTxt } from './prepare-txt'
+import type { PreparedLocalTxt } from '../../reader-core/prepare-txt'
 import { decodeTxtInWorker, prepareEditedTxtInWorker, prepareTxtInWorker } from './prepare-txt-worker'
 
 class WorkerStub {

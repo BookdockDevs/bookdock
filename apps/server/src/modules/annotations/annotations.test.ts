@@ -21,7 +21,7 @@ function createTestDb() {
   const db = drizzle(sqlite, { schema })
   // Pre-retirement base plus the current discussion and managed-file tables,
   // tag so later migrations cannot silently leave this schema behind.
-  migrate(db, { migrationsFolder: path.join(__dirname, '..', '..', 'db', 'migrations') }, [IDEA_DISCUSSION_TAG, '0042_storage_connections', '0043_storage_backend', '0046_book_reviews', '0048_content_files', '0049_review_title', '0050_content_file_order', '0051_book_state_progress', '0052_reading_ledger', '0053_personal_archive'])
+  migrate(db, { migrationsFolder: path.join(__dirname, '..', '..', 'db', 'migrations') }, [IDEA_DISCUSSION_TAG, '0042_storage_connections', '0043_storage_backend', '0046_book_reviews', '0048_content_files', '0049_review_title', '0050_content_file_order', '0051_book_state_progress', '0052_reading_ledger', '0053_personal_archive', '0072_idea_create_receipts'])
   return db
 }
 
@@ -83,6 +83,24 @@ describe('annotations service', () => {
       id: createId('lbv'), libraryId, libraryBookId, bookVersionId: bookId,
       kind: 'personal', createdAt: now, updatedAt: now,
     }).run()
+  })
+
+  it('replays the same idea create request while separate ideas may share a range', async () => {
+    const input = { type: 'note', cfiRange: 'epubcfi(/6/2!/4/2)', note: 'A private idea', requestId: 'lost-response' } as const
+    const [created, retried] = await Promise.all([
+      createAnnotation(ownerId, bookId, { ...input, expectedUserId: ownerId }),
+      createAnnotation(ownerId, bookId, input),
+    ])
+    expect(retried.id).toBe(created.id)
+    expect(await listAnnotations(ownerId, bookId)).toHaveLength(1)
+    await expect(createAnnotation(ownerId, bookId, { ...input, note: 'Different idea' }))
+      .rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
+    const independent = await createAnnotation(ownerId, bookId, { ...input, requestId: 'another-idea' })
+    expect(independent.id).not.toBe(created.id)
+
+    await deleteAnnotation(ownerId, created.id)
+    await expect(createAnnotation(ownerId, bookId, input)).rejects.toMatchObject({ code: 'ANNOTATION_NOT_FOUND' })
+    expect((await listAnnotations(ownerId, bookId)).map((item) => item.id)).toEqual([independent.id])
   })
 
   it('should create an annotation on the owner\'s book', async () => {
@@ -331,7 +349,7 @@ describe('annotations service', () => {
       cfiRange: 'epubcfi(/6/2!/4/9)',
       type: 'bookmark',
       revisionId: 'stale-revision',
-    })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
+    })).rejects.toMatchObject({ code: 'READER_REVISION_CHANGED' })
   })
 
   it('keeps the snippet text on bookmarks through create, rename and list', async () => {

@@ -4,9 +4,10 @@ import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core'
 
 import { getDb } from '../../db/client'
 import { publishedContentFiles, syncContentFiles } from '../../db/content-files'
-import { bookmarks, contentFiles, highlights, ideas, ideaComments, ideaLikes, libraryBooks, libraryBookVersions, settings } from '../../db/schema'
+import { bookmarks, contentFiles, highlights, ideas, ideaCreateReceipts, ideaComments, ideaLikes, libraryBooks, libraryBookVersions, settings } from '../../db/schema'
 import { AppError } from '../../middleware/error'
 import { recordActivityEvent } from '../../lib/activity-events'
+import { sha256 } from '../../lib/hash'
 import { createId } from '../../lib/id'
 import { issueUndoReceipt } from '../../lib/undo'
 import { savePersonalBookSnapshot } from '../../lib/personal-book-archive'
@@ -210,7 +211,7 @@ export async function createAnnotation(userId: string, bookId: string, data: Ann
   const now = Date.now()
   const activeRevision = data.type !== 'note' ? ideaRevision(userId, bookId)?.id ?? null : null
   if (data.type !== 'note' && data.revisionId && data.revisionId !== activeRevision) {
-    throw new AppError('VALIDATION_ERROR', 'The reading revision has changed')
+    throw new AppError('READER_REVISION_CHANGED', 'The reading revision has changed')
   }
   const revisionId = data.revisionId === null ? null : activeRevision
   if (data.type === 'highlight') {
@@ -315,7 +316,8 @@ export async function createAnnotation(userId: string, bookId: string, data: Ann
   const link = privateIdeaLink(userId, bookId)
   if (visibility === 'shared' && (!context.eligible || !context.sourceReadable)) throw new AppError('ANNOTATION_NOT_FOUND')
   const revision = ideaRevision(userId, bookId)
-  if (data.revisionId && data.revisionId !== revision?.id) throw new AppError('VALIDATION_ERROR', 'The reading revision has changed')
+  const { requestId, expectedUserId: _expectedUserId, ...payload } = data
+  const payloadHash = requestId ? sha256(Buffer.from(JSON.stringify(payload, Object.keys(payload).sort()))) : null
   const row = {
     id: createId('idea'),
     userId,
@@ -336,9 +338,28 @@ export async function createAnnotation(userId: string, bookId: string, data: Ann
     updatedAt: now,
     deletedAt: null,
   }
-  db.transaction((tx) => {
+  return db.transaction((tx) => {
+    if (requestId && payloadHash) {
+      const receipt = tx.select().from(ideaCreateReceipts).where(and(
+        eq(ideaCreateReceipts.userId, userId), eq(ideaCreateReceipts.requestId, requestId),
+      )).get()
+      if (receipt) {
+        if (receipt.bookVersionId !== bookId || receipt.payloadHash !== payloadHash) {
+          throw new AppError('VALIDATION_ERROR', 'Request ID was already used for another idea')
+        }
+        const existing = tx.select().from(ideas).where(eq(ideas.id, receipt.ideaId)).get()
+        if (!existing || existing.deletedAt) throw new AppError('ANNOTATION_NOT_FOUND')
+        return toRes('idea', existing)
+      }
+    }
+    if (data.revisionId && data.revisionId !== revision?.id) {
+      throw new AppError('READER_REVISION_CHANGED', 'The reading revision has changed')
+    }
     savePersonalBookSnapshot(tx as unknown as ReturnType<typeof getDb>, userId, bookId, snapshot)
     tx.insert(ideas).values(row).run()
+    if (requestId && payloadHash) tx.insert(ideaCreateReceipts).values({
+      userId, requestId, bookVersionId: bookId, payloadHash, ideaId: row.id,
+    }).run()
     syncContentFiles(tx, { userId, domain: 'idea', targetId: row.id, bookVersionId: bookId, draftId: data.draftId, ids: data.imageIds ?? [], imageIds: data.imageIds ?? [] })
     if (visibility === 'shared' && row.sharedLibraryId && row.sourceLibraryBookVersionId) {
       const listing = tx.select().from(libraryBookVersions).where(and(
@@ -368,8 +389,8 @@ export async function createAnnotation(userId: string, bookId: string, data: Ann
       tx.insert(settings).values({ id: createId('setting'), userId, key: IDEA_VISIBILITY_KEY, value: visibility })
         .onConflictDoUpdate({ target: [settings.userId, settings.key], set: { value: visibility } }).run()
     }
+    return toRes('idea', row)
   })
-  return toRes('idea', row)
 }
 
 type OwnedAnnotation =

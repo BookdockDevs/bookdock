@@ -1745,6 +1745,9 @@ export interface RateSample {
 }
 
 export interface ReadingProgressUpdateReq {
+  /** Last server position observed by this writer. Null means no prior position. */
+  expectedUpdatedAt?: number | null
+  requestId?: string
   /** Account that created a pending position, to reject writes after an account switch. */
   expectedUserId?: string
   /** Revision that produced this visible reader position. */
@@ -2201,6 +2204,9 @@ export interface AppendContentPreviewRes {
 }
 
 export type AnnotationCreateReq = {
+  expectedUserId?: string
+  /** Retry identity for an ordinary idea creation. */
+  requestId?: string
   draftId?: string
   imageIds?: string[]
   replaceAnnotationIds?: string[]

@@ -1,5 +1,6 @@
 import { acceptsReadingTimerClaim, applyReaderBookSettingsPatch, classificationValueKey, clientBookRefSchema, settingsUpdateSchema, clientReplacementSchema, replacementCreateSchema, replacementUpdateSchema, clientNoteImageSchema, CONTENT_DRAFT_TTL_MS, IDEA_IMAGE_MAX_COUNT, clientBookKey, clientBookSchema, clientPublicationReplacementSchema, clientCatalogAttributesSchema, clientCatalogPreferencesSchema, clientManualTimerSnapshotSchema, clientNoteSchema, clientOrganizationSchema, emptyClientOrganization, clientReadingCaptureGroupSchema, clientReadingCaptureSchema, clientReadingEntrySchema, clientReadingCoverageIntervalsSchema, clientReadingGroupEntrySchema, clientReadingSessionSchema, clientReadingSessionCommandSchema, clientReadingLedgerClearSchema, clientReadingSessionUpdateSchema, clientReadingRoundsSchema, clientReadingStateSchema, clientReadingTimerDraftSchema, clientReviewSchema, migrateLegacyReaderBookSettings, readerBookSettingsPatchSchema, readerBookSettingsSchema, localDraftEnvelopeSchema, CONTENT_EDITOR_MAX_REQUEST_BYTES, mergeTimeFragments, readingTimerClaimSchema, sameClientBook, subtractTimeFragments } from '@bookdock/shared'
 import type { AiMessageRes, AiThreadDetailRes, AiThreadRes, AiThreadSettings, AiThreadUpdateReq, ArchiveDeleteRes, TrashSettings, ClientReplacement, TextReplacementRes, ReplacementCreateReq, ReplacementUpdateReq, ClientNoteImage, ClientBook, ClientTxtPublication, LocalEditorDraftEnvelope, ClientPublicationReplacement, EditorTxtSaveRes, ClientReadingLedgerClear, ClientVaultReadingSnapshot, ClientBookNotesSnapshot, ClientBookRef, ClassificationKind, ClientCatalogAttributes, ClientCatalogPreferences, ClientShelfItem, ClientManualTimerSnapshot, ClientNote, ClientOrganization, ClientReadingCapture, ClientReadingCaptureGroup, ClientReadingEntry, ClientReadingBookSnapshot, ClientReadingGroupEntry, ClientReadingLedger, ClientReadingSession, ClientReadingSessionCommand, ClientReadingSessionUpdate, ClientReadingRounds, ClientReadingRoundAction, ClientReadingState, ClientReadingTimerDraft, ClientReview, ClientReviewInput, ReadingTimerClaimInput, ReadingTimerLease, ReadStatus } from '@bookdock/shared'
+import { validateDeviceOrganization } from '@bookdock/shared'
 
 import { createCoverThumbnail } from './cover-thumbnail'
 import { preparePublicationRelocationInWorker } from './epub-editor-worker'
@@ -1245,11 +1246,8 @@ export class LocalLibraryRepository {
   }
 
   private validateOrganizationStructure(parsed: ClientOrganization): Set<string> {
-    const ids = new Set(parsed.shelves.map((shelf) => shelf.id))
-    if (ids.size !== parsed.shelves.length) throw new LocalLibraryError('invalid-input', 'Shelf identities must be unique')
-    const keys = new Set(parsed.valueState.map((state) => `${state.kind}\u0000${state.value}`))
-    if (keys.size !== parsed.valueState.length) throw new LocalLibraryError('invalid-input', 'Value state must be unique per value')
-    return ids
+    try { return new Set(validateDeviceOrganization(parsed).shelves.map((shelf) => shelf.id)) }
+    catch (error) { throw new LocalLibraryError('invalid-input', (error as Error).message) }
   }
 
   private async saveOrganizationInTx(tx: IDBTransaction, vaultId: string, parsed: ClientOrganization, ids: Set<string>, expectedVersion: number): Promise<ClientOrganization> {
