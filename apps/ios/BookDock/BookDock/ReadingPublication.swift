@@ -10,6 +10,7 @@ nonisolated struct DeviceBook: Codable, Identifiable {
     var deletedAt: Int? = nil
     var authors: [String]? = nil
     var fileMetadata: DeviceBookMetadata? = nil
+    var editedMetadata: DeviceBookMetadata? = nil
     var catalogRemoved: Bool? = nil
     var removeReadingData: Bool? = nil
     var purgePending: Bool? = nil
@@ -41,19 +42,22 @@ nonisolated struct DeviceBook: Codable, Identifiable {
             }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
+    var effectiveMetadata: DeviceBookMetadata {
+        editedMetadata ?? fileMetadata ?? DeviceBookMetadata()
+    }
 }
 
-nonisolated struct DeviceBookMetadata: Codable {
-    let title: String?
-    let authors: [String]?
-    let description: String?
-    let publisher: String?
-    let published: String?
-    let language: String?
-    let isbn: String?
-    let subjects: [String]?
-    let series: String?
-    let seriesIndex: Double?
+nonisolated struct DeviceBookMetadata: Codable, Equatable, Hashable {
+    var title: String? = nil
+    var authors: [String]? = nil
+    var description: String? = nil
+    var publisher: String? = nil
+    var published: String? = nil
+    var language: String? = nil
+    var isbn: String? = nil
+    var subjects: [String]? = nil
+    var series: String? = nil
+    var seriesIndex: Double? = nil
 }
 
 nonisolated enum ReadingContent {
@@ -95,7 +99,7 @@ nonisolated struct ReadingPublication: Identifiable {
     static let maxFileSize = BookDockShareInbox.maxBytes
     let id = UUID()
     let title: String
-    let input: URL
+    var input: URL? = nil
     let content: ReadingContent
     var positionKey: String { content.positionKey }
     var conversion: DeviceBook? = nil
@@ -104,7 +108,33 @@ nonisolated struct ReadingPublication: Identifiable {
     var usingDownload = false
     var normalizeTitle = true
     var format = "epub"
+    var manifest: ServerPublicationManifest? = nil
 
+}
+
+nonisolated struct ServerPublicationManifest {
+    struct Metadata: Decodable {
+        let formatVersion: Int
+        let bookId: String
+        let revisionId: String
+        let entries: [Entry]
+    }
+
+    struct Entry: Decodable {
+        let path: String
+        let size: Int
+        let mediaType: String
+
+        static let entryLimit = 32 * 1024 * 1024
+
+        var isMedia: Bool {
+            let type = mediaType.lowercased()
+            return type.hasPrefix("audio/") || type.hasPrefix("video/")
+        }
+    }
+
+    let data: Data
+    let entries: [Entry]
 }
 
 nonisolated struct DevicePublicationImport {

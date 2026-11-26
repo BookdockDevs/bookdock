@@ -161,9 +161,10 @@ struct PublicationReader: UIViewRepresentable {
     let progress: ReaderProgress?
     let pendingPosition: String?
     let theme: ReaderTheme?
-    let themeServer: BookDockServer?
+    let server: BookDockServer?
     let onFailure: (String) -> Void
     var onTapZone: ((TapZone) -> Void)? = nil
+    var onNavigationFailure: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(reader: self) }
 
@@ -188,12 +189,13 @@ struct PublicationReader: UIViewRepresentable {
             let validatingImport: Bool
             let fileName: String?
             let normalizeTitle: Bool
+            let online: Bool
         }
         let input = Input(conversion: publication.conversion, title: publication.title, format: publication.format,
                           position: pendingPosition ?? UserDefaults.standard.string(forKey: publication.positionKey) ?? "",
                           appearance: appearance, progress: pendingPosition == nil ? progress : nil, theme: theme,
                           validatingImport: coordinator.importDirectory != nil, fileName: coordinator.importFileName,
-                          normalizeTitle: publication.normalizeTitle)
+                          normalizeTitle: publication.normalizeTitle, online: publication.manifest != nil)
         if let data = try? JSONEncoder().encode(input), let json = String(data: data, encoding: .utf8) {
             configuration.userContentController.addUserScript(WKUserScript(
                 source: "window.publicationInput = \(json)",
@@ -230,6 +232,7 @@ struct PublicationReader: UIViewRepresentable {
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
         coordinator.closed = true
+        coordinator.cancelEntryRequests()
         coordinator.reader.controls.view = nil
         view.stopLoading()
         view.configuration.userContentController.removeScriptMessageHandler(forName: "reader", contentWorld: .page)
@@ -237,7 +240,7 @@ struct PublicationReader: UIViewRepresentable {
 
     static func validateImport(_ staged: DevicePublicationImport, normalizeTitle: Bool) async throws -> DeviceBookMetadata {
         let reader = PublicationReader(publication: staged.validationPublication(normalizeTitle: normalizeTitle), controls: ReaderControls(),
-            appearance: ReaderAppearance(), progress: nil, pendingPosition: nil, theme: nil, themeServer: nil, onFailure: { _ in })
+            appearance: ReaderAppearance(), progress: nil, pendingPosition: nil, theme: nil, server: nil, onFailure: { _ in })
         let coordinator = Coordinator(reader: reader, importDirectory: staged.directory, importFileName: staged.book.fileName)
         let view = reader.makeWebView(coordinator: coordinator)
         defer { dismantleUIView(view, coordinator: coordinator) }
@@ -266,6 +269,7 @@ struct PublicationReader: UIViewRepresentable {
         var closed = false
         private var ready = false
         private var written: [String: Int] = [:]
+        private var entryRequests: [ObjectIdentifier: Task<Void, Never>] = [:]
         private let log = Logger(subsystem: "local.bookdock.BookDock", category: "Reader")
 
         init(reader: PublicationReader, importDirectory: URL? = nil, importFileName: String? = nil) {
@@ -311,19 +315,40 @@ struct PublicationReader: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
             guard !closed, let url = task.request.url, url.host == "reader",
-                  let root = Bundle.main.resourceURL else {
+                  let root = Bundle.main.resourceURL?.resolvingSymlinksInPath().standardizedFileURL else {
                 task.didFailWithError(URLError(.badURL))
                 return
             }
             let path = String(url.path.dropFirst())
-            let file = root.appendingPathComponent(path).standardizedFileURL
+            if let manifest = reader.publication.manifest, task.request.httpMethod == "GET" {
+                if path == "publication-manifest" {
+                    send(data: manifest.data, mime: "application/json", to: task, url: url)
+                    return
+                }
+                if path == "publication-entry",
+                   let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                   let index = query.first(where: { $0.name == "index" })?.value.flatMap(Int.init),
+                   manifest.entries.indices.contains(index) {
+                    let entry = manifest.entries[index]
+                    let prefetch = query.contains { $0.name == "prefetch" && $0.value == "1" }
+                    if !prefetch || entry.size <= 256 * 1024 {
+                        requestEntry(entry, prefetch: prefetch, task: task, url: url)
+                        return
+                    }
+                }
+            }
+            let file = root.appendingPathComponent(path).resolvingSymlinksInPath().standardizedFileURL
             let asset: URL
             let mime: String
             switch path {
             case "reader.html": asset = file; mime = "text/html"
             case "reader.js", "reader-core.js", "reader-appearance.js", "reader-highlight-worker.js": asset = file; mime = "text/javascript"
             case "publication":
-                asset = reader.publication.input
+                guard let input = reader.publication.input else {
+                    task.didFailWithError(URLError(.fileDoesNotExist))
+                    return
+                }
+                asset = input
                 mime = reader.publication.conversion == nil ? "application/epub+zip" : "text/plain"
             case _ where file.path.hasPrefix(root.path + "/foliate-js/") && file.pathExtension == "js":
                 asset = file; mime = "text/javascript"
@@ -349,7 +374,56 @@ struct PublicationReader: UIViewRepresentable {
             }
         }
 
-        func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
+        private func send(data: Data, mime: String, to task: any WKURLSchemeTask, url: URL, status: Int = 200) {
+            task.didReceive(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: [
+                "Content-Type": mime, "Content-Length": String(data.count), "Access-Control-Allow-Origin": "*",
+                "Cache-Control": "no-store"
+            ])!)
+            if !data.isEmpty { task.didReceive(data) }
+            task.didFinish()
+        }
+
+        private func requestEntry(_ entry: ServerPublicationManifest.Entry, prefetch: Bool,
+                                  task: any WKURLSchemeTask, url: URL) {
+            guard let server = reader.server else {
+                task.didFailWithError(URLError(.userAuthenticationRequired))
+                return
+            }
+            let id = ObjectIdentifier(task)
+            entryRequests[id] = Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { entryRequests.removeValue(forKey: id) }
+                do {
+                    let (data, mime) = try await server.publicationEntry(entry, content: reader.publication.content, prefetch: prefetch)
+                    guard !closed, !Task.isCancelled else { return }
+                    send(data: data, mime: mime, to: task, url: url)
+                } catch let error as ServerError {
+                    guard !closed, !Task.isCancelled else { return }
+                    if let status = error.httpStatus {
+                        let payload = (try? JSONEncoder().encode(["code": error.code ?? ""])) ?? Data()
+                        send(data: payload, mime: "application/json", to: task, url: url, status: status)
+                        if status == 401 || status == 403 || error.code == "BOOK_NOT_FOUND"
+                            || error.code == "READER_REVISION_CHANGED" {
+                            reader.controls.ready = false
+                            reader.onFailure(error.localizedDescription)
+                            cancelEntryRequests()
+                        }
+                    } else {
+                        task.didFailWithError(error)
+                    }
+                } catch {
+                    if !closed, !Task.isCancelled { task.didFailWithError(error) }
+                }
+            }
+        }
+
+        func cancelEntryRequests() {
+            for request in entryRequests.values { request.cancel() }
+        }
+
+        func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
+            entryRequests.removeValue(forKey: ObjectIdentifier(task))?.cancel()
+        }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                    replyHandler: @escaping (Any?, String?) -> Void) {
@@ -359,7 +433,7 @@ struct PublicationReader: UIViewRepresentable {
                 replyHandler(nil, "Invalid reader message")
                 return
             }
-            if type == "theme-resource", let server = reader.themeServer,
+            if type == "theme-resource", let server = reader.server,
                let kind = body["kind"] as? String, let id = body["id"] as? String {
                 Task { @MainActor in
                     do {
@@ -433,6 +507,8 @@ struct PublicationReader: UIViewRepresentable {
                         reader.onTapZone?(zone)
                     }
                 case "failed": fail(body["reason"] as? String)
+                case "navigation-failed":
+                    if ready && reader.controls.ready { reader.onNavigationFailure?() }
                 default: throw PublicationError.invalid
                 }
                 replyHandler(true, nil)

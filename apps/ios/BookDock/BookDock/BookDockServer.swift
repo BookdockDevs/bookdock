@@ -19,8 +19,24 @@ struct ServerBook: Codable, Identifiable, Hashable {
     var categoryName: String? = nil
     var tags: [String]? = nil
     var deletedAt: Int? = nil
+    var sharedLibraryId: String? = nil
+    var sharedVersionLinkId: String? = nil
+    var collected: Bool? = nil
+    var ownsSource: Bool? = nil
+    var sharedMetadata: DeviceBookMetadata? = nil
+    var sharedWordCount: Int? = nil
 
     var readable: Bool { ["epub", "txt"].contains(format) }
+}
+
+struct ServerBookDetail {
+    let book: ServerBook
+    let authors: [String]
+    let metadata: DeviceBookMetadata
+    let rawBookmeta: [String: Any]
+    let wordCount: Int?
+    let isCollectedShared: Bool
+    let descriptionOverride: String?
 }
 
 struct ServerLibrary: Decodable, Identifiable, Hashable {
@@ -40,6 +56,23 @@ struct ServerShelf: Decodable, Identifiable, Hashable {
     var bookCount: Int = 0
     var createdAt: Int? = nil
     var updatedAt: Int? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, pinned, hidden, bookCount, createdAt, updatedAt
+    }
+}
+
+extension ServerShelf {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        pinned = try values.decode(Bool.self, forKey: .pinned)
+        hidden = try values.decode(Bool.self, forKey: .hidden)
+        bookCount = try values.decodeIfPresent(Int.self, forKey: .bookCount) ?? 0
+        createdAt = try values.decodeIfPresent(Int.self, forKey: .createdAt)
+        updatedAt = try values.decodeIfPresent(Int.self, forKey: .updatedAt)
+    }
 }
 
 struct ServerCategory: Decodable, Identifiable, Hashable {
@@ -171,13 +204,30 @@ final class BookDockServer {
             let author: String?
             let coverKey: String?
             let defaultVersionLinkId: String?
+            let categoryPath: [String]?
+            let tags: [String]?
             let versions: [Version]
         }
 
         struct Version: Decodable {
+            struct Effective: Decodable {
+                let title: String
+                let author: String?
+                let authors: [String]?
+                let description: String?
+                let coverKey: String?
+                let coverPaletteKey: String?
+                let bookmeta: DeviceBookMetadata?
+            }
+
             let id: String
             let bookVersionId: String
             let format: String
+            let size: Int?
+            let collected: Bool?
+            let ownsSource: Bool?
+            let wordCount: Int?
+            let effective: Effective?
         }
     }
 
@@ -396,6 +446,21 @@ final class BookDockServer {
         try await get(["shelves"])
     }
 
+    func createShelf(name: String) async throws -> ServerShelf {
+        try await readingMutation("POST", ["shelves"], ["name": name])
+    }
+
+    func renameShelf(_ shelfID: String, name: String) async throws -> ServerShelf {
+        try await readingMutation("PUT", ["shelves", shelfID], ["name": name])
+    }
+
+    func deleteShelf(_ shelfID: String) async throws {
+        var request = try request(["shelves", shelfID])
+        request.httpMethod = "DELETE"
+        let (data, response) = try await session.data(for: request)
+        try check(response, data: data)
+    }
+
     func categories(in libraryID: String) async throws -> [ServerCategory] {
         try await get(["libraries", libraryID, "categories"])
     }
@@ -427,8 +492,18 @@ final class BookDockServer {
             for work in response.items {
                 let versions = work.versions.filter { ["epub", "txt"].contains($0.format) }
                 if let version = versions.first(where: { $0.id == work.defaultVersionLinkId }) ?? versions.first {
-                    result.append(ServerBook(id: version.bookVersionId, title: work.title, format: version.format,
-                                             revisionId: nil, size: nil, author: work.author, coverKey: work.coverKey))
+                    let effective = version.effective
+                    var metadata = effective?.bookmeta ?? DeviceBookMetadata()
+                    metadata.authors = effective?.authors
+                    metadata.description = effective?.description ?? metadata.description
+                    result.append(ServerBook(id: version.bookVersionId, title: effective?.title ?? work.title, format: version.format,
+                                             revisionId: nil, size: version.size, author: effective?.author ?? work.author,
+                                             coverKey: effective == nil ? work.coverKey : effective?.coverKey,
+                                             coverPaletteKey: effective?.coverPaletteKey,
+                                             categoryPath: work.categoryPath, tags: work.tags,
+                                             sharedLibraryId: library.id, sharedVersionLinkId: version.id,
+                                             collected: version.collected, ownsSource: version.ownsSource,
+                                             sharedMetadata: metadata, sharedWordCount: version.wordCount))
                 }
             }
             if response.items.isEmpty || page * response.pageSize >= response.total { return result }
@@ -452,16 +527,140 @@ final class BookDockServer {
         try await get(["books", bookID])
     }
 
-    func publication(detail: ServerBook, accountID: String) async throws -> ReadingPublication {
-        let book = detail
+    func bookDetail(for bookID: String) async throws -> ServerBookDetail {
+        let req = try request(["books", bookID])
+        let (data, response) = try await session.data(for: req)
+        try check(response, data: data)
+
+        struct BookMetaPayload: Decodable {
+            let bookmeta: DeviceBookMetadata?
+            let wordCount: Int?
+        }
+        struct SourceMarker: Decodable {}
+        struct DetailPayload: Decodable {
+            let kind: String?
+            let authors: [String]?
+            let meta: BookMetaPayload?
+            let source: SourceMarker?
+            let descriptionOverride: String?
+        }
+
+        let book = try JSONDecoder().decode(Envelope<ServerBook>.self, from: data).data
+        let extra = try JSONDecoder().decode(Envelope<DetailPayload>.self, from: data).data
+
+        var rawBookmeta: [String: Any] = [:]
+        if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let dataObj = root["data"] as? [String: Any],
+           let metaObj = dataObj["meta"] as? [String: Any],
+           let bmObj = metaObj["bookmeta"] as? [String: Any] {
+            rawBookmeta = bmObj
+        }
+
+        let fallbackAuthors: [String] = {
+            if let list = extra.authors, !list.isEmpty { return list }
+            let trimmed = book.author?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? [] : [trimmed]
+        }()
+
+        var metadata = extra.meta?.bookmeta ?? DeviceBookMetadata()
+        if metadata.title == nil { metadata.title = book.title }
+        if metadata.authors == nil, !fallbackAuthors.isEmpty { metadata.authors = fallbackAuthors }
+
+        return ServerBookDetail(
+            book: book,
+            authors: fallbackAuthors,
+            metadata: metadata,
+            rawBookmeta: rawBookmeta,
+            wordCount: extra.meta?.wordCount,
+            isCollectedShared: extra.kind.map { $0 == "shared" } ?? (extra.source != nil),
+            descriptionOverride: extra.descriptionOverride
+        )
+    }
+
+    func savePrivateBook(_ bookID: String, book: [String: Any]? = nil, organization: [String: Any]? = nil) async throws -> ServerBook {
+        var payload: [String: Any] = [:]
+        if let book { payload["book"] = book }
+        if let organization { payload["organization"] = organization }
+        return try await readingMutation("POST", ["books", bookID, "save"], payload)
+    }
+
+    func updateReadStatus(_ status: ReaderReadStatus, for bookID: String) async throws -> ServerBook {
+        try await readingMutation("PATCH", ["books", bookID], ["readStatus": status.rawValue])
+    }
+
+    func collectVersion(libraryID: String, versionLinkID: String) async throws -> Bool {
+        struct CollectResult: Decodable {
+            let alreadyExists: Bool?
+        }
+        let result: CollectResult = try await readingMutation("POST", ["libraries", libraryID, "versions", versionLinkID, "collect"], [:])
+        return result.alreadyExists ?? false
+    }
+
+    func readingContent(for book: ServerBook, accountID: String) throws -> ReadingContent {
         guard self.accountID == accountID else { throw ServerError.status(403) }
-        guard detail.id == book.id, detail.readable else { throw PublicationError.unsupported }
-        guard let revision = detail.revisionId, !revision.isEmpty else { throw PublicationError.revision }
-        guard (detail.size ?? 0) <= ReadingPublication.maxFileSize else { throw PublicationError.size }
-        let (file, response) = try await session.download(for: request(["books", book.id, "file"], query: [
-            URLQueryItem(name: "reader", value: "1"), URLQueryItem(name: "revisionId", value: revision)
+        guard book.readable else { throw PublicationError.unsupported }
+        guard let revision = book.revisionId, !revision.isEmpty else { throw PublicationError.revision }
+        return .server(instance: baseURL, accountID: accountID, bookVersionID: book.id, revisionID: revision)
+    }
+
+    func onlinePublication(for book: ServerBook, content: ReadingContent) async throws -> ReadingPublication {
+        let scope = try readingScope(content)
+        let request = try request(["books", scope.book, "reader", "manifest"], query: [
+            URLQueryItem(name: "revisionId", value: scope.revision)
+        ])
+        let (data, response) = try await session.data(for: request)
+        try Task.checkCancellation()
+        do {
+            try check(response, data: data)
+        } catch let error as ServerError where (error.httpStatus == 404 && error.code == nil)
+            || (error.httpStatus == 415 && error.code == "READER_ENTRY_UNSUPPORTED") {
+            return try await downloadPublication(for: book, content: content)
+        }
+        let manifest = try JSONDecoder().decode(Envelope<ServerPublicationManifest.Metadata>.self, from: data).data
+        guard manifest.bookId == scope.book, manifest.revisionId == scope.revision else { throw PublicationError.revision }
+        if manifest.formatVersion != 1 || manifest.entries.contains(where: { $0.size > ServerPublicationManifest.Entry.entryLimit && !$0.isMedia }) {
+            return try await downloadPublication(for: book, content: content)
+        }
+        return ReadingPublication(title: book.title, content: content, readStatus: book.readStatus, format: book.format,
+                                  manifest: ServerPublicationManifest(data: data, entries: manifest.entries))
+    }
+
+    func publicationEntry(_ entry: ServerPublicationManifest.Entry, content: ReadingContent,
+                          prefetch: Bool) async throws -> (Data, String) {
+        let scope = try readingScope(content)
+        let useMedia = entry.isMedia && entry.size > ServerPublicationManifest.Entry.entryLimit
+        var request = try request(["books", scope.book, "reader", useMedia ? "media" : "entry"], query: [
+            URLQueryItem(name: "revisionId", value: scope.revision),
+            URLQueryItem(name: "path", value: entry.path)
+        ])
+        if prefetch {
+            request.allowsConstrainedNetworkAccess = false
+            request.allowsExpensiveNetworkAccess = false
+        }
+        if useMedia {
+            guard entry.size <= ReadingPublication.maxFileSize else { throw PublicationError.size }
+            let (file, response) = try await session.download(for: request)
+            defer { try? FileManager.default.removeItem(at: file) }
+            try Task.checkCancellation()
+            let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            try check(response, data: size <= 64 * 1024 ? try Data(contentsOf: file) : nil)
+            guard size == entry.size else { throw ServerError.invalidResponse }
+            return (try Data(contentsOf: file, options: .alwaysMapped), response.mimeType ?? entry.mediaType)
+        }
+        let (data, response) = try await session.data(for: request)
+        try Task.checkCancellation()
+        try check(response, data: data)
+        return (data, response.mimeType ?? entry.mediaType)
+    }
+
+    func downloadPublication(for book: ServerBook, content: ReadingContent) async throws -> ReadingPublication {
+        let scope = try readingScope(content)
+        guard (book.size ?? 0) <= ReadingPublication.maxFileSize else { throw PublicationError.size }
+        let (file, response) = try await session.download(for: request(["books", scope.book, "file"], query: [
+            URLQueryItem(name: "reader", value: "1"), URLQueryItem(name: "revisionId", value: scope.revision)
         ]))
         defer { try? FileManager.default.removeItem(at: file) }
+        try Task.checkCancellation()
         try check(response)
         guard response.mimeType == "application/epub+zip" else { throw ServerError.invalidResponse }
         let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
@@ -475,9 +674,8 @@ final class BookDockServer {
             try? FileManager.default.removeItem(at: directory)
             throw error
         }
-        return ReadingPublication(title: detail.title, input: input,
-            content: .server(instance: baseURL, accountID: accountID, bookVersionID: book.id, revisionID: revision),
-            temporaryDirectory: directory, readStatus: detail.readStatus, format: book.format)
+        return ReadingPublication(title: book.title, input: input, content: content,
+            temporaryDirectory: directory, readStatus: book.readStatus, format: book.format)
     }
 
     private struct ReaderAccountSettings: Decodable {
@@ -645,11 +843,16 @@ final class BookDockServer {
     }
 
     func readingData(_ content: ReadingContent) async throws -> (ReaderProgress?, [ReaderMark], [ReaderTime]) {
-        let scope = try readingScope(content)
         async let progress = readingProgress(content)
+        let (marks, sessions) = try await readingRecords(content)
+        return try await (progress, marks, sessions)
+    }
+
+    func readingRecords(_ content: ReadingContent) async throws -> ([ReaderMark], [ReaderTime]) {
+        let scope = try readingScope(content)
         async let marks: [ReaderMark] = get(["annotations", "book", scope.book])
         async let sessions = readingTimes(book: scope.book)
-        return try await (progress, marks, sessions)
+        return try await (marks, sessions)
     }
 
     func readingProgress(_ content: ReadingContent) async throws -> ReaderProgress? {

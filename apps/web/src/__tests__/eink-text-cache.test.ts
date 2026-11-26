@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 
-import { createTextCache } from '../eink/text-cache'
+import { createTextCache } from '../reader-core/text-cache'
 
 it('bounds text by estimated bytes and item count, and keeps recently used entries', () => {
   const cache = createTextCache()

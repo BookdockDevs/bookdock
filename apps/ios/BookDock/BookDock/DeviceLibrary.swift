@@ -16,6 +16,44 @@ enum DeviceLibrary {
         try save(current)
     }
 
+    static func editFullMetadata(_ id: UUID, title: String, authors: [String], metadata: DeviceBookMetadata,
+                                 updateMembership: () throws -> Void) throws {
+        var current = try book(id)
+        guard current.deletedAt == nil, current.catalogRemoved != true else { throw CocoaError(.fileNoSuchFile) }
+        let original = current
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw PublicationError.invalid }
+        let normalizedAuthors = authors.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        func clean(_ value: String?) -> String? {
+            let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        let normalizedSubjects = metadata.subjects?
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        current.title = name
+        current.authors = normalizedAuthors
+        current.editedMetadata = DeviceBookMetadata(
+            title: name,
+            authors: normalizedAuthors.isEmpty ? nil : normalizedAuthors,
+            description: clean(metadata.description),
+            publisher: clean(metadata.publisher),
+            published: clean(metadata.published),
+            language: clean(metadata.language),
+            isbn: clean(metadata.isbn),
+            subjects: (normalizedSubjects?.isEmpty == false) ? normalizedSubjects : nil,
+            series: clean(metadata.series),
+            seriesIndex: clean(metadata.series) != nil ? metadata.seriesIndex : nil
+        )
+        try save(current)
+        do {
+            try updateMembership()
+        } catch {
+            try save(original)
+            throw error
+        }
+    }
+
     static func trash(_ id: UUID, now: Date = .now) throws {
         var current = try book(id)
         guard current.catalogRemoved != true, current.deletedAt == nil else { throw CocoaError(.fileNoSuchFile) }

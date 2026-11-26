@@ -1,5 +1,5 @@
 import './foliate-js/reader-entry.js'
-import { buildTxtFileMetadataSource, getProgressRestoreTarget, indexEpubEntries, isLightCssColor, manualHighlightOptions, markEpubChapterTitle, prepareLocalTxt, publicationMetadata, resolveNativeAppearancePatch, resolveNativeReadingTheme, securePublicationMarkup } from './reader-core.js'
+import { buildTxtFileMetadataSource, getProgressRestoreTarget, indexEpubEntries, isLightCssColor, manualHighlightOptions, markEpubChapterTitle, openNativeReaderContent, prepareLocalTxt, publicationMetadata, resolveNativeAppearancePatch, resolveNativeReadingTheme, securePublicationMarkup } from './reader-core.js'
 import { createReaderAppearance } from './reader-appearance.js'
 
 const reader = document.querySelector('foliate-view')
@@ -56,12 +56,15 @@ async function search({ query, generation }) {
 
 let zip
 let book
-async function loadPublication() {
+let nextSection
+let prefetchActive = true
+
+async function openArchive() {
   const response = await fetch('publication')
   if (!response.ok) throw new Error('Publication request failed')
   let publication = await response.blob()
   const conversion = window.publicationInput.conversion
-  const { normalizeTitle, fileName } = window.publicationInput
+  const { normalizeTitle } = window.publicationInput
   let sourceMetadata
   if (conversion) {
     sourceMetadata = buildTxtFileMetadataSource(conversion.fileName, normalizeTitle, true)
@@ -84,12 +87,20 @@ async function loadPublication() {
       clearTimeout(timer)
     }
   }
-  book = await new EPUB({
+  const source = {
     entries: [...entries.values()],
     loadText: name => read(name, new TextWriter()),
     loadBlob: (name, type) => read(name, new BlobWriter(type)),
     getSize: name => entries.get(name)?.uncompressedSize ?? 0,
-  }).init()
+  }
+  return { source, sourceMetadata }
+}
+
+async function loadPublication() {
+  const { normalizeTitle, fileName, online } = window.publicationInput
+  const remote = online ? await openNativeReaderContent() : null
+  const { source, sourceMetadata } = remote ? { source: remote } : await openArchive()
+  book = await new EPUB(source).init()
 
   book.transformTarget.addEventListener('data', ({ detail }) => {
     if (!['application/xhtml+xml', 'text/html', 'image/svg+xml'].includes(detail.type)) return
@@ -102,8 +113,8 @@ async function loadPublication() {
     await reader.open(book)
     await reader.init({ showTextStart: true })
     if (!reader.lastLocation?.cfi) throw new Error('No readable page')
-    sourceMetadata ??= publicationMetadata(book.metadata ?? {}, fileName, normalizeTitle)
-    await send('validated', { metadata: sourceMetadata.values })
+    const metadata = sourceMetadata ?? publicationMetadata(book.metadata ?? {}, fileName, normalizeTitle)
+    await send('validated', { metadata: metadata.values })
     return
   }
 
@@ -112,7 +123,10 @@ async function loadPublication() {
   reader.addEventListener('relocate', ({ detail }) => {
     appearance.updateMarginals()
     position = { position: detail.cfi, fraction: detail.fraction, chapter: detail.tocItem?.label }
-    if (loaded && position.position) void send('position', position).catch(() => {})
+    if (loaded && position.position) {
+      void send('position', position).catch(() => {})
+      schedulePrefetch()
+    }
   })
   const selection = (doc, index) => {
     const value = doc.getSelection()
@@ -178,12 +192,25 @@ async function loadPublication() {
   await reader.init({ lastLocation, showTextStart: true })
   if (!lastLocation && progress.fraction !== undefined) await reader.goToFraction(progress.fraction)
   if (!reader.lastLocation?.cfi) throw new Error('No readable page')
+  nextSection = remote?.prefetchSections(book.sections)
+
+  async function navigate(operation) {
+    try {
+      await operation()
+    } catch (error) {
+      if (error?.name !== 'AbortError') await send('navigation-failed').catch(() => {})
+    }
+  }
 
   window.bookdockReader = {
-    previous: () => reader.prev(),
-    next: () => reader.next(),
-    chapter: href => reader.goTo(href),
-    fraction: value => reader.goToFraction(value),
+    previous: () => navigate(() => reader.prev()),
+    next: () => navigate(() => reader.next()),
+    chapter: href => navigate(() => reader.goTo(href)),
+    fraction: value => navigate(() => reader.goToFraction(value)),
+    setPrefetchActive: active => {
+      prefetchActive = active
+      schedulePrefetch()
+    },
     clearSelection: () => {
       for (const view of reader.renderer?.getContents?.() ?? []) {
         view.doc?.getSelection?.()?.removeAllRanges?.()
@@ -210,13 +237,22 @@ async function loadPublication() {
   void appearance.refresh()
   loaded = true
   if (position?.position) await send('position', position)
+  schedulePrefetch()
 }
+
+function schedulePrefetch() {
+  if (prefetchActive && !document.hidden) nextSection?.schedule(reader.lastLocation?.section?.current)
+  else nextSection?.cancel()
+}
+
+document.addEventListener('visibilitychange', schedulePrefetch)
 try {
   await loadPublication()
 } catch (error) {
   await send('failed', { reason: error.message }).catch(() => {})
 }
 window.addEventListener('pagehide', () => {
+  nextSection?.dispose()
   appearance.dispose()
   reader.close()
   book?.destroy()

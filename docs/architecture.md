@@ -2339,9 +2339,13 @@ AI source citations use request-local passages instead of a chapter-prefix ancho
 The `search_book` tool accepts optional inclusive, zero-based `minChapterIndex` and `maxChapterIndex` from the visible TOC. Setting both to the same index searches one chapter; omitted endpoints use the allowed reading range. Tool inputs must be finite nonnegative integers with an ordered range. The server intersects the requested interval with its authoritative reading boundary and rejects a disjoint interval before reading content. Explicitly scoped results report the effective range; this capability does not change search ranking, result count, or reading permissions.
 
 
-### Native full-publication reader boundary
+### Native publication reader boundary
 
-The iOS reader stages local imports and retrieves authenticated server publications using book-version detail and the existing revision-bound reader file endpoint. Generated server TXT is already an EPUB. A temporary server publication retains its instance, account, book-version and content-revision identity. Device imports are promoted from staging as one directory after the EPUB opens; local TXT retains its original bytes, normalized text, conversion facts and derived EPUB.
+The iOS app supports standalone device reading and account-authenticated instance connections. Instance guest browsing is a Web feature.
+
+Online iOS reading uses the same revision-bound manifest and entry endpoints as Web and the e-ink reader. The native host authenticates requests and forwards only entries named by the manifest for the open book. Foliate reads startup documents from the manifest and loads chapters and resources on demand. A small text cache belongs to the open WebView. After the first rendered position, one small next section may be prefetched on an unconstrained, non-expensive connection. Closing the reader cancels outstanding resource requests. EPUB layout stays with Foliate, including fixed layout.
+
+Explicit downloads, existing matching offline copies, and classified compatibility fallbacks use the revision-bound full file. Known oversized non-media entries require this file path because the ordinary entry endpoint has a smaller extraction cap. Large audio and video entries use the media endpoint on demand. Authentication, permission, revision, and transport errors keep their own handling. Generated server TXT is already an EPUB. Every server publication retains its instance, account, book-version and content-revision identity. Device imports are promoted from staging as one directory after the EPUB opens; local TXT retains its original bytes, normalized text, conversion facts and derived EPUB.
 
 Browser and native WebView hosts share the TXT converter, publication markup policy and ZIP entry checks in the Web package's reader-core. The existing Web worker and local provider keep their scheduling and lifecycle. The native browser bundle exposes the same browser-compatible functions independently of React and IndexedDB.
 

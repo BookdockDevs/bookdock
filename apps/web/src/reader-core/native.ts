@@ -1,4 +1,5 @@
 export { indexEpubEntries } from './epub-entries'
+export { openNativeReaderContent } from './native-reader-content'
 export { prepareLocalTxt } from './prepare-txt'
 export { securePublicationMarkup } from './secure-publication-markup'
 export { getProgressRestoreTarget } from './progress-restoration'

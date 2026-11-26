@@ -124,6 +124,17 @@ struct DeviceCatalogStore {
         try save(snapshot)
     }
 
+    func clearShelfMembership(_ shelfID: String) throws {
+        var snapshot = try load()
+        let affected = snapshot.membership.filter { $0.value.shelfId == shelfID }
+        guard !affected.isEmpty else { return }
+        for (bookID, var membership) in affected {
+            membership.shelfId = nil
+            snapshot.membership[bookID] = membership
+        }
+        try save(snapshot)
+    }
+
     func readingSummary(_ records: [ReaderDeviceRecords], today: String, remote: BookDockServer.ReadingSummary?) throws -> BookDockServer.ReadingSummary {
         struct Sessions: Encodable { let sessions: [ReaderTime] }
         let local: BookDockServer.ReadingSummary = try call("projectBasicDeviceReadingSummary", records.map { Sessions(sessions: $0.sessions) }, today)
@@ -154,6 +165,27 @@ struct DeviceCatalogStore {
         snapshot.organization.shelves.append(shelf)
         try saveOrganization(snapshot.organization, expectedVersion: snapshot.organization.version)
         return shelf
+    }
+
+    func renameShelf(_ shelfID: String, name: String) throws {
+        var snapshot = try load()
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw CatalogError.invalidInput }
+        guard let index = snapshot.organization.shelves.firstIndex(where: { $0.id == shelfID }) else {
+            throw CatalogError.unknownShelf
+        }
+        snapshot.organization.shelves[index].name = trimmed
+        snapshot.organization.shelves[index].updatedAt = Int(Date().timeIntervalSince1970 * 1_000)
+        try saveOrganization(snapshot.organization, expectedVersion: snapshot.organization.version)
+    }
+
+    func deleteShelf(_ shelfID: String) throws {
+        var snapshot = try load()
+        guard snapshot.organization.shelves.contains(where: { $0.id == shelfID }) else {
+            throw CatalogError.unknownShelf
+        }
+        snapshot.organization.shelves.removeAll { $0.id == shelfID }
+        try saveOrganization(snapshot.organization, expectedVersion: snapshot.organization.version)
     }
 
     func saveOrganization(_ organization: DeviceCatalogOrganization, expectedVersion: Int) throws {

@@ -120,7 +120,9 @@ final class RemoteReadingStore: ObservableObject {
     func download(_ book: ServerBook, from server: BookDockServer) async throws {
         try require(server)
         let detail = try await server.detail(for: book.id)
-        let publication = try await server.publication(detail: detail, accountID: account.id)
+        let content = try server.readingContent(for: detail, accountID: account.id)
+        let publication = try await server.downloadPublication(for: detail, content: content)
+        guard let input = publication.input else { throw PublicationError.invalid }
         defer {
             if let staging = publication.temporaryDirectory { try? FileManager.default.removeItem(at: staging) }
         }
@@ -133,7 +135,7 @@ final class RemoteReadingStore: ObservableObject {
         let previous = record.download
         let filename = UUID().uuidString + ".epub"
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try FileManager.default.moveItem(at: publication.input, to: fileURL(filename))
+        try FileManager.default.moveItem(at: input, to: fileURL(filename))
         record.download = Download(book: current, file: filename)
         record.snapshot = Snapshot(progress: remote.0, records: ReaderDeviceRecords(
             marks: remote.1, sessions: remote.2, status: current.readStatus ?? .reading))
@@ -150,11 +152,23 @@ final class RemoteReadingStore: ObservableObject {
         try require(server)
         do {
             let detail = try await server.detail(for: book.id)
+            let content = try server.readingContent(for: detail, accountID: account.id)
             if let download = try state(book.id).download, download.book.revisionId == detail.revisionId,
                let publication = downloadedPublication(download, offline: false) {
+                try await refreshProgress(content, from: server, status: detail.readStatus ?? .reading)
                 return publication
             }
-            return try await server.publication(detail: detail, accountID: account.id)
+            async let progress: Void = refreshProgress(content, from: server, status: detail.readStatus ?? .reading)
+            let publication = try await server.onlinePublication(for: detail, content: content)
+            do {
+                do { try await progress }
+                catch where BookDockServer.isTransportFailure(error) {}
+                try require(server)
+            } catch {
+                if let directory = publication.temporaryDirectory { try? FileManager.default.removeItem(at: directory) }
+                throw error
+            }
+            return publication
         } catch let error as ServerError where error.httpStatus == 403 || error.httpStatus == 404 {
             try removeDownload(book.id)
             throw error
@@ -166,15 +180,36 @@ final class RemoteReadingStore: ObservableObject {
         }
     }
 
-    func refresh(_ content: ReadingContent, from server: BookDockServer, status: ReaderReadStatus) async throws {
+    private func refreshProgress(_ content: ReadingContent, from server: BookDockServer, status: ReaderReadStatus) async throws {
         try require(server)
         let bookID = try bookID(for: content)
-        let (progress, marks, times) = try await server.readingData(content)
+        let previousVersion = try state(bookID).snapshot?.progress?.updatedAt
+        let progress = try await server.readingProgress(content)
         try require(server)
         var book = try state(bookID)
         let observed = book.snapshot?.progress
-        let latest = (observed?.updatedAt ?? 0) > (progress?.updatedAt ?? 0) && progress != nil ? observed : progress
-        book.snapshot = Snapshot(progress: latest, records: ReaderDeviceRecords(marks: marks, sessions: times, status: status))
+        let preferObserved = if let progress {
+            (observed?.updatedAt ?? 0) > (progress.updatedAt ?? 0)
+        } else {
+            observed?.updatedAt != previousVersion
+        }
+        var records = book.snapshot?.records ?? ReaderDeviceRecords()
+        records.status = status
+        book.snapshot = Snapshot(progress: preferObserved ? observed : progress, records: records)
+        try save(book)
+    }
+
+    func refreshRecords(_ content: ReadingContent, from server: BookDockServer) async throws {
+        try require(server)
+        let bookID = try bookID(for: content)
+        let previous = try state(bookID).snapshot?.records ?? ReaderDeviceRecords()
+        let (marks, times) = try await server.readingRecords(content)
+        try require(server)
+        var book = try state(bookID)
+        var snapshot = book.snapshot ?? Snapshot(progress: nil, records: ReaderDeviceRecords())
+        if snapshot.records.marks == previous.marks { snapshot.records.marks = marks }
+        if snapshot.records.sessions.map(\.id) == previous.sessions.map(\.id) { snapshot.records.sessions = times }
+        book.snapshot = snapshot
         try save(book)
     }
 

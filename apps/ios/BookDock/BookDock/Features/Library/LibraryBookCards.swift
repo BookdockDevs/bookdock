@@ -4,10 +4,11 @@ struct BookGridCard: View {
     let book: LibraryBookItem
     let model: AppModel
     var dense = false
+    var onShowDetail: ((LibraryBookItem) -> Void)? = nil
+    var onMoveToShelf: ((LibraryBookItem) -> Void)? = nil
 
     private var progressText: String? {
-        guard let progress = book.progress, progress > 0.005 else { return nil }
-        let percent = min(100, max(1, Int((progress * 100).rounded())))
+        guard let percent = book.progressPercent else { return nil }
         return "\(percent)%"
     }
 
@@ -38,7 +39,7 @@ struct BookGridCard: View {
                 }
 
                 Menu {
-                    BookContextMenuContent(book: book, model: model)
+                    BookContextMenuContent(book: book, model: model, onShowDetail: onShowDetail, onMoveToShelf: onMoveToShelf)
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.caption)
@@ -57,10 +58,11 @@ struct BookGridCard: View {
 struct BookListRow: View {
     let book: LibraryBookItem
     let model: AppModel
+    var onShowDetail: ((LibraryBookItem) -> Void)? = nil
+    var onMoveToShelf: ((LibraryBookItem) -> Void)? = nil
 
     private var progressText: String? {
-        guard let progress = book.progress, progress > 0.005 else { return nil }
-        let percent = min(100, max(1, Int((progress * 100).rounded())))
+        guard let percent = book.progressPercent else { return nil }
         return "\(percent)%"
     }
 
@@ -103,7 +105,7 @@ struct BookListRow: View {
                     }
 
                     Menu {
-                        BookContextMenuContent(book: book, model: model)
+                        BookContextMenuContent(book: book, model: model, onShowDetail: onShowDetail, onMoveToShelf: onMoveToShelf)
                     } label: {
                         Image(systemName: "ellipsis")
                             .font(.caption)
@@ -124,6 +126,8 @@ struct BookListRow: View {
 struct BookContextMenuContent: View {
     let book: LibraryBookItem
     let model: AppModel
+    var onShowDetail: ((LibraryBookItem) -> Void)? = nil
+    var onMoveToShelf: ((LibraryBookItem) -> Void)? = nil
 
     var body: some View {
         if model.viewingRecentlyDeleted {
@@ -157,6 +161,20 @@ struct BookContextMenuContent: View {
                 model.openBook(book)
             } label: {
                 Label(bookDockText("开始阅读"), systemImage: "book")
+            }
+
+            if let onShowDetail {
+                Button {
+                    onShowDetail(book)
+                } label: {
+                    Label(bookDockText("书籍详情"), systemImage: "info.circle")
+                }
+            }
+
+            if let onMoveToShelf, model.isBookEditable(book), model.activeLibrary == nil {
+                BookShelfMenu(model: model, book: book) {
+                    onMoveToShelf(book)
+                }
             }
 
             if let serverBook = book.serverBook {

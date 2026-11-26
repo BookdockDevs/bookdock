@@ -4,6 +4,12 @@ struct LibraryDirectorySheet: View {
     @Bindable var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    @State private var showCreateShelfAlert = false
+    @State private var newShelfName = ""
+    @State private var renamingShelf: ServerShelf?
+    @State private var renameShelfName = ""
+    @State private var deletingShelf: ServerShelf?
+    @State private var shelfError: String?
 
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -38,7 +44,7 @@ struct LibraryDirectorySheet: View {
             List {
                 librariesSection
 
-                if !filteredShelves.isEmpty {
+                if model.activeLibrary == nil && (!filteredShelves.isEmpty || trimmedQuery.isEmpty) {
                     shelvesSection
                 }
 
@@ -93,6 +99,67 @@ struct LibraryDirectorySheet: View {
                     }
                 }
             }
+            .alert(bookDockText("新建书架"), isPresented: $showCreateShelfAlert) {
+                TextField(bookDockText("书架名称"), text: $newShelfName)
+                Button(bookDockText("创建")) {
+                    let name = newShelfName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty else { return }
+                    Task {
+                        do {
+                            _ = try await model.createShelf(name: name, forceDevice: !model.isConnected)
+                            model.showToast(.success, bookDockText("已创建书架「\(name)」"))
+                        } catch {
+                            shelfError = error.localizedDescription
+                        }
+                    }
+                }
+                Button(bookDockText("取消"), role: .cancel) {}
+            }
+            .alert(
+                bookDockText("重命名书架"),
+                isPresented: Binding(get: { renamingShelf != nil }, set: { if !$0 { renamingShelf = nil } }),
+                presenting: renamingShelf
+            ) { shelf in
+                TextField(bookDockText("书架名称"), text: $renameShelfName)
+                Button(bookDockText("保存")) {
+                    let name = renameShelfName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty else { return }
+                    Task {
+                        do {
+                            try await model.renameShelf(shelf, to: name)
+                            model.showToast(.success, bookDockText("已重命名书架"))
+                        } catch {
+                            shelfError = error.localizedDescription
+                        }
+                    }
+                }
+                Button(bookDockText("取消"), role: .cancel) {}
+            }
+            .confirmationDialog(
+                bookDockText("确定删除这个书架吗？"),
+                isPresented: Binding(get: { deletingShelf != nil }, set: { if !$0 { deletingShelf = nil } }),
+                titleVisibility: .visible,
+                presenting: deletingShelf
+            ) { shelf in
+                Button(bookDockText("删除书架"), role: .destructive) {
+                    Task {
+                        do {
+                            try await model.deleteShelf(shelf)
+                            model.showToast(.info, bookDockText("已删除书架「\(shelf.name)」"))
+                        } catch {
+                            shelfError = error.localizedDescription
+                        }
+                    }
+                }
+                Button(bookDockText("取消"), role: .cancel) {}
+            } message: { shelf in
+                Text(bookDockText("删除「\(shelf.name)」不会删除其中的书籍。"))
+            }
+            .alert("BookDock", isPresented: Binding(get: { shelfError != nil }, set: { if !$0 { shelfError = nil } })) {
+                Button(bookDockText("好"), role: .cancel) {}
+            } message: {
+                Text(shelfError ?? "")
+            }
         }
     }
 
@@ -140,7 +207,7 @@ struct LibraryDirectorySheet: View {
     }
 
     private var shelvesSection: some View {
-        Section(bookDockText("书架")) {
+        Section {
             if model.selectedShelf != nil {
                 Button(bookDockText("全部书架")) {
                     model.selectedShelf = nil
@@ -157,6 +224,14 @@ struct LibraryDirectorySheet: View {
                     HStack {
                         Label(shelf.name, systemImage: shelf.pinned ? "pin.fill" : "tray")
                             .foregroundStyle(.primary)
+                        if shelf.id.hasPrefix("device:") && model.isConnected {
+                            Text(bookDockText("本机"))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color(.tertiarySystemFill), in: Capsule())
+                        }
                         Spacer()
                         Text("\(shelf.bookCount)")
                             .font(.caption)
@@ -168,7 +243,44 @@ struct LibraryDirectorySheet: View {
                         }
                     }
                 }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button(role: .destructive) {
+                        deletingShelf = shelf
+                    } label: {
+                        Label(bookDockText("删除"), systemImage: "trash")
+                    }
+                    Button {
+                        renameShelfName = shelf.name
+                        renamingShelf = shelf
+                    } label: {
+                        Label(bookDockText("重命名"), systemImage: "pencil")
+                    }
+                    .tint(.blue)
+                }
+                .contextMenu {
+                    Button {
+                        renameShelfName = shelf.name
+                        renamingShelf = shelf
+                    } label: {
+                        Label(bookDockText("重命名"), systemImage: "pencil")
+                    }
+                    Button(role: .destructive) {
+                        deletingShelf = shelf
+                    } label: {
+                        Label(bookDockText("删除书架"), systemImage: "trash")
+                    }
+                }
             }
+            if trimmedQuery.isEmpty {
+                Button {
+                    newShelfName = ""
+                    showCreateShelfAlert = true
+                } label: {
+                    Label(bookDockText("新建书架"), systemImage: "plus")
+                }
+            }
+        } header: {
+            Text(bookDockText("书架"))
         }
     }
 

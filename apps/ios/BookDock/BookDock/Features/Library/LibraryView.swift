@@ -12,6 +12,9 @@ struct LibraryView: View {
     @State private var searchDebounceTask: Task<Void, Never>?
     @State private var selectedTrashBook: LibraryBookItem?
     @State private var confirmingPurgeBook: LibraryBookItem?
+    @State private var detailBook: LibraryBookItem?
+    @State private var createShelfForBook: LibraryBookItem?
+    @State private var newShelfName = ""
 
     private var gridColumns: [GridItem] {
         if horizontalSizeClass == .regular {
@@ -71,6 +74,30 @@ struct LibraryView: View {
             }
             .sheet(isPresented: $showDirectory) {
                 LibraryDirectorySheet(model: model)
+            }
+            .navigationDestination(item: $detailBook) { book in
+                BookDetailView(model: model, initialBook: book)
+            }
+            .alert(
+                bookDockText("新建书架"),
+                isPresented: Binding(get: { createShelfForBook != nil }, set: { if !$0 { createShelfForBook = nil } }),
+                presenting: createShelfForBook
+            ) { book in
+                TextField(bookDockText("书架名称"), text: $newShelfName)
+                Button(bookDockText("创建")) {
+                    let name = newShelfName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty else { return }
+                    Task {
+                        do {
+                            let created = try await model.createShelf(name: name, forceDevice: !model.isConnected)
+                            try await model.updateBookOrganization(for: book, shelfID: .set(created.id))
+                            model.showToast(.success, bookDockText("已移至「\(created.name)」"))
+                        } catch {
+                            model.alertMessage = error.localizedDescription
+                        }
+                    }
+                }
+                Button(bookDockText("取消"), role: .cancel) {}
             }
             .confirmationDialog(
                 selectedTrashBook?.title ?? "",
@@ -158,11 +185,28 @@ struct LibraryView: View {
                                     model.openBook(book)
                                 }
                             } label: {
-                                BookGridCard(book: book, model: model, dense: model.viewMode == .grid3)
+                                BookGridCard(
+                                    book: book,
+                                    model: model,
+                                    dense: model.viewMode == .grid3,
+                                    onShowDetail: { detailBook = $0 },
+                                    onMoveToShelf: {
+                                        newShelfName = ""
+                                        createShelfForBook = $0
+                                    }
+                                )
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
-                                BookContextMenuContent(book: book, model: model)
+                                BookContextMenuContent(
+                                    book: book,
+                                    model: model,
+                                    onShowDetail: { detailBook = $0 },
+                                    onMoveToShelf: {
+                                        newShelfName = ""
+                                        createShelfForBook = $0
+                                    }
+                                )
                             }
                         }
                     }
@@ -199,12 +243,28 @@ struct LibraryView: View {
                                     model.openBook(book)
                                 }
                             } label: {
-                                BookListRow(book: book, model: model)
+                                BookListRow(
+                                    book: book,
+                                    model: model,
+                                    onShowDetail: { detailBook = $0 },
+                                    onMoveToShelf: {
+                                        newShelfName = ""
+                                        createShelfForBook = $0
+                                    }
+                                )
                                     .padding(.horizontal, 16)
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
-                                BookContextMenuContent(book: book, model: model)
+                                BookContextMenuContent(
+                                    book: book,
+                                    model: model,
+                                    onShowDetail: { detailBook = $0 },
+                                    onMoveToShelf: {
+                                        newShelfName = ""
+                                        createShelfForBook = $0
+                                    }
+                                )
                             }
 
                             Divider()

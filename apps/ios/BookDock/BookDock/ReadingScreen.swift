@@ -87,19 +87,22 @@ struct ReadingScreen: View {
                     progress: progress,
                     pendingPosition: pendingPosition,
                     theme: theme,
-                    themeServer: theme != nil ? server : nil,
+                    server: server,
                     onFailure: { failure = $0 },
-                    onTapZone: handleTapZone
+                    onTapZone: handleTapZone,
+                    onNavigationFailure: { notice = String(localized: "无法读取此章节，请重试。") }
                 )
                 .ignoresSafeArea(edges: .horizontal)
             }
 
             if let failure {
-                ContentUnavailableView(
-                    String(localized: "无法打开书籍"),
-                    systemImage: "exclamationmark.triangle",
-                    description: Text(failure)
-                )
+                ContentUnavailableView {
+                    Label(String(localized: "无法打开书籍"), systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(failure)
+                } actions: {
+                    Button(String(localized: "关闭"), action: onClose)
+                }
                 .padding()
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .padding()
@@ -142,6 +145,7 @@ struct ReadingScreen: View {
         .task { await load() }
         .onChange(of: controls.ready) { _, ready in
             guard ready else { return }
+            controls.command("setPrefetchActive", scenePhase == .active)
             controls.applyAppearance(appearance, theme: theme)
             showMarks()
             if isRemote && !publication.usingDownload {
@@ -176,6 +180,7 @@ struct ReadingScreen: View {
             appearance.systemDark = (systemColorScheme ?? newScheme) == .dark
         }
         .onChange(of: scenePhase) { _, phase in
+            controls.command("setPrefetchActive", phase == .active)
             if phase != .active, timerStart != nil { stopTimer() }
         }
     }
@@ -545,14 +550,7 @@ struct ReadingScreen: View {
         appearance.reduceMotion = reduceMotion
         do {
             if isRemote {
-                if let server, let remoteStore {
-                    if !publication.usingDownload {
-                        do {
-                            try await remoteStore.refresh(publication.content, from: server, status: publication.readStatus ?? .reading)
-                        } catch where BookDockServer.isTransportFailure(error) {}
-                    }
-                    try loadRemoteSnapshot()
-                }
+                try loadRemoteSnapshot()
             } else {
                 records = try deviceRecords.load()
             }
@@ -561,9 +559,15 @@ struct ReadingScreen: View {
         }
         theme = server?.cachedReaderTheme(for: publication.content) ?? ReaderTheme.device(for: publication.content)
         initialized = true
-        if let server, !publication.usingDownload,
-           let refreshed = await server.readerTheme(for: publication.content), !Task.isCancelled {
-            theme = refreshed
+        if let server, !publication.usingDownload {
+            async let refreshTheme = server.readerTheme(for: publication.content)
+            do {
+                try await remoteStore?.refreshRecords(publication.content, from: server)
+            } catch where BookDockServer.isTransportFailure(error) || error is CancellationError {
+            } catch {
+                notice = error.localizedDescription
+            }
+            if let refreshed = await refreshTheme, !Task.isCancelled { theme = refreshed }
         }
     }
 
