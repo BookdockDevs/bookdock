@@ -91,10 +91,11 @@ struct DeviceCatalogStore {
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return Snapshot() }
     }
 
-    func project(_ snapshot: Snapshot, books: [DeviceBook], accountShelves: [DeviceCatalogOrganization.Shelf] = []) throws -> Projection {
+    func project(_ snapshot: Snapshot, books: [DeviceBook], accountShelves: [DeviceCatalogOrganization.Shelf] = [],
+                 showHidden: Bool = false) throws -> Projection {
         var organization = snapshot.organization
         organization.shelves.append(contentsOf: accountShelves)
-        return try call("project", organization, rows(snapshot, books: books))
+        return try call("project", organization, rows(snapshot, books: books.filter { showHidden || $0.hidden != true }), showHidden)
     }
 
     func matchingIDs(_ snapshot: Snapshot, books: [DeviceBook], filter: Filter) throws -> Set<String> {
@@ -118,6 +119,37 @@ struct DeviceCatalogStore {
         try call("sortBookIDs", rows, direction.rawValue)
     }
 
+    func normalizeRuleTransfer(_ resource: BookDockServer.RuleResource, _ value: ServiceJSON) throws -> ServiceJSON {
+        try call("normalizeRuleTransfer", resource.rawValue, value)
+    }
+
+    func formatArchive(_ data: ServiceJSON, format: ArchiveExportFormat, language: String) throws -> ArchiveExportText {
+        try call("formatArchive", data, format, language)
+    }
+
+    func mergeReadingSummary(remote: BookDockServer.ReadingSummary?, device: BookDockServer.ReadingSummary?) throws
+        -> BookDockServer.ReadingSummary? {
+        guard let remote, let device else { return remote ?? device }
+        return try call("mergeNativeReadingSummary", remote, device)
+    }
+
+    func mergeReadingStats(remote: ArchiveStatsSnapshot, device: ArchiveStatsSnapshot) throws -> ArchiveStatsSnapshot {
+        try call("mergeNativeArchiveStats", remote, device)
+    }
+
+    func mergeDailyReading(remote: [BookDockServer.ReadingDailyItem], device: [BookDockServer.ReadingDailyItem]) throws
+        -> [BookDockServer.ReadingDailyItem] {
+        try call("mergeDaily", remote, device)
+    }
+
+    func formatShareCard(_ source: ReaderShareSource) throws -> ReaderShareCardText {
+        try call("formatShareCard", source.title, source.chapter, source.excerpt, source.note)
+    }
+
+    func normalizeThemeLibrary(_ library: String) throws -> String {
+        try call("normalizeThemeLibrary", library)
+    }
+
     func removeMembership(_ bookID: UUID) throws {
         var snapshot = try load()
         guard snapshot.membership.removeValue(forKey: bookID.uuidString) != nil else { return }
@@ -133,13 +165,6 @@ struct DeviceCatalogStore {
             snapshot.membership[bookID] = membership
         }
         try save(snapshot)
-    }
-
-    func readingSummary(_ records: [ReaderDeviceRecords], today: String, remote: BookDockServer.ReadingSummary?) throws -> BookDockServer.ReadingSummary {
-        struct Sessions: Encodable { let sessions: [ReaderTime] }
-        let local: BookDockServer.ReadingSummary = try call("projectBasicDeviceReadingSummary", records.map { Sessions(sessions: $0.sessions) }, today)
-        guard let remote else { return local }
-        return try call("mergeBasicReadingSummary", remote, local)
     }
 
     func setMembership(_ membership: DeviceCatalogMembership, for book: DeviceBook, accountShelfIDs: Set<String> = []) throws {
@@ -175,6 +200,17 @@ struct DeviceCatalogStore {
             throw CatalogError.unknownShelf
         }
         snapshot.organization.shelves[index].name = trimmed
+        snapshot.organization.shelves[index].updatedAt = Int(Date().timeIntervalSince1970 * 1_000)
+        try saveOrganization(snapshot.organization, expectedVersion: snapshot.organization.version)
+    }
+
+    func updateShelfVisibility(_ shelfID: String, pinned: Bool?, hidden: Bool?) throws {
+        var snapshot = try load()
+        guard let index = snapshot.organization.shelves.firstIndex(where: { $0.id == shelfID }) else {
+            throw CatalogError.unknownShelf
+        }
+        if let pinned { snapshot.organization.shelves[index].pinned = pinned }
+        if let hidden { snapshot.organization.shelves[index].hidden = hidden }
         snapshot.organization.shelves[index].updatedAt = Int(Date().timeIntervalSince1970 * 1_000)
         try saveOrganization(snapshot.organization, expectedVersion: snapshot.organization.version)
     }

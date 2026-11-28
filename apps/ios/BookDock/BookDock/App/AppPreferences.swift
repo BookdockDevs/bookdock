@@ -60,6 +60,7 @@ struct AppPreferences: Codable {
     var normalizeTitle = true
     var directorySort: [DirectoryKind: DirectorySortPreference] = [:]
     var hiddenArchiveModules: Set<ArchiveModule> = []
+    var automaticReadingTimer = true
 
     init() {}
 
@@ -71,6 +72,7 @@ struct AppPreferences: Codable {
         normalizeTitle = try container.decodeIfPresent(Bool.self, forKey: .normalizeTitle) ?? true
         directorySort = try container.decodeIfPresent([DirectoryKind: DirectorySortPreference].self, forKey: .directorySort) ?? [:]
         hiddenArchiveModules = try container.decodeIfPresent(Set<ArchiveModule>.self, forKey: .hiddenArchiveModules) ?? []
+        automaticReadingTimer = try container.decodeIfPresent(Bool.self, forKey: .automaticReadingTimer) ?? true
     }
 
     var visibleArchiveModules: [ArchiveModule] {

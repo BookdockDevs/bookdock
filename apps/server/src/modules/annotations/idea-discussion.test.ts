@@ -78,7 +78,7 @@ describe('idea source authorization and discussion', () => {
     expect(await ideaComposerContext('author', 'version')).toMatchObject({ defaultVisibility: 'private' })
     await updateAnnotation('author', first.id, { visibility: 'shared' })
     expect(await ideaComposerContext('author', 'version')).toMatchObject({ defaultVisibility: 'private' })
-    await expect(createAnnotation('author', 'version', { ...request, visibility: 'shared', revisionId: 'wrong' })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
+    await expect(createAnnotation('author', 'version', { ...request, visibility: 'shared', revisionId: 'wrong' })).rejects.toMatchObject({ code: 'READER_REVISION_CHANGED' })
     expect(await ideaComposerContext('author', 'version')).toMatchObject({ defaultVisibility: 'private' })
     const publicIdea = await createAnnotation('author', 'version', { ...request, visibility: 'shared' })
     expect(publicIdea).toMatchObject({ visibility: 'shared', revisionId: 'rev' })

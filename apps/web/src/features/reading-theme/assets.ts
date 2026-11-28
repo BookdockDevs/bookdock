@@ -161,7 +161,7 @@ export interface PreparedThemeAsset {
   blob: Blob
 }
 
-export async function prepareThemeAsset(scope: string, file: Blob, name?: string): Promise<PreparedThemeAsset> {
+export async function prepareThemeAsset(scope: string, file: Blob, name?: string, hash = computeSha256): Promise<PreparedThemeAsset> {
   if (file.size === 0) throw new ThemeAssetError('empty', 'The image file is empty')
   if (file.size > THEME_ASSET_LIMITS.maxBytes) throw new ThemeAssetError('too-large', 'The image file exceeds the 10 MB limit')
   const bytes = new Uint8Array(await file.arrayBuffer())
@@ -172,7 +172,7 @@ export async function prepareThemeAsset(scope: string, file: Blob, name?: string
   if (dimensions.width > THEME_ASSET_LIMITS.maxDimension || dimensions.height > THEME_ASSET_LIMITS.maxDimension) {
     throw new ThemeAssetError('too-large-dimensions', 'The image exceeds the 8192px dimension limit')
   }
-  const contentHash = await computeSha256(bytes)
+  const contentHash = await hash(bytes)
   const asset: ThemeAssetMeta = {
     id: `asset-${localRecordId()}`,
     scope,

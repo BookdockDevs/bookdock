@@ -40,8 +40,14 @@ struct RootTabView: View {
                 guard !isPreview else { return }
                 await model.restoreServer()
             }
+            .task(id: model.deviceTimerExpiry) {
+                guard !isPreview, let expiry = model.deviceTimerExpiry else { return }
+                do { try await Task.sleep(for: .milliseconds(max(0, expiry - AutomaticReadingTimer.now))) } catch { return }
+                await model.refreshArchive()
+            }
             .task(id: model.server?.account.map { ReadingContent.hash([$0.instance.absoluteString, $0.id]) }) {
                 guard model.server != nil else { return }
+                await model.refreshUnreadNotifications()
                 while !Task.isCancelled {
                     await model.flushPendingSync()
                     try? await Task.sleep(for: .seconds(8))
@@ -50,7 +56,10 @@ struct RootTabView: View {
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
                     try? model.reloadIncomingBooks()
-                    Task { await model.flushPendingSync() }
+                    Task {
+                        await model.flushPendingSync()
+                        await model.refreshUnreadNotifications()
+                    }
                 }
             }
             .sheet(isPresented: $showConnectSheet) {
@@ -59,7 +68,8 @@ struct RootTabView: View {
             .fullScreenCover(item: $model.publication, onDismiss: {
                 model.closeReader()
             }) { book in
-                ReadingScreen(publication: book, server: model.server, remoteStore: model.remoteStore, systemColorScheme: systemColorScheme) {
+                ReadingScreen(publication: book, server: model.server, remoteStore: model.remoteStore, systemColorScheme: systemColorScheme,
+                              automaticTimingEnabled: model.appPreferences.automaticReadingTimer) {
                     model.publication = nil
                 }
             }
@@ -126,6 +136,7 @@ struct RootTabView: View {
                 .tabItem {
                     Label(bookDockText("设置"), systemImage: "gearshape")
                 }
+                .badge(model.unreadNotificationCount)
         }
         .tint(.primary)
     }

@@ -202,6 +202,7 @@ export const settingsUpdateSchema = z.object({
   expectedReadingConfig: z.string().nullable().optional(),
   readerShortcuts: z.string().max(4096).optional(),
   customThemes: z.string().optional(),
+  expectedCustomThemes: z.string().nullable().optional(),
   // Partial updates are allowed; the server merges onto the stored settings.
   trash: z.object({
     autoCleanDays: z.union([z.literal(0), z.literal(7), z.literal(30)]).optional(),
@@ -357,6 +358,7 @@ const aiThreadSettingsSchema = z.object({
 }).strict()
 
 export const aiChatSchema = z.object({
+  destinationId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   bookId: z.string().trim().min(1).max(200),
   threadId: z.string().trim().min(1).max(100).optional(),
   regenerate: z.boolean().optional(),
@@ -374,6 +376,7 @@ export const aiChatSchema = z.object({
 }).strict()
 
 export const aiLocalChatSchema = z.object({
+  destinationId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   prompt: z.string().trim().min(1).max(AI_MAX_CHAT_PROMPT_CHARS),
   context: aiContextSchema,
   history: z.array(aiHistoryMessageSchema).optional(),

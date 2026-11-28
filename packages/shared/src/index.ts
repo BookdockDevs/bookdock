@@ -581,8 +581,12 @@ export {
 export type {
   ExternalArchiveRes,
   ExternalBook,
+  ExternalBookChange,
+  ExternalBookChangesQuery,
+  ExternalBookChangesRes,
   ExternalBookDetail,
   ExternalBookListRes,
+  ExternalCatalogBook,
   ExternalCategory,
   ExternalLibrariesRes,
   ExternalLibrary,
@@ -595,6 +599,7 @@ export type {
 export {
   externalArchiveDetailQuerySchema,
   externalArchiveListQuerySchema,
+  externalBookChangesQuerySchema,
   externalBookListQuerySchema,
   externalDownloadLinkSchema,
   externalLibraryIdSchema,

@@ -10,6 +10,8 @@ struct BookArchiveView: View {
     var previewDetail: ArchiveBookDetailData? = nil
     var initialSegment: Segment = .notes
 
+    @Environment(\.undoManager) private var undoManager
+
     enum Segment: String, CaseIterable, Identifiable {
         case notes, sessions
         var id: String { rawValue }
@@ -65,6 +67,28 @@ struct BookArchiveView: View {
     @State private var selectedTrendDate: String?
     @State private var expandedMonths: Set<String> = []
     @State private var initializedExpandedMonths = false
+    @State private var loadedSessions: [ReaderTime] = []
+    @State private var nextSessionCursor: String?
+    @State private var loadingMoreSessions = false
+    @State private var loadMoreError: String?
+    @State private var showAddTimeSheet = false
+    @State private var editingSession: ReaderTime?
+    @State private var deletingSession: ReaderTime?
+    @State private var editingMark: ArchiveMarkItem?
+    @State private var deletingMark: ArchiveMarkItem?
+    @State private var pendingClearScope: ArchiveScope?
+    @State private var selectingNotes = false
+    @State private var selectedNoteIDs: Set<String> = []
+    @State private var confirmingBatchDeleteNotes = false
+    private struct ShareArchiveDraft: Identifiable {
+        let id = UUID()
+        let source: ReaderShareSource
+    }
+
+    @State private var exportedShareFile: ShareableCatalogFile?
+    @State private var shareDraft: ShareArchiveDraft?
+    @State private var showExportArchiveSheet = false
+    @State private var mutating = false
 
     init(
         model: AppModel,
@@ -85,6 +109,22 @@ struct BookArchiveView: View {
 
     private var libraryItem: LibraryBookItem? {
         model.resolveLibraryItem(for: entry)
+    }
+
+    private var archiveContent: ReadingContent? {
+        model.archiveReadingContent(for: entry)
+    }
+
+    private var effectiveContent: ReadingContent? {
+        archiveContent ?? (isPreview ? .device(bookID: UUID(), revisionID: "preview") : nil)
+    }
+
+    private func canEditSession(_ session: ReaderTime) -> Bool {
+        session.source != "auto" && !(session.source == "legacy" && session.endedAt == nil)
+    }
+
+    private var displayedSessions: [ReaderTime] {
+        isPreview ? effectiveDetail.sessions : loadedSessions
     }
 
     private var effectiveDetail: ArchiveBookDetailData {
@@ -125,10 +165,9 @@ struct BookArchiveView: View {
     }
 
     private var monthHistoryGroups: [MonthHistoryGroup] {
-        let sessionsByDate = Dictionary(grouping: effectiveDetail.sessions, by: \.date)
+        let sessionsByDate = Dictionary(grouping: displayedSessions) { $0.buckets.first?.date ?? $0.date }
         var daySecondsMap = Dictionary(uniqueKeysWithValues: effectiveDetail.daily.map { ($0.date, $0.durationSeconds) })
-        for (date, list) in sessionsByDate {
-            let sum = list.reduce(0) { $0 + $1.durationSeconds }
+        for (date, sum) in ReaderTime.dailyTotals(displayedSessions) {
             daySecondsMap[date] = max(daySecondsMap[date] ?? 0, sum)
         }
 
@@ -162,7 +201,7 @@ struct BookArchiveView: View {
         if let maxDaily = effectiveDetail.daily.filter({ $0.durationSeconds > 0 }).max(by: { $0.durationSeconds < $1.durationSeconds }) {
             return maxDaily
         }
-        let grouped = Dictionary(grouping: effectiveDetail.sessions, by: \.date).mapValues { $0.reduce(0) { $0 + $1.durationSeconds } }
+        let grouped = ReaderTime.dailyTotals(displayedSessions)
         guard let best = grouped.max(by: { $0.value < $1.value }), best.value > 0 else { return nil }
         return BookDockServer.ReadingDailyItem(date: best.key, durationSeconds: best.value)
     }
@@ -215,6 +254,133 @@ struct BookArchiveView: View {
         .navigationTitle(bookDockText("阅读记录与笔记"))
         .navigationBarTitleDisplayMode(.inline)
         .tint(.primary)
+        .toolbar {
+            if selectingNotes && segment == .notes {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    let visibleIDs = filteredMarks.map(\.id)
+                    let allSelected = !visibleIDs.isEmpty && visibleIDs.allSatisfy { selectedNoteIDs.contains($0) }
+                    Button(allSelected ? bookDockText("取消全选") : bookDockText("全选")) {
+                        if allSelected {
+                            selectedNoteIDs.subtract(visibleIDs)
+                        } else {
+                            selectedNoteIDs.formUnion(visibleIDs)
+                        }
+                    }
+                    .disabled(visibleIDs.isEmpty || mutating)
+
+                    Button(bookDockText("完成")) {
+                        selectingNotes = false
+                        selectedNoteIDs.removeAll()
+                    }
+                    .fontWeight(.semibold)
+                }
+            } else if effectiveContent != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        if segment == .notes && !filteredMarks.isEmpty {
+                            Button {
+                                selectedNoteIDs.removeAll()
+                                selectingNotes = true
+                            } label: {
+                                Label(bookDockText("选择笔记"), systemImage: "checkmark.circle")
+                            }
+                        }
+
+                        if effectiveDetail.sourceAvailable && !entry.isImported {
+                            Button {
+                                showAddTimeSheet = true
+                            } label: {
+                                Label(bookDockText("补录阅读时长"), systemImage: "plus.circle")
+                            }
+                        }
+
+                        Button {
+                            showExportArchiveSheet = true
+                        } label: {
+                            Label(bookDockText("导出本书档案"), systemImage: "square.and.arrow.up")
+                        }
+
+                        Divider()
+
+                        Menu {
+                            Button {
+                                pendingClearScope = .time
+                            } label: {
+                                Text(bookDockText("仅清理时长"))
+                            }
+
+                            Button {
+                                pendingClearScope = .notes
+                            } label: {
+                                Text(bookDockText("仅清理笔记"))
+                            }
+
+                            Button(role: .destructive) {
+                                pendingClearScope = .all
+                            } label: {
+                                Text(bookDockText("清理全部档案"))
+                            }
+                        } label: {
+                            Label(bookDockText("清理档案"), systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                    }
+                    .accessibilityLabel(bookDockText("更多操作"))
+                    .disabled(mutating)
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if selectingNotes && segment == .notes {
+                VStack(spacing: 0) {
+                    Divider()
+                    HStack(spacing: 14) {
+                        Text(bookDockText("已选 \(selectedNoteIDs.count) 条"))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Spacer()
+                        Menu {
+                            Button("Markdown") { performBatchExportNotes(format: .markdown) }
+                            Button(bookDockText("纯文本")) { performBatchExportNotes(format: .text) }
+                            Button("JSON") { performBatchExportNotes(format: .json) }
+                        } label: {
+                            Label(bookDockText("导出"), systemImage: "square.and.arrow.up")
+                                .font(.subheadline.weight(.medium))
+                        }
+                        .disabled(selectedNoteIDs.isEmpty || mutating)
+
+                        Button(role: .destructive) {
+                            confirmingBatchDeleteNotes = true
+                        } label: {
+                            Label(bookDockText("删除"), systemImage: "trash")
+                                .font(.subheadline.weight(.medium))
+                        }
+                        .disabled(selectedNoteIDs.isEmpty || mutating)
+                        .confirmationDialog(
+                            bookDockText("删除选中的 \(selectedNoteIDs.count) 条笔记？"),
+                            isPresented: $confirmingBatchDeleteNotes,
+                            titleVisibility: .visible
+                        ) {
+                            Button(bookDockText("删除"), role: .destructive) {
+                                Task { await performBatchDeleteNotes() }
+                            }
+                            Button(bookDockText("取消"), role: .cancel) {}
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .background(.ultraThinMaterial)
+                }
+            }
+        }
+        .onChange(of: segment) { _, newSegment in
+            if newSegment != .notes {
+                selectingNotes = false
+                selectedNoteIDs.removeAll()
+            }
+        }
         .onAppear {
             seedDefaultExpandedMonthIfNeeded()
         }
@@ -224,6 +390,91 @@ struct BookArchiveView: View {
         .task(id: entry.id) {
             guard !isPreview else { return }
             await loadDetail()
+        }
+        .sheet(isPresented: $showAddTimeSheet) {
+            if let content = effectiveContent {
+                ArchiveTimeFormSheet(model: model, content: content, editing: nil) {
+                    await reloadAfterMutation()
+                }
+            }
+        }
+        .sheet(item: $editingSession) { session in
+            if let content = effectiveContent {
+                ArchiveTimeFormSheet(model: model, content: content, editing: session) {
+                    await reloadAfterMutation()
+                }
+            }
+        }
+        .sheet(item: $editingMark) { mark in
+            if let content = effectiveContent {
+                ArchiveNoteEditSheet(model: model, content: content, mark: mark) {
+                    await reloadAfterMutation()
+                }
+            }
+        }
+        .sheet(item: $exportedShareFile) { item in
+            ArchiveActivityShareSheet(url: item.file.url) {
+                try? FileManager.default.removeItem(at: item.file.url)
+            }
+        }
+        .sheet(item: $shareDraft) { item in
+            ReaderShareSheet(source: item.source)
+        }
+        .sheet(isPresented: $showExportArchiveSheet) {
+            ArchiveDataExportSheet(model: model, bookEntry: entry)
+        }
+        .alert(
+            bookDockText("删除这条想法？"),
+            isPresented: Binding(
+                get: { deletingMark != nil },
+                set: { if !$0 { deletingMark = nil } }
+            )
+        ) {
+            Button(bookDockText("删除"), role: .destructive) {
+                if let mark = deletingMark {
+                    deletingMark = nil
+                    Task { await performDeleteMark(mark) }
+                }
+            }
+            Button(bookDockText("取消"), role: .cancel) {
+                deletingMark = nil
+            }
+        }
+        .alert(
+            bookDockText("删除这条阅读记录？"),
+            isPresented: Binding(
+                get: { deletingSession != nil },
+                set: { if !$0 { deletingSession = nil } }
+            )
+        ) {
+            Button(bookDockText("删除"), role: .destructive) {
+                if let session = deletingSession {
+                    deletingSession = nil
+                    Task { await performDeleteSession(session) }
+                }
+            }
+            Button(bookDockText("取消"), role: .cancel) {
+                deletingSession = nil
+            }
+        }
+        .alert(
+            clearAlertTitle,
+            isPresented: Binding(
+                get: { pendingClearScope != nil },
+                set: { if !$0 { pendingClearScope = nil } }
+            )
+        ) {
+            Button(clearAlertConfirmLabel, role: .destructive) {
+                if let scope = pendingClearScope {
+                    pendingClearScope = nil
+                    Task { await performClearArchive(scope) }
+                }
+            }
+            Button(bookDockText("取消"), role: .cancel) {
+                pendingClearScope = nil
+            }
+        } message: {
+            Text(clearAlertMessage)
         }
     }
 
@@ -410,54 +661,122 @@ struct BookArchiveView: View {
     }
 
     private func markCard(_ mark: ArchiveMarkItem, showChapter: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if showChapter, let chapter = mark.chapter, !chapter.isEmpty {
-                Text(chapter)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.tertiary)
+        let canJump = !selectingNotes && !isPreview && libraryItem != nil && archiveContent.flatMap { mark.navigation(in: $0.revisionID) } != nil
+        let canEdit = effectiveContent != nil && (mark.type == .note || mark.type == .bookmark)
+        let isSelected = selectedNoteIDs.contains(mark.id)
+        let cardBody = HStack(alignment: .top, spacing: 12) {
+            if selectingNotes {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(isSelected ? Color.primary : Color.secondary.opacity(0.6))
+                    .padding(.top, 2)
             }
 
-            HStack(alignment: .top, spacing: 10) {
-                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(markAccentColor(mark))
-                    .frame(width: 2.5)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    if !mark.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text(mark.text.trimmingCharacters(in: .whitespacesAndNewlines))
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
-                            .lineSpacing(5)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    if let note = mark.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
-                        Text(note)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(4)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color(.systemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                }
-            }
-
-            HStack {
-                Text(mark.type.label)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-
-                if let createdAt = mark.createdAt {
-                    Text("·")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                    Text(formatMarkDate(createdAt))
-                        .font(.caption2)
+            VStack(alignment: .leading, spacing: 10) {
+                if showChapter, let chapter = mark.chapter, !chapter.isEmpty {
+                    Text(chapter)
+                        .font(.caption2.weight(.medium))
                         .foregroundStyle(.tertiary)
                 }
 
-                Spacer()
+                HStack(alignment: .top, spacing: 10) {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(markAccentColor(mark))
+                        .frame(width: 2.5)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        if !mark.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text(mark.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                                .lineSpacing(5)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        if let note = mark.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+                            Text(note)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineSpacing(4)
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color(.systemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+
+                        if let imgs = mark.images, !imgs.isEmpty, let content = effectiveContent {
+                            IdeaImageStripView(
+                                images: imgs,
+                                commands: AnnotationCommands(content: content, remote: model.remoteStore),
+                                server: model.server,
+                                thumbnailSize: 56
+                            )
+                        }
+                    }
+                }
+
+                HStack {
+                    Text(mark.type.label)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+
+                    if let createdAt = mark.createdAt {
+                        Text("·")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                        Text(formatMarkDate(createdAt))
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+
+                    Spacer()
+                }
+            }
+        }
+        .padding(14)
+        .background(
+            isSelected && selectingNotes
+                ? Color.primary.opacity(0.06)
+                : Color(.secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+        return Group {
+            if selectingNotes {
+                Button {
+                    if isSelected {
+                        selectedNoteIDs.remove(mark.id)
+                    } else {
+                        selectedNoteIDs.insert(mark.id)
+                    }
+                } label: {
+                    cardBody
+                }
+                .buttonStyle(.plain)
+            } else if canJump {
+                Button {
+                    if let book = libraryItem {
+                        model.openBook(book, archiveMark: mark)
+                    }
+                } label: {
+                    cardBody
+                }
+                .buttonStyle(.plain)
+            } else {
+                cardBody
+            }
+        }
+        .contextMenu {
+            if !selectingNotes {
+                if canJump {
+                    Button {
+                        if let book = libraryItem {
+                            model.openBook(book, archiveMark: mark)
+                        }
+                    } label: {
+                        Label(bookDockText("跳转原文"), systemImage: "book.pages")
+                    }
+                }
 
                 Button {
                     let payload = [mark.text, mark.note]
@@ -467,16 +786,45 @@ struct BookArchiveView: View {
                     UIPasteboard.general.string = payload
                     model.showToast(.info, bookDockText("已复制"))
                 } label: {
-                    Image(systemName: "doc.on.doc")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
+                    Label(bookDockText("复制"), systemImage: "doc.on.doc")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(bookDockText("复制"))
+
+                if !mark.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                   mark.note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                    Button {
+                        shareDraft = ShareArchiveDraft(source: ReaderShareSource(
+                            title: entry.title,
+                            chapter: mark.chapter,
+                            excerpt: mark.text,
+                            note: mark.type == .note ? mark.note : nil
+                        ))
+                    } label: {
+                        Label(bookDockText("分享"), systemImage: "square.and.arrow.up")
+                    }
+                }
+
+                if canEdit {
+                    Button {
+                        editingMark = mark
+                    } label: {
+                        Label(bookDockText("编辑"), systemImage: "pencil")
+                    }
+                }
+
+                if effectiveContent != nil {
+                    Divider()
+                    Button(role: .destructive) {
+                        if mark.type == .note {
+                            deletingMark = mark
+                        } else {
+                            Task { await performDeleteMark(mark) }
+                        }
+                    } label: {
+                        Label(bookDockText("删除"), systemImage: "trash")
+                    }
+                }
             }
         }
-        .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private var sessionsContent: some View {
@@ -558,13 +906,20 @@ struct BookArchiveView: View {
             }
 
             if monthHistoryGroups.isEmpty {
-                VStack(spacing: 8) {
+                VStack(spacing: 12) {
                     Image(systemName: "clock")
                         .font(.title3)
                         .foregroundStyle(.tertiary)
                     Text(bookDockText("暂无阅读时长记录"))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                    if !isPreview, effectiveDetail.sourceAvailable, !entry.isImported, archiveContent != nil {
+                        Button(bookDockText("补录阅读时长")) {
+                            showAddTimeSheet = true
+                        }
+                        .buttonStyle(.bordered)
+                        .font(.subheadline)
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 36)
@@ -579,6 +934,34 @@ struct BookArchiveView: View {
                     VStack(spacing: 10) {
                         ForEach(monthHistoryGroups) { group in
                             monthHistoryCard(group)
+                        }
+                    }
+
+                    if !isPreview, nextSessionCursor != nil {
+                        Group {
+                            if let loadMoreError {
+                                HStack(spacing: 8) {
+                                    Text(loadMoreError)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Button(bookDockText("重试")) {
+                                        Task { await loadMoreSessions() }
+                                    }
+                                    .font(.caption.weight(.medium))
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                            } else {
+                                HStack {
+                                    Spacer()
+                                    ProgressView()
+                                    Spacer()
+                                }
+                                .padding(.vertical, 12)
+                                .onAppear {
+                                    Task { await loadMoreSessions() }
+                                }
+                            }
                         }
                     }
                 }
@@ -773,9 +1156,8 @@ struct BookArchiveView: View {
 
     private func dayHistoryRow(_ day: DayHistoryItem, maxSeconds: Int) -> some View {
         let ratio = CGFloat(day.durationSeconds) / CGFloat(maxSeconds)
-        let timedSessions = day.sessions.filter { $0.startedAt != nil && $0.endedAt != nil }
 
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 Text(formatDayOfMonth(day.date))
                     .font(.caption.weight(.semibold).monospacedDigit())
@@ -788,8 +1170,8 @@ struct BookArchiveView: View {
 
                 Spacer()
 
-                if timedSessions.count == 1, let single = timedSessions.first {
-                    Text(formatSessionTimeRange(single))
+                if day.sessions.count == 1, let single = day.sessions.first {
+                    Text(sessionRowLabel(single))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }
@@ -807,17 +1189,94 @@ struct BookArchiveView: View {
                     }
                 }
             }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard effectiveContent != nil, day.sessions.count == 1, let single = day.sessions.first,
+                      canEditSession(single) else { return }
+                editingSession = single
+            }
+            .contextMenu {
+                if effectiveContent != nil, day.sessions.count == 1, let single = day.sessions.first {
+                    sessionContextMenu(single)
+                }
+            }
 
-            if timedSessions.count > 1 {
-                HStack(spacing: 8) {
-                    ForEach(timedSessions.prefix(3)) { session in
-                        Text("\(formatSessionTimeRange(session)) (\(formatArchiveDuration(session.durationSeconds)))")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.tertiary)
+            if day.sessions.count > 1 {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(day.sessions) { session in
+                        let row = HStack(spacing: 8) {
+                            Text(sessionSourceLabel(session.source))
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Text(sessionRowLabel(session))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                            Spacer()
+                            Text(formatArchiveDuration(session.durationSeconds))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 8)
+                        .contentShape(Rectangle())
+
+                        Group {
+                            if effectiveContent != nil, canEditSession(session) {
+                                Button {
+                                    editingSession = session
+                                } label: {
+                                    row
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                row
+                            }
+                        }
+                        .contextMenu {
+                            if effectiveContent != nil {
+                                sessionContextMenu(session)
+                            }
+                        }
                     }
                 }
-                .padding(.leading, 46)
+                .padding(.leading, 38)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func sessionContextMenu(_ session: ReaderTime) -> some View {
+        if canEditSession(session) {
+            Button {
+                editingSession = session
+            } label: {
+                Label(bookDockText("编辑"), systemImage: "pencil")
+            }
+        }
+
+        Button(role: .destructive) {
+            deletingSession = session
+        } label: {
+            Label(bookDockText("删除"), systemImage: "trash")
+        }
+    }
+
+    private func sessionRowLabel(_ session: ReaderTime) -> String {
+        if session.startedAt != nil, session.endedAt != nil {
+            if session.source == "auto" {
+                return "\(formatSessionTimeRange(session)) · \(bookDockText("自动计时"))"
+            }
+            return formatSessionTimeRange(session)
+        }
+        return sessionSourceLabel(session.source)
+    }
+
+    private func sessionSourceLabel(_ source: String?) -> String {
+        switch source {
+        case "auto": return bookDockText("自动计时")
+        case "manual": return bookDockText("手动记录")
+        case "retroactive": return bookDockText("补录时长")
+        default: return bookDockText("阅读记录")
         }
     }
 
@@ -890,7 +1349,9 @@ struct BookArchiveView: View {
     private func formatSessionTimeRange(_ session: ReaderTime) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm"
-        if let start = session.startedAt, let end = session.endedAt {
+        if let zone = session.timezone.flatMap(TimeZone.init(identifier:)) { formatter.timeZone = zone }
+        if let start = session.fragments?.first?.startedAt ?? session.startedAt,
+           let end = session.fragments?.last?.endedAt ?? session.endedAt {
             let s = formatter.string(from: Date(timeIntervalSince1970: TimeInterval(start) / 1000))
             let e = formatter.string(from: Date(timeIntervalSince1970: TimeInterval(end) / 1000))
             return "\(s) – \(e)"
@@ -898,15 +1359,848 @@ struct BookArchiveView: View {
         return bookDockText("手动记录")
     }
 
+    private var clearAlertTitle: String {
+        switch pendingClearScope {
+        case .time: return bookDockText("删除本书阅读时长")
+        case .notes: return bookDockText("删除本书阅读笔记")
+        case .all, .none: return bookDockText("删除本书阅读档案")
+        }
+    }
+
+    private var clearAlertConfirmLabel: String {
+        switch pendingClearScope {
+        case .time: return bookDockText("删除时长")
+        case .notes: return bookDockText("删除笔记")
+        case .all, .none: return bookDockText("删除档案")
+        }
+    }
+
+    private var clearAlertMessage: String {
+        switch pendingClearScope {
+        case .time:
+            return bookDockText("确定永久删除本书的阅读时长与统计数据吗？笔记与阅读位置会保留，此操作无法撤销。")
+        case .notes:
+            return bookDockText("确定永久删除本书的全部笔记吗？阅读时长与阅读位置会保留，此操作无法撤销。")
+        case .all, .none:
+            return bookDockText("确定永久删除本书的全部阅读时长、统计与笔记吗？书库书籍与阅读位置会保留，此操作无法撤销。")
+        }
+    }
+
     private func loadDetail() async {
         loading = true
         errorMessage = nil
         defer { loading = false }
         do {
-            detail = try await model.loadArchiveDetail(for: entry)
+            let loaded = try await model.loadArchiveDetail(for: entry)
+            detail = loaded
+            loadedSessions = loaded.sessions
+            nextSessionCursor = loaded.nextSessionCursor
+            loadMoreError = nil
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func reloadAfterMutation() async {
+        await loadDetail()
+        await model.refreshArchive()
+    }
+
+    private func loadMoreSessions() async {
+        guard !loadingMoreSessions, let cursor = nextSessionCursor, let content = archiveContent,
+              let server = model.server else { return }
+        loadingMoreSessions = true
+        loadMoreError = nil
+        defer { loadingMoreSessions = false }
+        do {
+            let page = try await server.archiveSessions(for: content, cursor: cursor)
+            let existingIDs = Set(loadedSessions.map(\.id))
+            let appended = page.items.filter { !existingIDs.contains($0.id) }
+            loadedSessions.append(contentsOf: appended)
+            nextSessionCursor = page.nextCursor
+        } catch {
+            loadMoreError = error.localizedDescription
+        }
+    }
+
+    private func performDeleteMark(_ mark: ArchiveMarkItem) async {
+        guard let content = archiveContent, !mutating else { return }
+        mutating = true
+        defer { mutating = false }
+        do {
+            switch content {
+            case .server:
+                guard let server = model.server else { throw ServerError.status(401) }
+                let receipt = try await server.deleteMark(mark.id, content: content)
+                if let receipt {
+                    undoManager?.registerUndo(withTarget: model) { targetModel in
+                        Task { @MainActor in
+                            guard targetModel.server === server else { return }
+                            do {
+                                try await server.undoCatalogMutation(receipt)
+                                targetModel.showToast(.info, bookDockText("已撤销删除"))
+                                await self.reloadAfterMutation()
+                            } catch {
+                                targetModel.alertMessage = error.localizedDescription
+                            }
+                        }
+                    }
+                    undoManager?.setActionName(bookDockText("删除"))
+                }
+            case .device:
+                let deletion = try AnnotationCommands(content: content).delete(mark.id)
+                undoManager?.registerUndo(withTarget: model) { targetModel in
+                    Task { @MainActor in
+                        do {
+                            try AnnotationCommands(content: content).undo(deletion)
+                            targetModel.showToast(.info, bookDockText("已撤销删除"))
+                            await self.reloadAfterMutation()
+                        } catch {
+                            targetModel.alertMessage = error.localizedDescription
+                        }
+                    }
+                }
+                undoManager?.setActionName(bookDockText("删除"))
+            }
+            model.showToast(.success, bookDockText("已删除"))
+            await reloadAfterMutation()
+        } catch {
+            model.alertMessage = error.localizedDescription
+        }
+    }
+
+    private func performDeleteSession(_ session: ReaderTime) async {
+        guard let content = archiveContent, !mutating else { return }
+        mutating = true
+        defer { mutating = false }
+        do {
+            try await ArchiveCommands.deleteTime(session.id, content: content, server: model.server)
+            model.showToast(.success, bookDockText("已删除阅读记录"))
+            await reloadAfterMutation()
+        } catch {
+            model.alertMessage = error.localizedDescription
+        }
+    }
+
+    private func performClearArchive(_ scope: ArchiveScope) async {
+        guard let content = archiveContent, !mutating else { return }
+        mutating = true
+        defer { mutating = false }
+        do {
+            try await ArchiveCommands.clear(scope, content: content, server: model.server)
+            model.showToast(.success, bookDockText("已清理阅读档案"))
+            await reloadAfterMutation()
+        } catch {
+            model.alertMessage = error.localizedDescription
+        }
+    }
+
+    private func performBatchDeleteNotes() async {
+        guard let content = archiveContent, !selectedNoteIDs.isEmpty, !mutating else { return }
+        let ids = Array(selectedNoteIDs)
+        mutating = true
+        defer { mutating = false }
+        do {
+            let receipt = try await ArchiveCommands.batchDeleteNotes(ids, content: content, server: model.server)
+            if let serverUndo = receipt.undo, let server = model.server {
+                undoManager?.registerUndo(withTarget: model) { targetModel in
+                    Task { @MainActor in
+                        guard targetModel.server === server else { return }
+                        do {
+                            try await server.undoCatalogMutation(serverUndo)
+                            targetModel.showToast(.info, bookDockText("已撤销删除"))
+                            await self.reloadAfterMutation()
+                        } catch {
+                            targetModel.alertMessage = error.localizedDescription
+                        }
+                    }
+                }
+                undoManager?.setActionName(bookDockText("删除"))
+            } else if let deviceUndo = receipt.deviceAnnotationUndo {
+                undoManager?.registerUndo(withTarget: model) { targetModel in
+                    Task { @MainActor in
+                        do {
+                            try AnnotationCommands(content: content).undo(deviceUndo)
+                            targetModel.showToast(.info, bookDockText("已撤销删除"))
+                            await self.reloadAfterMutation()
+                        } catch {
+                            targetModel.alertMessage = error.localizedDescription
+                        }
+                    }
+                }
+                undoManager?.setActionName(bookDockText("删除"))
+            }
+
+            if let failed = receipt.instance?.failed, failed > 0 {
+                model.showToast(.warning, bookDockText("部分笔记删除失败"))
+            } else {
+                selectedNoteIDs.removeAll()
+                selectingNotes = false
+                model.showToast(.success, bookDockText("已删除 \(ids.count) 条笔记"))
+            }
+            await reloadAfterMutation()
+        } catch {
+            model.alertMessage = error.localizedDescription
+        }
+    }
+
+    private func performBatchExportNotes(format: ArchiveExportFormat) {
+        let selected = filteredMarks.filter { selectedNoteIDs.contains($0.id) }.map { item in
+            ReaderMark(
+                id: item.id,
+                type: item.type,
+                cfiRange: item.cfiRange,
+                cfiAnchor: item.cfiAnchor,
+                text: item.text,
+                note: item.note,
+                chapter: item.chapter,
+                style: item.style,
+                color: item.color,
+                revisionId: item.revisionID,
+                locationAvailable: item.locationAvailable,
+                createdAt: item.createdAt,
+                updatedAt: item.createdAt,
+                images: item.images
+            )
+        }
+        guard !selected.isEmpty else { return }
+        do {
+            let file = try ArchiveCommands.exportNotes(selected, bookTitle: entry.title, format: format)
+            exportedShareFile = ShareableCatalogFile(file: file)
+        } catch {
+            model.alertMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct ShareableCatalogFile: Identifiable {
+    let file: CatalogFile
+    var id: URL { file.url }
+}
+
+private struct ArchiveActivityShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    let onDismissed: () -> Void
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, _, _, _ in
+            onDismissed()
+        }
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+private struct ArchiveNoteEditSheet: View {
+    let model: AppModel
+    let content: ReadingContent
+    let mark: ArchiveMarkItem
+    let onSaved: () async -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var draftText: String
+    @State private var saving = false
+    @State private var errorMessage: String?
+
+    init(model: AppModel, content: ReadingContent, mark: ArchiveMarkItem, onSaved: @escaping () async -> Void) {
+        self.model = model
+        self.content = content
+        self.mark = mark
+        self.onSaved = onSaved
+        _draftText = State(initialValue: mark.type == .note ? (mark.note ?? "") : mark.text)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if mark.type == .note {
+                    let quote = mark.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !quote.isEmpty {
+                        Section(bookDockText("原文摘录")) {
+                            Text(quote)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Section(bookDockText("想法内容")) {
+                        TextEditor(text: $draftText)
+                            .frame(minHeight: 140)
+                    }
+                } else {
+                    Section(bookDockText("书签名称")) {
+                        TextField(bookDockText("输入书签名称"), text: $draftText)
+                    }
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle(mark.type == .note ? bookDockText("编辑想法") : bookDockText("编辑书签"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(bookDockText("取消")) { dismiss() }
+                        .disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(bookDockText("保存")) {
+                        Task { await save() }
+                    }
+                    .disabled(saving)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationBackground(Color(.systemGroupedBackground))
+    }
+
+    private func save() async {
+        saving = true
+        errorMessage = nil
+        defer { saving = false }
+        let updated = ReaderMark(
+            id: mark.id,
+            type: mark.type,
+            cfiRange: mark.cfiRange,
+            cfiAnchor: mark.cfiAnchor,
+            text: mark.type == .bookmark ? draftText.trimmingCharacters(in: .whitespacesAndNewlines) : mark.text,
+            note: mark.type == .note ? draftText : mark.note,
+            chapter: mark.chapter,
+            style: mark.style,
+            color: mark.color,
+            revisionId: mark.revisionID,
+            locationAvailable: mark.locationAvailable,
+            createdAt: mark.createdAt,
+            updatedAt: AutomaticReadingTimer.now,
+            images: mark.images
+        )
+        do {
+            try await ArchiveCommands.editNote(updated, content: content, server: model.server)
+            model.showToast(.success, bookDockText("已保存"))
+            dismiss()
+            await onSaved()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+struct ArchiveTimeFormSheet: View {
+    private enum Mode {
+        case archiveCreate(model: AppModel, content: ReadingContent, onSaved: () async -> Void)
+        case archiveEdit(model: AppModel, content: ReadingContent, editing: ReaderTime, onSaved: () async -> Void)
+        case manualConfirm(session: ReaderTime, onSave: (ReaderTime) -> Void, onDiscard: () -> Void)
+    }
+
+    private struct ManualBaseline {
+        let dateStr: String
+        let hours: Int
+        let minutes: Int
+        let recordStartTime: Bool
+        let startHourMinute: String
+        let startPercentText: String
+        let endPercentText: String
+    }
+
+    private let mode: Mode
+    private let manualBaseline: ManualBaseline?
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var dateValue: Date
+    @State private var hours: Int
+    @State private var minutes: Int
+    @State private var recordStartTime: Bool
+    @State private var startPercentText: String
+    @State private var endPercentText: String
+    @State private var markFinished = false
+    @State private var conflictingIDs: [String] = []
+    @State private var replaceOverlaps = false
+    @State private var submission: (fingerprint: String, requestID: String)?
+    @State private var saving = false
+    @State private var errorMessage: String?
+
+    private let presets = [15, 30, 60, 120]
+
+    init(model: AppModel, content: ReadingContent, editing: ReaderTime?, onSaved: @escaping () async -> Void) {
+        if let editing {
+            self.mode = .archiveEdit(model: model, content: content, editing: editing, onSaved: onSaved)
+        } else {
+            self.mode = .archiveCreate(model: model, content: content, onSaved: onSaved)
+        }
+        self.manualBaseline = nil
+
+        let initialDate: Date = {
+            if let ms = editing?.startedAt {
+                return Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
+            }
+            if let editing, let parsed = Self.parseDate(editing.date) {
+                return parsed
+            }
+            return .now
+        }()
+        let totalMins = editing.map { max(1, Int((Double($0.durationSeconds) / 60.0).rounded())) } ?? 30
+        let initialHours = min(24, totalMins / 60)
+        let initialMinutes = initialHours == 24 ? 0 : totalMins % 60
+        let hasStart = editing?.startedAt != nil
+
+        _dateValue = State(initialValue: initialDate)
+        _hours = State(initialValue: initialHours)
+        _minutes = State(initialValue: initialMinutes)
+        _recordStartTime = State(initialValue: hasStart)
+        _startPercentText = State(initialValue: Self.formatPercent(editing?.startFraction))
+        _endPercentText = State(initialValue: Self.formatPercent(editing?.endFraction))
+    }
+
+    init(manualSession: ReaderTime, onSave: @escaping (ReaderTime) -> Void, onDiscard: @escaping () -> Void) {
+        self.mode = .manualConfirm(session: manualSession, onSave: onSave, onDiscard: onDiscard)
+
+        let initialDate: Date = {
+            if let ms = manualSession.startedAt {
+                return Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
+            }
+            return Self.parseDate(manualSession.date) ?? .now
+        }()
+        let totalMins = max(1, Int((Double(manualSession.durationSeconds) / 60.0).rounded()))
+        let initialHours = min(24, totalMins / 60)
+        let initialMinutes = initialHours == 24 ? 0 : totalMins % 60
+        let hasStart = manualSession.startedAt != nil
+        let initialStartPct = Self.formatPercent(manualSession.startFraction)
+        let initialEndPct = Self.formatPercent(manualSession.endFraction)
+
+        self.manualBaseline = ManualBaseline(
+            dateStr: Self.formatDate(initialDate, in: .current),
+            hours: initialHours,
+            minutes: initialMinutes,
+            recordStartTime: hasStart,
+            startHourMinute: Self.formatHourMinute(initialDate, in: .current),
+            startPercentText: initialStartPct,
+            endPercentText: initialEndPct
+        )
+
+        _dateValue = State(initialValue: initialDate)
+        _hours = State(initialValue: initialHours)
+        _minutes = State(initialValue: initialMinutes)
+        _recordStartTime = State(initialValue: hasStart)
+        _startPercentText = State(initialValue: initialStartPct)
+        _endPercentText = State(initialValue: initialEndPct)
+    }
+
+    private var totalSeconds: Int {
+        hours * 3600 + minutes * 60
+    }
+
+    private var isValidDuration: Bool {
+        (60...86_400).contains(totalSeconds)
+    }
+
+    private var isManualConfirm: Bool {
+        if case .manualConfirm = mode { return true }
+        return false
+    }
+
+    private var isArchiveCreate: Bool {
+        if case .archiveCreate = mode { return true }
+        return false
+    }
+
+    private var isUntouchedManual: Bool {
+        guard let manualBaseline else { return false }
+        let sameDate = Self.formatDate(dateValue, in: .current) == manualBaseline.dateStr
+        let sameDuration = hours == manualBaseline.hours && minutes == manualBaseline.minutes
+        let sameStartToggle = recordStartTime == manualBaseline.recordStartTime
+        let sameStartTime = !recordStartTime || Self.formatHourMinute(dateValue, in: .current) == manualBaseline.startHourMinute
+        let sameProgress = startPercentText.trimmingCharacters(in: .whitespacesAndNewlines) == manualBaseline.startPercentText
+            && endPercentText.trimmingCharacters(in: .whitespacesAndNewlines) == manualBaseline.endPercentText
+        return sameDate && sameDuration && sameStartToggle && sameStartTime && sameProgress
+    }
+
+    private var canSave: Bool {
+        isUntouchedManual || isValidDuration
+    }
+
+    private var sheetTitle: String {
+        switch mode {
+        case .archiveCreate: return bookDockText("补录阅读时长")
+        case .archiveEdit: return bookDockText("编辑阅读时长")
+        case .manualConfirm: return bookDockText("保存本次阅读")
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    VStack(spacing: 4) {
+                        HStack(spacing: 8) {
+                            ForEach(presets, id: \.self) { preset in
+                                let selected = (hours * 60 + minutes) == preset
+                                Button {
+                                    hours = preset / 60
+                                    minutes = preset % 60
+                                } label: {
+                                    Text(preset < 60 ? bookDockText("\(preset)分") : bookDockText("\(preset / 60)小时"))
+                                        .font(.subheadline.weight(.medium))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(
+                                            selected
+                                                ? Color.primary
+                                                : Color(.tertiarySystemFill),
+                                            in: Capsule()
+                                        )
+                                        .foregroundStyle(selected ? Color(.systemBackground) : .primary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.top, 2)
+
+                        HStack(spacing: 0) {
+                            Picker(bookDockText("小时"), selection: $hours) {
+                                ForEach(0...24, id: \.self) { value in
+                                    Text("\(value) \(bookDockText("小时"))")
+                                        .tag(value)
+                                }
+                            }
+                            .pickerStyle(.wheel)
+                            .labelsHidden()
+                            .frame(maxWidth: .infinity)
+                            .clipped()
+
+                            Picker(bookDockText("分钟"), selection: $minutes) {
+                                ForEach(0...59, id: \.self) { value in
+                                    Text("\(value) \(bookDockText("分钟"))")
+                                        .tag(value)
+                                }
+                            }
+                            .pickerStyle(.wheel)
+                            .labelsHidden()
+                            .frame(maxWidth: .infinity)
+                            .clipped()
+                        }
+                        .frame(height: 150)
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0),
+                                    .init(color: .black, location: 0.14),
+                                    .init(color: .black, location: 0.86),
+                                    .init(color: .clear, location: 1)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .onChange(of: hours) { _, newHours in
+                            if newHours == 24 { minutes = 0 }
+                        }
+                        .onChange(of: minutes) { _, newMinutes in
+                            if hours == 24 && newMinutes != 0 { minutes = 0 }
+                        }
+                    }
+                } header: {
+                    Text(bookDockText("阅读时长"))
+                } footer: {
+                    if case let .manualConfirm(session, _, _) = mode, isUntouchedManual, session.durationSeconds < 60 {
+                        Text(bookDockText("本次计时 \(session.durationSeconds) 秒，直接保存将保留精确秒数。"))
+                    }
+                }
+
+                Section {
+                    DatePicker(
+                        bookDockText("阅读时间"),
+                        selection: $dateValue,
+                        displayedComponents: recordStartTime ? [.date, .hourAndMinute] : .date
+                    )
+                    Toggle(bookDockText("记录开始时间"), isOn: $recordStartTime.animation(.easeInOut(duration: 0.2)))
+                }
+
+                Section(bookDockText("阅读进度")) {
+                    HStack(spacing: 12) {
+                        HStack(spacing: 8) {
+                            Text(bookDockText("起始"))
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 4)
+                            HStack(spacing: 3) {
+                                TextField("—", text: $startPercentText)
+                                    .keyboardType(.decimalPad)
+                                    .multilineTextAlignment(.trailing)
+                                    .monospacedDigit()
+                                    .frame(width: 40)
+                                Text("%")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize()
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color(.tertiarySystemFill), in: Capsule())
+                        }
+
+                        HStack(spacing: 8) {
+                            Text(bookDockText("结束"))
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 4)
+                            HStack(spacing: 3) {
+                                TextField("—", text: $endPercentText)
+                                    .keyboardType(.decimalPad)
+                                    .multilineTextAlignment(.trailing)
+                                    .monospacedDigit()
+                                    .frame(width: 40)
+                                Text("%")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize()
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color(.tertiarySystemFill), in: Capsule())
+                        }
+                    }
+
+                    if isArchiveCreate {
+                        Toggle(bookDockText("同时标记为已读完"), isOn: $markFinished)
+                    }
+                }
+
+                if !conflictingIDs.isEmpty && isArchiveCreate {
+                    Section {
+                        Toggle(bookDockText("替换当前轮次的重叠记录"), isOn: $replaceOverlaps)
+                            .tint(.orange)
+                    } footer: {
+                        Text(bookDockText("所选时间段与本书当前轮次已有记录重叠。开启后将替换重叠记录并保存。"))
+                    }
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle(sheetTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .onChange(of: dateValue) { _, _ in clearConflicts() }
+            .onChange(of: hours) { _, _ in clearConflicts() }
+            .onChange(of: minutes) { _, _ in clearConflicts() }
+            .onChange(of: recordStartTime) { _, _ in clearConflicts() }
+            .onChange(of: startPercentText) { _, _ in clearConflicts() }
+            .onChange(of: endPercentText) { _, _ in clearConflicts() }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(isManualConfirm ? bookDockText("放弃") : bookDockText("取消"), role: isManualConfirm ? .destructive : nil) {
+                        if case let .manualConfirm(_, _, onDiscard) = mode {
+                            onDiscard()
+                        }
+                        dismiss()
+                    }
+                    .disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(bookDockText("保存")) {
+                        Task { await save() }
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(saving || !canSave)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationBackground(Color(.systemGroupedBackground))
+    }
+
+    private func clearConflicts() {
+        conflictingIDs = []
+        replaceOverlaps = false
+    }
+
+    private func save() async {
+        saving = true
+        errorMessage = nil
+        defer { saving = false }
+
+        let zone = TimeZone.current
+        let dateStr = Self.formatDate(dateValue, in: zone)
+        let startedAtMs: Int? = {
+            guard recordStartTime else { return nil }
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = zone
+            let comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: dateValue)
+            var merged = DateComponents()
+            merged.year = comps.year
+            merged.month = comps.month
+            merged.day = comps.day
+            merged.hour = comps.hour
+            merged.minute = comps.minute
+            merged.second = 0
+            return cal.date(from: merged).map { Int($0.timeIntervalSince1970 * 1000) }
+        }()
+
+        let parsedProgress: (start: Double?, end: Double?)
+        do {
+            parsedProgress = try parseProgressRange()
+        } catch let validationError as ProgressValidationError {
+            errorMessage = validationError.message
+            return
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+
+        switch mode {
+        case let .manualConfirm(session, onSave, _):
+            if isUntouchedManual {
+                onSave(session)
+            } else {
+                let updated = ReaderTime(
+                    id: session.id,
+                    startedAt: startedAtMs,
+                    endedAt: startedAtMs.map { $0 + totalSeconds * 1000 },
+                    durationSeconds: totalSeconds,
+                    date: dateStr,
+                    timezone: zone.identifier,
+                    source: session.source ?? "manual",
+                    revisionId: session.revisionId,
+                    startFraction: parsedProgress.start,
+                    endFraction: parsedProgress.end
+                )
+                onSave(updated)
+            }
+            dismiss()
+
+        case let .archiveEdit(model, content, editing, onSaved):
+            let input = ArchiveTimeInput(
+                date: dateStr,
+                durationSeconds: totalSeconds,
+                startedAt: startedAtMs,
+                timezone: zone.identifier,
+                replaceSessionIDs: [],
+                startFraction: parsedProgress.start,
+                endFraction: parsedProgress.end
+            )
+            do {
+                try await ArchiveCommands.editTime(input, original: editing, content: content, server: model.server)
+                model.showToast(.success, bookDockText("已更新阅读记录"))
+                dismiss()
+                await onSaved()
+            } catch {
+                if ArchiveCommands.conflictDetails(from: error) != nil {
+                    errorMessage = bookDockText("该时间段与已有阅读记录重叠，请调整开始时间或时长。")
+                } else {
+                    errorMessage = error.localizedDescription
+                }
+            }
+
+        case let .archiveCreate(model, content, onSaved):
+            let replaceIDs = replaceOverlaps ? conflictingIDs : []
+            let input = ArchiveTimeInput(
+                date: dateStr,
+                durationSeconds: totalSeconds,
+                startedAt: startedAtMs,
+                timezone: zone.identifier,
+                replaceSessionIDs: replaceIDs,
+                startFraction: parsedProgress.start,
+                endFraction: parsedProgress.end,
+                finished: markFinished
+            )
+            do {
+                let startKey = parsedProgress.start.map { String(format: "%.6f", $0) } ?? "nil"
+                let endKey = parsedProgress.end.map { String(format: "%.6f", $0) } ?? "nil"
+                let fingerprint = "\(dateStr)|\(totalSeconds)|\(startedAtMs.map(String.init) ?? "nil")|\(startKey)|\(endKey)|\(markFinished)|\(replaceIDs.joined(separator: ","))"
+                let requestID: String
+                if let existing = submission, existing.fingerprint == fingerprint {
+                    requestID = existing.requestID
+                } else {
+                    requestID = UUID().uuidString
+                    submission = (fingerprint, requestID)
+                }
+                _ = try await ArchiveCommands.addTime(input, requestID: requestID, content: content, server: model.server)
+                model.showToast(.success, bookDockText("已补录阅读时长"))
+                dismiss()
+                await onSaved()
+            } catch {
+                if let conflict = ArchiveCommands.conflictDetails(from: error) {
+                    if conflict.hasUnreplaceableConflicts || conflict.conflictingSessionIds.isEmpty {
+                        conflictingIDs = []
+                        replaceOverlaps = false
+                        errorMessage = bookDockText("该时间段与已有阅读记录重叠，请调整开始时间或时长。")
+                    } else {
+                        conflictingIDs = conflict.conflictingSessionIds
+                        errorMessage = bookDockText("该时间段与当前轮次已有记录重叠，可勾选下方选项替换后保存。")
+                    }
+                } else {
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private struct ProgressValidationError: Error {
+        let message: String
+    }
+
+    private func parseProgressRange() throws -> (start: Double?, end: Double?) {
+        let rawStart = startPercentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawEnd = endPercentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if rawStart.isEmpty && rawEnd.isEmpty { return (nil, nil) }
+        guard !rawStart.isEmpty && !rawEnd.isEmpty else {
+            throw ProgressValidationError(message: bookDockText("请同时填写起始和结束进度。"))
+        }
+        guard let startPct = Double(rawStart), let endPct = Double(rawEnd),
+              startPct.isFinite, endPct.isFinite,
+              (0...100).contains(startPct), (0...100).contains(endPct) else {
+            throw ProgressValidationError(message: bookDockText("请输入 0 到 100 之间的进度。"))
+        }
+        guard endPct >= startPct else {
+            throw ProgressValidationError(message: bookDockText("结束进度不能小于起始进度。"))
+        }
+        return (startPct / 100.0, endPct / 100.0)
+    }
+
+    private static func formatPercent(_ fraction: Double?) -> String {
+        guard let fraction, fraction.isFinite else { return "" }
+        let pct = min(100, max(0, fraction * 100))
+        let rounded = (pct * 100).rounded() / 100
+        if rounded == rounded.rounded() {
+            return String(Int(rounded))
+        }
+        return String(format: "%.2f", rounded).replacingOccurrences(of: #"0+$"#, with: "", options: .regularExpression)
+    }
+
+    private static func parseDate(_ iso: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.date(from: iso)
+    }
+
+    private static func formatDate(_ date: Date, in zone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = zone
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+
+    private static func formatHourMinute(_ date: Date, in zone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = zone
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
     }
 }
 
@@ -995,5 +2289,46 @@ private extension ArchiveBookDetailData {
             initialSegment: .notes
         )
     }
+}
+
+#Preview("补录阅读时长") {
+    ArchiveTimeFormSheet(
+        model: .preview(),
+        content: .device(bookID: UUID(), revisionID: "preview"),
+        editing: nil
+    ) {}
+}
+
+#Preview("保存手动计时") {
+    let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+    return ArchiveTimeFormSheet(
+        manualSession: ReaderTime(
+            id: "preview-manual",
+            startedAt: nowMs - 1_500_000,
+            endedAt: nowMs,
+            durationSeconds: 1_500,
+            date: AppModel.dayString(daysOffset: 0),
+            timezone: TimeZone.current.identifier,
+            source: "manual"
+        ),
+        onSave: { _ in },
+        onDiscard: {}
+    )
+}
+
+#Preview("编辑想法") {
+    ArchiveNoteEditSheet(
+        model: .preview(),
+        content: .device(bookID: UUID(), revisionID: "preview"),
+        mark: ArchiveBookDetailData.previewSample.marks[0]
+    ) {}
+}
+
+#Preview("编辑书签") {
+    ArchiveNoteEditSheet(
+        model: .preview(),
+        content: .device(bookID: UUID(), revisionID: "preview"),
+        mark: ArchiveBookDetailData.previewSample.marks[2]
+    ) {}
 }
 #endif

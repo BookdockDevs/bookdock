@@ -11,9 +11,12 @@ struct ReaderRecordsSheet: View {
     let revisionID: String
     let fraction: Double?
     let busy: Bool
+    var annotationCommands: AnnotationCommands? = nil
+    var server: BookDockServer? = nil
     let onJump: (String) -> Void
     let onEditMark: (ReaderMark) -> Void
     let onDeleteMark: (ReaderMark) -> Void
+    var onShareMark: ((ReaderMark) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var selectedTab: SectionTab = .notes
@@ -193,6 +196,15 @@ struct ReaderRecordsSheet: View {
                             .multilineTextAlignment(.leading)
                     }
 
+                    if let imgs = mark.images, !imgs.isEmpty, let annotationCommands {
+                        IdeaImageStripView(
+                            images: imgs,
+                            commands: annotationCommands,
+                            server: server,
+                            thumbnailSize: 56
+                        )
+                    }
+
                     if let chapter = mark.chapter, !chapter.isEmpty, !mark.text.isEmpty {
                         Text(chapter)
                             .font(.caption2)
@@ -213,6 +225,15 @@ struct ReaderRecordsSheet: View {
             .disabled(cfi == nil)
 
             Menu {
+                if let onShareMark,
+                   !mark.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                   mark.note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                    Button {
+                        onShareMark(mark)
+                    } label: {
+                        Label(bookDockText("分享"), systemImage: "square.and.arrow.up")
+                    }
+                }
                 Button(bookDockText("编辑")) {
                     onEditMark(mark)
                 }

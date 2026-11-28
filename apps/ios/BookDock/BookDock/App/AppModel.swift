@@ -139,9 +139,39 @@ enum LibraryBookItem: Identifiable, Hashable {
         }
     }
 
+    var isPinned: Bool {
+        switch self {
+        case .device(let book, _): return book.pinned == true
+        case .server(let book, _): return book.pinnedAt != nil
+        }
+    }
+
+    var isHidden: Bool {
+        switch self {
+        case .device(let book, _): return book.hidden == true
+        case .server(let book, _): return book.hidden == true
+        }
+    }
+
+    var allAuthors: [String] {
+        switch self {
+        case .device(let book, _): return book.authors ?? []
+        case .server(let book, _): return book.authors ?? (author.map { [$0] } ?? [])
+        }
+    }
+
+    var seriesName: String? {
+        switch self {
+        case .device(let book, _): return book.effectiveMetadata.series
+        case .server(let book, _): return book.sharedMetadata?.series ?? book.meta?.bookmeta?.series
+        }
+    }
+
     var customPaletteId: String? {
-        if case .server(let book, _) = self { return book.coverPaletteId }
-        return nil
+        switch self {
+        case .device(let book, _): return book.coverPaletteId
+        case .server(let book, _): return book.coverPaletteId
+        }
     }
 
     var coverBookID: String? {
@@ -187,6 +217,7 @@ struct ArchiveBookEntry: Identifiable, Hashable {
     let coverKey: String?
     let paletteSeed: String
     let customPaletteId: String?
+    var reviews: Int = 0
 
     var totalNotes: Int { highlights + ideas + bookmarks }
     var isOpenable: Bool { !isImported && !isCatalogRemoved }
@@ -231,6 +262,26 @@ struct ArchiveMarkItem: Identifiable, Hashable {
     let chapter: String?
     let color: String
     let createdAt: Int?
+    var style: String = "highlight"
+    var cfiRange: String? = nil
+    var cfiAnchor: String? = nil
+    var revisionID: String? = nil
+    var locationAvailable: Bool? = nil
+    var images: [ReaderContentImage]? = nil
+
+    func navigation(in revision: String) -> String? {
+        guard locationAvailable != false, revisionID == nil || revisionID == revision else { return nil }
+        return [cfiRange, cfiAnchor].compactMap { $0 }.first { $0.hasPrefix("epubcfi(") }
+    }
+}
+
+struct ArchiveRoundSummary: Identifiable, Hashable {
+    let id: String
+    let ordinal: Int
+    let status: String
+    let startedAt: Int?
+    let endedAt: Int?
+    let totalSeconds: Int?
 }
 
 struct ArchiveBookDetailData {
@@ -240,12 +291,18 @@ struct ArchiveBookDetailData {
     let readingDays: Int
     var daily: [BookDockServer.ReadingDailyItem] = []
     var roundCount: Int = 1
+    var rounds: [ArchiveRoundSummary] = []
+    var currentRound: ArchiveRoundSummary? = nil
+    var sourceAvailable: Bool = true
+    var nextSessionCursor: String? = nil
     var remainingSeconds: Int? = nil
     var totalWordsRead: Int? = nil
     var earliestDate: String? = nil
+    var deviceReview: DeviceBookReview? = nil
+    var instanceReviews: [InstanceReview] = []
 }
 
-struct ArchiveStatsSnapshot {
+struct ArchiveStatsSnapshot: Codable {
     let summary: BookDockServer.ReadingSummary?
     let daily: [BookDockServer.ReadingDailyItem]
     let yearlyDaily: [BookDockServer.ReadingDailyItem]
@@ -273,6 +330,7 @@ final class AppModel {
     private(set) var deviceBooks: [DeviceBook] = []
     private(set) var deviceReadStatuses: [UUID: ReaderReadStatus] = [:]
     var appPreferences = AppPreferences.load() { didSet { appPreferences.save() } }
+    private(set) var deviceTimerExpiry: Int?
     private(set) var serverPreferences: BookDockServer.Preferences? {
         didSet {
             if let key = serverSettingsKey, let serverPreferences, let data = try? JSONEncoder().encode(serverPreferences) {
@@ -281,6 +339,7 @@ final class AppModel {
         }
     }
     private(set) var activeAccount: BookDockServer.Account?
+    var unreadNotificationCount = 0
     private(set) var instance: BookDockServer.Instance?
     private(set) var instanceVersion: String?
     private(set) var serverRecentBooks: [ServerBook] = []
@@ -304,6 +363,7 @@ final class AppModel {
     private(set) var deviceCatalogSnapshot = DeviceCatalogStore.Snapshot()
     private var deviceTaxonomy = DeviceCatalogStore.Projection()
     private(set) var searchHistory: [String] = []
+    var deviceTrashRetentionDays: Int = DeviceLibrary.trashRetentionDays
 
     var activeLibrary: ServerLibrary?
     var viewingRecentlyDeleted: Bool = false
@@ -312,6 +372,9 @@ final class AppModel {
     var selectedTag: ServerTag?
     var sourceFilter: LibrarySourceFilter = .all
     var formatFilter: String? = nil
+    var authorFilter: String? = nil
+    var seriesFilter: String? = nil
+    var showsHiddenBooks = false
     var readStatusFilter: ReaderReadStatus? = nil
     var sortBy: BookSortField = .lastReadAt
     var sortOrder: BookSortOrder = .desc
@@ -421,6 +484,18 @@ final class AppModel {
         if server === connection { serverPreferences = result }
     }
 
+    var trashAutoCleanDays: Int {
+        server == nil ? deviceTrashRetentionDays : (serverPreferences?.trash?.autoCleanDays ?? deviceTrashRetentionDays)
+    }
+
+    func setTrashAutoCleanDays(_ days: Int) async throws {
+        try DeviceLibrary.setTrashRetentionDays(days)
+        deviceTrashRetentionDays = DeviceLibrary.trashRetentionDays
+        guard let connection = server else { return }
+        let result = try await connection.setTrashAutoCleanDays(days)
+        if server === connection { serverPreferences = result }
+    }
+
     private var usesDeviceDirectory: Bool { activeLibrary == nil && (server == nil || sourceFilter == .all || sourceFilter == .device) }
 
     private var usesServerDirectory: Bool { activeLibrary != nil || (server != nil && sourceFilter != .device) }
@@ -502,6 +577,53 @@ final class AppModel {
         return ids.compactMap { rows[$0] }
     }
 
+    var availableAuthors: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        let appendName: (String) -> Void = { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let key = trimmed.lowercased()
+            if seen.insert(key).inserted {
+                result.append(trimmed)
+            }
+        }
+        if activeLibrary == nil {
+            for book in deviceBooks where showsHiddenBooks || book.hidden != true {
+                for name in book.authors ?? [] { appendName(name) }
+            }
+        }
+        for book in serverBooks where showsHiddenBooks || book.hidden != true {
+            if let authors = book.authors, !authors.isEmpty {
+                for name in authors { appendName(name) }
+            } else if let author = book.author {
+                appendName(author)
+            }
+        }
+        return result.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    var availableSeries: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        let appendSeries: (String?) -> Void = { raw in
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return }
+            let key = trimmed.lowercased()
+            if seen.insert(key).inserted {
+                result.append(trimmed)
+            }
+        }
+        if activeLibrary == nil {
+            for book in deviceBooks where showsHiddenBooks || book.hidden != true {
+                appendSeries(book.effectiveMetadata.series)
+            }
+        }
+        for book in serverBooks where showsHiddenBooks || book.hidden != true {
+            appendSeries(book.sharedMetadata?.series ?? book.meta?.bookmeta?.series)
+        }
+        return result.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
     var hasActiveFilters: Bool {
         activeLibrary != nil
             || selectedShelf != nil
@@ -509,6 +631,8 @@ final class AppModel {
             || selectedTag != nil
             || sourceFilter != .all
             || formatFilter != nil
+            || authorFilter != nil
+            || seriesFilter != nil
             || readStatusFilter != nil
             || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -522,7 +646,8 @@ final class AppModel {
             categoryPath: selectedCategory?.path,
             tag: selectedTag?.name,
             format: formatFilter,
-            readStatus: activeLibrary == nil ? readStatusFilter : nil
+            readStatus: activeLibrary == nil ? readStatusFilter : nil,
+            author: authorFilter, series: seriesFilter, showHidden: showsHiddenBooks
         )
     }
 
@@ -539,7 +664,7 @@ final class AppModel {
             } else if sourceFilter == .device {
                 return []
             }
-            return applyLocalSearchAndFormat(to: items)
+            return applyLocalSearchAndFormat(to: items, serverFiltered: serverBooksFilter == currentQueryFilter)
         }
 
         let showDevice = sourceFilter == .all || sourceFilter == .device
@@ -582,9 +707,20 @@ final class AppModel {
         return sortItemsLocally(items)
     }
 
-    private func applyLocalSearchAndFormat(to items: [LibraryBookItem]) -> [LibraryBookItem] {
+    private func applyLocalSearchAndFormat(to items: [LibraryBookItem], serverFiltered: Bool = false) -> [LibraryBookItem] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return items.filter { item in
+            if !viewingRecentlyDeleted && !showsHiddenBooks &&
+                (item.deviceBook?.hidden == true || item.serverBook?.hidden == true) { return false }
+            if let authorFilter, !serverFiltered {
+                let authors = item.deviceBook?.authors ?? item.serverBook?.authors ?? item.author.map { [$0] } ?? []
+                if !authors.contains(where: { $0.localizedCaseInsensitiveCompare(authorFilter) == .orderedSame }) { return false }
+            }
+            if let seriesFilter, !serverFiltered {
+                let series = item.deviceBook?.effectiveMetadata.series ?? item.serverBook?.sharedMetadata?.series
+                    ?? item.serverBook?.meta?.bookmeta?.series
+                if series?.localizedCaseInsensitiveCompare(seriesFilter) != .orderedSame { return false }
+            }
             if let formatFilter, item.format.lowercased() != formatFilter.lowercased() {
                 return false
             }
@@ -614,7 +750,11 @@ final class AppModel {
         }
         guard let ids = try? deviceCatalog.orderBooks(rows, direction: sortOrder) else { return items }
         let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return ids.compactMap { byID[$0] }
+        let ordered = ids.compactMap { byID[$0] }
+        func pinned(_ item: LibraryBookItem) -> Bool {
+            item.deviceBook?.pinned == true || item.serverBook?.pinnedAt != nil
+        }
+        return ordered.filter(pinned) + ordered.filter { !pinned($0) }
     }
 
     func showToast(_ style: ToastMessage.Style, _ text: String) {
@@ -652,20 +792,22 @@ final class AppModel {
     }
 
     func refreshReadingSummary() throws {
-        let books = try DeviceBook.list(includeRemoved: true) + DeviceBook.list(deleted: true)
+        let books = try deviceBooksInArchive()
         var records: [ReaderDeviceRecords] = []
+        var statisticsBooks: [DeviceReadingStatistics.Book] = []
         var entries: [ArchiveBookEntry] = []
         for book in books {
             let record = try DeviceReadingRecords(content: book.content).load()
             records.append(record)
+            statisticsBooks.append(deviceStatisticsBook(book, record))
             let duration = record.sessions.reduce(0) { $0 + $1.durationSeconds }
             let highlights = record.marks.filter { $0.type == .highlight }.count
             let ideas = record.marks.filter { $0.type == .note }.count
             let bookmarks = record.marks.filter { $0.type == .bookmark }.count
-            if duration > 0 || !record.marks.isEmpty {
-                let uniqueDays = Set(record.sessions.filter { $0.durationSeconds >= 60 }.map(\.date)).count
+            if duration > 0 || !record.marks.isEmpty || record.review != nil {
+                let uniqueDays = ReaderTime.dailyTotals(record.sessions).values.filter { $0 >= 60 }.count
                 let latestSessionMs = record.sessions.compactMap { $0.endedAt ?? $0.startedAt }.max()
-                let lastActivity = max(record.lastReadAt ?? 0, latestSessionMs ?? 0)
+                let lastActivity = max(record.lastReadAt ?? 0, latestSessionMs ?? 0, record.review?.updatedAt ?? 0)
                 entries.append(ArchiveBookEntry(
                     id: "device:\(book.id.uuidString)",
                     title: book.title,
@@ -686,14 +828,26 @@ final class AppModel {
                     serverBookID: nil,
                     coverKey: nil,
                     paletteSeed: book.id.uuidString,
-                    customPaletteId: nil
+                    customPaletteId: nil,
+                    reviews: record.review == nil ? 0 : 1
                 ))
             }
         }
+        for entry in try DeviceHistoryImport.entries() {
+            entries.append(ArchiveBookEntry(id: entry.id, title: entry.title, author: entry.author, format: "epub",
+                readStatus: nil, progress: nil, durationSeconds: entry.durationSeconds, readingDays: nil,
+                highlights: entry.marks.filter { $0.type == .highlight }.count, ideas: entry.marks.filter { $0.type == .note }.count,
+                bookmarks: 0, lastActivityAt: entry.lastActivityAt, isDevice: true, isImported: true,
+                isCatalogRemoved: false, deviceBookID: nil, serverBookID: nil, coverKey: nil,
+                paletteSeed: entry.id, customPaletteId: nil))
+            statisticsBooks.append(.init(id: entry.id, title: entry.title, author: entry.author,
+                                         records: entry.records, undatedSeconds: entry.durationSeconds))
+        }
         deviceArchiveEntries = entries
-        var merged = try deviceCatalog.readingSummary(records, today: Self.today, remote: serverReadingSummary)
-        merged.currentStreak = serverReadingSummary?.currentStreak
-        readingSummary = merged
+        deviceTimerExpiry = records.compactMap { $0.automaticDraft?.expiresAt }.min()
+        let today = Self.today
+        let local = DeviceReadingStatistics.make(statisticsBooks, from: nil, to: nil, yearFrom: today, today: today).summary
+        readingSummary = try deviceCatalog.mergeReadingSummary(remote: serverReadingSummary, device: local)
     }
 
     var archiveBooks: [ArchiveBookEntry] {
@@ -718,7 +872,8 @@ final class AppModel {
                 serverBookID: item.bookVersionId,
                 coverKey: item.coverKey,
                 paletteSeed: item.coverPaletteKey ?? item.bookVersionId,
-                customPaletteId: item.coverPaletteId
+                customPaletteId: item.coverPaletteId,
+                reviews: item.reviews
             )
         }
         return (deviceArchiveEntries + remoteEntries).sorted {
@@ -760,7 +915,7 @@ final class AppModel {
             }
             guard let record = try? DeviceReadingRecords(content: deviceBook.content).load() else { return nil }
             let duration = record.sessions.reduce(0) { $0 + $1.durationSeconds }
-            guard duration > 0 || !record.marks.isEmpty else { return nil }
+            guard duration > 0 || !record.marks.isEmpty || record.review != nil else { return nil }
             return ArchiveBookEntry(
                 id: "device:\(deviceBook.id.uuidString)",
                 title: deviceBook.title,
@@ -769,7 +924,7 @@ final class AppModel {
                 readStatus: record.status,
                 progress: record.fraction.map { $0 * 100 },
                 durationSeconds: duration,
-                readingDays: Set(record.sessions.filter { $0.durationSeconds >= 60 }.map(\.date)).count,
+                readingDays: ReaderTime.dailyTotals(record.sessions).values.filter { $0 >= 60 }.count,
                 highlights: record.marks.filter { $0.type == .highlight }.count,
                 ideas: record.marks.filter { $0.type == .note }.count,
                 bookmarks: record.marks.filter { $0.type == .bookmark }.count,
@@ -781,19 +936,88 @@ final class AppModel {
                 serverBookID: nil,
                 coverKey: nil,
                 paletteSeed: deviceBook.id.uuidString,
-                customPaletteId: nil
+                customPaletteId: nil,
+                reviews: record.review == nil ? 0 : 1
             )
         case .server(let serverBook, _):
             return archiveBooks.first(where: { $0.serverBookID == serverBook.id })
         }
     }
 
+    func archiveEntryOrPlaceholder(for book: LibraryBookItem) -> ArchiveBookEntry {
+        if let existing = archiveEntry(for: book) {
+            return existing
+        }
+        switch book {
+        case .device(let deviceBook, let readStatus):
+            return ArchiveBookEntry(
+                id: "device:\(deviceBook.id.uuidString)",
+                title: deviceBook.title,
+                author: deviceBook.authors?.first,
+                format: deviceBook.format,
+                readStatus: readStatus,
+                progress: deviceBook.readFraction.map { $0 * 100 },
+                durationSeconds: 0,
+                readingDays: 0,
+                highlights: 0,
+                ideas: 0,
+                bookmarks: 0,
+                lastActivityAt: deviceBook.lastReadAt,
+                isDevice: true,
+                isImported: false,
+                isCatalogRemoved: false,
+                deviceBookID: deviceBook.id,
+                serverBookID: nil,
+                coverKey: nil,
+                paletteSeed: deviceBook.id.uuidString,
+                customPaletteId: nil
+            )
+        case .server(let serverBook, _):
+            return ArchiveBookEntry(
+                id: "server:\(serverBook.id)",
+                title: serverBook.title,
+                author: serverBook.author,
+                format: serverBook.format,
+                readStatus: serverBook.readStatus,
+                progress: serverBook.progress,
+                durationSeconds: 0,
+                readingDays: 0,
+                highlights: 0,
+                ideas: 0,
+                bookmarks: 0,
+                lastActivityAt: serverBook.lastReadAt,
+                isDevice: false,
+                isImported: false,
+                isCatalogRemoved: false,
+                deviceBookID: nil,
+                serverBookID: serverBook.id,
+                coverKey: serverBook.coverKey,
+                paletteSeed: serverBook.coverPaletteKey ?? serverBook.id,
+                customPaletteId: serverBook.coverPaletteId
+            )
+        }
+    }
+
+    func archiveReadingContent(for entry: ArchiveBookEntry) -> ReadingContent? {
+        if let deviceID = entry.deviceBookID {
+            return try? DeviceLibrary.book(deviceID).content
+        }
+        if let serverID = entry.serverBookID, let server, let account = server.account {
+            let revision = downloadedBooks.first(where: { $0.id == serverID })?.revisionId
+                ?? serverBooks.first(where: { $0.id == serverID })?.revisionId
+                ?? ""
+            return .server(instance: account.instance, accountID: account.id, bookVersionID: serverID, revisionID: revision)
+        }
+        return nil
+    }
+
     func refreshArchive() async {
         try? refreshReadingSummary()
         let weekRange = Self.currentWeekRange()
+        let localDaily = localDailyReading(from: weekRange.from, to: weekRange.to)
+        recentDailyReading = localDaily
         guard let connection = server else {
             archiveOfflineFallback = false
-            recentDailyReading = localDailyReading(from: weekRange.from, to: weekRange.to)
             return
         }
         do {
@@ -801,24 +1025,24 @@ final class AppModel {
             async let booksTask = connection.archiveBooks()
             async let dailyTask = connection.readingDaily(from: weekRange.from, to: weekRange.to)
             let (_, fetched, daily) = try await (homeTask, booksTask, dailyTask)
-            guard server === connection else { return }
+            guard server === connection, !Task.isCancelled else { return }
             serverArchiveBooks = fetched
-            recentDailyReading = daily
+            recentDailyReading = try deviceCatalog.mergeDailyReading(remote: daily,
+                device: localDailyReading(from: weekRange.from, to: weekRange.to))
             archiveOfflineFallback = false
         } catch where BookDockServer.isTransportFailure(error) {
+            guard server === connection else { return }
             archiveOfflineFallback = true
-            recentDailyReading = localDailyReading(from: weekRange.from, to: weekRange.to)
         } catch {
-            // Keep existing cached archive data on transient errors
+            // The local projection is already visible while the instance is unavailable.
         }
     }
 
     func loadArchiveStats(from: String?, to: String?, includeYearlyHeatmap: Bool) async throws -> ArchiveStatsSnapshot {
         let today = Self.today
         let yearAgo = Self.dayString(daysOffset: -364)
-        guard let connection = server else {
-            return localArchiveStats(from: from, to: to, yearFrom: yearAgo, today: today)
-        }
+        let local = localArchiveStats(from: from, to: to, yearFrom: includeYearlyHeatmap ? yearAgo : nil, today: today)
+        guard let connection = server else { return local }
         do {
             async let summaryTask = connection.readingSummary(today: today, from: from, to: to)
             async let dailyTask = connection.readingDaily(from: from, to: to)
@@ -826,136 +1050,95 @@ final class AppModel {
             async let byBookTask = connection.readingByBook(from: from, to: to)
             async let byCategoryTask = connection.readingByCategory(from: from, to: to)
             async let byTagTask = connection.readingByTag(from: from, to: to)
-            if includeYearlyHeatmap {
-                async let yearlyTask = connection.readingDaily(from: yearAgo, to: today)
-                let (summary, daily, hourly, byBook, byCategory, byTag, yearly) = try await (
-                    summaryTask, dailyTask, hourlyTask, byBookTask, byCategoryTask, byTagTask, yearlyTask
-                )
-                return ArchiveStatsSnapshot(
-                    summary: summary,
-                    daily: daily,
-                    yearlyDaily: yearly,
-                    hourly: hourly,
-                    byBook: byBook,
-                    byCategory: byCategory,
-                    byTag: byTag
-                )
-            } else {
-                let (summary, daily, hourly, byBook, byCategory, byTag) = try await (
-                    summaryTask, dailyTask, hourlyTask, byBookTask, byCategoryTask, byTagTask
-                )
-                return ArchiveStatsSnapshot(
-                    summary: summary,
-                    daily: daily,
-                    yearlyDaily: [],
-                    hourly: hourly,
-                    byBook: byBook,
-                    byCategory: byCategory,
-                    byTag: byTag
-                )
-            }
+            async let yearlyTask: [BookDockServer.ReadingDailyItem] = includeYearlyHeatmap
+                ? connection.readingDaily(from: yearAgo, to: today) : []
+            let remote = try await ArchiveStatsSnapshot(summary: summaryTask, daily: dailyTask, yearlyDaily: yearlyTask,
+                hourly: hourlyTask, byBook: byBookTask, byCategory: byCategoryTask, byTag: byTagTask)
+            guard server === connection, !Task.isCancelled else { throw CancellationError() }
+            return try deviceCatalog.mergeReadingStats(remote: remote, device: local)
         } catch where BookDockServer.isTransportFailure(error) {
-            return localArchiveStats(from: from, to: to, yearFrom: yearAgo, today: today)
+            guard server === connection, !Task.isCancelled else { throw CancellationError() }
+            return local
         }
     }
 
     private func localDailyReading(from: String?, to: String?) -> [BookDockServer.ReadingDailyItem] {
         var byDate: [String: Int] = [:]
-        for book in deviceBooks {
+        for book in (try? deviceBooksInArchive()) ?? deviceBooks {
             guard let record = try? DeviceReadingRecords(content: book.content).load() else { continue }
-            for session in record.sessions {
-                if let from, session.date < from { continue }
-                if let to, session.date > to { continue }
-                byDate[session.date, default: 0] += session.durationSeconds
+            for (date, seconds) in ReaderTime.dailyTotals(record.sessions) {
+                if let from, date < from { continue }
+                if let to, date > to { continue }
+                byDate[date, default: 0] += seconds
             }
         }
         return byDate.keys.sorted().map { BookDockServer.ReadingDailyItem(date: $0, durationSeconds: byDate[$0] ?? 0) }
     }
 
-    private func localArchiveStats(from: String?, to: String?, yearFrom: String, today: String) -> ArchiveStatsSnapshot {
-        var dailyMap: [String: Int] = [:]
-        var yearlyMap: [String: Int] = [:]
-        var hourlyMap: [Int: (seconds: Int, dates: Set<String>)] = [:]
-        var byBookItems: [BookDockServer.ReadingBookStatItem] = []
-        let calendar = Calendar.current
+    private func deviceBooksInArchive() throws -> [DeviceBook] {
+        try DeviceBook.list(includeRemoved: true) + DeviceBook.list(deleted: true)
+    }
 
-        for book in deviceBooks {
-            guard let record = try? DeviceReadingRecords(content: book.content).load() else { continue }
-            var bookSeconds = 0
-            var bookDaySeconds: [String: Int] = [:]
-            for session in record.sessions {
-                if session.date >= yearFrom && session.date <= today {
-                    yearlyMap[session.date, default: 0] += session.durationSeconds
-                }
-                if let from, session.date < from { continue }
-                if let to, session.date > to { continue }
-                dailyMap[session.date, default: 0] += session.durationSeconds
-                bookSeconds += session.durationSeconds
-                bookDaySeconds[session.date, default: 0] += session.durationSeconds
-                if let startMs = session.startedAt {
-                    let hour = calendar.component(.hour, from: Date(timeIntervalSince1970: TimeInterval(startMs) / 1000))
-                    var current = hourlyMap[hour] ?? (0, [])
-                    current.seconds += session.durationSeconds
-                    current.dates.insert(session.date)
-                    hourlyMap[hour] = current
-                }
-            }
-            if bookSeconds > 0 {
-                let validDays = bookDaySeconds.values.filter { $0 >= 60 }.count
-                byBookItems.append(BookDockServer.ReadingBookStatItem(
-                    bookId: book.id.uuidString,
-                    title: book.title,
-                    author: book.authors?.first,
-                    coverKey: nil,
-                    coverPaletteId: nil,
-                    coverPaletteKey: book.id.uuidString,
-                    progress: record.fraction.map { $0 * 100 },
-                    durationSeconds: bookSeconds,
-                    days: validDays,
-                    readStatus: record.status
-                ))
-            }
+    private func deviceStatisticsBook(_ book: DeviceBook, _ records: ReaderDeviceRecords) -> DeviceReadingStatistics.Book {
+        struct Facts: Decodable {
+            struct Chapter: Decodable { let wordCount: Int }
+            let chapters: [Chapter]
         }
+        let wordCount: Int?
+        if book.format == "txt",
+           let data = try? Data(contentsOf: book.activePublicationDirectory.appending(component: "txt.json")),
+           let facts = try? JSONDecoder().decode(Facts.self, from: data) {
+            wordCount = facts.chapters.reduce(0) { $0 + $1.wordCount }
+        } else { wordCount = nil }
+        return .init(id: book.id.uuidString, title: book.title, author: book.authors?.first,
+                     membership: deviceMembership(for: book), records: records,
+                     revision: book.content.revisionID, wordCount: wordCount)
+    }
 
-        let daily = dailyMap.keys.sorted().map { BookDockServer.ReadingDailyItem(date: $0, durationSeconds: dailyMap[$0] ?? 0) }
-        let yearlyDaily = yearlyMap.keys.sorted().map { BookDockServer.ReadingDailyItem(date: $0, durationSeconds: yearlyMap[$0] ?? 0) }
-        let hourly = (0..<24).compactMap { hour -> BookDockServer.ReadingHourlyItem? in
-            guard let item = hourlyMap[hour], item.seconds > 0 else { return nil }
-            return BookDockServer.ReadingHourlyItem(hour: hour, durationSeconds: item.seconds, days: item.dates.count)
+    private func localArchiveStats(from: String?, to: String?, yearFrom: String?, today: String) -> ArchiveStatsSnapshot {
+        let books = (try? deviceBooksInArchive()) ?? deviceBooks
+        let local = books.compactMap { book -> DeviceReadingStatistics.Book? in
+            guard let records = try? DeviceReadingRecords(content: book.content).load() else { return nil }
+            return deviceStatisticsBook(book, records)
         }
-        let scopedSeconds = daily.reduce(0) { $0 + $1.durationSeconds }
-        let scopedDays = daily.filter { $0.durationSeconds >= 60 }.count
-        let summary = BookDockServer.ReadingSummary(
-            totalSeconds: readingSummary?.totalSeconds ?? scopedSeconds,
-            todaySeconds: readingSummary?.todaySeconds ?? (dailyMap[today] ?? 0),
-            totalBooks: readingSummary?.totalBooks ?? byBookItems.count,
-            totalDays: scopedDays,
-            currentStreak: readingSummary?.currentStreak ?? 0,
-            longestStreak: nil,
-            totalWordsRead: nil,
-            firstRecordedDate: daily.first?.date,
-            scope: BookDockServer.ReadingSummaryScope(
-                totalSeconds: scopedSeconds,
-                totalBooks: byBookItems.count,
-                totalDays: scopedDays,
-                longestStreak: 0
-            )
-        )
-        return ArchiveStatsSnapshot(
-            summary: summary,
-            daily: daily,
-            yearlyDaily: yearlyDaily,
-            hourly: hourly,
-            byBook: byBookItems.sorted { $0.durationSeconds > $1.durationSeconds },
-            byCategory: [],
-            byTag: []
-        )
+        let imported = ((try? DeviceHistoryImport.entries()) ?? []).map {
+            DeviceReadingStatistics.Book(id: $0.id, title: $0.title, author: $0.author,
+                                         records: $0.records, undatedSeconds: $0.durationSeconds)
+        }
+        return DeviceReadingStatistics.make(local + imported, from: from, to: to, yearFrom: yearFrom, today: today)
+    }
+
+    func applyDeviceHistory(_ preview: DeviceHistoryImport.Preview, selectedIDs: Set<String>, scope: ArchiveScope) throws -> Int {
+        let changed = try DeviceHistoryImport.apply(preview, selectedIDs: selectedIDs, scope: scope)
+        try refreshReadingSummary()
+        return changed
+    }
+
+    func clearDeviceHistory(_ entry: ArchiveBookEntry, scope: ArchiveScope) throws {
+        guard entry.isImported, entry.isDevice else { throw ReaderServiceError.invalidInput }
+        try DeviceHistoryImport.clear(entry.id, scope: scope)
+        try refreshReadingSummary()
+    }
+
+    func applyDeviceLookup(bookID: UUID, reviewedMetadata: DeviceBookMetadata, cover: Data? = nil) throws {
+        try DeviceLibrary.applyLookupMetadata(bookID, metadata: reviewedMetadata, cover: cover)
+        reloadDeviceBooks()
     }
 
     func loadArchiveDetail(for entry: ArchiveBookEntry) async throws -> ArchiveBookDetailData {
+        if entry.isImported && entry.isDevice {
+            guard let record = try DeviceHistoryImport.entries().first(where: { $0.id == entry.id }) else {
+                throw ReaderServiceError.unavailable
+            }
+            let marks = record.marks.map { mark in
+                ArchiveMarkItem(id: mark.id, type: mark.type, text: mark.text, note: mark.note, chapter: mark.chapter,
+                                color: mark.color, createdAt: mark.createdAt, style: mark.style, locationAvailable: false)
+            }
+            return ArchiveBookDetailData(marks: marks, sessions: [], totalSeconds: record.durationSeconds, readingDays: 0, sourceAvailable: false)
+        }
         if let deviceID = entry.deviceBookID {
-            let content = ReadingContent.device(bookID: deviceID, revisionID: "initial")
-            let record = try DeviceReadingRecords(content: content).load()
+            let book = try DeviceLibrary.book(deviceID)
+            let record = try DeviceReadingRecords(content: book.content).load()
             let marks = record.marks.map { mark in
                 ArchiveMarkItem(
                     id: mark.id,
@@ -964,29 +1147,62 @@ final class AppModel {
                     note: mark.note,
                     chapter: mark.chapter,
                     color: mark.color,
-                    createdAt: nil
+                    createdAt: mark.createdAt, style: mark.style, cfiRange: mark.cfiRange, cfiAnchor: mark.cfiAnchor,
+                    revisionID: mark.revisionId, locationAvailable: mark.locationAvailable, images: mark.images
                 )
             }
             let totalSeconds = record.sessions.reduce(0) { $0 + $1.durationSeconds }
-            let byDate = Dictionary(grouping: record.sessions, by: \.date).mapValues { $0.reduce(0) { $0 + $1.durationSeconds } }
+            let byDate = ReaderTime.dailyTotals(record.sessions)
             let daily = byDate.keys.sorted().map { BookDockServer.ReadingDailyItem(date: $0, durationSeconds: byDate[$0] ?? 0) }
             let days = byDate.values.filter { $0 >= 60 }.count
+            let statistics = deviceStatisticsBook(book, record)
+            let knownWords = record.sessions.compactMap { DeviceReadingStatistics.knownWords(in: $0, book: statistics) }
+            let mappedRounds: [ArchiveRoundSummary]
+            if let rounds = record.rounds, !rounds.isEmpty {
+                mappedRounds = rounds.map {
+                    ArchiveRoundSummary(
+                        id: "device-round-\($0.ordinal)",
+                        ordinal: $0.ordinal,
+                        status: $0.status,
+                        startedAt: $0.startedAt,
+                        endedAt: $0.endedAt,
+                        totalSeconds: nil
+                    )
+                }
+            } else {
+                let fallbackStatus = record.status == .finished ? "finished" : record.status == .abandoned ? "abandoned" : "reading"
+                mappedRounds = [
+                    ArchiveRoundSummary(
+                        id: "device-round-1",
+                        ordinal: 1,
+                        status: fallbackStatus,
+                        startedAt: record.sessions.compactMap(\.startedAt).min(),
+                        endedAt: nil,
+                        totalSeconds: totalSeconds
+                    )
+                ]
+            }
             return ArchiveBookDetailData(
                 marks: marks,
                 sessions: record.sessions,
                 totalSeconds: totalSeconds,
                 readingDays: days,
                 daily: daily,
-                earliestDate: daily.first?.date
+                roundCount: mappedRounds.count,
+                rounds: mappedRounds,
+                currentRound: mappedRounds.last,
+                sourceAvailable: book.deletedAt == nil && book.catalogRemoved != true,
+                totalWordsRead: knownWords.isEmpty ? nil : Int(knownWords.reduce(0, +).rounded()),
+                earliestDate: daily.first?.date, deviceReview: record.review
             )
         }
         guard let server, let serverID = entry.serverBookID else {
-            return ArchiveBookDetailData(marks: [], sessions: [], totalSeconds: entry.durationSeconds, readingDays: entry.readingDays ?? 0)
+            return ArchiveBookDetailData(marks: [], sessions: [], totalSeconds: entry.durationSeconds, readingDays: entry.readingDays ?? 0, sourceAvailable: resolveLibraryItem(for: entry) != nil)
         }
-        async let annotationsTask = server.archiveBookAnnotations(bookVersionID: serverID)
+        async let recordsTask = server.archiveBookRecords(bookVersionID: serverID)
         async let overviewTask: BookDockServer.ReadingBookOverview? = try? await server.readingBookOverview(bookID: serverID)
-        let (annotations, overview) = try await (annotationsTask, overviewTask)
-        let marks = annotations.map { item in
+        let (records, overview) = try await (recordsTask, overviewTask)
+        let marks = records.annotations.map { item in
             ArchiveMarkItem(
                 id: item.id,
                 type: item.type,
@@ -994,10 +1210,26 @@ final class AppModel {
                 note: item.note,
                 chapter: item.chapter,
                 color: item.color ?? "yellow",
-                createdAt: item.createdAt
+                createdAt: item.createdAt, style: item.style ?? "highlight", cfiRange: item.cfiRange, cfiAnchor: item.cfiAnchor,
+                revisionID: item.revisionId, locationAvailable: item.locationAvailable, images: item.images
             )
         }
         if let overview {
+            let mappedRounds = overview.ledger.rounds
+                .sorted { $0.ordinal < $1.ordinal }
+                .map {
+                    ArchiveRoundSummary(
+                        id: $0.id,
+                        ordinal: $0.ordinal,
+                        status: $0.status,
+                        startedAt: $0.startedAt,
+                        endedAt: $0.endedAt,
+                        totalSeconds: $0.totalSeconds
+                    )
+                }
+            let currentRound = overview.ledger.currentRoundId.flatMap { id in
+                mappedRounds.first { $0.id == id }
+            } ?? mappedRounds.last
             return ArchiveBookDetailData(
                 marks: marks,
                 sessions: overview.sessions.items,
@@ -1005,13 +1237,18 @@ final class AppModel {
                 readingDays: max(entry.readingDays ?? 0, overview.ledger.readingDays),
                 daily: overview.stats.daily,
                 roundCount: max(1, overview.ledger.rounds.count),
+                rounds: mappedRounds,
+                currentRound: currentRound,
+                sourceAvailable: overview.ledger.sourceAvailable ?? (resolveLibraryItem(for: entry) != nil),
+                nextSessionCursor: overview.sessions.nextCursor,
                 remainingSeconds: overview.stats.remainingSeconds.map { Int($0.rounded()) },
                 totalWordsRead: overview.ledger.totalWordsRead,
-                earliestDate: overview.ledger.earliestDate ?? overview.stats.daily.first?.date
+                earliestDate: overview.ledger.earliestDate ?? overview.stats.daily.first?.date,
+                instanceReviews: records.reviews ?? []
             )
         }
         let sessions = (try? await server.readingTimes(book: serverID)) ?? []
-        let byDate = Dictionary(grouping: sessions, by: \.date).mapValues { $0.reduce(0) { $0 + $1.durationSeconds } }
+        let byDate = ReaderTime.dailyTotals(sessions)
         let daily = byDate.keys.sorted().map { BookDockServer.ReadingDailyItem(date: $0, durationSeconds: byDate[$0] ?? 0) }
         let sessionTotal = sessions.reduce(0) { $0 + $1.durationSeconds }
         let days = byDate.values.filter { $0 >= 60 }.count
@@ -1021,7 +1258,9 @@ final class AppModel {
             totalSeconds: max(entry.durationSeconds, sessionTotal),
             readingDays: max(entry.readingDays ?? 0, days),
             daily: daily,
-            earliestDate: daily.first?.date
+            sourceAvailable: resolveLibraryItem(for: entry) != nil,
+            earliestDate: daily.first?.date,
+            instanceReviews: records.reviews ?? []
         )
     }
 
@@ -1076,7 +1315,7 @@ final class AppModel {
 
     private func reloadDeviceCatalog() throws {
         let snapshot = try deviceCatalog.load()
-        deviceTaxonomy = try deviceCatalog.project(snapshot, books: deviceBooks, accountShelves: accountCatalogShelves)
+        deviceTaxonomy = try deviceCatalog.project(snapshot, books: deviceBooks, accountShelves: accountCatalogShelves, showHidden: showsHiddenBooks)
         deviceCatalogSnapshot = snapshot
     }
 
@@ -1246,7 +1485,9 @@ final class AppModel {
         isCollectedShared: Bool = false,
         descriptionChanged: Bool = true,
         categoryPath: FieldUpdate<[String]?> = .unchanged,
-        tags: FieldUpdate<[String]> = .unchanged
+        tags: FieldUpdate<[String]> = .unchanged,
+        cover: BookCoverChange = .unchanged,
+        coverPaletteId: FieldUpdate<String?> = .unchanged
     ) async throws -> ServerBook? {
         var organization: [String: Any] = [:]
         if case .set(let path) = categoryPath { organization["categoryPath"] = path as Any? ?? NSNull() }
@@ -1256,7 +1497,18 @@ final class AppModel {
             var membership = deviceMembership(for: deviceBook)
             if case .set(let path) = categoryPath { membership.categoryPath = path }
             if case .set(let names) = tags { membership.tags = names }
-            try DeviceLibrary.editFullMetadata(deviceBook.id, title: title, authors: authors, metadata: metadata) {
+            let palettePatch: String?? = switch coverPaletteId {
+            case .unchanged: nil
+            case .set(let value): .some(value)
+            }
+            try DeviceLibrary.editFullMetadata(
+                deviceBook.id,
+                title: title,
+                authors: authors,
+                metadata: metadata,
+                cover: cover,
+                coverPaletteId: palettePatch
+            ) {
                 if !organization.isEmpty {
                     try deviceCatalog.setMembership(membership, for: deviceBook, accountShelfIDs: Set(accountCatalogShelves.map(\.id)))
                 }
@@ -1272,6 +1524,9 @@ final class AppModel {
                 "title": cleanTitle,
                 "authors": cleanAuthors
             ]
+            if case .set(let palette) = coverPaletteId {
+                bookPayload["coverPaletteId"] = palette as Any? ?? NSNull()
+            }
             func trimmed(_ value: String?) -> String? {
                 let text = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 return text.isEmpty ? nil : text
@@ -1307,12 +1562,26 @@ final class AppModel {
                 bookPayload["bookmeta"] = merged
             }
             let updated = try await server.savePrivateBook(serverBook.id, book: bookPayload,
-                organization: organization.isEmpty ? nil : organization)
+                organization: organization.isEmpty ? nil : organization, cover: cover)
             guard self.server === server else { throw CancellationError() }
             replaceServerBook(updated)
             applyFilters()
             if !organization.isEmpty { await refreshServerTaxonomySilently() }
             return updated
+        }
+    }
+
+    func resetBookMetadata(for book: LibraryBookItem) async throws {
+        switch book {
+        case .device(let deviceBook, _):
+            try DeviceLibrary.restoreOriginalMetadata(deviceBook.id)
+            reloadDeviceBooks()
+        case .server(let serverBook, _):
+            guard let server else { throw ServerError.status(401) }
+            let updated = try await server.resetBookMetadata(serverBook.id)
+            guard self.server === server else { throw CancellationError() }
+            replaceServerBook(updated)
+            applyFilters()
         }
     }
 
@@ -1452,40 +1721,87 @@ final class AppModel {
         guard let server else { return }
         await runBusy {
             try ServerSession.clear()
-            self.remoteStore?.stop()
-            self.filterTask?.cancel()
-            self.catalogRequest = nil
-            self.serverBooksFilter = nil
-            self.loadedDirectoryID = nil
-            self.refreshing = false
-            self.remoteStore = nil
-            self.downloadedBooks = []
-            self.server = nil
-            self.serverBooks = []
-            self.privateLibrary = nil
-            self.sharedLibraries = []
-            self.shelves = []
-            self.categories = []
-            self.tags = []
-            self.activeLibrary = nil
-            self.selectedShelf = nil
-            self.selectedCategory = nil
-            self.selectedTag = nil
-            if self.sourceFilter == .server || self.sourceFilter == .downloaded { self.sourceFilter = .all }
-            self.activeAccount = nil
-            self.instance = nil
-            self.instanceVersion = nil
-            self.serverPreferences = nil
-            self.serverRecentBooks = []
-            self.serverReadingSummary = nil
-            self.serverArchiveBooks = []
-            self.archiveOfflineFallback = false
-            self.recentlyDeleted = self.recentlyDeleted.filter(\.isDevice)
-            try? self.reloadDeviceCatalog()
-            try? self.refreshReadingSummary()
+            self.resetAccountState()
             self.showToast(.info, bookDockText("已退出登录"))
             Task { try? await server.logout() }
         }
+    }
+
+    func updateAccountProfile(username: String? = nil, bio: String? = nil) async throws -> BookDockServer.Account {
+        guard let server else { throw ServerError.status(401) }
+        let result = try await server.updateProfile(username: username, bio: bio)
+        guard self.server === server else { throw CancellationError() }
+        activeAccount = result
+        return result
+    }
+
+    func uploadAccountAvatar(_ file: URL) async throws -> BookDockServer.Account {
+        guard let server else { throw ServerError.status(401) }
+        let result = try await server.uploadAvatar(file)
+        guard self.server === server else { throw CancellationError() }
+        activeAccount = result
+        return result
+    }
+
+    func deleteAccountAvatar() async throws -> BookDockServer.Account {
+        guard let server else { throw ServerError.status(401) }
+        let result = try await server.deleteAvatar()
+        guard self.server === server else { throw CancellationError() }
+        activeAccount = result
+        return result
+    }
+
+    func changeAccountPassword(old: String, new: String) async throws {
+        guard let server else { throw ServerError.status(401) }
+        defer {
+            if self.server === server, server.account == nil { resetAccountState() }
+        }
+        try await server.changePassword(old: old, new: new)
+    }
+
+    func refreshUnreadNotifications() async {
+        guard let server, server.account != nil else {
+            unreadNotificationCount = 0
+            return
+        }
+        if let unread = try? await server.unreadNotifications(), self.server === server {
+            unreadNotificationCount = unread.count
+        }
+    }
+
+    private func resetAccountState() {
+        self.remoteStore?.stop()
+        self.filterTask?.cancel()
+        self.catalogRequest = nil
+        self.serverBooksFilter = nil
+        self.loadedDirectoryID = nil
+        self.refreshing = false
+        self.remoteStore = nil
+        self.downloadedBooks = []
+        self.server = nil
+        self.serverBooks = []
+        self.privateLibrary = nil
+        self.sharedLibraries = []
+        self.shelves = []
+        self.categories = []
+        self.tags = []
+        self.activeLibrary = nil
+        self.selectedShelf = nil
+        self.selectedCategory = nil
+        self.selectedTag = nil
+        if self.sourceFilter == .server || self.sourceFilter == .downloaded { self.sourceFilter = .all }
+        self.activeAccount = nil
+        self.unreadNotificationCount = 0
+        self.instance = nil
+        self.instanceVersion = nil
+        self.serverPreferences = nil
+        self.serverRecentBooks = []
+        self.serverReadingSummary = nil
+        self.serverArchiveBooks = []
+        self.archiveOfflineFallback = false
+        self.recentlyDeleted = self.recentlyDeleted.filter(\.isDevice)
+        try? self.reloadDeviceCatalog()
+        try? self.refreshReadingSummary()
     }
 
     func refreshAll() async throws {
@@ -1643,6 +1959,8 @@ final class AppModel {
         sourceFilter = .all
         formatFilter = nil
         readStatusFilter = nil
+        authorFilter = nil
+        seriesFilter = nil
         searchText = ""
         filterTask = Task {
             try? await reloadActiveContext()
@@ -1650,19 +1968,37 @@ final class AppModel {
     }
 
     func openBook(_ item: LibraryBookItem) {
+        openBook(item, archiveMark: nil)
+    }
+
+    func openBook(_ item: LibraryBookItem, archiveMark: ArchiveMarkItem?) {
         switch item {
         case .device(let book, _):
-            open(ReadingPublication(
-                title: book.title,
-                input: book.directory.appendingPathComponent("book.epub"),
-                content: book.content,
-                format: book.format
-            ))
+            Task {
+                let connection = server
+                guard let fresh = try? DeviceLibrary.book(book.id), fresh.deletedAt == nil, fresh.catalogRemoved != true else { return }
+                let replacements = await ReadingRules.replacements(for: fresh.content, server: connection)
+                guard self.server === connection else { return }
+                let anchor = archiveMark?.navigation(in: fresh.content.revisionID)
+                if archiveMark != nil && anchor == nil { alertMessage = bookDockText("此位置已不可用。"); return }
+                open(ReadingPublication(
+                    title: fresh.title,
+                    input: fresh.activePublicationDirectory.appendingPathComponent("book.epub"),
+                    content: fresh.content,
+                    format: fresh.format,
+                    replacements: replacements,
+                    startAnchor: anchor
+                ))
+            }
         case .server(let book, _):
             guard let server, let remoteStore else { return }
             Task {
                 await runBusy {
-                    let pub = try await remoteStore.open(book, from: server)
+                    var pub = try await remoteStore.open(book, from: server)
+                    pub.replacements = await ReadingRules.replacements(for: pub.content, server: server)
+                    guard self.server === server else { throw CancellationError() }
+                    pub.startAnchor = archiveMark?.navigation(in: pub.content.revisionID)
+                    if archiveMark != nil && pub.startAnchor == nil { throw ReaderServiceError.unavailable }
                     self.open(pub)
                 }
             }
@@ -1761,17 +2097,38 @@ final class AppModel {
         recentlyDeleted = recentlyDeleted.filter(\.isDevice) + deleted.map { .server($0, downloaded: false) }
     }
 
-    func moveToTrash(_ item: LibraryBookItem) async throws {
+    func moveToTrash(_ item: LibraryBookItem, undoManager: UndoManager? = nil) async throws {
         switch item {
         case .device(let book, _):
             try DeviceLibrary.trash(book.id)
+            if let deletedAt = try DeviceLibrary.book(book.id).deletedAt {
+                undoManager?.registerUndo(withTarget: self) { model in
+                    do {
+                        try DeviceLibrary.restore(book.id, expectedDeletedAt: deletedAt)
+                        model.reloadDeviceBooks()
+                        try model.refreshDeviceTrash()
+                    } catch { model.alertMessage = error.localizedDescription }
+                }
+            }
             reloadDeviceBooks()
             try refreshDeviceTrash()
             return
         case .server(let book, _):
             guard let connection = server, activeLibrary == nil else { throw ServerError.status(403) }
-            try await connection.moveToTrash(book.id)
+            let receipt = try await connection.moveToTrash(book.id)
             guard server === connection else { return }
+            if let receipt {
+                undoManager?.registerUndo(withTarget: self) { model in
+                    Task { @MainActor in
+                        guard model.server === connection else { return }
+                        do {
+                            try await connection.undoCatalogMutation(receipt)
+                            try await model.reloadActiveContext(using: connection)
+                            try await model.refreshRecentlyDeleted()
+                        } catch { model.alertMessage = error.localizedDescription }
+                    }
+                }
+            }
             try remoteStore?.removeDownload(book.id)
             try refreshDownloads()
             serverBooks.removeAll { $0.id == book.id }
@@ -1824,7 +2181,11 @@ final class AppModel {
 
     func flushPendingSync() async {
         guard let server, let remoteStore else { return }
+        let prior = remoteStore.automaticReceiptCount
         try? await remoteStore.flush(using: server)
+        if self.server === server, remoteStore.automaticReceiptCount != prior {
+            await refreshArchive()
+        }
     }
 
     func synchronize() async throws -> RemoteReadingStore.SyncStatus {
@@ -2079,3 +2440,214 @@ extension AppModel {
     }
 }
 #endif
+
+extension AppModel {
+    func setShowsHiddenBooks(_ visible: Bool) async throws {
+        showsHiddenBooks = visible
+        if selectedShelf?.hidden == true && !visible { selectedShelf = nil }
+        try reloadDeviceCatalog()
+        applyFilters()
+        if let server {
+            let updated = try await server.shelves(showHidden: visible)
+            guard self.server === server, showsHiddenBooks == visible else { return }
+            shelves = updated
+            try reloadDeviceCatalog()
+        }
+    }
+
+    func updateBookVisibility(_ item: LibraryBookItem, pinned: Bool? = nil, hidden: Bool? = nil) async throws {
+        guard pinned != nil || hidden != nil else { return }
+        if let book = item.deviceBook {
+            try DeviceLibrary.updateVisibility(book.id, pinned: pinned, hidden: hidden)
+            reloadDeviceBooks()
+        } else if let book = item.serverBook, let server, book.sharedLibraryId == nil {
+            let updated = try await server.updateBookVisibility(book.id, pinned: pinned, hidden: hidden)
+            guard self.server === server else { return }
+            replaceServerBook(updated)
+            applyFilters()
+        } else { throw ServerError.status(403) }
+    }
+
+    func updateShelfVisibility(_ shelf: ServerShelf, pinned: Bool? = nil, hidden: Bool? = nil) async throws {
+        guard pinned != nil || hidden != nil else { return }
+        if shelf.id.hasPrefix("device:") {
+            try deviceCatalog.updateShelfVisibility(shelf.id, pinned: pinned, hidden: hidden)
+        } else {
+            guard let server else { throw ServerError.status(401) }
+            let updated = try await server.updateShelfVisibility(shelf.id, pinned: pinned, hidden: hidden)
+            guard self.server === server else { return }
+            let reloaded = try await server.shelves(showHidden: showsHiddenBooks)
+            guard self.server === server else { return }
+            shelves = reloaded
+            if selectedShelf?.id == shelf.id { selectedShelf = updated }
+        }
+        if !showsHiddenBooks && hidden == true && selectedShelf?.id == shelf.id { selectedShelf = nil }
+        try reloadDeviceCatalog()
+        applyFilters()
+    }
+
+    func organizeSelection(_ items: [LibraryBookItem], shelf: FieldUpdate<String?>,
+                           category: FieldUpdate<[String]?>, addTags: [String], removeTags: [String]) async -> CatalogCommands.BatchReceipt {
+        var fields: [String: ServiceJSON] = ["addTags": .array(addTags.map(ServiceJSON.string)),
+                                                   "removeTags": .array(removeTags.map(ServiceJSON.string))]
+        if case .set(let id) = shelf { fields["shelfId"] = id.map(ServiceJSON.string) ?? .null }
+        if case .set(let path) = category { fields["categoryPath"] = path.map { .array($0.map(ServiceJSON.string)) } ?? .null }
+        let normalizedAdds = Set(addTags.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping })
+        let normalizedRemoves = Set(removeTags.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping })
+        guard normalizedAdds.isDisjoint(with: normalizedRemoves) else {
+            return .init(issues: items.map { .init(id: $0.id, error: ReaderServiceError.invalidInput) })
+        }
+        let connection = server
+        let result = await CatalogCommands.organize(items, server: connection, fields: fields) { book in
+            var membership = try deviceCatalog.load().membership[book.id.uuidString] ?? DeviceCatalogMembership()
+            if case .set(let id) = shelf {
+                membership.shelfId = id.flatMap { $0.hasPrefix("device:") ? $0 : accountShelfKey($0) }
+                if id != nil && membership.shelfId == nil { throw ReaderServiceError.invalidInput }
+            }
+            if case .set(let path) = category { membership.categoryPath = path }
+            membership.tags.removeAll { normalizedRemoves.contains($0.precomposedStringWithCanonicalMapping) }
+            membership.tags.append(contentsOf: normalizedAdds.sorted().filter { !membership.tags.contains($0) })
+            try deviceCatalog.setMembership(membership, for: book, accountShelfIDs: Set(accountCatalogShelves.map(\.id)))
+        }
+        reloadDeviceBooks()
+        if let connection, server === connection, (result.instance?.succeeded ?? 0) > 0 {
+            do { try await reloadActiveContext(using: connection) }
+            catch { applyFilters() }
+        } else { applyFilters() }
+        return result
+    }
+
+    func deleteSelection(_ items: [LibraryBookItem]) async -> CatalogCommands.BatchReceipt {
+        var result = CatalogCommands.BatchReceipt()
+        let connection = server
+        let privateBooks = items.compactMap(\.serverBook).filter { $0.sharedLibraryId == nil }
+        let ordinary = privateBooks.filter { $0.kind != "shared" }
+        for item in items {
+            guard let book = item.deviceBook, result.expectedDeletedAt[book.id] == nil else { continue }
+            do {
+                result.expectedDeletedAt[book.id] = try DeviceLibrary.trash(book.id)
+                result.succeeded.append(item.id)
+            } catch { result.issues.append(.init(id: item.id, error: error)) }
+        }
+        if !ordinary.isEmpty {
+            do {
+                guard let connection, self.server === connection else { throw ServerError.status(401) }
+                let response = try await connection.trashBooks(ids: ordinary.map(\.id))
+                result.instance = response.data
+                result.undo = response.undo
+                let failed = Set(response.data.failedIds ?? [])
+                result.succeeded += ordinary.filter { !failed.contains($0.id) }.map { "server:" + $0.id }
+                result.issues += failed.sorted().map { .init(id: "server:" + $0, error: ReaderServiceError.unavailable) }
+            } catch {
+                result.issues += ordinary.map { .init(id: "server:" + $0.id, error: error) }
+            }
+        }
+        for book in privateBooks where book.kind == "shared" {
+            do {
+                guard let connection, self.server === connection else { throw ServerError.status(401) }
+                try await connection.bookLifecycle("DELETE", ["books", book.id])
+                result.succeeded.append("server:" + book.id)
+            } catch { result.issues.append(.init(id: "server:" + book.id, error: error)) }
+        }
+        result.issues += items.filter { $0.serverBook?.sharedLibraryId != nil }.map { .init(id: $0.id, error: ServerError.status(403)) }
+        if self.server === connection {
+            let removed = Set(result.succeeded)
+            for book in privateBooks where removed.contains("server:" + book.id) {
+                try? remoteStore?.removeDownload(book.id)
+            }
+            serverBooks.removeAll { removed.contains("server:" + $0.id) }
+            serverRecentBooks.removeAll { removed.contains("server:" + $0.id) }
+            try? refreshDownloads()
+        }
+        reloadDeviceBooks()
+        try? await refreshRecentlyDeleted()
+        return result
+    }
+
+    func registerBatchDeleteUndo(_ receipt: CatalogCommands.BatchReceipt, undoManager: UndoManager?) {
+        guard let undoManager, !receipt.expectedDeletedAt.isEmpty || receipt.undo != nil else { return }
+        let connection = server
+        let deviceRestores = receipt.expectedDeletedAt
+        let serverUndo = receipt.undo
+        undoManager.registerUndo(withTarget: self) { model in
+            Task { @MainActor in
+                do {
+                    if !deviceRestores.isEmpty {
+                        for (bookID, deletedAt) in deviceRestores {
+                            try DeviceLibrary.restore(bookID, expectedDeletedAt: deletedAt)
+                        }
+                        model.reloadDeviceBooks()
+                        try? model.refreshDeviceTrash()
+                    }
+                    if let serverUndo, let connection, model.server === connection {
+                        try await connection.undoCatalogMutation(serverUndo)
+                        try await model.reloadActiveContext(using: connection)
+                        try await model.refreshRecentlyDeleted()
+                    }
+                    model.showToast(.info, bookDockText("已撤销删除"))
+                } catch {
+                    model.alertMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func migrateDeviceBook(_ id: UUID, removeDeviceCopy: Bool = true) async throws -> BookTransfer.Result {
+        guard let server else { throw ServerError.status(401) }
+        let result = try await BookTransfer.shared.migrate(id, server: server, removeDeviceCopy: removeDeviceCopy)
+        reloadDeviceBooks()
+        if self.server === server { applyFilters() }
+        return result
+    }
+
+    func purgeDuplicateDeviceBook(_ id: UUID) async throws {
+        let current = try DeviceLibrary.book(id)
+        if current.deletedAt == nil {
+            try DeviceLibrary.trash(id)
+        }
+        try DeviceLibrary.purge(id)
+        reloadDeviceBooks()
+        try? refreshDeviceTrash()
+        await refreshArchive()
+    }
+
+    func deviceToc(bookID: UUID, selection: DeviceTocSelection?, apply: Bool) async throws -> [DeviceTxtChapter] {
+        let chapters = try await ReadingRules.deviceToc(bookID: bookID, selection: selection, apply: apply)
+        if apply { reloadDeviceBooks() }
+        return chapters
+    }
+
+    func syncLibraryCatalog(_ library: ServerLibrary) async throws -> [CatalogSyncEntry] {
+        guard let server else { throw ServerError.status(401) }
+        let account = server.account
+        let request = catalogRequest
+        let filter = currentQueryFilter
+        let entries = try await CatalogSync.shared.refresh(libraryID: library.id, server: server)
+        guard self.server === server, server.account == account, !Task.isCancelled else { throw CancellationError() }
+        let isPersonal = activeLibrary == nil && privateLibrary?.id == library.id
+        guard catalogRequest == request, filter == currentQueryFilter, !viewingRecentlyDeleted,
+              isPersonal || activeLibrary?.id == library.id else { return entries }
+        // Shared work details and collection state are owned by the library catalog response.
+        if !isPersonal || !filter.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            filter.shelfId != nil || filter.categoryPath != nil || filter.tag != nil || filter.format != nil ||
+            filter.readStatus != nil || filter.author != nil || filter.series != nil {
+            try await reloadActiveContext(using: server, includeDirectory: false)
+            return entries
+        }
+        let previous = (serverBooks + serverRecentBooks).reduce(into: [String: ServerBook]()) { books, book in
+            if books[book.id] == nil { books[book.id] = book }
+        }
+        let groups = Dictionary(grouping: entries, by: \.libraryBookId)
+        let projection: [ServerBook] = groups.values.compactMap { versions in
+            let readable = versions.filter { ["epub", "txt"].contains($0.sourceFormat) }
+            guard let entry = readable.first(where: { $0.id == $0.defaultVersionLinkId }) ?? readable.first,
+                  !entry.hidden || filter.showHidden else { return nil }
+            return entry.personalBook(previous: previous[entry.bookVersionId])
+        }
+        catalogRequest = UUID()
+        refreshing = false
+        serverBooks = sortItemsLocally(projection.map { .server($0, downloaded: false) }).compactMap(\.serverBook)
+        serverBooksFilter = nil
+        return entries
+    }
+}

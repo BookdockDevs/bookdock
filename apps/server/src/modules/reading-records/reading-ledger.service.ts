@@ -448,10 +448,13 @@ export async function ensureReadingArchive(userId: string, bookId: string, showH
   return ownArchive(db, userId, bookId)
 }
 
-function activeRound(tx: Db, userId: string, bookId: string, at = Date.now()) {
+function activeRound(tx: Db, userId: string, bookId: string, at = Date.now(), historical = false) {
   const rounds = tx.select().from(readingRounds).where(roundWhere(userId, bookId)).orderBy(desc(readingRounds.ordinal)).all()
   // Completed books stay in their existing round until explicit reread.
-  if (rounds[0]) return rounds[0]
+  if (rounds.length) {
+    if (historical) return rounds.find((round) => round.startedAt === null || round.startedAt <= at) ?? rounds[rounds.length - 1]
+    return rounds[0]
+  }
   const state = tx.select({ readStatus: bookStates.readStatus }).from(bookStates).where(and(eq(bookStates.userId, userId), eq(bookStates.bookVersionId, bookId))).get()
   const status: 'reading' | 'finished' | 'abandoned' = state?.readStatus === 'finished' || state?.readStatus === 'abandoned' ? state.readStatus : 'reading'
   const round = { id: createId('rrd'), userId, bookVersionId: bookId, ordinal: 1, status, startedAt: at, endedAt: status === 'reading' ? null : at }
@@ -622,7 +625,10 @@ export async function addLedgerReading(userId: string, body: ReadingRecordCreate
       }).run()
       return { id: body.requestId ?? '', bookId: body.bookId, date: body.date, durationSeconds: 0, skipped: true as const }
     }
-    const round = activeRound(tx, userId, body.bookId, body.startedAt ?? Date.now())
+    const captureAt = body.startedAt ?? suppliedFragments[0]?.startedAt
+    const currentRound = activeRound(tx, userId, body.bookId, captureAt ?? Date.now())
+    const round = source === 'auto' && captureAt != null && currentRound.startedAt != null && captureAt < currentRound.startedAt
+      ? activeRound(tx, userId, body.bookId, captureAt, true) : currentRound
     if (round.status === 'reading') tx.update(bookStates).set({ readStatus: 'reading' }).where(and(eq(bookStates.userId, userId), eq(bookStates.bookVersionId, body.bookId))).run()
     const coverage = durationSeconds > 0
       ? normalizeCoverage(body.coverage ?? (body.startFraction != null && body.endFraction != null ? [[body.startFraction, body.endFraction]] : []))
@@ -648,7 +654,7 @@ export async function addLedgerReading(userId: string, body: ReadingRecordCreate
     if (body.requestId) tx.insert(readingWriteReceipts).values({
       userId, requestId: body.requestId, bookVersionId: body.bookId, bodyHash: hash, sessionId: id, status: 'accepted',
     }).run()
-    if (body.finished) {
+    if (body.finished && round.id === currentRound.id) {
       tx.update(readingRounds).set({ status: 'finished', endedAt: body.endedAt ?? Date.now() }).where(eq(readingRounds.id, round.id)).run()
       tx.update(bookStates).set({ readStatus: 'finished' }).where(and(eq(bookStates.userId, userId), eq(bookStates.bookVersionId, body.bookId))).run()
     }

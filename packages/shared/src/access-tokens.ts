@@ -55,8 +55,8 @@ export const ACCESS_TOKEN_PERMISSION_REGISTRY: readonly AccessTokenPermissionDef
   },
   {
     id: 'ext:books',
-    endpoints: ['GET /api/v1/ext/books'],
-    description: 'List or search books across the browsable libraries, one row per version.',
+    endpoints: ['GET /api/v1/ext/books', 'GET /api/v1/ext/books/changes'],
+    description: 'List, search or sync books across the browsable libraries, one row per version.',
   },
   {
     id: 'ext:book',

@@ -80,7 +80,11 @@ export async function createAiChatJob(userId: string, role: string, input: AiCha
     await getActiveBook(userId, input.request.bookId)
     if (input.request.threadId) getAiThread(userId, input.request.threadId)
     else {
-      const thread = createAiThread(userId, { bookId: input.request.bookId, title: input.request.prompt.slice(0, 100) })
+      const { bookId, prompt, modelId, destinationId } = input.request
+      const thread = createAiThread(userId, {
+        bookId, title: prompt.slice(0, 100),
+        ...(modelId && destinationId ? { settings: { modelId, destinationId, readingScope: 'to_here', enabledTools: [] } } : {}),
+      })
       input = { ...input, request: { ...input.request, threadId: thread.id } }
     }
   }

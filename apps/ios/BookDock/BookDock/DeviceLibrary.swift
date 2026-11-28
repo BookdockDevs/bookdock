@@ -1,4 +1,6 @@
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 enum DeviceLibrary {
     static func book(_ id: UUID) throws -> DeviceBook {
@@ -17,6 +19,7 @@ enum DeviceLibrary {
     }
 
     static func editFullMetadata(_ id: UUID, title: String, authors: [String], metadata: DeviceBookMetadata,
+                                 cover: BookCoverChange = .unchanged, coverPaletteId: String?? = nil,
                                  updateMembership: () throws -> Void) throws {
         var current = try book(id)
         guard current.deletedAt == nil, current.catalogRemoved != true else { throw CocoaError(.fileNoSuchFile) }
@@ -33,6 +36,9 @@ enum DeviceLibrary {
             .filter { !$0.isEmpty }
         current.title = name
         current.authors = normalizedAuthors
+        if let coverPaletteId {
+            current.coverPaletteId = coverPaletteId
+        }
         current.editedMetadata = DeviceBookMetadata(
             title: name,
             authors: normalizedAuthors.isEmpty ? nil : normalizedAuthors,
@@ -45,25 +51,48 @@ enum DeviceLibrary {
             series: clean(metadata.series),
             seriesIndex: clean(metadata.series) != nil ? metadata.seriesIndex : nil
         )
+        let coverFile = current.directory.appending(component: "cover.jpg")
+        let previousCover: Data?
+        switch cover {
+        case .unchanged: previousCover = nil
+        case .set, .remove: previousCover = try coverData(id)
+        }
         try save(current)
         do {
+            switch cover {
+            case .unchanged: break
+            case .set(let url): try setCover(id, image: url)
+            case .remove: try setCover(id, image: nil)
+            }
             try updateMembership()
         } catch {
             try save(original)
+            switch cover {
+            case .unchanged: break
+            case .set, .remove:
+                if let previousCover { try previousCover.write(to: coverFile, options: .atomic) }
+                else if FileManager.default.fileExists(atPath: coverFile.path) {
+                    try FileManager.default.removeItem(at: coverFile)
+                }
+            }
             throw error
         }
     }
 
-    static func trash(_ id: UUID, now: Date = .now) throws {
+    @discardableResult
+    static func trash(_ id: UUID, now: Date = .now) throws -> Int {
         var current = try book(id)
         guard current.catalogRemoved != true, current.deletedAt == nil else { throw CocoaError(.fileNoSuchFile) }
-        current.deletedAt = Int(now.timeIntervalSince1970 * 1_000)
+        let timestamp = Int(now.timeIntervalSince1970 * 1_000)
+        current.deletedAt = timestamp
         try save(current)
+        return timestamp
     }
 
-    static func restore(_ id: UUID) throws {
+    static func restore(_ id: UUID, expectedDeletedAt: Int? = nil) throws {
         var current = try book(id)
         guard current.catalogRemoved != true, current.deletedAt != nil else { throw CocoaError(.fileNoSuchFile) }
+        if let expectedDeletedAt, current.deletedAt != expectedDeletedAt { throw ReaderServiceError.unavailable }
         current.deletedAt = nil
         try save(current)
     }
@@ -80,17 +109,83 @@ enum DeviceLibrary {
     }
 
     static func maintainTrash(now: Date = .now) throws -> [DeviceBook] {
-        let cutoff = Int(now.timeIntervalSince1970 * 1_000) - 30 * 86_400_000
+        let days = trashRetentionDays
+        let cutoff = days > 0 ? Int(now.timeIntervalSince1970 * 1_000) - days * 86_400_000 : nil
         for entry in try DeviceBook.list(deleted: true, includeRemoved: true) {
             if entry.purgePending == true { try finishPurge(entry) }
-            else if let deletedAt = entry.deletedAt, deletedAt <= cutoff { try purge(entry.id) }
+            else if let cutoff, let deletedAt = entry.deletedAt, deletedAt <= cutoff { try purge(entry.id) }
         }
         return try DeviceBook.list(deleted: true)
+    }
+
+    static var trashRetentionDays: Int {
+        UserDefaults.standard.object(forKey: "bookdock.device.trashRetentionDays") as? Int ?? 30
+    }
+
+    static func setTrashRetentionDays(_ days: Int) throws {
+        guard [0, 7, 30].contains(days) else { throw ReaderServiceError.invalidInput }
+        UserDefaults.standard.set(days, forKey: "bookdock.device.trashRetentionDays")
+    }
+
+    static func updateVisibility(_ id: UUID, pinned: Bool?, hidden: Bool?) throws {
+        var current = try book(id)
+        guard current.deletedAt == nil, current.catalogRemoved != true else { throw CocoaError(.fileNoSuchFile) }
+        if let pinned { current.pinned = pinned }
+        if let hidden { current.hidden = hidden }
+        try save(current)
+    }
+
+    static func restoreOriginalMetadata(_ id: UUID) throws {
+        var current = try book(id)
+        guard current.deletedAt == nil, current.catalogRemoved != true else { throw CocoaError(.fileNoSuchFile) }
+        current.title = current.fileMetadata?.title ?? (current.fileName as NSString).deletingPathExtension
+        current.authors = current.fileMetadata?.authors
+        current.editedMetadata = nil
+        try save(current)
+    }
+
+    static func coverData(_ id: UUID) throws -> Data? {
+        let current = try book(id)
+        guard current.catalogRemoved != true else { return nil }
+        let file = current.directory.appending(component: "cover.jpg")
+        do { return try Data(contentsOf: file) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+    }
+
+    static func setCover(_ id: UUID, image: URL?) throws {
+        let current = try book(id)
+        guard current.deletedAt == nil, current.catalogRemoved != true else { throw CocoaError(.fileNoSuchFile) }
+        let target = current.directory.appending(component: "cover.jpg")
+        guard let image else {
+            if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
+            return
+        }
+        let access = image.startAccessingSecurityScopedResource()
+        defer { if access { image.stopAccessingSecurityScopedResource() } }
+        let size = try image.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard size > 0 && size <= 20 * 1024 * 1024,
+              let source = CGImageSourceCreateWithURL(image as CFURL, nil),
+              let raster = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1600
+              ] as CFDictionary) else { throw PublicationError.invalid }
+        let bytes = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil) else {
+            throw PublicationError.invalid
+        }
+        CGImageDestinationAddImage(destination, raster, [kCGImageDestinationLossyCompressionQuality: 0.86] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { throw PublicationError.invalid }
+        try (bytes as Data).write(to: target, options: .atomic)
     }
 
     private static func finishPurge(_ book: DeviceBook) throws {
         let fm = FileManager.default
         for name in ["book.epub", "original.txt", "normalized.txt", "txt.json"] {
+            let file = book.directory.appendingPathComponent(name)
+            if fm.fileExists(atPath: file.path) { try fm.removeItem(at: file) }
+        }
+        for name in ["cover.jpg", "editions"] {
             let file = book.directory.appendingPathComponent(name)
             if fm.fileExists(atPath: file.path) { try fm.removeItem(at: file) }
         }
@@ -122,7 +217,7 @@ enum DeviceLibrary {
         return size
     }
 
-    private static func save(_ book: DeviceBook) throws {
+    static func save(_ book: DeviceBook) throws {
         try JSONEncoder().encode(book).write(to: book.directory.appendingPathComponent("book.json"), options: .atomic)
     }
 }

@@ -1,6 +1,6 @@
 import SwiftUI
 
-private extension View {
+extension View {
     @ViewBuilder
     func readerGlass<S: InsettableShape>(in shape: S) -> some View {
         if #available(iOS 26.0, *) {
@@ -65,9 +65,13 @@ struct ReaderTopBar: View {
     let timerRunning: Bool
     let timerLocked: Bool
     let canBookmark: Bool
+    let autoReadingActive: Bool
+    var speechActive: Bool = false
     let onClose: () -> Void
     let onBookmark: () -> Void
     let onToggleTimer: () -> Void
+    let onAutoReading: () -> Void
+    var onSpeech: (() -> Void)? = nil
 
     var body: some View {
         HStack {
@@ -84,6 +88,15 @@ struct ReaderTopBar: View {
             Spacer()
 
             HStack(spacing: 2) {
+                Button(action: onAutoReading) {
+                    Image(systemName: autoReadingActive ? "play.circle.fill" : "play.circle")
+                        .font(.body.weight(.medium))
+                        .frame(width: 42, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .disabled(busy)
+                .accessibilityLabel(bookDockText("自动阅读"))
+
                 Button(action: onBookmark) {
                     Image(systemName: "bookmark")
                         .font(.body.weight(.medium))
@@ -94,6 +107,15 @@ struct ReaderTopBar: View {
                 .accessibilityLabel(bookDockText("添加书签"))
 
                 Menu {
+                    if let onSpeech {
+                        Button(action: onSpeech) {
+                            Label(
+                                bookDockText("朗读"),
+                                systemImage: speechActive ? "speaker.wave.2.fill" : "speaker.wave.2"
+                            )
+                        }
+                    }
+
                     Button {
                         onToggleTimer()
                     } label: {
@@ -163,6 +185,7 @@ struct ReaderBottomBar: View {
     let onContents: () -> Void
     let onRecords: () -> Void
     let onAppearance: () -> Void
+    var onAI: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 0) {
@@ -179,6 +202,15 @@ struct ReaderBottomBar: View {
                 disabled: false,
                 action: onRecords
             )
+
+            if let onAI {
+                tabButton(
+                    systemImage: "sparkles",
+                    label: bookDockText("AI"),
+                    disabled: false,
+                    action: onAI
+                )
+            }
 
             // Intentional iOS adaptation: labeled "排版" instead of Web's "阅读设置"
             // to distinguish from the app-level "设置" tab.
@@ -222,6 +254,10 @@ struct ReaderSelectionBubble: View {
     let onHighlight: (ReaderHighlightStyle, ReaderHighlightColor) -> Void
     let onNote: () -> Void
     let onCopy: () -> Void
+    let onTranslate: (() -> Void)?
+    let onAskAI: (() -> Void)?
+    let onReplace: (() -> Void)?
+    let onShare: (() -> Void)?
 
     @State private var showStyleBar: Bool
     @State private var memory: ReaderHighlightMemory
@@ -234,7 +270,11 @@ struct ReaderSelectionBubble: View {
         initialShowStyleBar: Bool = false,
         onHighlight: @escaping (ReaderHighlightStyle, ReaderHighlightColor) -> Void,
         onNote: @escaping () -> Void,
-        onCopy: @escaping () -> Void
+        onCopy: @escaping () -> Void,
+        onTranslate: (() -> Void)? = nil,
+        onAskAI: (() -> Void)? = nil,
+        onReplace: (() -> Void)? = nil,
+        onShare: (() -> Void)? = nil
     ) {
         self.rect = rect
         self.busy = busy
@@ -242,6 +282,10 @@ struct ReaderSelectionBubble: View {
         self.onHighlight = onHighlight
         self.onNote = onNote
         self.onCopy = onCopy
+        self.onTranslate = onTranslate
+        self.onAskAI = onAskAI
+        self.onReplace = onReplace
+        self.onShare = onShare
         let loaded = ReaderPreferencesStore.loadHighlightMemory()
         _showStyleBar = State(initialValue: initialShowStyleBar)
         _memory = State(initialValue: loaded)
@@ -276,7 +320,7 @@ struct ReaderSelectionBubble: View {
                 Text(bookDockText("划线"))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(showStyleBar ? Color.accentColor : Color.primary)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 12)
                     .padding(.vertical, 10)
             }
             .disabled(busy)
@@ -287,10 +331,36 @@ struct ReaderSelectionBubble: View {
             Button(action: onNote) {
                 Text(bookDockText("想法"))
                     .font(.subheadline.weight(.medium))
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 12)
                     .padding(.vertical, 10)
             }
             .disabled(busy)
+
+            if let onTranslate {
+                Divider()
+                    .frame(height: 16)
+
+                Button(action: onTranslate) {
+                    Text(bookDockText("翻译"))
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 10)
+                }
+                .disabled(busy)
+            }
+
+            if let onAskAI {
+                Divider()
+                    .frame(height: 16)
+
+                Button(action: onAskAI) {
+                    Text(bookDockText("AI"))
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 10)
+                }
+                .disabled(busy)
+            }
 
             Divider()
                 .frame(height: 16)
@@ -298,8 +368,35 @@ struct ReaderSelectionBubble: View {
             Button(action: onCopy) {
                 Text(bookDockText("复制"))
                     .font(.subheadline.weight(.medium))
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 10)
+            }
+
+            if let onReplace {
+                Divider()
+                    .frame(height: 16)
+
+                Button(action: onReplace) {
+                    Text(bookDockText("替换"))
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 10)
+                }
+                .disabled(busy)
+            }
+
+            if let onShare {
+                Divider()
+                    .frame(height: 16)
+
+                Button(action: onShare) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 10)
+                }
+                .disabled(busy)
+                .accessibilityLabel(bookDockText("分享"))
             }
         }
         .foregroundStyle(.primary)
@@ -458,7 +555,10 @@ private struct SquigglyLineShape: Shape {
             initialShowStyleBar: true,
             onHighlight: { _, _ in },
             onNote: {},
-            onCopy: {}
+            onCopy: {},
+            onTranslate: {},
+            onAskAI: {},
+            onReplace: {}
         )
 
         VStack(spacing: 10) {
@@ -467,29 +567,46 @@ private struct SquigglyLineShape: Shape {
                 timerRunning: true,
                 timerLocked: false,
                 canBookmark: true,
+                autoReadingActive: false,
                 onClose: {},
                 onBookmark: {},
-                onToggleTimer: {}
+                onToggleTimer: {},
+                onAutoReading: {}
             )
 
             Spacer()
 
-            HStack {
+            HStack(spacing: 8) {
                 Spacer()
+                ReaderAutoReadingPill(
+                    state: ReaderControls.AutoReadingState(
+                        status: .running,
+                        mode: .timed,
+                        speed: 50,
+                        error: nil,
+                        stepStartedAt: Date.now.timeIntervalSince1970 * 1_000,
+                        stepDuration: 8_000,
+                        stepRemaining: 5_000
+                    ),
+                    onTogglePause: {},
+                    onOpenSettings: {},
+                    onStop: {}
+                )
                 ReaderTimerPill(
                     timerRunning: true,
                     timerStart: Date().addingTimeInterval(-126),
                     busy: false,
                     onToggleTimer: {}
                 )
-                .padding(.trailing, 16)
             }
+            .padding(.trailing, 16)
 
             ReaderBottomBar(
                 hasChapters: true,
                 onContents: {},
                 onRecords: {},
-                onAppearance: {}
+                onAppearance: {},
+                onAI: {}
             )
         }
     }

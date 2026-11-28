@@ -18,9 +18,12 @@ async function init() {
 // pays for the one-time dynamic import. Conversion always derives from the
 // input text, so callers must pass the original (never already-converted
 // text, which opencc phrase rules drift on).
+export async function getChineseConverter(mode: Exclude<ChineseConversion, 'off'>): Promise<(text: string) => string> {
+  await init()
+  return mode === 'simplified' ? t2s! : s2t!
+}
+
 export async function convertChinese(text: string, mode: ChineseConversion): Promise<string> {
   if (mode === 'off') return text
-  await init()
-  const converter = mode === 'simplified' ? t2s! : s2t!
-  return converter(text)
+  return (await getChineseConverter(mode))(text)
 }

@@ -29,7 +29,7 @@ interface AiThreadContext {
 }
 
 function normalizeThreadSettings(value: unknown): AiThreadSettings {
-  const raw = value && typeof value === 'object' ? value as { readingScope?: unknown; enabledTools?: unknown; assistantModeId?: unknown; modelId?: unknown } : {}
+  const raw = value && typeof value === 'object' ? value as { readingScope?: unknown; enabledTools?: unknown; assistantModeId?: unknown; modelId?: unknown; destinationId?: unknown } : {}
   const readingScope: AiReadingScope = raw.readingScope === 'full_book'
     ? 'full_book'
     : DEFAULT_THREAD_SETTINGS.readingScope
@@ -40,6 +40,9 @@ function normalizeThreadSettings(value: unknown): AiThreadSettings {
     ? raw.assistantModeId.trim().slice(0, 100)
     : DEFAULT_THREAD_SETTINGS.assistantModeId
   const modelId = typeof raw.modelId === 'string' && raw.modelId.trim() ? raw.modelId.trim().slice(0, 200) : undefined
+  if (modelId && typeof raw.destinationId === 'string' && /^[a-f0-9]{64}$/.test(raw.destinationId)) {
+    return { readingScope: 'to_here', enabledTools: [], assistantModeId, modelId, destinationId: raw.destinationId }
+  }
   return { readingScope, enabledTools, assistantModeId, ...(modelId ? { modelId } : {}) }
 }
 
@@ -278,7 +281,7 @@ export function selectAiMessageRevision(userId: string, threadId: string, messag
 }
 
 export function updateAiThread(userId: string, threadId: string, input: AiThreadUpdateReq): AiThreadRes {
-  ownedThread(userId, threadId)
+  const thread = ownedThread(userId, threadId)
   const updatedAt = Date.now()
   const changes: { title?: string; settings?: AiThreadSettings; updatedAt: number } = { updatedAt }
   if (input.title !== undefined) {
@@ -286,7 +289,10 @@ export function updateAiThread(userId: string, threadId: string, input: AiThread
     if (!title) throw new AppError('VALIDATION_ERROR', 'AI thread title is required')
     changes.title = title
   }
-  if (input.settings !== undefined) changes.settings = normalizeThreadSettings(input.settings)
+  if (input.settings !== undefined) {
+    changes.settings = normalizeThreadSettings(thread.settings).destinationId
+      ? mergeThreadSettings(thread.settings, input.settings) : normalizeThreadSettings(input.settings)
+  }
   getDb().update(aiThreads).set(changes).where(and(
     eq(aiThreads.id, threadId),
     eq(aiThreads.userId, userId),
@@ -297,6 +303,15 @@ export function updateAiThread(userId: string, threadId: string, input: AiThread
   )).get()
   if (!updated) throw new AppError('AI_THREAD_NOT_FOUND', 'AI thread not found')
   return toThreadRes(updated, threadMessages(userId, threadId).length)
+}
+
+function mergeThreadSettings(stored: unknown, settings?: Partial<AiThreadSettings>): AiThreadSettings {
+  const previous = normalizeThreadSettings(stored)
+  if (!previous.destinationId) return normalizeThreadSettings({ ...previous, ...settings })
+  if (settings?.modelId && settings.modelId !== previous.modelId) {
+    throw new AppError('AI_MODEL_UNAVAILABLE', 'This conversation is pinned to its original model')
+  }
+  return normalizeThreadSettings({ ...previous, ...settings, modelId: previous.modelId, destinationId: previous.destinationId })
 }
 
 export function deleteAiThread(userId: string, threadId: string) {
@@ -312,7 +327,7 @@ export function prepareAiThread(userId: string, bookId: string, threadId: string
   if (threadId) {
     const thread = ownedThread(userId, threadId)
     if (thread.bookId !== bookId) throw new AppError('AI_THREAD_NOT_FOUND', 'AI thread does not belong to this book')
-    const effectiveSettings = normalizeThreadSettings({ ...normalizeThreadSettings(thread.settings), ...settings })
+    const effectiveSettings = mergeThreadSettings(thread.settings, settings)
     if (settings && (settings.readingScope !== undefined || settings.enabledTools !== undefined || settings.assistantModeId !== undefined || settings.modelId !== undefined)) {
       getDb().update(aiThreads).set({ settings: effectiveSettings, updatedAt: Date.now() }).where(and(
         eq(aiThreads.id, thread.id),

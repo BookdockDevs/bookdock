@@ -777,6 +777,8 @@ export interface AiConnectionUpdateReq {
 }
 
 export interface AiModelEntryRes {
+  /** Opaque identity of the current provider destination, for clients that pin a conversation. */
+  destinationId?: string
   /** Internal model id; every executable selection uses this, never the upstream name. */
   id: string
   connectionId: string
@@ -918,6 +920,7 @@ export interface AiHistoryMessage {
 }
 
 export interface AiChatReq {
+  destinationId?: string
   bookId: string
   /** Existing persisted conversation; omitted to create one on first send. */
   threadId?: string
@@ -953,6 +956,7 @@ export interface AiChatReq {
  * `bookId`, persisted thread, or server-side read tools.
  */
 export interface AiLocalChatReq {
+  destinationId?: string
   prompt: string
   context: AiContextReq
   history?: AiHistoryMessage[]
@@ -1150,6 +1154,8 @@ export interface AiThreadSettings {
   assistantModeId?: string
   /** Model chosen for this conversation; omitted to follow the account default. */
   modelId?: string
+  /** Job-created threads may lock their model to its original provider destination. */
+  destinationId?: string
 }
 
 export interface AiConversationSettings {

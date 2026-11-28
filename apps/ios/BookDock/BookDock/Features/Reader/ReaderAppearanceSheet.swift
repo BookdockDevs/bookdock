@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum ReaderSettingGroup: String, CaseIterable, Identifiable, Hashable {
     case font, layout, display, theme
@@ -193,6 +194,7 @@ struct ReaderAppearanceSnapshot {
     let footerCenter: ReaderMarginalField
     let footerRight: ReaderMarginalField
     let marginalFontSize: Int
+    let chineseConversion: ReaderControls.ChineseConversion
 
     let themes: [ReaderThemeOption]
     let palettes: [ReaderThemeOption]
@@ -230,7 +232,8 @@ struct ReaderAppearanceSnapshot {
         fallbackShowHeaderFooter: Bool,
         availableFonts: [String],
         availableFontNames: [String: String],
-        isTXT: Bool
+        isTXT: Bool,
+        chineseConversion: ReaderControls.ChineseConversion = .off
     ) {
         let fixed = values["fixed"] as? Bool ?? false
         isFixedLayout = fixed
@@ -267,6 +270,8 @@ struct ReaderAppearanceSnapshot {
         footerCenter = (values["footerCenter"] as? String).flatMap(ReaderMarginalField.init(rawValue:)) ?? .none
         footerRight = (values["footerRight"] as? String).flatMap(ReaderMarginalField.init(rawValue:)) ?? .time
         marginalFontSize = Self.int(values["marginalFontSize"]) ?? 0
+        self.chineseConversion = (values["chineseConversion"] as? String)
+            .flatMap(ReaderControls.ChineseConversion.init(rawValue:)) ?? chineseConversion
 
         selectedThemeId = values["selectedThemeId"] as? String
         effectivePaletteId = values["effectivePaletteId"] as? String ?? (values["slot"] as? String == "dark" ? "night" : "paper")
@@ -354,6 +359,22 @@ struct ReaderAppearanceSheet: View {
     var onDeletePreset: (ReaderPresetItem) -> Void = { _ in }
     let onToggleBookOverrideGroup: (ReaderSettingGroup, Bool) -> Void
     let onResetAllBookOverrides: () -> Void
+    var canManageServerResources: Bool = false
+    var deviceThemesRaw: String? = nil
+    var accountThemesRaw: String? = nil
+    var onImportDeviceFont: (URL) async throws -> Void = { _ in }
+    var onUploadServerFont: (URL) async throws -> Void = { _ in }
+    var onDeleteFont: (String, Bool) async throws -> Void = { _, _ in }
+    var onReorderDeviceFonts: ([String]) async throws -> Void = { _ in }
+    var onReorderAccountFonts: ([String]) async throws -> Void = { _ in }
+    var onExportFont: (String, Bool) async throws -> CatalogFile = { _, _ in throw ReaderServiceError.unavailable }
+    var onImportThemePackage: (URL) async throws -> Void = { _ in }
+    var onExportThemePackage: () async throws -> CatalogFile = { throw ReaderServiceError.unavailable }
+    var onSavePalette: (ReaderPaletteDraft) async throws -> Void = { _ in }
+    var onSaveCssCard: (ReaderCssCardDraft) async throws -> Void = { _ in }
+    var onDeleteThemeCard: (String, String, ReaderThemeResourceScope) async throws -> Void = { _, _, _ in }
+    var replacementRuleCount: Int = 0
+    var onOpenReplacements: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -465,6 +486,9 @@ struct ReaderAppearanceSheet: View {
                     themeGallery
                     detailGrid
                     bookOverrideCard
+                    if let onOpenReplacements {
+                        replacementsEntryCard(onOpenReplacements: onOpenReplacements)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -503,8 +527,15 @@ struct ReaderAppearanceSheet: View {
                     ReaderFontSettingsView(
                         snapshot: snapshot,
                         isBookOverride: bookOverrideGroups.contains(.font),
+                        canManageServerResources: canManageServerResources,
                         onUpdateFields: { onUpdateFields($0, .font) },
-                        onToggleBookOverride: { onToggleBookOverrideGroup(.font, $0) }
+                        onToggleBookOverride: { onToggleBookOverrideGroup(.font, $0) },
+                        onImportDeviceFont: onImportDeviceFont,
+                        onUploadServerFont: onUploadServerFont,
+                        onDeleteFont: onDeleteFont,
+                        onReorderDeviceFonts: onReorderDeviceFonts,
+                        onReorderAccountFonts: onReorderAccountFonts,
+                        onExportFont: onExportFont
                     )
                 case .layout:
                     ReaderLayoutSettingsView(
@@ -524,10 +555,18 @@ struct ReaderAppearanceSheet: View {
                     ReaderThemeSettingsView(
                         snapshot: snapshot,
                         isBookOverride: bookOverrideGroups.contains(.theme),
+                        canManageAccountThemes: canManageServerResources,
+                        deviceThemesRaw: deviceThemesRaw,
+                        accountThemesRaw: accountThemesRaw,
                         onSelectPalette: onSelectPalette,
                         onSetCss: onSetCss,
                         onToggleHighlight: onToggleHighlight,
-                        onToggleBookOverride: { onToggleBookOverrideGroup(.theme, $0) }
+                        onToggleBookOverride: { onToggleBookOverrideGroup(.theme, $0) },
+                        onImportThemePackage: onImportThemePackage,
+                        onExportThemePackage: onExportThemePackage,
+                        onSavePalette: onSavePalette,
+                        onSaveCssCard: onSaveCssCard,
+                        onDeleteThemeCard: onDeleteThemeCard
                     )
                 case .presets:
                     ReaderPresetManagerView(
@@ -1008,6 +1047,37 @@ struct ReaderAppearanceSheet: View {
         .menuActionDismissBehavior(.disabled)
     }
 
+    private func replacementsEntryCard(onOpenReplacements: @escaping () -> Void) -> some View {
+        Button {
+            dismiss()
+            onOpenReplacements()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.left.arrow.right")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                Text(bookDockText("文本替换"))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 8)
+                Text(replacementRuleCount > 0
+                     ? String(format: bookDockText("生效 %lld 条"), replacementRuleCount)
+                     : bookDockText("管理"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 46)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private func saveCurrentAsPreset() {
         let trimmed = newPresetName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -1017,17 +1087,50 @@ struct ReaderAppearanceSheet: View {
 }
 
 private struct ReaderFontSettingsView: View {
+    private enum ImportTarget {
+        case device, server
+    }
+
+    private struct SharedExportFile: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
+
     let snapshot: ReaderAppearanceSnapshot
     let isBookOverride: Bool
+    let canManageServerResources: Bool
     let onUpdateFields: ([String: Any]) -> Void
     let onToggleBookOverride: (Bool) -> Void
+    let onImportDeviceFont: (URL) async throws -> Void
+    let onUploadServerFont: (URL) async throws -> Void
+    let onDeleteFont: (String, Bool) async throws -> Void
+    let onReorderDeviceFonts: ([String]) async throws -> Void
+    let onReorderAccountFonts: ([String]) async throws -> Void
+    let onExportFont: (String, Bool) async throws -> CatalogFile
+
+    @State private var importTarget: ImportTarget?
+    @State private var busy = false
+    @State private var pendingDelete: (font: ReaderFontOption, isDevice: Bool)?
+    @State private var sharedFile: SharedExportFile?
+    @State private var errorMessage: String?
+
+    private static var fontContentTypes: [UTType] {
+        var types: [UTType] = [.font, .data]
+        if let woff = UTType(filenameExtension: "woff") { types.append(woff) }
+        if let woff2 = UTType(filenameExtension: "woff2") { types.append(woff2) }
+        return types
+    }
 
     private var systemFonts: [ReaderFontOption] {
         snapshot.fontOptions.filter { !$0.isServer }
     }
 
+    private var deviceFonts: [ReaderFontOption] {
+        snapshot.fontOptions.filter { $0.isServer && $0.id.hasPrefix("device-") }
+    }
+
     private var serverFonts: [ReaderFontOption] {
-        snapshot.fontOptions.filter { $0.isServer }
+        snapshot.fontOptions.filter { $0.isServer && !$0.id.hasPrefix("device-") }
     }
 
     private var cjkFonts: [ReaderFontOption] {
@@ -1036,6 +1139,10 @@ private struct ReaderFontSettingsView: View {
 
     private var showCjkPicker: Bool {
         snapshot.selectedPrimaryFont?.isLatin == true
+    }
+
+    private var canReorder: Bool {
+        deviceFonts.count > 1 || serverFonts.count > 1
     }
 
     var body: some View {
@@ -1048,12 +1155,50 @@ private struct ReaderFontSettingsView: View {
                 }
             }
 
+            if !deviceFonts.isEmpty {
+                Section(bookDockText("本机字体")) {
+                    ForEach(deviceFonts) { option in
+                        fontRow(option, selected: snapshot.fontFamily == option.id) {
+                            onUpdateFields(["fontFamily": option.id])
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(bookDockText("删除"), role: .destructive) {
+                                pendingDelete = (option, true)
+                            }
+                            Button(bookDockText("导出")) {
+                                exportFont(option.id, isDevice: true)
+                            }
+                            .tint(.secondary)
+                        }
+                    }
+                    .onMove { source, destination in
+                        var ids = deviceFonts.map(\.id)
+                        ids.move(fromOffsets: source, toOffset: destination)
+                        runAction { try await onReorderDeviceFonts(ids) }
+                    }
+                }
+            }
+
             if !serverFonts.isEmpty {
                 Section(bookDockText("服务器字体")) {
                     ForEach(serverFonts) { option in
                         fontRow(option, selected: snapshot.fontFamily == option.id) {
                             onUpdateFields(["fontFamily": option.id])
                         }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(bookDockText("删除"), role: .destructive) {
+                                pendingDelete = (option, false)
+                            }
+                            Button(bookDockText("导出")) {
+                                exportFont(option.id, isDevice: false)
+                            }
+                            .tint(.secondary)
+                        }
+                    }
+                    .onMove { source, destination in
+                        var ids = serverFonts.map(\.id)
+                        ids.move(fromOffsets: source, toOffset: destination)
+                        runAction { try await onReorderAccountFonts(ids) }
                     }
                 }
             }
@@ -1094,6 +1239,122 @@ private struct ReaderFontSettingsView: View {
         .listStyle(.insetGrouped)
         .navigationTitle(bookDockText("字体"))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if busy {
+                    ProgressView()
+                }
+                if canReorder {
+                    EditButton()
+                }
+                if canManageServerResources {
+                    Menu {
+                        Button {
+                            importTarget = .device
+                        } label: {
+                            Label(bookDockText("导入到本机"), systemImage: "iphone")
+                        }
+                        Button {
+                            importTarget = .server
+                        } label: {
+                            Label(bookDockText("上传到服务器"), systemImage: "icloud.and.arrow.up")
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .disabled(busy)
+                    .accessibilityLabel(bookDockText("导入字体"))
+                } else {
+                    Button {
+                        importTarget = .device
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .disabled(busy)
+                    .accessibilityLabel(bookDockText("导入字体"))
+                }
+            }
+        }
+        .fileImporter(
+            isPresented: Binding(
+                get: { importTarget != nil },
+                set: { if !$0 { importTarget = nil } }
+            ),
+            allowedContentTypes: Self.fontContentTypes,
+            allowsMultipleSelection: false
+        ) { result in
+            let target = importTarget ?? .device
+            importTarget = nil
+            guard case .success(let urls) = result, let url = urls.first else {
+                if case .failure(let error) = result {
+                    errorMessage = error.localizedDescription
+                }
+                return
+            }
+            runAction {
+                switch target {
+                case .device:
+                    try await onImportDeviceFont(url)
+                case .server:
+                    try await onUploadServerFont(url)
+                }
+            }
+        }
+        .confirmationDialog(
+            bookDockText("删除字体？"),
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let target = pendingDelete {
+                Button(bookDockText("删除"), role: .destructive) {
+                    pendingDelete = nil
+                    runAction { try await onDeleteFont(target.font.id, target.isDevice) }
+                }
+            }
+            Button(bookDockText("取消"), role: .cancel) {
+                pendingDelete = nil
+            }
+        } message: {
+            if let target = pendingDelete {
+                Text(target.font.name)
+            }
+        }
+        .sheet(item: $sharedFile) { item in
+            ReaderShareFileSheet(url: item.url)
+        }
+        .alert("BookDock", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button(bookDockText("好"), role: .cancel) {
+                errorMessage = nil
+            }
+        } message: {
+            Text(errorMessage ?? "")
+        }
+    }
+
+    private func runAction(_ operation: @escaping () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                try await operation()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func exportFont(_ id: String, isDevice: Bool) {
+        runAction {
+            let exported = try await onExportFont(id, isDevice)
+            sharedFile = SharedExportFile(url: exported.url)
+        }
     }
 
     private func fontRow(_ option: ReaderFontOption, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -1455,6 +1716,17 @@ private struct ReaderDisplaySettingsView: View {
             }
 
             Section {
+                Picker(bookDockText("简繁转换"), selection: Binding(
+                    get: { snapshot.chineseConversion },
+                    set: { onUpdateFields(["chineseConversion": $0.rawValue]) }
+                )) {
+                    ForEach(ReaderControls.ChineseConversion.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+            }
+
+            Section {
                 Toggle(bookDockText("本书独立显示"), isOn: Binding(
                     get: { isBookOverride },
                     set: { onToggleBookOverride($0) }
@@ -1480,17 +1752,46 @@ private struct ReaderDisplaySettingsView: View {
 }
 
 private struct ReaderThemeSettingsView: View {
+    private struct SharedExportFile: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
+
+    private struct PendingCardDelete {
+        let kind: String
+        let id: String
+        let name: String
+        let scope: ReaderThemeResourceScope
+    }
+
     let snapshot: ReaderAppearanceSnapshot
     let isBookOverride: Bool
+    let canManageAccountThemes: Bool
+    let deviceThemesRaw: String?
+    let accountThemesRaw: String?
     let onSelectPalette: (String) -> Void
     let onSetCss: (ReaderCssMode, String?) -> Void
     let onToggleHighlight: (String) -> Void
     let onToggleBookOverride: (Bool) -> Void
+    let onImportThemePackage: (URL) async throws -> Void
+    let onExportThemePackage: () async throws -> CatalogFile
+    let onSavePalette: (ReaderPaletteDraft) async throws -> Void
+    let onSaveCssCard: (ReaderCssCardDraft) async throws -> Void
+    let onDeleteThemeCard: (String, String, ReaderThemeResourceScope) async throws -> Void
+
+    @State private var busy = false
+    @State private var importingPackage = false
+    @State private var sharedFile: SharedExportFile?
+    @State private var editingPalette: ReaderPaletteDraft?
+    @State private var editingCss: ReaderCssCardDraft?
+    @State private var pendingDelete: PendingCardDelete?
+    @State private var errorMessage: String?
 
     var body: some View {
         List {
             Section(bookDockText("配色")) {
                 ForEach(snapshot.palettes) { palette in
+                    let scope = editableScope(kind: "palettes", id: palette.id)
                     Button {
                         onSelectPalette(palette.id)
                     } label: {
@@ -1517,6 +1818,17 @@ private struct ReaderThemeSettingsView: View {
                             }
                         }
                     }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        if let scope {
+                            Button(bookDockText("删除"), role: .destructive) {
+                                pendingDelete = PendingCardDelete(kind: "palettes", id: palette.id, name: palette.name, scope: scope)
+                            }
+                            Button(bookDockText("编辑")) {
+                                beginEditPalette(id: palette.id, scope: scope)
+                            }
+                            .tint(.secondary)
+                        }
+                    }
                 }
             }
 
@@ -1528,6 +1840,7 @@ private struct ReaderThemeSettingsView: View {
                 } else {
                     ForEach(snapshot.cssCards) { card in
                         let selected = snapshot.effectiveCssId == card.id
+                        let scope = editableScope(kind: "css", id: card.id)
                         Button {
                             onSetCss(selected ? .off : .card, card.id)
                         } label: {
@@ -1542,6 +1855,17 @@ private struct ReaderThemeSettingsView: View {
                                 }
                             }
                         }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if let scope {
+                                Button(bookDockText("删除"), role: .destructive) {
+                                    pendingDelete = PendingCardDelete(kind: "css", id: card.id, name: card.name, scope: scope)
+                                }
+                                Button(bookDockText("编辑")) {
+                                    beginEditCss(id: card.id, scope: scope)
+                                }
+                                .tint(.secondary)
+                            }
+                        }
                     }
                 }
             }
@@ -1553,10 +1877,18 @@ private struct ReaderThemeSettingsView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(snapshot.highlightCards) { rule in
+                        let scope = editableScope(kind: "highlights", id: rule.id)
                         Toggle(rule.name, isOn: Binding(
                             get: { snapshot.effectiveHighlightIds.contains(rule.id) },
                             set: { _ in onToggleHighlight(rule.id) }
                         ))
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if let scope {
+                                Button(bookDockText("删除"), role: .destructive) {
+                                    pendingDelete = PendingCardDelete(kind: "highlights", id: rule.id, name: rule.name, scope: scope)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1571,6 +1903,163 @@ private struct ReaderThemeSettingsView: View {
         .listStyle(.insetGrouped)
         .navigationTitle(bookDockText("主题"))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if busy {
+                    ProgressView()
+                }
+                Menu {
+                    Button {
+                        importingPackage = true
+                    } label: {
+                        Label(bookDockText("导入主题包"), systemImage: "square.and.arrow.down")
+                    }
+                    Button {
+                        exportPackage()
+                    } label: {
+                        Label(bookDockText("导出本机主题包"), systemImage: "square.and.arrow.up")
+                    }
+                    Divider()
+                    Button {
+                        editingPalette = ReaderPaletteDraft(
+                            id: nil,
+                            name: "",
+                            backgroundHex: "#F4ECE4",
+                            foregroundHex: "#2C2622",
+                            accentHex: "#8A7A5F",
+                            scope: canManageAccountThemes ? .account : .device
+                        )
+                    } label: {
+                        Label(bookDockText("新建配色"), systemImage: "paintpalette")
+                    }
+                    Button {
+                        editingCss = ReaderCssCardDraft(
+                            id: nil,
+                            name: "",
+                            contentCss: "",
+                            scope: canManageAccountThemes ? .account : .device
+                        )
+                    } label: {
+                        Label(bookDockText("新建自定义 CSS"), systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .disabled(busy)
+                .accessibilityLabel(bookDockText("更多操作"))
+            }
+        }
+        .fileImporter(
+            isPresented: $importingPackage,
+            allowedContentTypes: [.zip],
+            allowsMultipleSelection: false
+        ) { result in
+            guard case .success(let urls) = result, let url = urls.first else {
+                if case .failure(let error) = result {
+                    errorMessage = error.localizedDescription
+                }
+                return
+            }
+            runAction { try await onImportThemePackage(url) }
+        }
+        .sheet(item: $editingPalette) { draft in
+            ReaderPaletteEditorSheet(
+                initial: draft,
+                canChooseAccountScope: canManageAccountThemes,
+                onSave: onSavePalette
+            )
+        }
+        .sheet(item: $editingCss) { draft in
+            ReaderCssEditorSheet(
+                initial: draft,
+                canChooseAccountScope: canManageAccountThemes,
+                onSave: onSaveCssCard
+            )
+        }
+        .sheet(item: $sharedFile) { item in
+            ReaderShareFileSheet(url: item.url)
+        }
+        .confirmationDialog(
+            bookDockText("确认删除？"),
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let target = pendingDelete {
+                Button(bookDockText("删除"), role: .destructive) {
+                    pendingDelete = nil
+                    runAction { try await onDeleteThemeCard(target.kind, target.id, target.scope) }
+                }
+            }
+            Button(bookDockText("取消"), role: .cancel) {
+                pendingDelete = nil
+            }
+        } message: {
+            if let target = pendingDelete {
+                Text(target.name)
+            }
+        }
+        .alert("BookDock", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button(bookDockText("好"), role: .cancel) {
+                errorMessage = nil
+            }
+        } message: {
+            Text(errorMessage ?? "")
+        }
+    }
+
+    private func editableScope(kind: String, id: String) -> ReaderThemeResourceScope? {
+        guard let scope = ReaderThemeLibraryHelper.cardScope(
+            kind: kind,
+            id: id,
+            deviceRaw: deviceThemesRaw,
+            accountRaw: accountThemesRaw
+        ) else {
+            return nil
+        }
+        if scope == .account && !canManageAccountThemes {
+            return nil
+        }
+        return scope
+    }
+
+    private func beginEditPalette(id: String, scope: ReaderThemeResourceScope) {
+        let raw = scope == .account ? accountThemesRaw : deviceThemesRaw
+        guard var draft = ReaderThemeLibraryHelper.findPalette(id: id, in: raw) else { return }
+        draft.scope = scope
+        editingPalette = draft
+    }
+
+    private func beginEditCss(id: String, scope: ReaderThemeResourceScope) {
+        let raw = scope == .account ? accountThemesRaw : deviceThemesRaw
+        guard var draft = ReaderThemeLibraryHelper.findCssCard(id: id, in: raw) else { return }
+        draft.scope = scope
+        editingCss = draft
+    }
+
+    private func exportPackage() {
+        runAction {
+            let exported = try await onExportThemePackage()
+            sharedFile = SharedExportFile(url: exported.url)
+        }
+    }
+
+    private func runAction(_ operation: @escaping () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                try await operation()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
     }
 }
 
@@ -1756,7 +2245,9 @@ private struct ReaderAppearancePreviewHost: View {
                 onToggleBookOverrideGroup: { group, enabled in
                     if enabled { bookOverrideGroups.insert(group) } else { bookOverrideGroups.remove(group) }
                 },
-                onResetAllBookOverrides: { bookOverrideGroups.removeAll() }
+                onResetAllBookOverrides: { bookOverrideGroups.removeAll() },
+                replacementRuleCount: 2,
+                onOpenReplacements: {}
             )
         }
     }

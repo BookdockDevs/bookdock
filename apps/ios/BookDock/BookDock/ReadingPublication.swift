@@ -17,10 +17,18 @@ nonisolated struct DeviceBook: Codable, Identifiable {
     var lastReadAt: Int? = nil
     var readFraction: Double? = nil
     var size: Int? = nil
+    var pinned: Bool? = nil
+    var hidden: Bool? = nil
+    var coverPaletteId: String? = nil
+    var contentRevision: String? = nil
 
     var directory: URL { Self.directory(for: id) }
     static func directory(for id: UUID) -> URL { library.appendingPathComponent(id.uuidString, isDirectory: true) }
-    var content: ReadingContent { .device(bookID: id, revisionID: "initial") }
+    var content: ReadingContent { .device(bookID: id, revisionID: contentRevision ?? "initial") }
+    var activePublicationDirectory: URL {
+        guard let revision = contentRevision else { return directory }
+        return directory.appending(component: "editions", directoryHint: .isDirectory).appending(component: revision, directoryHint: .isDirectory)
+    }
 
     static var library: URL {
         URL.applicationSupportDirectoryCompat.appendingPathComponent("Books", isDirectory: true)
@@ -109,6 +117,10 @@ nonisolated struct ReadingPublication: Identifiable {
     var normalizeTitle = true
     var format = "epub"
     var manifest: ServerPublicationManifest? = nil
+    var tocRule: DeviceTocSelection? = nil
+    var replacements: [ReaderReplacementRule] = []
+    var startAnchor: String? = nil
+    var conversionOnly = false
 
 }
 
@@ -141,14 +153,18 @@ nonisolated struct DevicePublicationImport {
     let book: DeviceBook
     let directory: URL
     let input: URL
+    var tocRule: DeviceTocSelection? = nil
+    var conversionOnly = false
 
     func validationPublication(normalizeTitle: Bool) -> ReadingPublication {
         ReadingPublication(title: book.title, input: input, content: book.content,
-                           conversion: book.format == "txt" ? book : nil, normalizeTitle: normalizeTitle, format: book.format)
+                           conversion: book.format == "txt" ? book : nil, normalizeTitle: normalizeTitle, format: book.format,
+                           tocRule: tocRule, conversionOnly: conversionOnly)
     }
 
-    @MainActor static func importFile(_ file: URL, normalizeTitle: Bool = true) async throws -> ReadingPublication {
-        let staged = try await Task.detached(priority: .userInitiated) { try stage(file) }.value
+    @MainActor static func importFile(_ file: URL, normalizeTitle: Bool = true, tocRule: DeviceTocSelection? = nil) async throws -> ReadingPublication {
+        var staged = try await Task.detached(priority: .userInitiated) { try stage(file) }.value
+        staged.tocRule = tocRule
         defer { try? FileManager.default.removeItem(at: staged.directory) }
         let metadata = try await PublicationReader.validateImport(staged, normalizeTitle: normalizeTitle)
         try Task.checkCancellation()

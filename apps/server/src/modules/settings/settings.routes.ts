@@ -46,10 +46,13 @@ settingsRoutes.put('/', async (c) => {
   if (!parsed.success) {
     return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid input', details: parsed.error.flatten() } }, 400)
   }
-  const { trash, library, profile, integrations, expectedReadingConfig, ...ui } = parsed.data
+  const { trash, library, profile, integrations, expectedReadingConfig, expectedCustomThemes, ...ui } = parsed.data
   const current = getSettings(user.id)
   if (expectedReadingConfig !== undefined && expectedReadingConfig !== (current?.readingConfig ?? null)) {
     throw new AppError('READING_CONFIG_CONFLICT', 'Reading settings changed on another client')
+  }
+  if (expectedCustomThemes !== undefined && expectedCustomThemes !== (current?.customThemes ?? null)) {
+    throw new AppError('READING_CONFIG_CONFLICT', 'Reading theme library changed on another client')
   }
   // Merge instead of replace so partial clients (e.g. a trash-only update)
   // never wipe the reader preferences stored under the ui key

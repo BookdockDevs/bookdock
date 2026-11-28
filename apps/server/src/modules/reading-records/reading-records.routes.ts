@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
 
+import type { ReadingSessionWriteReceipt } from '@bookdock/shared'
 import {
   readingBookOverviewQuerySchema,
   readingRecordCreateSchema,
@@ -14,7 +15,7 @@ import {
 } from '@bookdock/shared'
 
 import { AppError } from '../../middleware/error'
-import { changeReadingRound, claimReadingTimer, getReadingBookOverview, getReadingLedgerOverview, getReadingLedgerSessions, getReadingLedgerStats, releaseReadingTimer } from './reading-ledger.service'
+import { addLedgerReading, changeReadingRound, claimReadingTimer, getReadingBookOverview, getReadingLedgerOverview, getReadingLedgerSessions, getReadingLedgerStats, releaseReadingTimer } from './reading-ledger.service'
 
 import {
   addReadingTime,
@@ -79,12 +80,14 @@ readingRecordsRoutes.post('/book/:bookId/round', async (c) => {
 readingRecordsRoutes.post('/claim', async (c) => {
   const parsed = readingTimerClaimSchema.safeParse(await c.req.json())
   if (!parsed.success) throw new AppError('VALIDATION_ERROR', 'Invalid reading timer claim', parsed.error.flatten())
+  if (parsed.data.expectedUserId !== undefined && parsed.data.expectedUserId !== c.get('user')!.id) throw new AppError('FORBIDDEN', 'Reading timer belongs to a different account')
   return c.json({ data: claimReadingTimer(c.get('user')!.id, parsed.data) })
 })
 
 readingRecordsRoutes.post('/release', async (c) => {
   const parsed = readingTimerReleaseSchema.safeParse(await c.req.json())
   if (!parsed.success) throw new AppError('VALIDATION_ERROR', 'Invalid reading timer release', parsed.error.flatten())
+  if (parsed.data.expectedUserId !== undefined && parsed.data.expectedUserId !== c.get('user')!.id) throw new AppError('FORBIDDEN', 'Reading timer belongs to a different account')
   releaseReadingTimer(c.get('user')!.id, parsed.data.deviceId, parsed.data.activityAt)
   return c.json({ data: { ok: true } })
 })
@@ -99,6 +102,12 @@ readingRecordsRoutes.post('/', async (c) => {
   }
   if (parsed.data.expectedUserId !== undefined && parsed.data.expectedUserId !== user.id) {
     throw new AppError('FORBIDDEN', 'Reading record belongs to a different account')
+  }
+  if (c.req.query('receipt') === 'session') {
+    const session = await addLedgerReading(user.id, parsed.data, c.req.query('showHidden') === '1')
+    if ('skipped' in session) return c.json({ data: { skipped: true, ...(session.deleted ? { deleted: true } : {}) } satisfies ReadingSessionWriteReceipt })
+    const { id, source, date, startedAt, endedAt, durationSeconds, startFraction, endFraction, startCfi, endCfi, fragments, coverage, timezone, revisionId } = session
+    return c.json({ data: { id, source, date, startedAt, endedAt, durationSeconds, startFraction, endFraction, startCfi, endCfi, fragments, coverage, timezone: timezone ?? '', revisionId } satisfies ReadingSessionWriteReceipt })
   }
   const record = await addReadingTime(user.id, parsed.data, c.req.query('showHidden') === '1')
   return c.json({ data: record })

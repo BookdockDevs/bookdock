@@ -10,6 +10,7 @@ struct BookDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.undoManager) private var undoManager
 
     @State private var serverDetail: ServerBookDetail?
     @State private var loadingDetail = false
@@ -23,6 +24,18 @@ struct BookDetailView: View {
     @State private var collecting = false
     @State private var collectedLocally = false
     @State private var showNavTitle = false
+    @State private var showArchive = false
+    @State private var exportingOriginal = false
+    @State private var exportedOriginalFile: ExportedOriginalFile?
+    @State private var confirmingMigrate = false
+    @State private var confirmingDuplicateCleanup = false
+    @State private var migrating = false
+    @State private var showTocRebuildSheet = false
+
+    private struct ExportedOriginalFile: Identifiable {
+        let id = UUID()
+        let file: CatalogFile
+    }
 
     private var book: LibraryBookItem {
         if initialBook.serverBook?.sharedLibraryId == nil, let serverDetail {
@@ -44,7 +57,7 @@ struct BookDetailView: View {
     }
 
     private var hasToolbarMenu: Bool {
-        isEditable || book.serverBook != nil
+        isEditable || book.serverBook != nil || book.isDevice
     }
 
     private var ambientTint: Color {
@@ -244,6 +257,9 @@ struct BookDetailView: View {
                         Divider()
                         moreInfoSection
                     }
+
+                    Divider()
+                    BookReviewSectionView(book: book, server: model.server)
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 20)
@@ -309,6 +325,40 @@ struct BookDetailView: View {
                                     Task { await loadServerDetailIfNeeded() }
                                 }
                             }
+
+                            if book.format.lowercased() == "txt" {
+                                Button {
+                                    showTocRebuildSheet = true
+                                } label: {
+                                    Label(bookDockText("目录分章"), systemImage: "list.bullet.indent")
+                                }
+                            }
+                        }
+
+                        if !isSharedReadOnly || alreadyCollected {
+                            Button {
+                                showArchive = true
+                            } label: {
+                                Label(bookDockText("阅读记录与笔记"), systemImage: "clock.arrow.circlepath")
+                            }
+                        }
+
+                        if book.isDevice || (book.serverBook?.readable == true && model.isConnected) {
+                            Button {
+                                exportOriginalFile()
+                            } label: {
+                                Label(bookDockText("导出原文件"), systemImage: "square.and.arrow.up")
+                            }
+                            .disabled(exportingOriginal)
+                        }
+
+                        if book.isDevice && model.isConnected && model.allowsServerUpload {
+                            Button {
+                                confirmingMigrate = true
+                            } label: {
+                                Label(bookDockText("上传到服务器"), systemImage: "icloud.and.arrow.up")
+                            }
+                            .disabled(migrating)
                         }
 
                         if let serverBook = book.serverBook {
@@ -347,6 +397,13 @@ struct BookDetailView: View {
         .task(id: book.id) {
             await loadServerDetailIfNeeded()
         }
+        .navigationDestination(isPresented: $showArchive) {
+            BookArchiveView(
+                model: model,
+                entry: model.archiveEntryOrPlaceholder(for: book),
+                allowOpenDetail: false
+            )
+        }
         .sheet(isPresented: $showEditSheet) {
             BookMetadataEditSheet(
                 model: model,
@@ -379,15 +436,46 @@ struct BookDetailView: View {
             }
             Button(bookDockText("取消"), role: .cancel) {}
         }
-        .confirmationDialog(
-            bookDockText("确定移至回收站吗？"),
-            isPresented: $confirmingDelete,
-            titleVisibility: .visible
+        .sheet(item: $exportedOriginalFile) { item in
+            BookDetailShareSheet(url: item.file.url) {
+                try? FileManager.default.removeItem(at: item.file.url)
+            }
+        }
+        .sheet(isPresented: $showTocRebuildSheet) {
+            BookTocRebuildSheet(model: model, book: book) {
+                Task { await loadServerDetailIfNeeded() }
+            }
+        }
+        .alert(
+            bookDockText("上传《\(book.title)》到服务器？"),
+            isPresented: $confirmingMigrate
+        ) {
+            Button(bookDockText("上传")) {
+                migrateBookToServer()
+            }
+            Button(bookDockText("取消"), role: .cancel) {}
+        } message: {
+            Text(bookDockText("将文件、元数据、阅读进度、笔记、书评和阅读记录上传到服务器私人书库，成功后删除本机副本。"))
+        }
+        .alert(
+            bookDockText("服务器已有《\(book.title)》"),
+            isPresented: $confirmingDuplicateCleanup
+        ) {
+            Button(bookDockText("删除本机副本"), role: .destructive) {
+                purgeDuplicateLocalBook()
+            }
+            Button(bookDockText("取消"), role: .cancel) {}
+        } message: {
+            Text(bookDockText("删除本机重复文件，保留本机阅读档案。"))
+        }
+        .alert(
+            bookDockText("将《\(book.title)》移至回收站？"),
+            isPresented: $confirmingDelete
         ) {
             Button(bookDockText("移至回收站"), role: .destructive) {
                 Task {
                     do {
-                        try await model.moveToTrash(book)
+                        try await model.moveToTrash(book, undoManager: undoManager)
                         model.showToast(.info, bookDockText("已删除《\(book.title)》"))
                         dismiss()
                     } catch {
@@ -397,7 +485,7 @@ struct BookDetailView: View {
             }
             Button(bookDockText("取消"), role: .cancel) {}
         } message: {
-            Text(book.title)
+            Text(bookDockText("可在“最近删除”中恢复。"))
         }
     }
 
@@ -410,12 +498,22 @@ struct BookDetailView: View {
                 .padding(.top, 10)
 
                 VStack(spacing: 4) {
-                    if let series = seriesBadge {
-                        Text(series)
+                    if let seriesBadge, let series = effectiveMetadata.series, !series.isEmpty {
+                        Button {
+                            filterLibraryBySeries(series)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(seriesBadge)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
                             .font(.caption.weight(.medium))
                             .tracking(0.4)
                             .foregroundStyle(.secondary)
                             .padding(.bottom, 3)
+                        }
+                        .buttonStyle(.plain)
                     }
 
                     Text(book.title)
@@ -779,10 +877,63 @@ struct BookDetailView: View {
     }
 
     private func filterLibraryByAuthor(_ author: String) {
-        model.searchText = author
-        model.recordSearch(author)
+        model.authorFilter = author
         model.applyFilters()
         dismiss()
+    }
+
+    private func filterLibraryBySeries(_ series: String) {
+        model.seriesFilter = series
+        model.applyFilters()
+        dismiss()
+    }
+
+    private func exportOriginalFile() {
+        guard !exportingOriginal else { return }
+        exportingOriginal = true
+        Task {
+            defer { exportingOriginal = false }
+            do {
+                let file = try await CatalogCommands.exportOriginal(book, server: model.server)
+                exportedOriginalFile = ExportedOriginalFile(file: file)
+            } catch {
+                model.alertMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func migrateBookToServer() {
+        guard let deviceBook = book.deviceBook, !migrating else { return }
+        migrating = true
+        Task {
+            defer { migrating = false }
+            do {
+                let result = try await model.migrateDeviceBook(deviceBook.id, removeDeviceCopy: true)
+                if result.removedDeviceCopy {
+                    model.showToast(.success, bookDockText("已上传到服务器"))
+                    dismiss()
+                } else {
+                    model.showToast(.info, bookDockText("已上传至服务器，本机副本已保留"))
+                }
+            } catch let error as ServerError where error.code == "BOOK_DUPLICATE" {
+                confirmingDuplicateCleanup = true
+            } catch {
+                model.alertMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func purgeDuplicateLocalBook() {
+        guard let deviceBook = book.deviceBook else { return }
+        Task {
+            do {
+                try await model.purgeDuplicateDeviceBook(deviceBook.id)
+                model.showToast(.success, bookDockText("已删除本机副本"))
+                dismiss()
+            } catch {
+                model.alertMessage = error.localizedDescription
+            }
+        }
     }
 
     private func filterLibraryByCategory(_ path: [String]) {
@@ -880,6 +1031,21 @@ struct BookDetailView: View {
         }
         return ("\(year)年", "\(month)月\(day)日")
     }
+}
+
+private struct BookDetailShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    let onDismiss: () -> Void
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, _, _, _ in
+            onDismiss()
+        }
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 private struct DetailPressButtonStyle: ButtonStyle {

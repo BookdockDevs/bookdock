@@ -86,8 +86,10 @@ export function mergeHourly(remote: ReadingRecordHourlyItem[], device: ReadingRe
 }
 
 /** One row per book; a same-ID device copy and server book are the same row. */
-export function mergeByBook(remote: ClientReadingBookView[], device: ClientReadingBookView[]): ClientReadingBookView[] {
-  const byId = new Map<string, ClientReadingBookView>()
+type BookTotals = Pick<ClientReadingBookView, 'bookId' | 'durationSeconds' | 'referenceDurationSeconds' | 'days' | 'progress' | 'readStatus'>
+
+export function mergeByBook<T extends BookTotals>(remote: T[], device: T[]): T[] {
+  const byId = new Map<string, T>()
   for (const item of remote) byId.set(item.bookId, item)
   for (const item of device) {
     const current = byId.get(item.bookId)

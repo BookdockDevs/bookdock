@@ -22,6 +22,18 @@ const readingConfig = JSON.stringify({
 })
 
 describe('native appearance', () => {
+  it('includes a device theme alongside account and instance themes', () => {
+    const deviceThemes = JSON.stringify({
+      version: 3,
+      palettes: [{ id: 'device-ink', name: 'Device Ink', colors: { bg: '#123456', fg: '#eeeeee', primary: '#556677' } }],
+      css: [], highlights: [],
+      themes: [{ id: 'device-day', name: 'Local Day', cards: { paletteId: 'device-ink', cssId: null, highlightIds: [] } }],
+    })
+    const deviceConfig = JSON.stringify({ global: { lightReadingThemeId: 'device-day' } })
+    const result = resolveNativeReadingTheme({ deviceThemes, deviceConfig, customThemes: personal, instanceThemes: instance }, false)
+    expect(result.theme.colors.bg).toBe('#123456')
+    expect(result.themes.map(theme => theme.id)).toEqual(expect.arrayContaining(['device-day', 'day', 'evening']))
+  })
   it('starts from mobile defaults while exposing the account libraries and named presets', () => {
     const source = { readingConfig, customThemes: personal, instanceThemes: instance }
     const light = resolveNativeReadingTheme(source, false)

@@ -147,6 +147,31 @@ it('adds book download links to a pre-sharing database without changing existing
   }
 })
 
+it.each(['fresh', 'replay'])('preserves idea creation receipts on %s migration', (mode) => {
+  const sqlite = new Database(':memory:')
+  try {
+    sqlite.pragma('foreign_keys = ON')
+    const db = drizzle(sqlite, { schema })
+    migrate(db, { migrationsFolder: migrationsDir })
+    retargetBookIdReferences(db)
+    if (mode === 'replay') {
+      migrateAllUpTo(db, '0072_idea_create_receipts')
+      sqlite.exec(fs.readFileSync(path.join(migrationsDir, '0072_idea_create_receipts.sql'), 'utf8'))
+      sqlite.exec(`
+        INSERT INTO users (id, username, created_at) VALUES ('receipt-user', 'reader', 1);
+        INSERT INTO book_versions (id, format, size, created_at, updated_at) VALUES ('receipt-book', 'txt', 1, 1, 1);
+        INSERT INTO idea_create_receipts VALUES ('receipt-user', 'request', 'receipt-book', 'digest', 'idea');
+      `)
+    }
+    migrateAll(db, { migrationsFolder: migrationsDir })
+    expect(sqlite.prepare('SELECT idea_id FROM idea_create_receipts').all()).toEqual(mode === 'replay' ? [{ idea_id: 'idea' }] : [])
+    expect(sqlite.prepare('PRAGMA index_info(idea_create_receipts_book_idx)').all()).toMatchObject([{ name: 'book_version_id' }])
+    expect(sqlite.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+  } finally {
+    sqlite.close()
+  }
+})
+
 it.each(['fresh', 'upgrade'])('scopes annotation CFIs to the revision on a %s database', (mode) => {
   const sqlite = new Database(':memory:')
   try {

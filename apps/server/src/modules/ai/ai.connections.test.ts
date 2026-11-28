@@ -178,6 +178,30 @@ describe('AI connections', () => {
     expect(readLastUsedModels('user-1')).toEqual({ chat: model.id, translate: translateModel.id })
   })
 
+  it('keeps pinned requests on their original destination across configuration and availability changes', () => {
+    account(db, 'owner')
+    const connection = createAiConnection('owner', 'owner', {
+      name: 'Original', provider: 'openai', baseUrl: 'https://original.example/v1',
+    })
+    const selected = createAiModel('owner', connection.id, { upstreamModelId: 'chat-original' })
+    const fallback = createAiModel('owner', connection.id, { upstreamModelId: 'chat-fallback' })
+    const destination = selected.destinationId!
+    expect(destination).toMatch(/^[a-f0-9]{64}$/)
+
+    updateAiConnection('owner', 'owner', connection.id, { name: 'Renamed' })
+    expect(resolveAiExecution('owner', 'owner', selected.id, 'chat', destination).modelId).toBe(selected.id)
+    updateAiModel('owner', selected.id, { enabled: false })
+    expect(resolveAiExecution('owner', 'owner', selected.id, 'chat').modelId).toBe(fallback.id)
+    expect(() => resolveAiExecution('owner', 'owner', selected.id, 'chat', destination))
+      .toThrow(expect.objectContaining({ code: 'AI_MODEL_UNAVAILABLE' }))
+
+    updateAiModel('owner', selected.id, { enabled: true })
+    updateAiConnection('owner', 'owner', connection.id, { baseUrl: 'https://replacement.example/v1' })
+    expect(() => resolveAiExecution('owner', 'owner', selected.id, 'chat', destination))
+      .toThrow(expect.objectContaining({ code: 'AI_MODEL_UNAVAILABLE' }))
+    expect(readLastUsedModels('owner').chat).toBe(fallback.id)
+  })
+
   it('falls through a dangling last-used model to the first runnable model', () => {
     account(db, 'user-1')
     const first = createAiConnection('user-1', 'member', {

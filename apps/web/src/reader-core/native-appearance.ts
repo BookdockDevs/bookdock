@@ -11,6 +11,7 @@ export interface NativeReadingThemeInput {
   readingConfig?: string
   deviceConfig?: string
   customThemes?: string
+  deviceThemes?: string
   instanceThemes?: string
   bookSettings?: string
   activePresetId?: string
@@ -169,11 +170,20 @@ function resolveNativeThemeState(input: NativeReadingThemeInput | undefined, sys
     ...groups?.font, ...groups?.layout, ...groups?.display, lineHeight,
   }, book)
   const personal = readThemeLibrary(input?.customThemes) ?? INITIAL_THEME_LIBRARY
+  const deviceLibrary = readThemeLibrary(input?.deviceThemes)
+  const localThemes = deviceLibrary?.themes.filter(item => !INITIAL_THEME_LIBRARY.themes.some(builtin => builtin.id === item.id)) ?? []
+  const localPalettes = deviceLibrary?.palettes.filter(item => !INITIAL_THEME_LIBRARY.palettes.some(builtin => builtin.id === item.id)) ?? []
+  const combined = {
+    themes: [...personal.themes.filter(item => !localThemes.some(local => local.id === item.id)), ...localThemes],
+    palettes: [...personal.palettes.filter(item => !localPalettes.some(local => local.id === item.id)), ...localPalettes],
+    css: [...personal.css.filter(item => !deviceLibrary?.css.some(local => local.id === item.id)), ...(deviceLibrary?.css ?? [])],
+    highlights: [...personal.highlights.filter(item => !deviceLibrary?.highlights.some(local => local.id === item.id)), ...(deviceLibrary?.highlights ?? [])],
+  }
   const instance = parseJSON(input?.instanceThemes) as InstanceThemeLibraryRes | undefined
   const library = mergeInstanceThemeLibrary({
-    ...personal,
-    themes: [...INITIAL_THEME_LIBRARY.themes.filter(theme => !personal.themes.some(item => item.id === theme.id)), ...personal.themes],
-    palettes: [...INITIAL_THEME_LIBRARY.palettes.filter(palette => !personal.palettes.some(item => item.id === palette.id)), ...personal.palettes],
+    ...combined,
+    themes: [...INITIAL_THEME_LIBRARY.themes.filter(theme => !combined.themes.some(item => item.id === theme.id)), ...combined.themes],
+    palettes: [...INITIAL_THEME_LIBRARY.palettes.filter(palette => !combined.palettes.some(item => item.id === palette.id)), ...combined.palettes],
   }, instance)
   const mode = global.readingThemeMode === 'light' || global.readingThemeMode === 'dark' ? global.readingThemeMode : 'system'
   const slot = readingThemeSlot(mode, systemDark ? 'dark' : 'light')

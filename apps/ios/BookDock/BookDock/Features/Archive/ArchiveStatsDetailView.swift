@@ -947,7 +947,9 @@ struct ArchiveStatsDetailView: View {
     }
 
     private func archiveEntry(for item: BookDockServer.ReadingBookStatItem) -> ArchiveBookEntry {
-        if let existing = model.archiveBooks.first(where: { $0.serverBookID == item.bookId || $0.deviceBookID?.uuidString == item.bookId }) {
+        if let existing = model.archiveBooks.first(where: {
+            $0.id == item.bookId || $0.serverBookID == item.bookId || $0.deviceBookID?.uuidString == item.bookId
+        }) {
             return existing
         }
         let deviceID = UUID(uuidString: item.bookId)

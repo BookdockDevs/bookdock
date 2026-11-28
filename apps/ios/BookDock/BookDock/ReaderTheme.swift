@@ -4,6 +4,7 @@ struct ReaderTheme: Codable, Equatable {
     var readingConfig: String? = nil
     var deviceConfig: String? = nil
     var customThemes: String? = nil
+    var deviceThemes: String? = nil
     var instanceThemes: String? = nil
     var bookSettings: String? = nil
     var availableFonts: [String] = []
@@ -21,6 +22,14 @@ struct ReaderTheme: Codable, Equatable {
         theme.deviceConfig = Self.deviceSettings()
         theme.bookSettings = Self.deviceBookSettings(for: content)
         theme.activePresetId = Self.activePreset(for: account)
+        theme.deviceThemes = ReadingResources.deviceThemes()
+        let fonts = (try? ReadingResources.deviceFonts()) ?? []
+        var names = theme.availableFontNames ?? [:]
+        for font in fonts where !theme.availableFonts.contains(font.id) {
+            theme.availableFonts.append(font.id)
+            names[font.id] = font.name
+        }
+        theme.availableFontNames = names
         return theme
     }
 

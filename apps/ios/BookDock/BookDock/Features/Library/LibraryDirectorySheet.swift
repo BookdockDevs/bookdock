@@ -39,6 +39,10 @@ struct LibraryDirectorySheet: View {
         return model.directoryTags.filter { $0.name.lowercased().contains(trimmedQuery) }
     }
 
+    private var showsUncategorizedCategory: Bool {
+        trimmedQuery.isEmpty || bookDockText("未分类").lowercased().contains(trimmedQuery)
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -48,7 +52,7 @@ struct LibraryDirectorySheet: View {
                     shelvesSection
                 }
 
-                if !filteredCategories.isEmpty {
+                if !filteredCategories.isEmpty || showsUncategorizedCategory {
                     categoriesSection
                 }
 
@@ -56,7 +60,7 @@ struct LibraryDirectorySheet: View {
                     tagsSection
                 }
 
-                if filteredShelves.isEmpty && filteredCategories.isEmpty && filteredTags.isEmpty {
+                if filteredShelves.isEmpty && filteredCategories.isEmpty && filteredTags.isEmpty && !showsUncategorizedCategory {
                     Section {
                         Text(trimmedQuery.isEmpty
                              ? bookDockText("暂无书架、分类或标签")
@@ -135,10 +139,9 @@ struct LibraryDirectorySheet: View {
                 }
                 Button(bookDockText("取消"), role: .cancel) {}
             }
-            .confirmationDialog(
-                bookDockText("确定删除这个书架吗？"),
+            .alert(
+                bookDockText("删除书架「\(deletingShelf?.name ?? "")」？"),
                 isPresented: Binding(get: { deletingShelf != nil }, set: { if !$0 { deletingShelf = nil } }),
-                titleVisibility: .visible,
                 presenting: deletingShelf
             ) { shelf in
                 Button(bookDockText("删除书架"), role: .destructive) {
@@ -152,8 +155,8 @@ struct LibraryDirectorySheet: View {
                     }
                 }
                 Button(bookDockText("取消"), role: .cancel) {}
-            } message: { shelf in
-                Text(bookDockText("删除「\(shelf.name)」不会删除其中的书籍。"))
+            } message: { _ in
+                Text(bookDockText("不会删除其中的书籍。"))
             }
             .alert("BookDock", isPresented: Binding(get: { shelfError != nil }, set: { if !$0 { shelfError = nil } })) {
                 Button(bookDockText("好"), role: .cancel) {}
@@ -161,6 +164,7 @@ struct LibraryDirectorySheet: View {
                 Text(shelfError ?? "")
             }
         }
+        .tint(.primary)
     }
 
     private var librariesSection: some View {
@@ -224,6 +228,11 @@ struct LibraryDirectorySheet: View {
                     HStack {
                         Label(shelf.name, systemImage: shelf.pinned ? "pin.fill" : "tray")
                             .foregroundStyle(.primary)
+                        if shelf.hidden {
+                            Image(systemName: "eye.slash")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         if shelf.id.hasPrefix("device:") && model.isConnected {
                             Text(bookDockText("本机"))
                                 .font(.caption2)
@@ -255,9 +264,36 @@ struct LibraryDirectorySheet: View {
                     } label: {
                         Label(bookDockText("重命名"), systemImage: "pencil")
                     }
-                    .tint(.blue)
+                    .tint(.secondary)
                 }
                 .contextMenu {
+                    Button {
+                        let nextPinned = !shelf.pinned
+                        Task {
+                            do {
+                                try await model.updateShelfVisibility(shelf, pinned: nextPinned)
+                                model.showToast(.success, bookDockText(nextPinned ? "已置顶" : "已取消置顶"))
+                            } catch {
+                                shelfError = error.localizedDescription
+                            }
+                        }
+                    } label: {
+                        Label(bookDockText(shelf.pinned ? "取消置顶" : "置顶书架"), systemImage: shelf.pinned ? "pin.slash" : "pin")
+                    }
+                    Button {
+                        let nextHidden = !shelf.hidden
+                        Task {
+                            do {
+                                try await model.updateShelfVisibility(shelf, hidden: nextHidden)
+                                model.showToast(.info, bookDockText(nextHidden ? "已隐藏" : "已取消隐藏"))
+                            } catch {
+                                shelfError = error.localizedDescription
+                            }
+                        }
+                    } label: {
+                        Label(bookDockText(shelf.hidden ? "取消隐藏" : "隐藏书架"), systemImage: shelf.hidden ? "eye" : "eye.slash")
+                    }
+                    Divider()
                     Button {
                         renameShelfName = shelf.name
                         renamingShelf = shelf
@@ -291,6 +327,29 @@ struct LibraryDirectorySheet: View {
                     model.selectedCategory = nil
                     model.applyFilters()
                     dismiss()
+                }
+            }
+            if trimmedQuery.isEmpty || bookDockText("未分类").lowercased().contains(trimmedQuery) {
+                Button {
+                    model.selectedCategory = ServerCategory(
+                        id: "__uncategorized__",
+                        path: [],
+                        name: bookDockText("未分类"),
+                        parentId: nil
+                    )
+                    model.applyFilters()
+                    dismiss()
+                } label: {
+                    HStack {
+                        Label(bookDockText("未分类"), systemImage: "folder.badge.questionmark")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        if model.selectedCategory?.path == [] {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(.tint)
+                                .fontWeight(.semibold)
+                        }
+                    }
                 }
             }
             ForEach(filteredCategories) { category in

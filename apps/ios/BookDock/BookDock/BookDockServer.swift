@@ -1,6 +1,9 @@
 import Foundation
 
 struct ServerBook: Codable, Identifiable, Hashable {
+    struct CatalogMetadata: Codable, Hashable {
+        let bookmeta: DeviceBookMetadata?
+    }
     let id: String
     let title: String
     let format: String
@@ -25,6 +28,11 @@ struct ServerBook: Codable, Identifiable, Hashable {
     var ownsSource: Bool? = nil
     var sharedMetadata: DeviceBookMetadata? = nil
     var sharedWordCount: Int? = nil
+    var kind: String? = nil
+    var pinnedAt: Int? = nil
+    var hidden: Bool? = nil
+    var authors: [String]? = nil
+    var meta: CatalogMetadata? = nil
 
     var readable: Bool { ["epub", "txt"].contains(format) }
 }
@@ -144,6 +152,9 @@ nonisolated struct BookQueryFilter: Equatable {
     var tag: String? = nil
     var format: String? = nil
     var readStatus: ReaderReadStatus? = nil
+    var author: String? = nil
+    var series: String? = nil
+    var showHidden = false
 }
 
 final class BookDockServer {
@@ -151,6 +162,8 @@ final class BookDockServer {
         let id: String
         let username: String?
         let role: String?
+        let avatarKey: String?
+        let bio: String?
     }
 
     struct Instance: Decodable {
@@ -177,9 +190,23 @@ final class BookDockServer {
         let library: LibraryPreferences?
         let trash: TrashPreferences?
         let uploadMaxBytes: Int?
+        var ttsEngine: InstanceSpeechConfiguration.Engine? = nil
+        var ttsServiceId: String? = nil
+        var ttsVoiceId: String? = nil
+        var ttsRate: Double? = nil
+        var ttsAutoNext: Bool? = nil
+        var ttsFollow: Bool? = nil
+
+        var ttsConfig: InstanceSpeechConfiguration {
+            InstanceSpeechConfiguration(engine: ttsEngine ?? .system, serviceID: ttsServiceId,
+                                        voiceID: ttsVoiceId, rate: ttsRate ?? 1, autoNext: ttsAutoNext ?? true)
+        }
     }
 
-    struct TrashPreferences: Codable { let enabled: Bool? }
+    struct TrashPreferences: Codable {
+        let enabled: Bool?
+        var autoCleanDays: Int? = nil
+    }
     struct Information: Decodable { let version: String }
     struct ReadingSummaryScope: Codable {
         let totalSeconds: Int
@@ -189,6 +216,9 @@ final class BookDockServer {
         var finishedBooks: Int? = nil
         var finishedRounds: Int? = nil
         var totalWordsRead: Int? = nil
+        var undatedDurationSeconds: Int? = nil
+        var referenceDurationSeconds: Int? = nil
+        var wordState: String? = nil
     }
     struct ReadingSummary: Codable {
         let totalSeconds: Int
@@ -202,19 +232,22 @@ final class BookDockServer {
         var totalWordsRead: Int? = nil
         var firstRecordedDate: String? = nil
         var scope: ReadingSummaryScope? = nil
+        var wordState: String? = nil
+        var undatedDurationSeconds: Int? = nil
+        var referenceDurationSeconds: Int? = nil
     }
-    struct ReadingDailyItem: Decodable, Identifiable, Hashable {
+    struct ReadingDailyItem: Codable, Identifiable, Hashable {
         let date: String
         let durationSeconds: Int
         var id: String { date }
     }
-    struct ReadingHourlyItem: Decodable, Identifiable, Hashable {
+    struct ReadingHourlyItem: Codable, Identifiable, Hashable {
         let hour: Int
         let durationSeconds: Int
         let days: Int?
         var id: Int { hour }
     }
-    struct ReadingBookStatItem: Decodable, Identifiable, Hashable {
+    struct ReadingBookStatItem: Codable, Identifiable, Hashable {
         let bookId: String
         let title: String
         let author: String?
@@ -227,7 +260,7 @@ final class BookDockServer {
         let readStatus: ReaderReadStatus?
         var id: String { bookId }
     }
-    struct ReadingCategoryStatItem: Decodable, Identifiable, Hashable {
+    struct ReadingCategoryStatItem: Codable, Identifiable, Hashable {
         let categoryPath: [String]?
         let name: String?
         let parentName: String?
@@ -235,7 +268,7 @@ final class BookDockServer {
         let bookCount: Int
         var id: String { categoryPath?.joined(separator: "/") ?? "__uncategorized__" }
     }
-    struct ReadingTagStatItem: Decodable, Identifiable, Hashable {
+    struct ReadingTagStatItem: Codable, Identifiable, Hashable {
         let name: String
         let durationSeconds: Int
         let bookCount: Int?
@@ -246,9 +279,13 @@ final class BookDockServer {
             let id: String
             let ordinal: Int
             let status: String
+            let startedAt: Int?
+            let endedAt: Int?
             let totalSeconds: Int
         }
         struct Ledger: Decodable {
+            let sourceAvailable: Bool?
+            let currentRoundId: String?
             let rounds: [Round]
             let coverage: Double
             let totalSeconds: Int
@@ -264,6 +301,7 @@ final class BookDockServer {
         }
         struct SessionsPage: Decodable {
             let items: [ReaderTime]
+            let nextCursor: String?
         }
         let ledger: Ledger
         let stats: Stats
@@ -304,6 +342,7 @@ final class BookDockServer {
         let revisionId: String?
         let locationAvailable: Bool?
         let createdAt: Int?
+        let images: [ReaderContentImage]?
     }
     struct UploadResult: Decodable {
         struct Corresponding: Decodable { let id: String; let title: String }
@@ -357,7 +396,7 @@ final class BookDockServer {
     let baseURL: URL
     private(set) var accountID: String?
     private(set) var accountInfo: Account?
-    private let session: URLSession
+    let session: URLSession
     private let redirectGuard: RedirectGuard
     private let cookies: HTTPCookieStorage?
     private var persistedToken: String?
@@ -421,6 +460,9 @@ final class BookDockServer {
     }
 
     func logout() async throws {
+        accountID = nil
+        accountInfo = nil
+        defer { session.invalidateAndCancel() }
         var request = try request(["auth", "logout"])
         request.httpMethod = "POST"
         let (_, response) = try await session.data(for: request)
@@ -429,17 +471,44 @@ final class BookDockServer {
 
     func currentAccount() async throws -> Account {
         let me: Account = try await get(["auth", "me"])
-        guard me.id == accountID else { throw ServerError.status(403) }
-        accountInfo = me
+        try acceptAccount(me)
         return me
+    }
+
+    func acceptAccount(_ result: Account) throws {
+        guard result.id == accountID else { throw ServerError.status(403) }
+        accountInfo = result
+    }
+
+    func changePassword(old: String, new: String) async throws {
+        guard let account else { throw ServerError.status(401) }
+        let token = persistedToken
+        let _: ServiceJSON = try await interactionWrite("POST", ["auth", "password"], ["oldPassword": old, "newPassword": new])
+        accountID = nil
+        accountInfo = nil
+        session.invalidateAndCancel()
+        if let saved = try ServerSession.load(), saved.account == account, saved.token == token {
+            try ServerSession.clear()
+        }
     }
 
     func instanceInfo() async throws -> Instance { try await get(["auth", "instance"]) }
     func versionInfo() async throws -> Information { try await get(["system", "info"]) }
     func preferences() async throws -> Preferences { try await get(["settings"]) }
 
+    func saveSpeechPreferences(_ config: InstanceSpeechConfiguration, follow: Bool) async throws -> Preferences {
+        try await readingMutation("PUT", ["settings"], [
+            "ttsEngine": config.engine.rawValue, "ttsServiceId": config.serviceID as Any? ?? NSNull(),
+            "ttsVoiceId": config.voiceID ?? "", "ttsRate": config.rate, "ttsAutoNext": config.autoNext, "ttsFollow": follow
+        ])
+    }
+
     func setNormalizeTitle(_ enabled: Bool) async throws -> Preferences {
         try await readingMutation("PUT", ["settings"], ["library": ["normalizeTitle": enabled]])
+    }
+
+    func setTrashAutoCleanDays(_ days: Int) async throws -> Preferences {
+        try await readingMutation("PUT", ["settings"], ["trash": ["autoCleanDays": days]])
     }
 
     func setDirectorySort(_ choice: DirectorySortPreference, kind: DirectoryKind) async throws -> Preferences {
@@ -494,6 +563,13 @@ final class BookDockServer {
         try await get(["reading-records", "book", bookID, "overview"], query: [URLQueryItem(name: "limit", value: String(limit))])
     }
 
+    func readingCompletionLedger(for content: ReadingContent) async throws -> ReadingBookOverview.Ledger {
+        let scope = try readingScope(content)
+        let overview = try await readingBookOverview(bookID: scope.book, limit: 1)
+        _ = try readingScope(content)
+        return overview.ledger
+    }
+
     func books(filter: BookQueryFilter = BookQueryFilter(), trash: Bool = false, limit: Int? = nil) async throws -> [ServerBook] {
         var result: [ServerBook] = []
         var page = 1
@@ -505,7 +581,9 @@ final class BookDockServer {
             let trimmed = filter.search.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { query.append(URLQueryItem(name: "search", value: trimmed)) }
             if let shelfId = filter.shelfId { query.append(URLQueryItem(name: "shelfId", value: shelfId)) }
-            if let categoryPath = filter.categoryPath,
+            if filter.categoryPath == [] {
+                query.append(URLQueryItem(name: "category", value: "none"))
+            } else if let categoryPath = filter.categoryPath,
                let data = try? JSONEncoder().encode(categoryPath),
                let encoded = String(data: data, encoding: .utf8) {
                 query.append(URLQueryItem(name: "category", value: encoded))
@@ -513,6 +591,9 @@ final class BookDockServer {
             if let tag = filter.tag { query.append(URLQueryItem(name: "tag", value: tag)) }
             if let format = filter.format { query.append(URLQueryItem(name: "format", value: format)) }
             if let readStatus = filter.readStatus { query.append(URLQueryItem(name: "readStatus", value: readStatus.rawValue)) }
+            if let author = filter.author { query.append(URLQueryItem(name: "author", value: author)) }
+            if let series = filter.series { query.append(URLQueryItem(name: "series", value: series)) }
+            if filter.showHidden { query.append(URLQueryItem(name: "showHidden", value: "1")) }
             let response = try await decode(Page.self, request(["books"], query: query))
             result.append(contentsOf: response.data.filter(\.readable))
             if let limit, result.count >= limit { return Array(result.prefix(limit)) }
@@ -521,10 +602,11 @@ final class BookDockServer {
         }
     }
 
-    func moveToTrash(_ id: String) async throws {
-        struct Receipt: Decodable { let succeeded: Int }
-        let receipt: Receipt = try await readingMutation("POST", ["books", "batch", "trash"], ["ids": [id]])
-        guard receipt.succeeded == 1 else { throw ServerError.api(409, code: "BOOK_NOT_FOUND", message: "This book could not be moved to the trash.") }
+    @discardableResult
+    func moveToTrash(_ id: String) async throws -> CatalogUndo? {
+        let receipt = try await trashBooks(ids: [id])
+        guard receipt.data.succeeded == 1 else { throw ServerError.api(409, code: "BOOK_NOT_FOUND", message: "This book could not be moved to the trash.") }
+        return receipt.undo
     }
 
     func restoreBook(_ id: String) async throws { try await bookLifecycle("POST", ["books", id, "restore"]) }
@@ -535,7 +617,7 @@ final class BookDockServer {
         try await bookLifecycle("DELETE", ["books", id, "permanent"], query: [URLQueryItem(name: "expectedDeletedAt", value: String(deletedAt))])
     }
 
-    private func bookLifecycle(_ method: String, _ path: [String], query: [URLQueryItem] = []) async throws {
+    func bookLifecycle(_ method: String, _ path: [String], query: [URLQueryItem] = []) async throws {
         var request = try request(path, query: query)
         request.httpMethod = method
         let (data, response) = try await session.data(for: request)
@@ -561,7 +643,7 @@ final class BookDockServer {
         return try JSONDecoder().decode(UploadResult.self, from: data)
     }
 
-    private nonisolated static func uploadPayload(_ file: URL, boundary: String, allowCorresponding: Bool, maxBytes: Int) throws -> URL {
+    nonisolated static func uploadPayload(_ file: URL, boundary: String, allowCorresponding: Bool, maxBytes: Int) throws -> URL {
         let accessing = file.startAccessingSecurityScopedResource()
         defer { if accessing { file.stopAccessingSecurityScopedResource() } }
         let format = file.pathExtension.lowercased()
@@ -607,8 +689,8 @@ final class BookDockServer {
         try await allLibraries().shared
     }
 
-    func shelves() async throws -> [ServerShelf] {
-        try await get(["shelves"])
+    func shelves(showHidden: Bool = false) async throws -> [ServerShelf] {
+        try await get(["shelves"], query: showHidden ? [URLQueryItem(name: "showHidden", value: "1")] : [])
     }
 
     func createShelf(name: String) async throws -> ServerShelf {
@@ -646,13 +728,17 @@ final class BookDockServer {
             query.append(URLQueryItem(name: "sortOrder", value: filter.sortOrder.rawValue))
             let trimmed = filter.search.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { query.append(URLQueryItem(name: "q", value: trimmed)) }
-            if let categoryPath = filter.categoryPath,
+            if filter.categoryPath == [] {
+                query.append(URLQueryItem(name: "category", value: "none"))
+            } else if let categoryPath = filter.categoryPath,
                let data = try? JSONEncoder().encode(categoryPath),
                let encoded = String(data: data, encoding: .utf8) {
                 query.append(URLQueryItem(name: "category", value: encoded))
             }
             if let tag = filter.tag { query.append(URLQueryItem(name: "tag", value: tag)) }
             if let format = filter.format { query.append(URLQueryItem(name: "format", value: format)) }
+            if let author = filter.author { query.append(URLQueryItem(name: "author", value: author)) }
+            if let series = filter.series { query.append(URLQueryItem(name: "series", value: series)) }
             let response: CatalogPage = try await get(["libraries", library.id, "books"], query: query)
             for work in response.items {
                 let versions = work.versions.filter { ["epub", "txt"].contains($0.format) }
@@ -668,7 +754,7 @@ final class BookDockServer {
                                              categoryPath: work.categoryPath, tags: work.tags,
                                              sharedLibraryId: library.id, sharedVersionLinkId: version.id,
                                              collected: version.collected, ownsSource: version.ownsSource,
-                                             sharedMetadata: metadata, sharedWordCount: version.wordCount))
+                                             sharedMetadata: metadata, sharedWordCount: version.wordCount, authors: effective?.authors))
                 }
             }
             if response.items.isEmpty || page * response.pageSize >= response.total { return result }
@@ -742,10 +828,17 @@ final class BookDockServer {
         )
     }
 
-    func savePrivateBook(_ bookID: String, book: [String: Any]? = nil, organization: [String: Any]? = nil) async throws -> ServerBook {
+    func savePrivateBook(_ bookID: String, book: [String: Any]? = nil, organization: [String: Any]? = nil,
+                         cover: BookCoverChange = .unchanged) async throws -> ServerBook {
         var payload: [String: Any] = [:]
         if let book { payload["book"] = book }
         if let organization { payload["organization"] = organization }
+        switch cover {
+        case .unchanged: break
+        case .remove: payload["cover"] = "remove"
+        case .set(let file):
+            return try await saveBookWithCover(bookID, fields: payload, cover: file)
+        }
         return try await readingMutation("POST", ["books", bookID, "save"], payload)
     }
 
@@ -898,6 +991,9 @@ final class BookDockServer {
             }
 
             guard self.account == account else { return nil }
+            let current = UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(ReaderTheme.self, from: $0) }
+            if current?.customThemes != cached?.customThemes { theme.customThemes = current?.customThemes }
+            if current?.readingConfig != cached?.readingConfig { theme.readingConfig = current?.readingConfig }
             if let data = try? JSONEncoder().encode(theme) { UserDefaults.standard.set(data, forKey: key) }
         }
         guard self.account == account else { return nil }
@@ -912,6 +1008,9 @@ final class BookDockServer {
             var config = try ReaderTheme.configObject(settings.readingConfig)
             try edit(&config)
             guard self.account == account else { throw ServerError.status(403) }
+            let key = readerThemeCacheKey(account)
+            let previousTheme = UserDefaults.standard.data(forKey: key)
+                .flatMap { try? JSONDecoder().decode(ReaderTheme.self, from: $0) }
             let payload: [String: Any] = [
                 "readingConfig": try ReaderTheme.serialize(config),
                 "expectedReadingConfig": settings.readingConfig.map { $0 as Any } ?? NSNull(),
@@ -919,11 +1018,10 @@ final class BookDockServer {
             do {
                 let settings: ReaderAccountSettings = try await readingMutation("PUT", ["settings"], payload)
                 guard self.account == account, let updated = settings.readingConfig else { throw ServerError.invalidResponse }
-                let key = readerThemeCacheKey(account)
                 let cached = UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(ReaderTheme.self, from: $0) }
                 var theme = cached ?? ReaderTheme()
                 theme.readingConfig = updated
-                theme.customThemes = settings.customThemes
+                if cached?.customThemes == previousTheme?.customThemes { theme.customThemes = settings.customThemes }
                 if let data = try? JSONEncoder().encode(theme) { UserDefaults.standard.set(data, forKey: key) }
                 return updated
             } catch let error as ServerError where error.httpStatus == 409 && attempt < 2 {
@@ -933,7 +1031,7 @@ final class BookDockServer {
         throw ServerError.status(409)
     }
 
-    private func readerThemeCacheKey(_ account: ServerAccount) -> String {
+    func readerThemeCacheKey(_ account: ServerAccount) -> String {
         "bookdock.reader.account." + ReadingContent.hash([account.instance.absoluteString, account.id])
     }
 
@@ -1002,9 +1100,11 @@ final class BookDockServer {
         guard receipt.revisionId == scope.revision else { throw ServerError.invalidResponse }
     }
 
-    func requireReadingSync() async throws {
+    @discardableResult
+    func requireReadingSync() async throws -> Int {
         let health: Health = try await get(["health"])
-        guard health.ok, (health.readingSyncVersion ?? 0) >= 1 else { throw ServerError.syncUnsupported }
+        guard health.ok, let version = health.readingSyncVersion, version >= 1 else { throw ServerError.syncUnsupported }
+        return version
     }
 
     func readingData(_ content: ReadingContent) async throws -> (ReaderProgress?, [ReaderMark], [ReaderTime]) {
@@ -1015,9 +1115,14 @@ final class BookDockServer {
 
     func readingRecords(_ content: ReadingContent) async throws -> ([ReaderMark], [ReaderTime]) {
         let scope = try readingScope(content)
-        async let marks: [ReaderMark] = get(["annotations", "book", scope.book])
+        async let marks = readingMarks(content)
         async let sessions = readingTimes(book: scope.book)
         return try await (marks, sessions)
+    }
+
+    func readingMarks(_ content: ReadingContent) async throws -> [ReaderMark] {
+        let scope = try readingScope(content)
+        return try await get(["annotations", "book", scope.book])
     }
 
     func readingProgress(_ content: ReadingContent) async throws -> ReaderProgress? {
@@ -1025,7 +1130,8 @@ final class BookDockServer {
         return try await get(["progress", scope.book], query: [URLQueryItem(name: "expectedUserId", value: accountID)])
     }
 
-    func createMark(_ mark: ReaderMark, content: ReadingContent, requestID: String? = nil) async throws -> ReaderMark {
+    func createMark(_ mark: ReaderMark, content: ReadingContent, requestID: String? = nil,
+                    images: IdeaImageAssociation? = nil) async throws -> ReaderMark {
         let scope = try readingScope(content)
         var body: [String: Any] = [
             "type": mark.type.rawValue, "revisionId": scope.revision, "cfiRange": mark.cfiRange ?? "",
@@ -1036,24 +1142,32 @@ final class BookDockServer {
         body["note"] = mark.note
         if mark.type == .note {
             body["requestId"] = requestID
-            body["visibility"] = "private"
+            body["visibility"] = mark.visibility?.rawValue ?? "private"
         }
+        body["imageIds"] = images?.files.map(\.id)
+        body["draftId"] = images?.draftID
         body["expectedUserId"] = accountID
         return try await readingMutation("POST", ["annotations", "book", scope.book], body)
     }
 
-    func editMark(_ mark: ReaderMark, content: ReadingContent) async throws -> ReaderMark {
+    func editMark(_ mark: ReaderMark, content: ReadingContent, images: IdeaImageAssociation? = nil) async throws -> ReaderMark {
         _ = try readingScope(content)
-        let fields = mark.type == .note ? ["note": mark.note ?? ""] : ["text": mark.text]
+        var fields: [String: Any] = mark.type == .note ? ["note": mark.note ?? ""] : ["text": mark.text]
+        if mark.type == .note { fields["visibility"] = mark.visibility?.rawValue }
+        fields["imageIds"] = images?.files.map(\.id)
+        fields["draftId"] = images?.draftID
         return try await readingMutation("PUT", ["annotations", mark.id], fields)
     }
 
-    func deleteMark(_ markID: String, content: ReadingContent) async throws {
+    @discardableResult
+    func deleteMark(_ markID: String, content: ReadingContent) async throws -> CatalogUndo? {
         _ = try readingScope(content)
-        var request = try request(["annotations", markID])
-        request.httpMethod = "DELETE"
-        let (data, response) = try await session.data(for: request)
-        try check(response, data: data)
+        let receipt: CatalogReceipt<ServiceJSON> = try await catalogMutation("DELETE", ["annotations", markID], [:])
+        return receipt.undo
+    }
+
+    func batchDeleteAnnotations(_ ids: [String]) async throws -> CatalogReceipt<CatalogBatchResult> {
+        try await catalogMutation("POST", ["annotations", "batch-delete"], ["ids": ids])
     }
 
     func saveProgress(_ anchor: ReaderAnchor, content: ReadingContent, expectedUpdatedAt: Int?, requestID: String) async throws -> ReaderProgress {
@@ -1072,16 +1186,82 @@ final class BookDockServer {
         let _: ServerBook = try await readingMutation("PATCH", ["books", scope.book], ["readStatus": status.rawValue])
     }
 
-    func addReadingTime(_ time: ReaderTime, timezone: String, content: ReadingContent) async throws {
+    func finishReadingRound(_ content: ReadingContent) async throws {
+        let scope = try readingScope(content)
+        struct Receipt: Decodable {}
+        let _: Receipt = try await readingMutation("POST", ["reading-records", "book", scope.book, "round"], ["action": "finish"])
+    }
+
+    func addReadingTime(_ time: ReaderTime, timezone: String, content: ReadingContent,
+                        replaceSessionIds: [String] = []) async throws {
         let scope = try readingScope(content)
         guard let accountID, let started = time.startedAt, let ended = time.endedAt else {
             throw ServerError.invalidResponse
         }
         struct Receipt: Decodable {}
-        let _: Receipt = try await readingMutation("POST", ["reading-records"], [
+        var body: [String: Any] = [
             "expectedUserId": accountID, "revisionId": scope.revision, "bookId": scope.book,
-            "requestId": time.id, "source": "manual", "date": time.date, "timezone": timezone,
-            "durationSeconds": time.durationSeconds, "startedAt": started, "endedAt": ended, "continuous": true
+            "requestId": time.id, "source": replaceSessionIds.isEmpty ? "manual" : "retroactive", "date": time.date, "timezone": timezone,
+            "durationSeconds": time.durationSeconds, "startedAt": started, "endedAt": ended,
+            "continuous": time.fragments == nil, "replaceSessionIds": replaceSessionIds
+        ]
+        body["fragments"] = try time.fragments.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }
+        body["coverage"] = time.coverage
+        body["startFraction"] = time.startFraction
+        body["endFraction"] = time.endFraction
+        body["startCfi"] = time.startCfi
+        body["endCfi"] = time.endCfi
+        let _: Receipt = try await readingMutation("POST", ["reading-records"], body)
+    }
+
+    func addAutomaticReadingTime(_ time: ReaderTime, deviceID: String, content: ReadingContent) async throws -> ReaderTime? {
+        let scope = try readingScope(content)
+        guard let accountID, let zone = time.timezone, let start = time.startedAt, let end = time.endedAt,
+              let from = time.startFraction, let to = time.endFraction, let fragments = time.fragments else {
+            throw ServerError.invalidResponse
+        }
+        enum Receipt: Decodable {
+            case skipped, accepted(ReaderTime)
+            init(from decoder: Decoder) throws {
+                struct Skip: Decodable { let skipped: Bool? }
+                if try Skip(from: decoder).skipped == true { self = .skipped }
+                else { self = .accepted(try ReaderTime(from: decoder)) }
+            }
+        }
+        var body: [String: Any] = [
+            "expectedUserId": accountID, "revisionId": scope.revision, "bookId": scope.book,
+            "requestId": time.id, "deviceId": deviceID, "source": "auto", "date": time.date, "timezone": zone,
+            "durationSeconds": time.durationSeconds, "startedAt": start, "endedAt": end,
+            "startFraction": from, "endFraction": to, "coverage": time.coverage ?? [],
+            "fragments": fragments.map { ["startedAt": $0.startedAt, "endedAt": $0.endedAt] }
+        ]
+        body["startCfi"] = time.startCfi
+        body["endCfi"] = time.endCfi
+        let receipt: Receipt = try await readingMutation("POST", ["reading-records"], body,
+            query: [URLQueryItem(name: "receipt", value: "session")])
+        switch receipt {
+        case .skipped: return nil
+        case .accepted(let accepted):
+            guard accepted.source == "auto", accepted.fragments != nil else { throw ServerError.syncUnsupported }
+            return accepted
+        }
+    }
+
+    func claimReadingTimer(deviceID: String, activityAt: Int, manual: Bool) async throws -> Bool {
+        guard let accountID else { throw ServerError.status(401) }
+        struct Claim: Decodable { let granted: Bool }
+        let claim: Claim = try await readingMutation("POST", ["reading-records", "claim"], [
+            "expectedUserId": accountID, "deviceId": deviceID, "activityAt": activityAt,
+            "mode": manual ? "manual" : "auto", "explicit": manual
+        ])
+        return claim.granted
+    }
+
+    func releaseReadingTimer(deviceID: String, activityAt: Int) async throws {
+        guard let accountID else { throw ServerError.status(401) }
+        struct Release: Decodable { let ok: Bool }
+        let _: Release = try await readingMutation("POST", ["reading-records", "release"], [
+            "expectedUserId": accountID, "deviceId": deviceID, "activityAt": activityAt
         ])
     }
 
@@ -1114,23 +1294,24 @@ final class BookDockServer {
         }
     }
 
-    func archiveBookAnnotations(bookVersionID: String) async throws -> [ServerArchiveAnnotation] {
-        struct DetailEnvelope: Decodable {
-            let annotations: [ServerArchiveAnnotation]
-        }
-        let detail: DetailEnvelope = try await get(["archive", "books", bookVersionID])
-        return detail.annotations
+    struct ServerArchiveRecords: Decodable {
+        let annotations: [ServerArchiveAnnotation]
+        let reviews: [InstanceReview]?
     }
 
-    private func readingScope(_ content: ReadingContent) throws -> (book: String, revision: String) {
+    func archiveBookRecords(bookVersionID: String) async throws -> ServerArchiveRecords {
+        try await interactionRead(["archive", "books", bookVersionID])
+    }
+
+    func readingScope(_ content: ReadingContent) throws -> (book: String, revision: String) {
         guard case let .server(instance, user, book, revision) = content, instance == baseURL, user == accountID else {
             throw ServerError.status(403)
         }
         return (book, revision)
     }
 
-    private func readingMutation<Value: Decodable>(_ method: String, _ route: [String], _ body: [String: Any]) async throws -> Value {
-        var request = try request(route)
+    func readingMutation<Value: Decodable>(_ method: String, _ route: [String], _ body: [String: Any], query: [URLQueryItem] = []) async throws -> Value {
+        var request = try request(route, query: query)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -1141,7 +1322,7 @@ final class BookDockServer {
         [URLQueryItem(name: "page", value: String(page)), URLQueryItem(name: "pageSize", value: "50")]
     }
 
-    private func request(_ route: [String], query: [URLQueryItem] = []) throws -> URLRequest {
+    func request(_ route: [String], query: [URLQueryItem] = []) throws -> URLRequest {
         var url = baseURL.appendingPathComponent("api").appendingPathComponent("v1")
         for segment in route {
             guard !segment.contains("/"), !segment.contains("\\"), segment != ".", segment != ".." else {
@@ -1155,17 +1336,17 @@ final class BookDockServer {
         return URLRequest(url: endpoint)
     }
 
-    private func get<Value: Decodable>(_ route: [String], query: [URLQueryItem] = []) async throws -> Value {
+    func get<Value: Decodable>(_ route: [String], query: [URLQueryItem] = []) async throws -> Value {
         try await decode(Envelope<Value>.self, request(route, query: query)).data
     }
 
-    private func decode<Value: Decodable>(_ type: Value.Type, _ request: URLRequest) async throws -> Value {
+    func decode<Value: Decodable>(_ type: Value.Type, _ request: URLRequest) async throws -> Value {
         let (data, response) = try await session.data(for: request)
         try check(response, data: data)
         return try JSONDecoder().decode(type, from: data)
     }
 
-    private func check(_ response: URLResponse, data: Data? = nil) throws {
+    func check(_ response: URLResponse, data: Data? = nil) throws {
         guard let response = response as? HTTPURLResponse else { throw ServerError.invalidResponse }
         guard (200..<300).contains(response.statusCode) else {
             struct Failure: Decodable {
@@ -1173,7 +1354,15 @@ final class BookDockServer {
                 let error: Payload
             }
             if let data, let failure = try? JSONDecoder().decode(Failure.self, from: data) {
-                throw ServerError.api(response.statusCode, code: failure.error.code, message: failure.error.message)
+                var detailsData: Data?
+                if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let errObj = root["error"] as? [String: Any],
+                   let detailsObj = errObj["details"],
+                   JSONSerialization.isValidJSONObject(detailsObj),
+                   let raw = try? JSONSerialization.data(withJSONObject: detailsObj) {
+                    detailsData = raw
+                }
+                throw ServerError.api(response.statusCode, code: failure.error.code, message: failure.error.message, details: detailsData)
             }
             throw ServerError.status(response.statusCode)
         }
@@ -1197,18 +1386,28 @@ final class BookDockServer {
 
 enum ServerError: LocalizedError {
     case address, invalidResponse, syncUnsupported, status(Int)
-    case api(Int, code: String, message: String)
+    case api(Int, code: String, message: String, details: Data? = nil)
 
     var httpStatus: Int? {
         switch self {
-        case .status(let status), .api(let status, _, _): return status
+        case .status(let status), .api(let status, _, _, _): return status
         default: return nil
         }
     }
 
     var code: String? {
-        if case .api(_, let code, _) = self { return code }
+        if case .api(_, let code, _, _) = self { return code }
         return nil
+    }
+
+    var detailsData: Data? {
+        if case .api(_, _, _, let details) = self { return details }
+        return nil
+    }
+
+    func decodeDetails<T: Decodable>(_ type: T.Type) -> T? {
+        guard let detailsData else { return nil }
+        return try? JSONDecoder().decode(type, from: detailsData)
     }
 
     var errorDescription: String? {
@@ -1217,7 +1416,253 @@ enum ServerError: LocalizedError {
         case .invalidResponse: return bookDockText("实例返回的数据不符合 BookDock 契约。")
         case .syncUnsupported: return bookDockText("此实例尚不支持安全的离线回传。待同步记录已保留。")
         case .status(let status): return bookDockText("服务器请求失败（HTTP \(status)）。")
-        case .api(_, _, let message): return message
+        case .api(_, _, let message, _): return message
         }
     }
+}
+
+extension BookDockServer {
+    func translationPreferences() async throws -> InstanceTranslationPreferences {
+        try await get(["translation", "config"])
+    }
+
+    func saveTranslationPreferences(_ preferences: InstanceTranslationPreferences) async throws -> InstanceTranslationPreferences {
+        let payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(preferences)) as? [String: Any]
+        guard let payload else { throw ServerError.invalidResponse }
+        return try await readingMutation("PUT", ["translation", "config"], payload)
+    }
+
+    func translate(_ selection: ReaderAnchor, content: ReadingContent, preferences: InstanceTranslationPreferences,
+                   onUpdate: (InstanceTranslationUpdate) -> Void) async throws -> String {
+        struct Event: Decodable { let type: String; let text: String?; let code: String?; let message: String? }
+        guard let account else { throw ServerError.status(401) }
+        let text = selection.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !text.isEmpty, text.utf16.count <= 20_000 else { throw ReaderServiceError.invalidInput }
+        var body: [String: Any] = [
+            "text": text, "targetLang": preferences.targetLang,
+            "channel": ["kind": "ai", "modelId": preferences.channel.modelId.map { $0 as Any } ?? NSNull()]
+        ]
+        if let id = preferences.channel.modelId {
+            let status = try await aiStatus()
+            guard self.account == account, let destination = status.models.first(where: { $0.id == id })?.destinationId else {
+                throw ReaderServiceError.unavailable
+            }
+            body["destinationId"] = destination
+        }
+        var route = "selected-text"
+        if case .server = content {
+            body["bookId"] = try readingScope(content).book
+            route = "translate"
+        }
+        let request = try readerServiceRequest(["translation", route], body: body)
+        guard (request.httpBody?.count ?? 0) <= 64 * 1024 else { throw ReaderServiceError.invalidInput }
+        let (bytes, response) = try await session.bytes(for: request)
+        if let response = response as? HTTPURLResponse, !(200..<300).contains(response.statusCode) {
+            var errorBody = Data()
+            for try await byte in bytes {
+                guard errorBody.count < 64 * 1024 else { break }
+                errorBody.append(byte)
+            }
+            try check(response, data: errorBody)
+        }
+        try check(response)
+        guard response.mimeType == "application/x-ndjson" else { throw ServerError.invalidResponse }
+        let decoder = JSONDecoder()
+        var result = ""
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            guard self.account == account else { throw ServerError.status(403) }
+            if line.isEmpty { continue }
+            let event = try decoder.decode(Event.self, from: Data(line.utf8))
+            switch event.type {
+            case "delta":
+                guard let text = event.text, result.utf8.count + text.utf8.count <= 1_000_000 else {
+                    throw ServerError.invalidResponse
+                }
+                result += text
+                onUpdate(InstanceTranslationUpdate(selection: selection, text: result))
+            case "done":
+                guard !result.isEmpty else { throw ServerError.invalidResponse }
+                return result
+            case "error":
+                throw ReaderServiceError.instance(code: event.code ?? "AI_PROVIDER_ERROR", message: event.message ?? "")
+            default:
+                throw ServerError.invalidResponse
+            }
+        }
+        throw ServerError.invalidResponse
+    }
+
+    func speechServices() async throws -> [InstanceSpeechService] { try await get(["tts", "services"]) }
+
+    func speechProviders() async throws -> [InstanceReaderServiceProvider] { try await get(["tts", "providers"]) }
+
+    func speechVoices(serviceID: String) async throws -> [InstanceSpeechVoice] {
+        try await get(["tts", "services", serviceID, "voices"])
+    }
+
+    func speech(text: String, serviceID: String?, voice: String?, rate: Double) async throws -> InstanceSpeechAudio {
+        struct EdgeResponse: Decodable { let audioBase64: String; let boundaries: [InstanceSpeechAudio.Boundary] }
+        guard let account else { throw ServerError.status(401) }
+        var body: [String: Any] = ["text": text, "rate": rate]
+        body["voice"] = voice
+        if let serviceID {
+            body["serviceId"] = serviceID
+            let (data, response) = try await session.data(for: readerServiceRequest(["tts", "speech"], body: body))
+            try check(response, data: data)
+            guard self.account == account, !data.isEmpty else { throw ServerError.invalidResponse }
+            return InstanceSpeechAudio(data: data, boundaries: [])
+        }
+        let edge: EdgeResponse = try await readingMutation("POST", ["tts", "edge", "speech"], body)
+        guard self.account == account, let data = Data(base64Encoded: edge.audioBase64), !data.isEmpty else {
+            throw ServerError.invalidResponse
+        }
+        return InstanceSpeechAudio(data: data, boundaries: edge.boundaries)
+    }
+
+    func aiStatus() async throws -> InstanceAIStatus { try await get(["ai", "status"]) }
+
+    func aiConfiguration() async throws -> InstanceAIConfiguration { try await get(["ai", "config"]) }
+
+    func aiProviders() async throws -> [InstanceReaderServiceProvider] { try await get(["ai", "providers"]) }
+
+    func createAIJob(conversation: ReaderAIConversation, pending: ReaderAIPending, content: ReadingContent) async throws -> InstanceAIJob {
+        guard let account, case let .instance(boundAccount, modelID, destinationID) = conversation.destination,
+              boundAccount == account, conversation.scopeKey == content.readerAIKey else { throw ServerError.status(403) }
+        let isBook: Bool
+        var body: [String: Any] = ["clientRequestId": pending.id]
+        var input: [String: Any] = ["modelId": modelID, "destinationId": destinationID, "prompt": pending.message.content]
+        input["context"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(pending.message.context))
+        switch content {
+        case .server:
+            isBook = true
+            input["bookId"] = try readingScope(content).book
+            input["threadId"] = conversation.serverThreadID
+            input["enabledTools"] = [String]()
+            input["readingScope"] = "to_here"
+        case .device:
+            isBook = false
+            body["scopeKey"] = conversation.scopeKey
+            body["threadId"] = conversation.id
+            let history = conversation.messages.suffix(12).compactMap { message -> ReaderAIMessage? in
+                guard !message.content.isEmpty else { return nil }
+                let text = String(decoding: message.content.utf16.prefix(8_000), as: UTF16.self)
+                return ReaderAIMessage(role: message.role, content: text, context: message.context)
+            }
+            input["history"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(history))
+        }
+        input["promptId"] = pending.instancePromptID
+        body["kind"] = isBook ? "book" : "local"
+        body["request"] = input
+        let job: InstanceAIJob = try await readingMutation("POST", ["ai", "jobs"], body)
+        guard self.account == account, job.clientRequestId == pending.id,
+              job.kind == (isBook ? "book" : "local"),
+              job.scopeKey == (isBook ? input["bookId"] as? String : conversation.scopeKey) else {
+            throw ServerError.invalidResponse
+        }
+        return job
+    }
+
+    func aiJob(_ id: String) async throws -> InstanceAIJob { try await get(["ai", "jobs", id]) }
+
+    func aiJobs(content: ReadingContent) async throws -> [InstanceAIJob] {
+        let kind: String, scope: String
+        switch content {
+        case .server:
+            kind = "book"
+            scope = try readingScope(content).book
+        case .device:
+            kind = "local"
+            scope = content.readerAIKey
+        }
+        return try await get(["ai", "jobs"], query: [URLQueryItem(name: "kind", value: kind), URLQueryItem(name: "scopeKey", value: scope)])
+    }
+
+    func cancelAIJob(_ id: String) async throws -> InstanceAIJob {
+        try await readingMutation("POST", ["ai", "jobs", id, "cancel"], [:])
+    }
+
+    func acknowledgeAIJob(_ id: String) async throws {
+        let _: String? = try await readingMutation("POST", ["ai", "jobs", id, "acknowledge"], [:])
+    }
+
+    enum ReaderServiceManagement {
+        case aiConnections, aiModels, aiConnectionModels(String), aiPrompts, speechServices
+
+        var route: [String] {
+            switch self {
+            case .aiConnections: ["ai", "connections"]
+            case .aiModels: ["ai", "models"]
+            case let .aiConnectionModels(id): ["ai", "connections", id, "models"]
+            case .aiPrompts: ["ai", "prompts"]
+            case .speechServices: ["tts", "services"]
+            }
+        }
+    }
+
+    func manageReaderService<Value: Decodable>(_ resource: ReaderServiceManagement, method: String,
+                                                path: [String] = [], body: [String: Any] = [:]) async throws -> Value {
+        guard let account else { throw ServerError.status(401) }
+        let value: Value = try await readingMutation(method, resource.route + path, body)
+        guard self.account == account else { throw ServerError.status(403) }
+        return value
+    }
+
+    private func readerServiceRequest(_ route: [String], body: [String: Any]) throws -> URLRequest {
+        var request = try request(route)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return request
+    }
+}
+
+extension BookDockServer {
+    enum AIModelKind: String { case chat, embedding }
+
+    func aiThreads(bookID: String) async throws -> [InstanceAIThread] {
+        try await interactionRead(["ai", "threads"], query: [URLQueryItem(name: "bookId", value: bookID)])
+    }
+
+    func updateAIThread(_ id: String, title: String) async throws -> InstanceAIThread {
+        try await readingMutation("PATCH", ["ai", "threads", id], ["title": title])
+    }
+
+    func deleteAIThread(_ id: String) async throws {
+        try await bookLifecycle("DELETE", ["ai", "threads", id])
+    }
+
+    func discoverAIConnectionModels(_ id: String, kind: AIModelKind? = nil) async throws -> [InstanceAIModel] {
+        var fields: [String: Any] = [:]
+        fields["kind"] = kind?.rawValue
+        return try await readingMutation("POST", ["ai", "connections", id, "discover"], fields)
+    }
+
+    func testAIModel(_ id: String) async throws -> InstanceAIModelTest {
+        try await readingMutation("POST", ["ai", "models", id, "test"], [:])
+    }
+
+    func reorderAIPrompts(_ ids: [String]) async throws -> [ReaderAICommand] {
+        try await readingMutation("PUT", ["ai", "prompts", "reorder"], ["ids": ids])
+    }
+
+    func testSpeechService(_ id: String) async throws -> Bool {
+        let result: SpeechTest = try await readingMutation("POST", ["tts", "services", id, "test"], [:])
+        return result.ok
+    }
+
+    func testSpeechServiceDraft(_ draft: InstanceSpeechServiceDraft) async throws -> Bool {
+        let encoded = try JSONEncoder().encode(draft)
+        guard let fields = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else {
+            throw ReaderServiceError.invalidInput
+        }
+        let result: SpeechTest = try await readingMutation("POST", ["tts", "services", "test"], fields)
+        return result.ok
+    }
+
+    func reorderSpeechServices(_ ids: [String]) async throws -> [InstanceSpeechService] {
+        try await readingMutation("PUT", ["tts", "services", "order"], ["ids": ids])
+    }
+
+    private struct SpeechTest: Decodable { let ok: Bool }
 }

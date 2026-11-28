@@ -4,8 +4,11 @@ struct BookGridCard: View {
     let book: LibraryBookItem
     let model: AppModel
     var dense = false
+    var isSelecting = false
+    var isSelected = false
     var onShowDetail: ((LibraryBookItem) -> Void)? = nil
     var onMoveToShelf: ((LibraryBookItem) -> Void)? = nil
+    var onUploadToServer: ((LibraryBookItem) -> Void)? = nil
 
     private var progressText: String? {
         guard let percent = book.progressPercent else { return nil }
@@ -15,13 +18,40 @@ struct BookGridCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             BookCoverView(book: book, server: model.server, dense: dense)
+                .opacity(book.isHidden ? 0.65 : 1)
                 .shadow(color: .black.opacity(0.08), radius: 6, y: 3)
+                .overlay(alignment: .topTrailing) {
+                    if isSelecting {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(
+                                isSelected ? Color(.systemBackground) : Color.white.opacity(0.9),
+                                isSelected ? Color.primary : Color.black.opacity(0.35)
+                            )
+                            .padding(6)
+                    }
+                }
 
             HStack(spacing: 6) {
                 if let progressText {
                     Text(progressText)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
+                }
+
+                if book.isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .accessibilityLabel(bookDockText("置顶"))
+                }
+
+                if book.isHidden {
+                    Image(systemName: "eye.slash")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel(bookDockText("隐藏"))
                 }
 
                 Spacer(minLength: 4)
@@ -38,16 +68,24 @@ struct BookGridCard: View {
                         .accessibilityLabel(bookDockText("云端"))
                 }
 
-                Menu {
-                    BookContextMenuContent(book: book, model: model, onShowDetail: onShowDetail, onMoveToShelf: onMoveToShelf)
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 20, alignment: .trailing)
-                        .contentShape(Rectangle())
+                if !isSelecting {
+                    Menu {
+                        BookContextMenuContent(
+                            book: book,
+                            model: model,
+                            onShowDetail: onShowDetail,
+                            onMoveToShelf: onMoveToShelf,
+                            onUploadToServer: onUploadToServer
+                        )
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24, height: 20, alignment: .trailing)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(bookDockText("更多操作"))
                 }
-                .accessibilityLabel(bookDockText("更多操作"))
             }
             .frame(minHeight: 20)
         }
@@ -58,8 +96,11 @@ struct BookGridCard: View {
 struct BookListRow: View {
     let book: LibraryBookItem
     let model: AppModel
+    var isSelecting = false
+    var isSelected = false
     var onShowDetail: ((LibraryBookItem) -> Void)? = nil
     var onMoveToShelf: ((LibraryBookItem) -> Void)? = nil
+    var onUploadToServer: ((LibraryBookItem) -> Void)? = nil
 
     private var progressText: String? {
         guard let percent = book.progressPercent else { return nil }
@@ -68,8 +109,15 @@ struct BookListRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
+            if isSelecting {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(isSelected ? Color.primary : Color.secondary.opacity(0.6))
+            }
+
             BookCoverView(book: book, server: model.server, compact: true)
                 .frame(width: 54)
+                .opacity(book.isHidden ? 0.65 : 1)
                 .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
 
             VStack(alignment: .leading, spacing: 4) {
@@ -90,6 +138,20 @@ struct BookListRow: View {
                             .foregroundStyle(.secondary)
                     }
 
+                    if book.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .accessibilityLabel(bookDockText("置顶"))
+                    }
+
+                    if book.isHidden {
+                        Image(systemName: "eye.slash")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel(bookDockText("隐藏"))
+                    }
+
                     Spacer(minLength: 4)
 
                     if book.isDevice {
@@ -104,16 +166,24 @@ struct BookListRow: View {
                             .accessibilityLabel(bookDockText("云端"))
                     }
 
-                    Menu {
-                        BookContextMenuContent(book: book, model: model, onShowDetail: onShowDetail, onMoveToShelf: onMoveToShelf)
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 24, height: 20, alignment: .trailing)
-                            .contentShape(Rectangle())
+                    if !isSelecting {
+                        Menu {
+                            BookContextMenuContent(
+                                book: book,
+                                model: model,
+                                onShowDetail: onShowDetail,
+                                onMoveToShelf: onMoveToShelf,
+                                onUploadToServer: onUploadToServer
+                            )
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24, height: 20, alignment: .trailing)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(bookDockText("更多操作"))
                     }
-                    .accessibilityLabel(bookDockText("更多操作"))
                 }
                 .padding(.top, 2)
             }
@@ -128,6 +198,8 @@ struct BookContextMenuContent: View {
     let model: AppModel
     var onShowDetail: ((LibraryBookItem) -> Void)? = nil
     var onMoveToShelf: ((LibraryBookItem) -> Void)? = nil
+    var onUploadToServer: ((LibraryBookItem) -> Void)? = nil
+    @Environment(\.undoManager) private var undoManager
 
     var body: some View {
         if model.viewingRecentlyDeleted {
@@ -177,6 +249,36 @@ struct BookContextMenuContent: View {
                 }
             }
 
+            if model.isBookEditable(book), model.activeLibrary == nil {
+                Button {
+                    let nextPinned = !book.isPinned
+                    Task {
+                        do {
+                            try await model.updateBookVisibility(book, pinned: nextPinned)
+                            model.showToast(.success, bookDockText(nextPinned ? "已置顶" : "已取消置顶"))
+                        } catch {
+                            model.alertMessage = error.localizedDescription
+                        }
+                    }
+                } label: {
+                    Label(bookDockText(book.isPinned ? "取消置顶" : "置顶"), systemImage: book.isPinned ? "pin.slash" : "pin")
+                }
+
+                Button {
+                    let nextHidden = !book.isHidden
+                    Task {
+                        do {
+                            try await model.updateBookVisibility(book, hidden: nextHidden)
+                            model.showToast(.info, bookDockText(nextHidden ? "已隐藏" : "已取消隐藏"))
+                        } catch {
+                            model.alertMessage = error.localizedDescription
+                        }
+                    }
+                } label: {
+                    Label(bookDockText(book.isHidden ? "取消隐藏" : "隐藏"), systemImage: book.isHidden ? "eye" : "eye.slash")
+                }
+            }
+
             if let serverBook = book.serverBook {
                 if book.isDownloaded {
                     Button(role: .destructive) {
@@ -193,12 +295,21 @@ struct BookContextMenuContent: View {
                 }
             }
 
+            if let onUploadToServer, book.isDevice,
+               model.isConnected && model.allowsServerUpload && model.activeLibrary == nil {
+                Button {
+                    onUploadToServer(book)
+                } label: {
+                    Label(bookDockText("上传到服务器"), systemImage: "icloud.and.arrow.up")
+                }
+            }
+
             if book.serverBook == nil || (model.activeLibrary == nil && model.isConnected) {
                 Divider()
                 Button(role: .destructive) {
                     Task {
                         do {
-                            try await model.moveToTrash(book)
+                            try await model.moveToTrash(book, undoManager: undoManager)
                             model.showToast(.info, bookDockText("已删除《\(book.title)》"))
                         } catch {
                             model.alertMessage = error.localizedDescription

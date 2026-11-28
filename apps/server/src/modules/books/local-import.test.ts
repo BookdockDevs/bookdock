@@ -219,9 +219,14 @@ describe('local-to-server import', () => {
     expect(db.select().from(schema.textReplacements).where(eq(schema.textReplacements.bookVersionId, res.book.id)).all()).toHaveLength(1)
     expect(db.select().from(schema.textReplacementOverrides).where(eq(schema.textReplacementOverrides.bookVersionId, res.book.id)).all()).toHaveLength(1)
 
-    // Idempotent replay with same requestId returns the same book without duplicating
-    const replay = await importLocalBookFromClient(userId, epubFile, payload)
-    expect(replay.book.id).toBe(res.book.id)
+    // A native retry can carry newer local data after the first response was lost.
+    const replay = await importLocalBookFromClient(userId, epubFile, {
+      ...payload,
+      book: { ...payload.book, title: 'Later local title' },
+      state: { ...payload.state, fraction: 0.8 },
+    })
+    expect(replay.book).toMatchObject({ id: res.book.id, title: 'Local Custom Title' })
+    expect(db.select().from(schema.bookStates).where(eq(schema.bookStates.bookVersionId, res.book.id)).get()!.percent).toBe(state.percent)
   })
 
   it('does not fabricate statistical coverage when importing a local book with zero reading sessions', async () => {

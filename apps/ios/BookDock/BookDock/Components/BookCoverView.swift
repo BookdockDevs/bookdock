@@ -20,12 +20,13 @@ struct BookCoverView: View {
     let server: BookDockServer?
     var compact = false
     var dense = false
+    var paletteOverride: String? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var image: UIImage?
 
     private var palette: MorandiPalette {
-        MorandiPalette.palette(for: book.paletteSeed, customID: book.customPaletteId)
+        MorandiPalette.palette(for: book.paletteSeed, customID: paletteOverride ?? book.customPaletteId)
     }
 
     var body: some View {

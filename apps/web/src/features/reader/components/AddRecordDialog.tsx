@@ -30,7 +30,7 @@ interface AddRecordDialogProps {
   onManualSaved?: () => void
 }
 
-const DURATION_PRESETS = [15, 30, 45, 60]
+const DURATION_PRESETS = [15, 30, 60, 120]
 
 function currentHourMinute(): string {
   const now = new Date()
@@ -677,7 +677,7 @@ export default function AddRecordDialog({
                             : 'border border-stone-200 bg-white text-stone-600 hover:bg-stone-100 dark:border-stone-700 dark:bg-stone-800 dark:text-stone-300 dark:hover:bg-stone-700',
                       )}
                     >
-                      {m < 60 ? `${m}m` : '1h'}
+                      {m < 60 ? `${m}m` : `${m / 60}h`}
                     </button>
                   )
                 })}
