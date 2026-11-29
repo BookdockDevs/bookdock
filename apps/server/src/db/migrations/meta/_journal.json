@@ -491,6 +491,13 @@
       "when": 1795480000000,
       "tag": "0071_annotation_revision_cfi",
       "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1795613317017,
+      "tag": "0072_idea_create_receipts",
+      "breakpoints": true
     }
   ]
 }

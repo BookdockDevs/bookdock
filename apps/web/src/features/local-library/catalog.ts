@@ -1,5 +1,5 @@
 import type { ArchiveBooksQuery, ReadingRange, EditorEpubSaveReq, EditorTxtSaveReq, ClientReadingLedgerClear, BatchOrganizeReq, ClientBatchSelectionItem, ClientBook, ClientBookRef, ClientDataScope, ClientOrganization, ClientReadingState, ClientShelfItem, LibrarySearchExpression } from '@bookdock/shared'
-import { PAGINATION, classificationValueKey, parseCategoryValueKey, readLibrarySearchExpression } from '@bookdock/shared'
+import { PAGINATION, classificationValueKey, compareBookSortValues, createDeviceShelf, deviceCatalogVisibility, matchesCatalogCategory, parseCategoryValueKey, readLibrarySearchExpression } from '@bookdock/shared'
 
 import type { CatalogPage, CatalogQuery } from '../reading-data/catalog'
 import { localCatalogEntry } from '../reading-data/catalog'
@@ -123,17 +123,6 @@ export function localCatalogOperations(scope: Extract<ClientDataScope, { kind: '
       const expression = query.expression ? readLibrarySearchExpression(query.expression) : null
       // A category filter is a name path, and naming a root selects its branch.
       const target = query.category ?? null
-      const matchesCategory = (path: string[] | null, selected: string[] | 'none' | null = target): boolean => {
-        if (!selected) return true
-        if (selected === 'none') return path === null
-        return path !== null && selected.every((name, index) => path[index] === name)
-      }
-      const valueState = (kind: 'category' | 'tag', value: string) => organization.valueState.find((state) => state.kind === kind && state.value === value)
-      const categoryHidden = (path: string[] | null): boolean => {
-        if (!path) return false
-        if (valueState('category', classificationValueKey('category', path))?.hidden) return true
-        return path.length > 1 && Boolean(valueState('category', classificationValueKey('category', [path[0]!]))?.hidden)
-      }
       const matchesExpression = (book: ClientBook, state: ClientReadingState | null, node: LibrarySearchExpression): boolean => {
         if (node.kind === 'and') return matchesExpression(book, state, node.left) && matchesExpression(book, state, node.right)
         if (node.kind === 'or') return matchesExpression(book, state, node.left) || matchesExpression(book, state, node.right)
@@ -149,20 +138,16 @@ export function localCatalogOperations(scope: Extract<ClientDataScope, { kind: '
           return Boolean(book.catalog?.tags?.includes(name))
         }
         const path = parseCategoryValueKey(node.id ?? node.value)
-        return path === null ? !book.catalog?.categoryPath : matchesCategory(book.catalog?.categoryPath ?? null, path)
+        return path === null ? !book.catalog?.categoryPath : matchesCatalogCategory(book.catalog?.categoryPath ?? null, path)
       }
       const filtered: typeof books = books.filter(({ book, state }) => {
         if ((book.deletedAt != null) !== Boolean(query.trash) || !query.trash && book.catalogRemoved) return false
         const catalog = book.catalog
-        const hiddenTag = (catalog?.tags ?? []).some((name) => valueState('tag', name)?.hidden)
-        if (!query.showHidden && (catalog?.hidden
-          || (catalog?.shelfId && organization.shelves.find((shelf) => shelf.id === catalog.shelfId)?.hidden)
-          || categoryHidden(catalog?.categoryPath ?? null)
-          || hiddenTag)) return false
+        if (!query.showHidden && deviceCatalogVisibility(catalog, organization).hiddenReason) return false
         if (expression && !matchesExpression(book, state, expression)) return false
         if (!expression && query.search && !`${book.title} ${book.authors.join(' ')}`.toLocaleLowerCase().includes(query.search.toLocaleLowerCase())) return false
         if (query.shelfId && !(query.shelfId === 'none' ? !catalog?.shelfId : catalog?.shelfId === query.shelfId)) return false
-        if (target && !matchesCategory(catalog?.categoryPath ?? null)) return false
+        if (!matchesCatalogCategory(catalog?.categoryPath ?? null, target)) return false
         if (query.tag && !catalog?.tags?.includes(query.tag)) return false
         if (query.author && !book.authors.includes(query.author)) return false
         if (query.series && catalog?.metadata?.series !== query.series) return false
@@ -187,10 +172,8 @@ export function localCatalogOperations(scope: Extract<ClientDataScope, { kind: '
       filtered.sort((a, b) => {
         const pin = (b.book.catalog?.pinnedAt ?? 0) - (a.book.catalog?.pinnedAt ?? 0)
         if (pin) return pin
-        const left = sortValue(a), right = sortValue(b)
-        if (left === null || right === null) return left === right ? a.book.ref.bookId.localeCompare(b.book.ref.bookId) : left === null ? 1 : -1
-        const compared = typeof left === 'number' && typeof right === 'number' ? left - right : String(left).localeCompare(String(right))
-        return (query.sortOrder === 'asc' ? compared : -compared) || a.book.ref.bookId.localeCompare(b.book.ref.bookId)
+        return compareBookSortValues(sortValue(a), sortValue(b), a.book.ref.bookId, b.book.ref.bookId,
+          query.sortOrder === 'asc' ? 'asc' : 'desc')
       })
       return { entries: filtered.slice((query.page - 1) * query.pageSize, query.page * query.pageSize).map(({ book, state }) => localCatalogEntry(book, state)),
         total: filtered.length, totalSize: filtered.some(({ book }) => book.size === null) ? null : filtered.reduce((sum, { book }) => sum + book.size!, 0), organization }
@@ -213,8 +196,7 @@ export function localCatalogOperations(scope: Extract<ClientDataScope, { kind: '
     saveOrganization: (value: ClientOrganization, expectedVersion: number) => repository.saveOrganization(scope.vaultId, value, expectedVersion),
     async createShelf(name: string) {
       const current = await repository.getOrganization(scope.vaultId)
-      const now = Date.now()
-      const shelf = { id: localRecordId(), name, pinned: false, hidden: false, sortOrder: Math.max(-1, ...current.shelves.map((entry) => entry.sortOrder)) + 1, createdAt: now, updatedAt: now }
+      const shelf = createDeviceShelf(current, localRecordId(), name, Date.now())
       await repository.saveOrganization(scope.vaultId, { ...current, shelves: [...current.shelves, shelf] }, current.version)
       return shelf
     },

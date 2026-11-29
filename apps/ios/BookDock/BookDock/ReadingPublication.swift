@@ -1,0 +1,232 @@
+import CryptoKit
+import Foundation
+
+nonisolated struct DeviceBook: Codable, Identifiable {
+    let id: UUID
+    var title: String
+    let fileName: String
+    let format: String
+    var createdAt: Int? = nil
+    var deletedAt: Int? = nil
+    var authors: [String]? = nil
+    var fileMetadata: DeviceBookMetadata? = nil
+    var editedMetadata: DeviceBookMetadata? = nil
+    var catalogRemoved: Bool? = nil
+    var removeReadingData: Bool? = nil
+    var purgePending: Bool? = nil
+    var lastReadAt: Int? = nil
+    var readFraction: Double? = nil
+    var size: Int? = nil
+    var pinned: Bool? = nil
+    var hidden: Bool? = nil
+    var coverPaletteId: String? = nil
+    var contentRevision: String? = nil
+
+    var directory: URL { Self.directory(for: id) }
+    static func directory(for id: UUID) -> URL { library.appendingPathComponent(id.uuidString, isDirectory: true) }
+    var content: ReadingContent { .device(bookID: id, revisionID: contentRevision ?? "initial") }
+    var activePublicationDirectory: URL {
+        guard let revision = contentRevision else { return directory }
+        return directory.appending(component: "editions", directoryHint: .isDirectory).appending(component: revision, directoryHint: .isDirectory)
+    }
+
+    static var library: URL {
+        URL.applicationSupportDirectoryCompat.appendingPathComponent("Books", isDirectory: true)
+    }
+
+    static func list(deleted: Bool = false, includeRemoved: Bool = false) throws -> [Self] {
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        return try FileManager.default.contentsOfDirectory(at: library, includingPropertiesForKeys: nil)
+            .compactMap { directory in
+                guard UUID(uuidString: directory.lastPathComponent) != nil else { return nil }
+                let data = try Data(contentsOf: directory.appendingPathComponent("book.json"))
+                var book = try JSONDecoder().decode(Self.self, from: data)
+                if book.catalogRemoved == true { return includeRemoved ? book : nil }
+                if book.size == nil {
+                    let original = book.format == "txt" ? "original.txt" : "book.epub"
+                    book.size = try? directory.appendingPathComponent(original).resourceValues(forKeys: [.fileSizeKey]).fileSize
+                }
+                return (book.deletedAt != nil) == deleted ? book : nil
+            }
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+    var effectiveMetadata: DeviceBookMetadata {
+        editedMetadata ?? fileMetadata ?? DeviceBookMetadata()
+    }
+}
+
+nonisolated struct DeviceBookMetadata: Codable, Equatable, Hashable {
+    var title: String? = nil
+    var authors: [String]? = nil
+    var description: String? = nil
+    var publisher: String? = nil
+    var published: String? = nil
+    var language: String? = nil
+    var isbn: String? = nil
+    var subjects: [String]? = nil
+    var series: String? = nil
+    var seriesIndex: Double? = nil
+}
+
+nonisolated enum ReadingContent {
+    case device(bookID: UUID, revisionID: String)
+    case server(instance: URL, accountID: String, bookVersionID: String, revisionID: String)
+
+    var revisionID: String {
+        switch self {
+        case let .device(_, revision), let .server(_, _, _, revision): return revision
+        }
+    }
+
+    var bookKey: String {
+        switch self {
+        case let .device(bookID, _):
+            return "reader.device.\(bookID.uuidString)"
+        case let .server(instance, accountID, bookVersionID, _):
+            return "reader.server.\(Self.hash([instance.absoluteString, accountID, bookVersionID]))"
+        }
+    }
+
+    var positionKey: String {
+        switch self {
+        case let .device(bookID, revisionID):
+            return "reader.device.\(bookID.uuidString).\(revisionID)"
+        case let .server(instance, accountID, bookVersionID, revisionID):
+            let parts = [instance.absoluteString, accountID, bookVersionID, revisionID]
+            return "reader.server.\(Self.hash(parts))"
+        }
+    }
+
+    static func hash(_ parts: [String]) -> String {
+        let identity = (try? JSONEncoder().encode(parts)) ?? Data()
+        return SHA256.hash(data: identity).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+nonisolated struct ReadingPublication: Identifiable {
+    static let maxFileSize = BookDockShareInbox.maxBytes
+    let id = UUID()
+    let title: String
+    var input: URL? = nil
+    let content: ReadingContent
+    var positionKey: String { content.positionKey }
+    var conversion: DeviceBook? = nil
+    var temporaryDirectory: URL? = nil
+    var readStatus: ReaderReadStatus? = nil
+    var usingDownload = false
+    var normalizeTitle = true
+    var format = "epub"
+    var manifest: ServerPublicationManifest? = nil
+    var tocRule: DeviceTocSelection? = nil
+    var replacements: [ReaderReplacementRule] = []
+    var startAnchor: String? = nil
+    var conversionOnly = false
+
+}
+
+nonisolated struct ServerPublicationManifest {
+    struct Metadata: Decodable {
+        let formatVersion: Int
+        let bookId: String
+        let revisionId: String
+        let entries: [Entry]
+    }
+
+    struct Entry: Decodable {
+        let path: String
+        let size: Int
+        let mediaType: String
+
+        static let entryLimit = 32 * 1024 * 1024
+
+        var isMedia: Bool {
+            let type = mediaType.lowercased()
+            return type.hasPrefix("audio/") || type.hasPrefix("video/")
+        }
+    }
+
+    let data: Data
+    let entries: [Entry]
+}
+
+nonisolated struct DevicePublicationImport {
+    let book: DeviceBook
+    let directory: URL
+    let input: URL
+    var tocRule: DeviceTocSelection? = nil
+    var conversionOnly = false
+
+    func validationPublication(normalizeTitle: Bool) -> ReadingPublication {
+        ReadingPublication(title: book.title, input: input, content: book.content,
+                           conversion: book.format == "txt" ? book : nil, normalizeTitle: normalizeTitle, format: book.format,
+                           tocRule: tocRule, conversionOnly: conversionOnly)
+    }
+
+    @MainActor static func importFile(_ file: URL, normalizeTitle: Bool = true, tocRule: DeviceTocSelection? = nil) async throws -> ReadingPublication {
+        var staged = try await Task.detached(priority: .userInitiated) { try stage(file) }.value
+        staged.tocRule = tocRule
+        defer { try? FileManager.default.removeItem(at: staged.directory) }
+        let metadata = try await PublicationReader.validateImport(staged, normalizeTitle: normalizeTitle)
+        try Task.checkCancellation()
+        return try staged.commit(metadata: metadata)
+    }
+
+    static func stage(_ file: URL) throws -> Self {
+        let accessing = file.startAccessingSecurityScopedResource()
+        defer { if accessing { file.stopAccessingSecurityScopedResource() } }
+        let format = file.pathExtension.lowercased()
+        guard ["epub", "txt"].contains(format) else { throw PublicationError.unsupported }
+        let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard size > 0, size <= (format == "txt" ? 64 * 1024 * 1024 : ReadingPublication.maxFileSize) else {
+            throw PublicationError.size
+        }
+        let book = DeviceBook(id: UUID(), title: file.deletingPathExtension().lastPathComponent,
+                              fileName: file.lastPathComponent, format: format,
+                              createdAt: Int(Date().timeIntervalSince1970 * 1000), size: size)
+        try FileManager.default.createDirectory(at: DeviceBook.library, withIntermediateDirectories: true)
+        let stage = DeviceBook.library.appendingPathComponent(".import-\(book.id.uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false)
+        let input = stage.appendingPathComponent(format == "txt" ? "original.txt" : "book.epub")
+        do {
+            try FileManager.default.copyItem(at: file, to: input)
+        } catch {
+            try? FileManager.default.removeItem(at: stage)
+            throw error
+        }
+        return Self(book: book, directory: stage, input: input)
+    }
+
+    func commit(metadata: DeviceBookMetadata) throws -> ReadingPublication {
+        let names = book.format == "txt" ? ["book.epub", "normalized.txt", "txt.json"] : ["book.epub"]
+        for name in names {
+            let file = directory.appendingPathComponent(name)
+            guard (try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) > 0 else { throw PublicationError.invalid }
+        }
+        var prepared = book
+        prepared.title = metadata.title ?? book.title
+        prepared.authors = metadata.authors
+        prepared.fileMetadata = metadata
+        try JSONEncoder().encode(prepared).write(to: directory.appendingPathComponent("book.json"), options: .atomic)
+        try FileManager.default.moveItem(at: directory, to: prepared.directory)
+        return ReadingPublication(title: prepared.title, input: prepared.directory.appendingPathComponent("book.epub"), content: prepared.content, format: prepared.format)
+    }
+}
+
+private extension URL {
+    nonisolated static var applicationSupportDirectoryCompat: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    }
+}
+
+nonisolated enum PublicationError: LocalizedError {
+    case unsupported, size, invalid, revision
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupported: return bookDockText("请选择 EPUB 或 TXT 文件。")
+        case .size: return bookDockText("文件为空或超出大小限制。")
+        case .invalid: return bookDockText("无法打开此出版物。")
+        case .revision: return bookDockText("服务器未提供正文修订版。")
+        }
+    }
+}

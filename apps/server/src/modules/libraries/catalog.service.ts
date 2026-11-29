@@ -405,18 +405,18 @@ function loadVersionFacts(bookVersionIds: string[]) {
  */
 function tagValuesByWork(db: ReturnType<typeof getDb>, workIds: string[]) {
   const map = new Map<string, string[]>()
-  if (workIds.length === 0) return map
-  const rows = db.select({
-    libraryBookId: libraryBookTagValues.libraryBookId,
-    name: libraryBookTagValues.name,
-    sortOrder: libraryBookTagValues.sortOrder,
-  }).from(libraryBookTagValues)
-    .where(inArray(libraryBookTagValues.libraryBookId, workIds))
-    .orderBy(libraryBookTagValues.sortOrder, libraryBookTagValues.name).all()
-  for (const row of rows) {
-    const list = map.get(row.libraryBookId) ?? []
-    list.push(row.name)
-    map.set(row.libraryBookId, list)
+  for (let offset = 0; offset < workIds.length; offset += 500) {
+    const rows = db.select({
+      libraryBookId: libraryBookTagValues.libraryBookId,
+      name: libraryBookTagValues.name,
+    }).from(libraryBookTagValues)
+      .where(inArray(libraryBookTagValues.libraryBookId, workIds.slice(offset, offset + 500)))
+      .orderBy(libraryBookTagValues.sortOrder, libraryBookTagValues.name).all()
+    for (const row of rows) {
+      const list = map.get(row.libraryBookId) ?? []
+      list.push(row.name)
+      map.set(row.libraryBookId, list)
+    }
   }
   return map
 }
@@ -635,6 +635,9 @@ export async function listCatalogBooks(
 export interface LibraryVersionEntry {
   bookVersionId: string
   libraryBookId: string
+  libraryVersionLinkId: string
+  defaultVersionLinkId: string | null
+  revisionId: string
   /** Version card label; empty unless the uploader named this version. */
   versionName: string
   title: string
@@ -648,12 +651,15 @@ export interface LibraryVersionEntry {
   categoryPath: string[] | null
   /** Display label of `categoryPath`; the path itself stays structured. */
   categoryName: string | null
+  shelfId: string | null
   shelfName: string | null
   tags: string[]
   /** Version over work over parsed-file publication metadata. */
   bookmeta: Record<string, unknown>
   fileName: string | null
   kind: LibraryVersionKind
+  sourceLibraryId: string | null
+  sourceLibraryBookVersionId: string | null
   hidden: boolean
   pinnedAt: number | null
   createdAt: number
@@ -666,13 +672,14 @@ export interface LibraryVersionEntry {
    * newer of the two.
    */
   contentUpdatedAt: number
+  linkUpdatedAt: number
 }
 
 export async function listLibraryVersionEntries(
   actorId: string,
   libraryId: string,
   params: Partial<LibraryListQuery> = {},
-  options: { bookVersionId?: string; globalSort?: boolean; matchEdition?: boolean } = {},
+  options: { bookVersionId?: string; globalSort?: boolean; matchEdition?: boolean; snapshotLimit?: number } = {},
 ): Promise<{ items: LibraryVersionEntry[]; total: number; page: number; pageSize: number }> {
   const db = getDb()
   await assertLibraryBrowsable(actorId, libraryId)
@@ -681,7 +688,7 @@ export async function listLibraryVersionEntries(
   const shared = isSharedLibrary(db, libraryId)
   const includeReadingStateSort = !shared && (params.sortBy === 'progress' || params.sortBy === 'lastReadAt')
   const page = Math.max(1, params.page ?? 1)
-  const pageSize = Math.min(100, Math.max(1, params.pageSize ?? CATALOG_PAGE_SIZE))
+  const pageSize = options.snapshotLimit ?? Math.min(100, Math.max(1, params.pageSize ?? CATALOG_PAGE_SIZE))
   // Latest-revision meta, so description/series/cover palette follow the
   // content the reader will actually open.
   const revMeta = (jsonPath: string) => sql`(SELECT json_extract(${contentRevisions.meta}, ${jsonPath}) FROM ${contentRevisions} WHERE ${contentRevisions.bookVersionId} = ${bookVersions.id} ORDER BY ${contentRevisions.revisionNo} DESC LIMIT 1)`
@@ -737,6 +744,9 @@ export async function listLibraryVersionEntries(
     const query = db.select({
     bookVersionId: bookVersions.id,
     libraryBookId: libraryBooks.id,
+    libraryVersionLinkId: libraryBookVersions.id,
+    defaultVersionLinkId: libraryBooks.defaultVersionLinkId,
+    revisionId: contentRevisions.id,
     versionName: libraryBookVersions.name,
     versionTitle: libraryBookVersions.title,
     versionAuthor: libraryBookVersions.author,
@@ -757,21 +767,27 @@ export async function listLibraryVersionEntries(
       : sql<string | null>`coalesce(${libraryBookVersions.coverKey}, ${libraryBooks.coverKey})`,
     categoryRoot: libraryBooks.categoryRoot,
     categoryLeaf: libraryBooks.categoryLeaf,
+    shelfId: libraryBooks.shelfId,
     shelfName: shelves.name,
     // A real column, not json_extract on the meta blob that also stores a copy.
     wordCount: contentRevisions.wordCount,
     // Selected whole and read in JS. `json_extract` unquotes scalars but returns
     // an *object* value as its JSON text, so extracting `$.bookmeta` and then
     // spreading it produced a char-index object rather than the metadata.
-    revisionMeta: contentRevisions.meta,
-    workMeta: libraryBooks.meta,
-    versionMeta: libraryBookVersions.meta,
+    // Sync only projects catalog fields. Loading publication metadata for an
+    // entire library would also pull in reader data that the client never sees.
+    revisionMeta: options.snapshotLimit === undefined ? contentRevisions.meta : sql<null>`null`,
+    workMeta: options.snapshotLimit === undefined ? libraryBooks.meta : sql<null>`null`,
+    versionMeta: options.snapshotLimit === undefined ? libraryBookVersions.meta : sql<null>`null`,
     kind: libraryBookVersions.kind,
+    sourceLibraryId: libraryBookVersions.sourceLibraryId,
+    sourceLibraryBookVersionId: libraryBookVersions.sourceLibraryBookVersionId,
     hidden: sql<boolean>`${libraryBooks.hidden}`,
     pinnedAt: libraryBookVersions.pinnedAt,
     createdAt: libraryBooks.createdAt,
     updatedAt: libraryBooks.updatedAt,
     contentUpdatedAt: contentRevisions.createdAt,
+    linkUpdatedAt: libraryBookVersions.updatedAt,
   }).from(libraryBookVersions)
     .innerJoin(libraryBooks, eq(libraryBookVersions.libraryBookId, libraryBooks.id))
     .innerJoin(bookVersions, eq(libraryBookVersions.bookVersionId, bookVersions.id))
@@ -802,7 +818,7 @@ export async function listLibraryVersionEntries(
   const rows = baseQuery()
     .orderBy(...(options.globalSort ? [] : [asc(sql`${libraryBookVersions.pinnedAt} IS NULL`)]), ...orderBy, asc(bookVersions.id))
     .limit(pageSize).offset((page - 1) * pageSize).all()
-  const total = db.select({ count: sql<number>`count(*)` })
+  const total = options.snapshotLimit !== undefined ? rows.length : db.select({ count: sql<number>`count(*)` })
     .from(libraryBookVersions)
     .innerJoin(libraryBooks, eq(libraryBookVersions.libraryBookId, libraryBooks.id))
     .innerJoin(bookVersions, eq(libraryBookVersions.bookVersionId, bookVersions.id))
@@ -823,6 +839,9 @@ export async function listLibraryVersionEntries(
       return {
         bookVersionId: row.bookVersionId,
         libraryBookId: row.libraryBookId,
+        libraryVersionLinkId: row.libraryVersionLinkId,
+        defaultVersionLinkId: row.defaultVersionLinkId,
+        revisionId: row.revisionId,
         versionName: row.versionName,
         // Legado dedups on name+author, so two versions of one work need
         // distinguishable names or the second is folded away as a duplicate.
@@ -836,6 +855,7 @@ export async function listLibraryVersionEntries(
         wordCount: row.wordCount,
         categoryPath: row.categoryRoot ? [row.categoryRoot, ...(row.categoryLeaf ? [row.categoryLeaf] : [])] : null,
         categoryName: row.categoryLeaf ? `${row.categoryRoot} / ${row.categoryLeaf}` : row.categoryRoot ?? null,
+        shelfId: row.shelfId,
         shelfName: row.shelfName ?? null,
         tags: tagNames.get(row.libraryBookId) ?? [],
         // Merged in JS, the same way toCatalogVersion does it: SQLite's
@@ -844,11 +864,14 @@ export async function listLibraryVersionEntries(
         bookmeta: descriptionOverride === null ? bookmeta : { ...bookmeta, description: descriptionOverride },
         fileName: typeof revisionMeta.fileName === 'string' ? revisionMeta.fileName : null,
         kind: row.kind,
+        sourceLibraryId: row.sourceLibraryId,
+        sourceLibraryBookVersionId: row.sourceLibraryBookVersionId,
         hidden: row.hidden,
         pinnedAt: row.pinnedAt,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
         contentUpdatedAt: row.contentUpdatedAt,
+        linkUpdatedAt: row.linkUpdatedAt,
       }
     }),
     total,

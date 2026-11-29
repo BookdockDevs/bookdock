@@ -1,0 +1,530 @@
+import SwiftUI
+import Translation
+import UIKit
+
+enum TranslationEngineChoice: Hashable, Identifiable {
+    case system
+    case device(connectionID: UUID, modelID: UUID, destinationID: String, name: String)
+    case instanceDefault
+    case instance(modelID: String, destinationID: String, name: String)
+
+    var id: String {
+        switch self {
+        case .system: return "system"
+        case .device(_, let modelID, _, _): return "device:\(modelID.uuidString)"
+        case .instanceDefault: return "instance:default"
+        case .instance(let modelID, _, _): return "instance:\(modelID)"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .system: return bookDockText("系统翻译")
+        case .device(_, _, _, let name):
+            return "\(name) · \(bookDockText("本机"))"
+        case .instanceDefault: return bookDockText("实例默认 AI")
+        case .instance(_, _, let name): return "\(name) · \(bookDockText("BookDock 实例"))"
+        }
+    }
+
+    var isInstance: Bool {
+        switch self {
+        case .instanceDefault, .instance: true
+        case .device, .system: false
+        }
+    }
+
+    var modelID: String? {
+        if case let .instance(id, _, _) = self { return id }
+        return nil
+    }
+}
+
+struct ReaderTranslationSheet: View {
+    struct PreviewSeed {
+        let engines: [TranslationEngineChoice]
+        let selectedEngine: TranslationEngineChoice?
+        var result = ""
+        var error: String?
+    }
+
+    private struct Attempt {
+        let id = UUID()
+        let selection: ReaderAnchor
+        let engine: TranslationEngineChoice
+        let language: ReaderTranslation.Language
+        let account: ServerAccount?
+
+        var preferences: InstanceTranslationPreferences {
+            InstanceTranslationPreferences(targetLang: language.rawValue, channel: .init(modelId: engine.modelID))
+        }
+    }
+
+    let selection: ReaderAnchor
+    let content: ReadingContent
+    let server: BookDockServer?
+    var preview: PreviewSeed? = nil
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var engines: [TranslationEngineChoice] = []
+    @State private var selectedEngine: TranslationEngineChoice?
+    @State private var targetLang = ReaderTranslation.Language(storedCode: ReaderPreferencesStore.loadTranslationTargetLang()) ?? .simplifiedChinese
+    @State private var attempt: Attempt?
+    @State private var loadedAccount: ServerAccount?
+    @State private var loadingEngines = true
+    @State private var loadGeneration = 0
+    @State private var instanceStatusFailed = false
+    @State private var preferenceWriteID: UUID?
+    @State private var preferenceError: String?
+    @State private var translating = false
+    @State private var translatedText = ""
+    @State private var errorMessage: String?
+    @State private var showSystemPopup = false
+
+    private var sourceText: String {
+        selection.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private var usesSystemPopup: Bool {
+        selectedEngine == .system && ReaderTranslation.canPresentSystemTranslation && !ReaderTranslation.canTranslateInApp
+    }
+
+    private var networkAttempt: Attempt? {
+        guard let attempt, attempt.engine != .system else { return nil }
+        return attempt
+    }
+
+    var body: some View {
+        let request = networkAttempt
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 10) {
+                        Menu {
+                            ForEach(engines) { engine in
+                                Button {
+                                    selectEngine(engine)
+                                } label: {
+                                    if engine == selectedEngine {
+                                        Label(engine.label, systemImage: "checkmark")
+                                    } else {
+                                        Text(engine.label)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "sparkles")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                Text(selectedEngine?.label ?? bookDockText("选择翻译来源"))
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.horizontal, 12)
+                            .frame(height: 38)
+                            .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(engines.isEmpty)
+                        .accessibilityLabel(bookDockText("翻译引擎"))
+
+                        if !usesSystemPopup {
+                            Menu {
+                                ForEach(ReaderTranslation.Language.allCases) { option in
+                                    Button {
+                                        selectLanguage(option)
+                                    } label: {
+                                        if option == targetLang {
+                                            Label(option.label, systemImage: "checkmark")
+                                        } else {
+                                            Text(option.label)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(targetLang.label)
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(.horizontal, 12)
+                                .frame(height: 38)
+                                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(bookDockText("目标语言"))
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                    .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+                    .listRowBackground(Color.clear)
+                }
+
+                Section(bookDockText("原文")) {
+                    Text(sourceText)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .lineLimit(5)
+                }
+
+                Section(bookDockText("译文")) {
+                    translationResultContent
+                }
+                if let preferenceError {
+                    Section {
+                        Text(preferenceError).font(.footnote).foregroundStyle(.secondary)
+                        Button(bookDockText("重试保存翻译设置"), action: saveInstancePreferences)
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle(bookDockText("翻译"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(bookDockText("完成")) {
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .tint(.primary)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .background {
+            if #available(iOS 18, *), let attempt, attempt.engine == .system {
+                Color.clear
+                    .translationTask(.init(source: nil, target: Locale.Language(identifier: attempt.language.rawValue))) { session in
+                        await runSystemTranslation(attempt, using: session)
+                    }
+                    .id(attempt.id)
+            }
+        }
+        .modifier(SystemTranslationLegacyModifier(isPresented: $showSystemPopup, text: sourceText))
+        .task(id: loadGeneration) { await loadEnginesAndTranslate() }
+        .task(id: request?.id) {
+            if let request { await runNetworkTranslation(request) }
+        }
+        .onChange(of: selection) { _, _ in triggerTranslation() }
+        .onDisappear {
+            cancelTranslation()
+            preferenceWriteID = nil
+        }
+    }
+
+    @ViewBuilder
+    private var translationResultContent: some View {
+        if selectedEngine == nil && loadingEngines {
+            ProgressView(bookDockText("正在加载翻译来源…"))
+        } else if selectedEngine == nil && errorMessage == nil {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(instanceStatusFailed ? bookDockText("无法读取实例翻译来源。") : bookDockText("所选翻译来源暂不可用。"))
+                    .foregroundStyle(.secondary)
+                if !engines.isEmpty {
+                    Text(bookDockText("请选择一个可用的翻译来源。"))
+                        .foregroundStyle(.secondary)
+                } else if !ReaderTranslation.canPresentSystemTranslation {
+                    Text(bookDockText("需要 iOS 17.4 或更高版本以使用系统翻译"))
+                        .foregroundStyle(.secondary)
+                }
+                if instanceStatusFailed {
+                    Button(bookDockText("重新加载翻译来源")) { loadGeneration += 1 }
+                }
+            }
+            .font(.subheadline)
+        } else if selectedEngine == .system && !ReaderTranslation.canTranslateInApp {
+            if ReaderTranslation.canPresentSystemTranslation {
+                Button {
+                    showSystemPopup = true
+                } label: {
+                    Label(bookDockText("打开系统翻译"), systemImage: "translate")
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
+                .disabled(sourceText.isEmpty)
+            } else {
+                Text(bookDockText("需要 iOS 17.4 或更高版本以使用系统翻译"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            if !translatedText.isEmpty {
+                Text(translatedText)
+                    .font(.body)
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+            }
+            if translating {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(bookDockText("正在翻译…"))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(bookDockText("停止"), action: cancelTranslation)
+                        .buttonStyle(.borderless)
+                }
+                .font(.subheadline)
+            } else if let errorMessage {
+                Text(errorMessage).font(.subheadline).foregroundStyle(.secondary)
+                Button(bookDockText("重试"), action: triggerTranslation)
+                if selectedEngine?.isInstance == true {
+                    Button(bookDockText("重新加载翻译来源")) { loadGeneration += 1 }
+                        .disabled(loadingEngines)
+                }
+            } else if !translatedText.isEmpty {
+                Button {
+                    UIPasteboard.general.string = translatedText
+                } label: {
+                    Label(bookDockText("复制译文"), systemImage: "doc.on.doc")
+                }
+                Button(bookDockText("重新翻译"), action: triggerTranslation)
+            } else if selectedEngine != nil {
+                Button(bookDockText("开始翻译"), action: triggerTranslation)
+            }
+        }
+    }
+
+    private func loadEnginesAndTranslate() async {
+        if let preview {
+            engines = preview.engines
+            selectedEngine = preview.selectedEngine
+            translatedText = preview.result
+            errorMessage = preview.error
+            loadingEngines = false
+            return
+        }
+
+        loadingEngines = true
+        defer { if !Task.isCancelled { loadingEngines = false } }
+        let savedID = ReaderPreferencesStore.loadTranslationEngineID()
+        var list: [TranslationEngineChoice] = ReaderTranslation.canPresentSystemTranslation ? [.system] : []
+        if let deviceOptions = try? ReaderAI.shared.deviceOptions() {
+            for option in deviceOptions {
+                if case let .device(connectionID, destinationID, modelID, _) = option.destination {
+                    list.append(.device(connectionID: connectionID, modelID: modelID, destinationID: destinationID, name: option.name))
+                }
+            }
+        }
+        engines = list
+        if selectedEngine == nil, let local = list.first(where: { $0.id == savedID }) {
+            selectedEngine = local
+            triggerTranslation()
+        }
+
+        guard let server, let account = server.account else { return }
+        let status = try? await server.aiStatus()
+        guard !Task.isCancelled, server.account == account else { return }
+        instanceStatusFailed = status == nil
+        guard let status else { return }
+        let models = status.models.filter { $0.enabled && $0.capabilities?.embedding != true }
+        if !models.isEmpty { list.append(.instanceDefault) }
+        for model in models {
+            if let destinationID = model.destinationId, destinationID.count == 64 {
+                list.append(.instance(modelID: model.id, destinationID: destinationID, name: model.name))
+            }
+        }
+        loadedAccount = account
+        engines = list
+        let preferences = try? await server.translationPreferences()
+        guard !Task.isCancelled, server.account == account else { return }
+
+        if let selectedEngine, selectedEngine.isInstance, !list.contains(selectedEngine) {
+            self.selectedEngine = nil
+            errorMessage = nil
+            translatedText = ""
+            cancelTranslation()
+            return
+        }
+        if selectedEngine == nil, savedID.hasPrefix("instance:") {
+            let preferredID: String
+            if savedID == TranslationEngineChoice.instanceDefault.id, let modelID = preferences?.channel.modelId {
+                preferredID = "instance:\(modelID)"
+            } else {
+                preferredID = savedID
+            }
+            if let preferred = list.first(where: { $0.id == preferredID }) {
+                selectedEngine = preferred
+                if let code = preferences?.targetLang, let language = ReaderTranslation.Language(storedCode: code) {
+                    targetLang = language
+                }
+                triggerTranslation()
+            }
+        }
+    }
+
+    private func selectEngine(_ engine: TranslationEngineChoice) {
+        guard engine != selectedEngine else { return }
+        selectedEngine = engine
+        if preview == nil {
+            ReaderPreferencesStore.saveTranslationEngineID(engine.id)
+            saveInstancePreferences()
+        }
+        triggerTranslation()
+    }
+
+    private func selectLanguage(_ language: ReaderTranslation.Language) {
+        guard language != targetLang else { return }
+        targetLang = language
+        if preview == nil {
+            ReaderPreferencesStore.saveTranslationTargetLang(language.rawValue)
+            saveInstancePreferences()
+        }
+        triggerTranslation()
+    }
+
+    private func saveInstancePreferences() {
+        let writeID = UUID()
+        preferenceWriteID = writeID
+        preferenceError = nil
+        guard preview == nil, let engine = selectedEngine, engine.isInstance,
+              let server, let account = loadedAccount, server.account == account else { return }
+
+        let preferences = InstanceTranslationPreferences(targetLang: targetLang.rawValue, channel: .init(modelId: engine.modelID))
+        Task {
+            do {
+                _ = try await server.saveTranslationPreferences(preferences, for: account)
+                if preferenceWriteID == writeID, selectedEngine == engine,
+                   ReaderPreferencesStore.loadTranslationEngineID() == engine.id {
+                    ReaderPreferencesStore.saveTranslationEngineID(TranslationEngineChoice.instanceDefault.id)
+                }
+            } catch where error is CancellationError {
+            } catch {
+                guard preferenceWriteID == writeID, server.account == account else { return }
+                preferenceError = bookDockText("未能保存实例翻译设置。")
+            }
+        }
+    }
+
+    private func triggerTranslation() {
+        guard preview == nil else { return }
+        cancelTranslation()
+        translatedText = ""
+        errorMessage = nil
+        guard let engine = selectedEngine, !usesSystemPopup else { return }
+        do {
+            _ = try ReaderTranslation.text(for: selection)
+            let account = engine.isInstance ? loadedAccount : nil
+            if engine.isInstance, account == nil || server?.account != account {
+                throw ReaderServiceError.unavailable
+            }
+            attempt = Attempt(selection: selection, engine: engine, language: targetLang, account: account)
+            translating = true
+        } catch {
+            errorMessage = ReaderTranslation.errorMessage(error)
+        }
+    }
+
+    private func cancelTranslation() {
+        attempt = nil
+        translating = false
+    }
+
+    private func acceptsResult(for request: Attempt) -> Bool {
+        !Task.isCancelled && attempt?.id == request.id && request.selection == selection
+            && (request.account == nil || request.account == server?.account)
+    }
+
+    @available(iOS 18, *)
+    private func runSystemTranslation(_ request: Attempt, using session: TranslationSession) async {
+        guard acceptsResult(for: request) else { return }
+        defer { finish(request) }
+        do {
+            let update = try await ReaderTranslation.translate(request.selection, using: session)
+            if acceptsResult(for: request) { translatedText = update.text }
+        } catch where error is CancellationError {
+        } catch {
+            if acceptsResult(for: request) { errorMessage = ReaderTranslation.errorMessage(error) }
+        }
+    }
+
+    private func runNetworkTranslation(_ request: Attempt) async {
+        guard acceptsResult(for: request) else { return }
+        defer { finish(request) }
+        do {
+            let response: String
+            switch request.engine {
+            case let .device(connectionID, modelID, destinationID, _):
+                let update = try await ReaderTranslation.translateWithDeviceAI(
+                    request.selection, connectionID: connectionID, modelID: modelID,
+                    destinationID: destinationID, targetLangLabel: request.language.label
+                )
+                response = update.text
+            case .instanceDefault, .instance:
+                guard let server, let account = request.account else { throw ReaderServiceError.unavailable }
+                let destinationID: String?
+                if case let .instance(_, destination, _) = request.engine { destinationID = destination }
+                else { destinationID = nil }
+                response = try await server.translate(
+                    request.selection, content: content, preferences: request.preferences,
+                    account: account, destinationID: destinationID
+                ) { update in
+                    if acceptsResult(for: request), update.selection == request.selection {
+                        translatedText = update.text
+                    }
+                }
+            case .system:
+                return
+            }
+            if acceptsResult(for: request) { translatedText = response }
+        } catch where error is CancellationError {
+        } catch {
+            if acceptsResult(for: request) { errorMessage = ReaderTranslation.errorMessage(error) }
+        }
+    }
+
+    private func finish(_ request: Attempt) {
+        guard attempt?.id == request.id else { return }
+        translating = false
+        if let account = request.account, server?.account != account {
+            translatedText = ""
+            errorMessage = bookDockText("所选翻译来源暂不可用。")
+        }
+    }
+}
+
+private struct SystemTranslationLegacyModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    let text: String
+
+    func body(content: Content) -> some View {
+        if #available(iOS 17.4, *) {
+            content.translationPresentation(isPresented: $isPresented, text: text)
+        } else {
+            content
+        }
+    }
+}
+
+#Preview("Unified Translation Sheet") {
+    ReaderTranslationSheet(
+        selection: ReaderAnchor(cfi: "epubcfi(/6/2!/4/2/1:0)", text: "The universe is a dark forest."),
+        content: .device(bookID: UUID(), revisionID: "preview"),
+        server: nil,
+        preview: .init(
+            engines: [.system, .instanceDefault],
+            selectedEngine: .system,
+            result: "宇宙就是一座黑暗森林。"
+        )
+    )
+}
+
+#Preview("Translation - Instance Unavailable") {
+    ReaderTranslationSheet(
+        selection: ReaderAnchor(cfi: "epubcfi(/6/2!/4/2/1:0)", text: "The universe is a dark forest."),
+        content: .device(bookID: UUID(), revisionID: "preview"),
+        server: nil,
+        preview: .init(
+            engines: [.system, .instanceDefault],
+            selectedEngine: .instanceDefault,
+            error: "所选翻译来源暂不可用。"
+        )
+    )
+}

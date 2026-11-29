@@ -1,0 +1,150 @@
+import SwiftUI
+
+struct RootTabView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var systemColorScheme
+    @State private var model: AppModel
+    @State private var showConnectSheet = false
+    private let isPreview: Bool
+
+    init(model: AppModel? = nil, isPreview: Bool = false) {
+        _model = State(initialValue: model ?? AppModel())
+        self.isPreview = isPreview
+    }
+
+    var body: some View {
+        tabContent
+            .environment(\.locale, model.appPreferences.language.locale)
+            .environment(\.colorScheme, model.appPreferences.appearance.colorScheme ?? systemColorScheme)
+            .overlay {
+                if model.isRestoringSession {
+                    LaunchLoadingView()
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.22), value: model.isRestoringSession)
+            .overlay(alignment: .top) {
+                if let toast = model.toast {
+                    ToastBanner(message: toast)
+                        .padding(.top, 8)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .onAppear {
+                guard !isPreview else { return }
+                model.reloadDeviceBooks()
+                try? model.reloadIncomingBooks()
+            }
+            .onOpenURL { url in Task { await model.receiveExternalBook(url) } }
+            .task {
+                guard !isPreview else { return }
+                await model.restoreServer()
+            }
+            .task(id: model.deviceTimerExpiry) {
+                guard !isPreview, let expiry = model.deviceTimerExpiry else { return }
+                do { try await Task.sleep(for: .milliseconds(max(0, expiry - AutomaticReadingTimer.now))) } catch { return }
+                await model.refreshArchive()
+            }
+            .task(id: model.server?.account.map { ReadingContent.hash([$0.instance.absoluteString, $0.id]) }) {
+                guard model.server != nil else { return }
+                await model.refreshUnreadNotifications()
+                while !Task.isCancelled {
+                    await model.flushPendingSync()
+                    try? await Task.sleep(for: .seconds(8))
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    try? model.reloadIncomingBooks()
+                    Task {
+                        await model.flushPendingSync()
+                        await model.refreshUnreadNotifications()
+                    }
+                }
+            }
+            .sheet(isPresented: $showConnectSheet) {
+                ServerConnectSheet(model: model)
+            }
+            .fullScreenCover(item: $model.publication, onDismiss: {
+                model.closeReader()
+            }) { book in
+                ReadingScreen(publication: book, server: model.server, remoteStore: model.remoteStore, systemColorScheme: systemColorScheme,
+                              automaticTimingEnabled: model.appPreferences.automaticReadingTimer) {
+                    model.publication = nil
+                }
+            }
+            .alert(
+                bookDockText("已有对应的 TXT"),
+                isPresented: Binding(
+                    get: { model.correspondingUpload != nil },
+                    set: { if !$0 { model.correspondingUpload = nil } }
+                ),
+                presenting: model.correspondingUpload
+            ) { upload in
+                Button(bookDockText("仍然上传")) {
+                    model.confirmCorrespondingUpload(upload)
+                }
+                Button(bookDockText("取消"), role: .cancel) {}
+            } message: { upload in
+                Text(upload.title)
+            }
+            .alert(
+                bookDockText("导入书籍"),
+                isPresented: Binding(
+                    get: { model.pendingImport != nil },
+                    set: { _ in }
+                ),
+                presenting: model.pendingImport
+            ) { incoming in
+                ForEach(model.availableImportDestinations, id: \.self) { destination in
+                    Button(destination == .server ? bookDockText("上传到服务器") : bookDockText("导入到本机")) {
+                        model.importIncomingBook(incoming, to: destination)
+                    }
+                }
+                Button(bookDockText("取消"), role: .cancel) {
+                    try? model.discardIncomingBook(incoming)
+                }
+            } message: { incoming in
+                Text(incoming.file.lastPathComponent)
+            }
+            .alert(
+                "BookDock",
+                isPresented: Binding(
+                    get: { model.alertMessage != nil },
+                    set: { if !$0 { model.alertMessage = nil } }
+                )
+            ) {
+                Button(bookDockText("好"), role: .cancel) { model.alertMessage = nil }
+            } message: {
+                Text(model.alertMessage ?? "")
+            }
+    }
+
+    private var tabContent: some View {
+        TabView {
+            LibraryView(model: model)
+                .tabItem {
+                    Label(bookDockText("书库"), systemImage: "books.vertical")
+                }
+
+            ArchiveView(model: model, isPreview: isPreview)
+                .tabItem {
+                    Label(bookDockText("档案"), systemImage: "book.pages")
+                }
+
+            SettingsView(model: model, showConnectSheet: $showConnectSheet)
+                .tint(nil as Color?)
+                .tabItem {
+                    Label(bookDockText("设置"), systemImage: "gearshape")
+                }
+                .badge(model.unreadNotificationCount)
+        }
+        .tint(.primary)
+    }
+}
+
+#if DEBUG
+#Preview("主界面（含底部 Tab）") {
+    RootTabView(model: .preview(), isPreview: true)
+}
+#endif

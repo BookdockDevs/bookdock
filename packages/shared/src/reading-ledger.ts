@@ -51,6 +51,10 @@ export interface ReadingLedgerSession {
   contributionDates?: string[]
 }
 
+export type ReadingSessionWriteReceipt =
+  | { skipped: true; deleted?: true }
+  | Pick<ReadingLedgerSession, 'id' | 'source' | 'date' | 'startedAt' | 'endedAt' | 'durationSeconds' | 'startFraction' | 'endFraction' | 'startCfi' | 'endCfi' | 'fragments' | 'timezone' | 'coverage' | 'revisionId'>
+
 export interface ReadingLedgerRes {
   format?: BookFormat | null
   coverKey?: string | null
@@ -171,12 +175,17 @@ export const readingTimeFragmentSchema = readingTimeFragmentBoundsSchema.refine(
 export const readingCoverageSchema = z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)])
 export const readingRoundActionSchema = z.object({ action: z.enum(['reread', 'continue', 'finish', 'abandon']) })
 export const readingTimerClaimSchema = z.object({
+  expectedUserId: z.string().min(1).max(100).optional(),
   deviceId: z.string().min(1).max(100),
   mode: z.enum(['auto', 'manual']),
   activityAt: z.number().int().positive(),
   explicit: z.boolean().default(false),
 })
-export const readingTimerReleaseSchema = z.object({ deviceId: z.string().min(1).max(100), activityAt: z.number().int().positive().optional() })
+export const readingTimerReleaseSchema = z.object({
+  expectedUserId: readingTimerClaimSchema.shape.expectedUserId,
+  deviceId: z.string().min(1).max(100),
+  activityAt: z.number().int().positive().optional(),
+})
 export const readingLedgerStatsQuerySchema = z.object({
   from: readingDateSchema.optional(), to: readingDateSchema.optional(),
 }).refine((value) => !value.from || !value.to || value.from <= value.to, { message: 'Range ends before it starts', path: ['to'] })

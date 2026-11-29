@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
 
+import { requiredPermissionFor } from '@bookdock/shared'
+
 import { AppError, errorHandler } from '../../middleware/error'
 import extRoutes from './ext.routes'
 import {
@@ -14,9 +16,11 @@ import { requireLibraryManager } from '../libraries/library-access'
 import { uploadBook, uploadCatalogBook } from '../books/books.service'
 import { manageBookShare } from '../books/book-shares.service'
 import { getExternalArchive, getExternalArchiveOverview } from './ext-archives.service'
+import { getExternalBookChanges } from './ext-book-changes.service'
 
 vi.mock('../books/book-shares.service', () => ({ manageBookShare: vi.fn() }))
 vi.mock('./ext-archives.service', () => ({ getExternalArchive: vi.fn(), getExternalArchiveOverview: vi.fn() }))
+vi.mock('./ext-book-changes.service', () => ({ getExternalBookChanges: vi.fn() }))
 
 vi.mock('./ext.service', () => ({
   EXT_READ: { showHidden: true },
@@ -125,6 +129,19 @@ describe('external API routes', () => {
     expect(hugePage.status).toBe(400)
     const invalidCategory = await app.request('/api/v1/ext/books?categoryPath=Fiction')
     expect(invalidCategory.status).toBe(400)
+  })
+
+  it('routes catalog sync before version detail and uses the list permission', async () => {
+    vi.mocked(getExternalBookChanges).mockResolvedValue({ mode: 'reset' })
+    const app = createApp()
+    const response = await app.request('/api/v1/ext/books/changes?libraryId=lib1&pageSize=25')
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store')
+    expect(await response.json()).toEqual({ data: { mode: 'reset' } })
+    expect(getExternalBookChanges).toHaveBeenCalledWith(USER.id, { libraryId: 'lib1', pageSize: 25 })
+    expect(getExternalBook).not.toHaveBeenCalled()
+    expect(requiredPermissionFor('GET', '/api/v1/ext/books/changes')).toBe('ext:books')
+    expect((await app.request('/api/v1/ext/books/changes')).status).toBe(400)
   })
 
   it('reads one version by id', async () => {

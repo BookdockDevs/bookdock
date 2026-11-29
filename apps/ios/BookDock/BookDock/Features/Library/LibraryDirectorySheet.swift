@@ -1,0 +1,418 @@
+import SwiftUI
+
+struct LibraryDirectorySheet: View {
+    @Bindable var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var showCreateShelfAlert = false
+    @State private var newShelfName = ""
+    @State private var renamingShelf: ServerShelf?
+    @State private var renameShelfName = ""
+    @State private var deletingShelf: ServerShelf?
+    @State private var shelfError: String?
+
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var filteredSharedLibraries: [ServerLibrary] {
+        guard !trimmedQuery.isEmpty else { return model.sharedLibraries }
+        return model.sharedLibraries.filter { $0.name.lowercased().contains(trimmedQuery) }
+    }
+
+    private var filteredShelves: [ServerShelf] {
+        guard model.activeLibrary == nil else { return [] }
+        guard !trimmedQuery.isEmpty else { return model.directoryShelves }
+        return model.directoryShelves.filter { $0.name.lowercased().contains(trimmedQuery) }
+    }
+
+    private var filteredCategories: [ServerCategory] {
+        guard !trimmedQuery.isEmpty else { return model.directoryCategories }
+        return model.directoryCategories.filter {
+            $0.name.lowercased().contains(trimmedQuery)
+                || $0.path.joined(separator: " / ").lowercased().contains(trimmedQuery)
+        }
+    }
+
+    private var filteredTags: [ServerTag] {
+        guard !trimmedQuery.isEmpty else { return model.directoryTags }
+        return model.directoryTags.filter { $0.name.lowercased().contains(trimmedQuery) }
+    }
+
+    private var showsUncategorizedCategory: Bool {
+        trimmedQuery.isEmpty || bookDockText("未分类").lowercased().contains(trimmedQuery)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                librariesSection
+
+                if model.isDirectoryModuleEnabled(.shelf) && model.activeLibrary == nil && (!filteredShelves.isEmpty || trimmedQuery.isEmpty) {
+                    shelvesSection
+                }
+
+                if model.isDirectoryModuleEnabled(.category) && (!filteredCategories.isEmpty || showsUncategorizedCategory) {
+                    categoriesSection
+                }
+
+                if model.isDirectoryModuleEnabled(.tag) && !filteredTags.isEmpty {
+                    tagsSection
+                }
+
+                if filteredShelves.isEmpty && filteredCategories.isEmpty && filteredTags.isEmpty && !showsUncategorizedCategory {
+                    Section {
+                        Text(trimmedQuery.isEmpty
+                             ? bookDockText("暂无书架、分类或标签")
+                             : bookDockText("未找到匹配的目录"))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if trimmedQuery.isEmpty {
+                    Section {
+                        Button {
+                            model.openRecentlyDeleted()
+                            dismiss()
+                        } label: {
+                            HStack {
+                                Label(bookDockText("最近删除"), systemImage: "trash")
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                if model.viewingRecentlyDeleted {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(.tint)
+                                        .fontWeight(.semibold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .searchable(text: $query, prompt: bookDockText("筛选书库、书架、分类或标签"))
+            .navigationTitle(bookDockText("藏书"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Label(bookDockText("关闭"), systemImage: "xmark")
+                    }
+                }
+            }
+            .alert(bookDockText("新建书架"), isPresented: $showCreateShelfAlert) {
+                TextField(bookDockText("书架名称"), text: $newShelfName)
+                Button(bookDockText("创建")) {
+                    let name = newShelfName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty else { return }
+                    Task {
+                        do {
+                            _ = try await model.createShelf(name: name, forceDevice: !model.isConnected)
+                            model.showToast(.success, bookDockText("已创建书架「\(name)」"))
+                        } catch {
+                            shelfError = error.localizedDescription
+                        }
+                    }
+                }
+                Button(bookDockText("取消"), role: .cancel) {}
+            }
+            .alert(
+                bookDockText("重命名书架"),
+                isPresented: Binding(get: { renamingShelf != nil }, set: { if !$0 { renamingShelf = nil } }),
+                presenting: renamingShelf
+            ) { shelf in
+                TextField(bookDockText("书架名称"), text: $renameShelfName)
+                Button(bookDockText("保存")) {
+                    let name = renameShelfName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty else { return }
+                    Task {
+                        do {
+                            try await model.renameShelf(shelf, to: name)
+                            model.showToast(.success, bookDockText("已重命名书架"))
+                        } catch {
+                            shelfError = error.localizedDescription
+                        }
+                    }
+                }
+                Button(bookDockText("取消"), role: .cancel) {}
+            }
+            .alert(
+                bookDockText("删除书架「\(deletingShelf?.name ?? "")」？"),
+                isPresented: Binding(get: { deletingShelf != nil }, set: { if !$0 { deletingShelf = nil } }),
+                presenting: deletingShelf
+            ) { shelf in
+                Button(bookDockText("删除书架"), role: .destructive) {
+                    Task {
+                        do {
+                            try await model.deleteShelf(shelf)
+                            model.showToast(.info, bookDockText("已删除书架「\(shelf.name)」"))
+                        } catch {
+                            shelfError = error.localizedDescription
+                        }
+                    }
+                }
+                Button(bookDockText("取消"), role: .cancel) {}
+            } message: { _ in
+                Text(bookDockText("不会删除其中的书籍。"))
+            }
+            .alert("BookDock", isPresented: Binding(get: { shelfError != nil }, set: { if !$0 { shelfError = nil } })) {
+                Button(bookDockText("好"), role: .cancel) {}
+            } message: {
+                Text(shelfError ?? "")
+            }
+        }
+        .tint(.primary)
+    }
+
+    private var librariesSection: some View {
+        Section(bookDockText("书库")) {
+            Button {
+                model.switchLibrary(nil)
+                dismiss()
+            } label: {
+                HStack {
+                    Label(bookDockText("个人书库"), systemImage: "books.vertical")
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    if model.activeLibrary == nil && !model.viewingRecentlyDeleted {
+                        Image(systemName: "checkmark")
+                            .foregroundStyle(.tint)
+                            .fontWeight(.semibold)
+                    }
+                }
+            }
+
+            ForEach(filteredSharedLibraries) { library in
+                Button {
+                    model.switchLibrary(library)
+                    dismiss()
+                } label: {
+                    HStack {
+                        Label(library.name, systemImage: "person.2")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        if let count = library.workCount {
+                            Text("\(count)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if model.activeLibrary?.id == library.id {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(.tint)
+                                .fontWeight(.semibold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var shelvesSection: some View {
+        Section {
+            if model.selectedShelf != nil {
+                Button(bookDockText("全部书架")) {
+                    model.selectedShelf = nil
+                    model.applyFilters()
+                    dismiss()
+                }
+            }
+            ForEach(filteredShelves) { shelf in
+                Button {
+                    model.selectedShelf = shelf
+                    model.applyFilters()
+                    dismiss()
+                } label: {
+                    HStack {
+                        Label(shelf.name, systemImage: shelf.pinned ? "pin.fill" : "tray")
+                            .foregroundStyle(.primary)
+                        if shelf.hidden {
+                            Image(systemName: "eye.slash")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if shelf.id.hasPrefix("device:") && model.isConnected {
+                            Text(bookDockText("本机"))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color(.tertiarySystemFill), in: Capsule())
+                        }
+                        Spacer()
+                        Text("\(shelf.bookCount)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if model.selectedShelf?.id == shelf.id {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(.tint)
+                                .fontWeight(.semibold)
+                        }
+                    }
+                }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button(role: .destructive) {
+                        deletingShelf = shelf
+                    } label: {
+                        Label(bookDockText("删除"), systemImage: "trash")
+                    }
+                    Button {
+                        renameShelfName = shelf.name
+                        renamingShelf = shelf
+                    } label: {
+                        Label(bookDockText("重命名"), systemImage: "pencil")
+                    }
+                    .tint(.secondary)
+                }
+                .contextMenu {
+                    Button {
+                        let nextPinned = !shelf.pinned
+                        Task {
+                            do {
+                                try await model.updateShelfVisibility(shelf, pinned: nextPinned)
+                                model.showToast(.success, bookDockText(nextPinned ? "已置顶" : "已取消置顶"))
+                            } catch {
+                                shelfError = error.localizedDescription
+                            }
+                        }
+                    } label: {
+                        Label(bookDockText(shelf.pinned ? "取消置顶" : "置顶书架"), systemImage: shelf.pinned ? "pin.slash" : "pin")
+                    }
+                    Button {
+                        let nextHidden = !shelf.hidden
+                        Task {
+                            do {
+                                try await model.updateShelfVisibility(shelf, hidden: nextHidden)
+                                model.showToast(.info, bookDockText(nextHidden ? "已隐藏" : "已取消隐藏"))
+                            } catch {
+                                shelfError = error.localizedDescription
+                            }
+                        }
+                    } label: {
+                        Label(bookDockText(shelf.hidden ? "取消隐藏" : "隐藏书架"), systemImage: shelf.hidden ? "eye" : "eye.slash")
+                    }
+                    Divider()
+                    Button {
+                        renameShelfName = shelf.name
+                        renamingShelf = shelf
+                    } label: {
+                        Label(bookDockText("重命名"), systemImage: "pencil")
+                    }
+                    Button(role: .destructive) {
+                        deletingShelf = shelf
+                    } label: {
+                        Label(bookDockText("删除书架"), systemImage: "trash")
+                    }
+                }
+            }
+            if trimmedQuery.isEmpty {
+                Button {
+                    newShelfName = ""
+                    showCreateShelfAlert = true
+                } label: {
+                    Label(bookDockText("新建书架"), systemImage: "plus")
+                }
+            }
+        } header: {
+            Text(bookDockText("书架"))
+        }
+    }
+
+    private var categoriesSection: some View {
+        Section(bookDockText("分类")) {
+            if model.selectedCategory != nil {
+                Button(bookDockText("全部分类")) {
+                    model.selectedCategory = nil
+                    model.applyFilters()
+                    dismiss()
+                }
+            }
+            if trimmedQuery.isEmpty || bookDockText("未分类").lowercased().contains(trimmedQuery) {
+                Button {
+                    model.selectedCategory = ServerCategory(
+                        id: "__uncategorized__",
+                        path: [],
+                        name: bookDockText("未分类"),
+                        parentId: nil
+                    )
+                    model.applyFilters()
+                    dismiss()
+                } label: {
+                    HStack {
+                        Label(bookDockText("未分类"), systemImage: "folder.badge.questionmark")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        if model.selectedCategory?.path == [] {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(.tint)
+                                .fontWeight(.semibold)
+                        }
+                    }
+                }
+            }
+            ForEach(filteredCategories) { category in
+                Button {
+                    model.selectedCategory = category
+                    model.applyFilters()
+                    dismiss()
+                } label: {
+                    HStack {
+                        Label(category.name, systemImage: category.path.count > 1 ? "folder" : "folder.fill")
+                            .foregroundStyle(.primary)
+                            .padding(.leading, CGFloat(max(0, category.path.count - 1)) * 16)
+                        Spacer()
+                        Text("\(category.subtreeBookCount)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if model.selectedCategory?.path == category.path {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(.tint)
+                                .fontWeight(.semibold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var tagsSection: some View {
+        Section(bookDockText("标签")) {
+            if model.selectedTag != nil {
+                Button(bookDockText("全部标签")) {
+                    model.selectedTag = nil
+                    model.applyFilters()
+                    dismiss()
+                }
+            }
+            ForEach(filteredTags) { tag in
+                Button {
+                    model.selectedTag = tag
+                    model.applyFilters()
+                    dismiss()
+                } label: {
+                    HStack {
+                        Label(tag.name, systemImage: "tag")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text("\(tag.bookCount)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if model.selectedTag?.name == tag.name {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(.tint)
+                                .fontWeight(.semibold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#if DEBUG
+#Preview("藏书") {
+    LibraryDirectorySheet(model: .preview())
+}
+#endif

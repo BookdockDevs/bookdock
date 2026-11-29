@@ -8,14 +8,14 @@ import { createEpubCfiTextOffset, createEpubCfiTextRange, extractEpubMarkupText,
 
 import { processLocalEpub } from './epub-editor'
 import { preparePublicationRelocationInWorker } from './epub-editor-worker'
-import { prepareEditedLocalTxt } from './prepare-txt'
+import { prepareEditedLocalTxt } from '../../reader-core/prepare-txt'
 import { relocatePublication } from './publication-relocation'
 import { LocalLibraryRepository } from './repository'
 import { saveLocalTxt } from './publication-editor'
 
 vi.mock('./epub-editor-worker', () => ({ preparePublicationRelocationInWorker: vi.fn() }))
 vi.mock('./prepare-txt-worker', () => ({ prepareEditedTxtInWorker: vi.fn(async (draft, fileName, title, contentId) => {
-  const { prepareEditedLocalTxt } = await import('./prepare-txt')
+  const { prepareEditedLocalTxt } = await import('../../reader-core/prepare-txt')
   return prepareEditedLocalTxt(draft, fileName, title, contentId)
 }) }))
 const ref = { scope: { kind: 'local' as const, vaultId: 'relocation' }, bookId: 'book' }

@@ -1,4 +1,4 @@
-import { parseLibrarySearch } from '@bookdock/shared'
+import { bookSaveSchema, parseLibrarySearch } from '@bookdock/shared'
 import { listSearchAuthors } from '../libraries/search-expression'
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import { and, desc, eq, sql } from 'drizzle-orm'
@@ -1031,6 +1031,19 @@ describe('trash disabled mode (routes)', () => {
     const response = await createApp().request(`/api/v1/books/${book.id}`, { method: 'DELETE' })
     expect(response.status).toBe(200)
     expect(libraryBookOf(db, book.id)!.deletedAt).not.toBeNull()
+  })
+
+  it('only permanently deletes the same trash entry when a timestamp is supplied', async () => {
+    const deletedAt = Date.now() - 1000
+    const book = seedBook(db, ownerId, { deletedAt })
+    mem.files.set(book.filePath, Buffer.from('x'))
+    const app = createApp()
+    const path = `/api/v1/books/${book.id}/permanent`
+    expect((await app.request(`${path}?expectedDeletedAt=invalid`, { method: 'DELETE' })).status).toBe(400)
+    expect((await app.request(`${path}?expectedDeletedAt=${deletedAt - 1}`, { method: 'DELETE' })).status).toBe(404)
+    expect(libraryBookOf(db, book.id)?.deletedAt).toBe(deletedAt)
+    expect((await app.request(`${path}?expectedDeletedAt=${deletedAt}`, { method: 'DELETE' })).status).toBe(200)
+    expect(libraryBookOf(db, book.id)).toBeUndefined()
   })
 
   it('rejects trash listing, restore and empty-trash with TRASH_DISABLED when off', async () => {
@@ -3951,6 +3964,16 @@ describe('savePrivateBook', () => {
     const saved = await savePrivateBook(ownerId, book.id, { book: { descriptionOverride: '   ' } })
     expect(saved.descriptionOverridden).toBe(false)
     expect(libraryBookOf(db, book.id)?.descriptionOverride).toBeNull()
+  })
+
+  it('keeps stored unrecognized metadata while allowing supported fields to be cleared', async () => {
+    const book = seedBook(db, ownerId, {
+      meta: { bookmeta: { publisher: 'Old press', description: 'Old intro', extension: { value: 1 } } },
+    })
+    const input = bookSaveSchema.parse({ book: { bookmeta: { publisher: 'New press', other: true } } })
+    const saved = await savePrivateBook(ownerId, book.id, input)
+
+    expect(saved.meta.bookmeta).toEqual({ publisher: 'New press', extension: { value: 1 } })
   })
 
   it('rejects a cover operation without the file', async () => {

@@ -901,10 +901,17 @@ export default function Reader() {
   const progressMutation = useMutation({
     networkMode: local || cachedSummary ? 'always' : 'online',
     mutationFn: async (body: ReadingProgressUpdateReq) => {
+      if (!local && !isGuest && useAuthStore.getState().user?.id !== authUser?.id) {
+        throw new DOMException('Progress account changed', 'AbortError')
+      }
       try {
         return await dataSource.saveProgress(body)
       } catch (error) {
-        pendingProgress.current ??= body
+        if (!local && error instanceof ApiError && error.code === 'READING_PROGRESS_CONFLICT') {
+          pendingProgress.current = null
+        } else if (!(error instanceof DOMException && error.name === 'AbortError')) {
+          pendingProgress.current ??= body
+        }
         throw error
       }
     },
@@ -953,6 +960,9 @@ export default function Reader() {
     },
     onError: (error) => {
       if (local) setLocalSaveError(error instanceof Error ? error.message : '本地保存失败')
+      if (!local && error instanceof ApiError && error.code === 'READING_PROGRESS_CONFLICT') {
+        void queryClient.invalidateQueries({ queryKey: ['progress', cacheId, 'user'] })
+      }
       if (!isGuest && !local) void queryClient.invalidateQueries({ queryKey: ['books'] })
     },
   })

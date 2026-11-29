@@ -46,6 +46,8 @@ export interface AutoReadingControllerOptions {
   claim?: () => Promise<PlaybackClaim>
 }
 
+type AutoReadingRenderer = Pick<BookReader, 'on' | 'setAutoReadingActive' | 'scrollByPixels' | 'scrollByPages' | 'isAtEnd'>
+
 export class AutoReadingController {
   private preferences: AutoReadingPreferences
   private state: AutoReadingSessionState
@@ -69,7 +71,7 @@ export class AutoReadingController {
   private unbinders: (() => void)[] = []
 
   constructor(
-    private renderer: BookReader,
+    private renderer: AutoReadingRenderer,
     preferences: AutoReadingPreferences,
     private options: AutoReadingControllerOptions = {},
   ) {

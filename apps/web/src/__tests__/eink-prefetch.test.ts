@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { createNextSectionPrefetch } from '../eink/next-section-prefetch'
+import { createNextSectionPrefetch } from '../reader-core/next-section-prefetch'
 
 afterEach(() => vi.useRealTimers())
 

@@ -104,3 +104,17 @@ export function relativeLuminance(hex: string): number {
 export function isDark(hex: string): boolean {
   return relativeLuminance(hex) < 0.5
 }
+
+export function isLightCssColor(value: string): boolean {
+  const normalized = value.trim().toLowerCase()
+  if (normalized === 'white') return true
+  if (normalized === 'black') return false
+  if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/.test(normalized)) return !isDark(normalized)
+  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(normalized)
+  if (!rgb) return true
+  const [r, g, b] = rgb.slice(1).map((channel) => {
+    const value = Number(channel) / 255
+    return value <= 0.03928 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4)
+  })
+  return (0.2126 * r! + 0.7152 * g! + 0.0722 * b!) >= 0.5
+}

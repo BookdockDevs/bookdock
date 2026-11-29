@@ -185,6 +185,7 @@ export async function importThemePackage(
   file: File,
   store: ThemeAssetStore,
   scope: string,
+  hash?: Parameters<typeof prepareThemeAsset>[3],
 ): Promise<PortableThemeBundle> {
   if (file.size > MAX_PACKAGE_BYTES) throw new ThemePackageError('too-large', 'Package exceeds the size limit')
   let zip: JSZip
@@ -221,7 +222,7 @@ export async function importThemePackage(
     const bytes = await readEntry(zip.file(rootPrefix + path)!, Math.min(THEME_ASSET_LIMITS.maxBytes, room))
     room -= bytes.length
     try {
-      const image = await prepareThemeAsset(scope, new Blob([bytes], { type: meta.mime }), path.split('/').pop())
+      const image = await prepareThemeAsset(scope, new Blob([bytes], { type: meta.mime }), path.split('/').pop(), hash)
       if (image.asset.mime !== meta.mime || image.asset.size !== meta.size ||
           image.asset.width !== meta.width || image.asset.height !== meta.height) {
         throw new ThemePackageError('asset-invalid', `Image metadata does not match its bytes: ${path}`)
@@ -323,7 +324,7 @@ function assertEntryPath(name: string): void {
 
 // JSZip normalizes entry paths and overwrites duplicate names during load.
 // Inspect the small, single-disk archive directory before it does either.
-function inspectDirectory(bytes: Uint8Array<ArrayBuffer>): Set<string> {
+export function inspectDirectory(bytes: Uint8Array<ArrayBuffer>, maxEntries = MAX_PACKAGE_ENTRIES): Set<string> {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   let end = bytes.length - 22
   for (; end >= Math.max(0, bytes.length - 65557); end--) {
@@ -335,7 +336,7 @@ function inspectDirectory(bytes: Uint8Array<ArrayBuffer>): Set<string> {
   if (view.getUint32(end + 4, true) !== 0 || view.getUint16(end + 8, true) !== count || offset + view.getUint32(end + 12, true) !== end) {
     throw new ThemePackageError('invalid-zip', 'Invalid ZIP directory')
   }
-  if (count > MAX_PACKAGE_ENTRIES) throw new ThemePackageError('too-many-entries', 'Package has too many entries')
+  if (count > maxEntries) throw new ThemePackageError('too-many-entries', 'Package has too many entries')
   const names = new Set<string>()
   const decoder = new TextDecoder('utf-8', { fatal: true })
   for (let i = 0; i < count; i++) {
@@ -356,7 +357,7 @@ function inspectDirectory(bytes: Uint8Array<ArrayBuffer>): Set<string> {
   return names
 }
 
-function readEntry(entry: JSZip.JSZipObject, limit: number): Promise<Uint8Array<ArrayBuffer>> {
+export function readEntry(entry: JSZip.JSZipObject, limit: number): Promise<Uint8Array<ArrayBuffer>> {
   // The JSZip file stream is public but missing from its TypeScript definitions.
   const stream = (entry as JSZip.JSZipObject & {
     internalStream(type: 'uint8array'): JSZip.JSZipStreamHelper<Uint8Array>

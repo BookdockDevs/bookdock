@@ -32,6 +32,32 @@ export const externalBookListQuerySchema = z.object({
 })
 export type ExternalListParams = z.infer<typeof externalBookListQuerySchema>
 
+export const externalBookChangesQuerySchema = z.object({
+  libraryId: externalLibraryIdSchema,
+  cursor: z.string().regex(/^[a-zA-Z0-9_-]{21}(?:\.[1-9]\d{0,5})?$/).optional(),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+})
+export type ExternalBookChangesQuery = z.infer<typeof externalBookChangesQuerySchema>
+
+export interface ExternalCatalogBook extends ExternalBook {
+  libraryBookId: string
+  libraryVersionLinkId: string
+  defaultVersionLinkId: string | null
+  revisionId: string
+  coverVersion: string | null
+  categoryPath: string[] | null
+  shelfId: string | null
+  pinnedAt: number | null
+}
+
+export type ExternalBookChange =
+  | { type: 'upsert'; book: ExternalCatalogBook }
+  | { type: 'remove'; libraryVersionLinkId: string; bookVersionId: string }
+
+export type ExternalBookChangesRes =
+  | { mode: 'snapshot' | 'delta'; changes: ExternalBookChange[]; cursor: string; hasMore: boolean }
+  | { mode: 'reset' }
+
 export const externalWorkPatchSchema = catalogBookUpdateSchema.pick({
   title: true, author: true, authors: true, description: true, categoryPath: true, tags: true,
 }).extend({ shelfId: externalLibraryIdSchema.nullable().optional() }).strict()

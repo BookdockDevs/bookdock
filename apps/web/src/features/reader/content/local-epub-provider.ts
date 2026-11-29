@@ -1,8 +1,8 @@
-import type { ReaderBookLease, ReaderBookProvider } from './book-provider'
-import { securePublicationMarkup } from './secure-publication-markup'
+import { indexEpubEntries } from '../../../reader-core/epub-entries'
+import { securePublicationMarkup } from '../../../reader-core/secure-publication-markup'
 
-const MAX_ENTRY_BYTES = 64 * 1024 * 1024
-const MAX_TOTAL_BYTES = 512 * 1024 * 1024
+import type { ReaderBookLease, ReaderBookProvider } from './book-provider'
+
 const MAX_LOCAL_EPUB_CACHE = 4
 
 interface LocalEpubProviderOptions {
@@ -58,17 +58,7 @@ async function openLocalEpubArchive(
   try {
     const entries = await zip.getEntries()
     signal?.throwIfAborted()
-    const map = new Map<string, any>()
-    let total = 0
-    for (const entry of entries) {
-      if (entry.directory) continue
-      const path = entry.filename
-      if (path.startsWith('/') || path.includes('\\') || path.split('/').some((part: string) => part === '..') || map.has(path)) throw new Error('Unsafe or ambiguous EPUB resource path')
-      if (!Number.isSafeInteger(entry.uncompressedSize) || entry.uncompressedSize < 0 || entry.uncompressedSize > MAX_ENTRY_BYTES) throw new Error('EPUB resource exceeds the extraction limit')
-      total += entry.uncompressedSize
-      if (total > MAX_TOTAL_BYTES) throw new Error('EPUB exceeds the extraction limit')
-      map.set(path, entry)
-    }
+    const map = indexEpubEntries(entries as any[])
     const read = async (name: string, writer: any, consumerSignal?: AbortSignal) => {
       signal?.throwIfAborted()
       consumerSignal?.throwIfAborted()

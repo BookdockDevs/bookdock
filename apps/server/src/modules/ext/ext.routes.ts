@@ -6,6 +6,7 @@ import {
   categoryPathSchema,
   externalArchiveDetailQuerySchema,
   externalArchiveListQuerySchema,
+  externalBookChangesQuerySchema,
   externalBookListQuerySchema,
   externalDownloadLinkSchema,
   externalLibraryIdSchema,
@@ -23,6 +24,7 @@ import { getActiveBook, uploadBook, uploadCatalogBook } from '../books/books.ser
 import { requireLibraryManager } from '../libraries/library-access'
 import { isTitleNormalizeEnabled } from '../settings/settings.service'
 import { getExternalArchive, getExternalArchiveOverview } from './ext-archives.service'
+import { getExternalBookChanges } from './ext-book-changes.service'
 import {
   deleteExternalBook,
   EXT_READ,
@@ -63,6 +65,15 @@ extRoutes.get('/books', async (c) => {
     throw new AppError('VALIDATION_ERROR', 'Invalid query', parsed.error.flatten())
   }
   return c.json({ data: await listExternalBooks(user.id, parsed.data) })
+})
+
+extRoutes.get('/books/changes', async (c) => {
+  const user = c.get('user')
+  if (!user || c.get('guest')) throw new AppError('UNAUTHORIZED', 'Login required')
+  const parsed = externalBookChangesQuerySchema.safeParse(c.req.query())
+  if (!parsed.success) throw new AppError('VALIDATION_ERROR', 'Invalid catalog sync query', parsed.error.flatten())
+  c.header('Cache-Control', 'private, no-store')
+  return c.json({ data: await getExternalBookChanges(user.id, parsed.data) })
 })
 
 extRoutes.get('/books/:versionId', async (c) => {

@@ -553,6 +553,38 @@ describe('ai routes', () => {
     })
   })
 
+  it.each([true, false])('sends a pinned chat only when the destination matches (%s)', async (matches) => {
+    const app = createApp({ id: 'user-1', role: 'owner' })
+    const status = await app.request('http://test/api/v1/ai/status')
+    const { id: modelId, destinationId }: { id: string; destinationId: string } = (await status.json()).data.models[0]
+    vi.mocked(prepareAiThread).mockReturnValueOnce({
+      threadId: 'ai-thread-test',
+      history: [],
+      settings: { readingScope: 'to_here', enabledTools: [], modelId, destinationId },
+    })
+    const differentDestination = (destinationId.startsWith('0') ? '1' : '0') + destinationId.slice(1)
+    const fetchMock = vi.mocked(fetch)
+    if (matches) fetchMock.mockResolvedValueOnce(new Response(
+      'data: {"choices":[{"delta":{"content":"Pinned response"}}]}\n\ndata: [DONE]\n\n',
+      { headers: { 'Content-Type': 'text/event-stream' } },
+    ))
+    const response = await app.request('http://test/api/v1/ai/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...requestBody, modelId, destinationId: matches ? destinationId : differentDestination }),
+    })
+
+    if (matches) {
+      expect(response.status).toBe(200)
+      expect(await response.text()).toContain('Pinned response')
+      expect(fetchMock).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ redirect: 'error' }))
+    } else {
+      expect(response.status).toBe(409)
+      expect(await response.json()).toMatchObject({ error: { code: 'AI_MODEL_UNAVAILABLE' } })
+      expect(fetchMock).not.toHaveBeenCalled()
+    }
+  })
+
   it('streams a chat response and sends only server-owned provider settings', async () => {
     const fetchMock = vi.mocked(fetch)
     fetchMock.mockResolvedValue(new Response(

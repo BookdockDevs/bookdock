@@ -1,0 +1,475 @@
+import Foundation
+
+struct ReaderAnchor: Codable, Equatable {
+    let cfi: String
+    var text: String? = nil
+    var chapter: String? = nil
+    var fraction: Double? = nil
+    var spineHref: String? = nil
+    var textOffset: Int? = nil
+}
+
+struct ReaderProgress: Codable {
+    struct PositionAnchor: Codable {
+        let revisionId: String
+        let cfi: String?
+    }
+
+    let locationAvailable: Bool?
+    let progressRevisionId: String?
+    let cfi: String?
+    let contentCfi: String?
+    let positionAnchor: PositionAnchor?
+    let percent: Double?
+    let fraction: Double?
+    let updatedAt: Int?
+}
+
+enum ReaderMarkType: String, Codable {
+    case bookmark, highlight, note
+
+    var label: String {
+        switch self {
+        case .bookmark: return bookDockText("书签")
+        case .highlight: return bookDockText("划线")
+        case .note: return bookDockText("想法")
+        }
+    }
+}
+
+struct ReaderMark: Codable, Identifiable, Equatable {
+    var id: String
+    let type: ReaderMarkType
+    let cfiRange: String?
+    let cfiAnchor: String?
+    var text: String
+    var note: String?
+    let chapter: String?
+    let style: String
+    let color: String
+    let revisionId: String?
+    let locationAvailable: Bool?
+    var createdAt: Int? = nil
+    var updatedAt: Int? = nil
+    var visibility: ReaderVisibility? = nil
+    var images: [ReaderContentImage]? = nil
+
+    func navigation(in revision: String) -> String? {
+        guard locationAvailable != false, revisionId == nil || revisionId == revision else { return nil }
+        return [cfiRange, cfiAnchor].compactMap { $0 }.first { $0.hasPrefix("epubcfi(") }
+    }
+}
+
+enum ReaderReadStatus: String, Codable, CaseIterable {
+    case wishlist, idle, reading, finished, abandoned
+
+    var label: String {
+        switch self {
+        case .wishlist: return bookDockText("想读")
+        case .idle: return bookDockText("闲置")
+        case .reading: return bookDockText("在读")
+        case .finished: return bookDockText("读完")
+        case .abandoned: return bookDockText("弃读")
+        }
+    }
+}
+
+struct ReaderTime: Codable, Identifiable {
+    let id: String
+    let startedAt: Int?
+    var endedAt: Int?
+    var durationSeconds: Int
+    let date: String
+    var timezone: String? = nil
+    var source: String? = nil
+    var revisionId: String? = nil
+    var fragments: [ReadingTimeFragment]? = nil
+    var coverage: [[Double]]? = nil
+    var startCfi: String? = nil
+    var endCfi: String? = nil
+    var startFraction: Double? = nil
+    var endFraction: Double? = nil
+    var roundOrdinal: Int? = nil
+
+    struct Bucket {
+        let date: String
+        let hour: Int?
+        let seconds: Int
+    }
+
+    static func dateString(_ milliseconds: Int, in zone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = zone
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: Date(timeIntervalSince1970: Double(milliseconds) / 1000))
+    }
+
+    var buckets: [Bucket] {
+        guard let timezone, let zone = TimeZone(identifier: timezone) else {
+            return [Bucket(date: date, hour: nil, seconds: durationSeconds)]
+        }
+        let timed: [ReadingTimeFragment]
+        if let fragments, !fragments.isEmpty { timed = fragments }
+        else if let startedAt, let endedAt, endedAt - startedAt == durationSeconds * 1000 {
+            timed = [ReadingTimeFragment(startedAt: startedAt, endedAt: endedAt)]
+        } else { return [Bucket(date: date, hour: nil, seconds: durationSeconds)] }
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        var buckets: [Bucket] = []
+        var elapsed = 0
+        for fragment in timed {
+            var start = fragment.startedAt
+            while start < fragment.endedAt {
+                let instant = Date(timeIntervalSince1970: Double(start) / 1000)
+                guard let hour = calendar.dateInterval(of: .hour, for: instant) else { break }
+                let end = min(fragment.endedAt, Int((hour.end.timeIntervalSince1970 * 1000).rounded()))
+                guard end > start else { break }
+                let seconds = (elapsed + end - start) / 1000 - elapsed / 1000
+                if seconds > 0 {
+                    buckets.append(Bucket(date: Self.dateString(start, in: zone), hour: calendar.component(.hour, from: instant), seconds: seconds))
+                }
+                elapsed += end - start
+                start = end
+            }
+        }
+        return buckets
+    }
+
+    static func dailyTotals(_ sessions: [Self]) -> [String: Int] {
+        var totals: [String: Int] = [:]
+        for bucket in sessions.flatMap(\.buckets) { totals[bucket.date, default: 0] += bucket.seconds }
+        return totals
+    }
+}
+
+extension ReaderTime {
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        startedAt = try fields.decodeIfPresent(Int.self, forKey: .startedAt)
+        endedAt = try fields.decodeIfPresent(Int.self, forKey: .endedAt)
+        let rawDuration = try fields.decode(Double.self, forKey: .durationSeconds)
+        guard let seconds = Int(exactly: rawDuration.rounded(.down)), seconds >= 0 else {
+            throw DecodingError.dataCorruptedError(forKey: .durationSeconds, in: fields, debugDescription: "Invalid reading duration")
+        }
+        durationSeconds = seconds
+        date = try fields.decode(String.self, forKey: .date)
+        timezone = try fields.decodeIfPresent(String.self, forKey: .timezone)
+        source = try fields.decodeIfPresent(String.self, forKey: .source)
+        revisionId = try fields.decodeIfPresent(String.self, forKey: .revisionId)
+        fragments = try fields.decodeIfPresent([ReadingTimeFragment].self, forKey: .fragments)
+        coverage = try fields.decodeIfPresent([[Double]].self, forKey: .coverage)
+        startCfi = try fields.decodeIfPresent(String.self, forKey: .startCfi)
+        endCfi = try fields.decodeIfPresent(String.self, forKey: .endCfi)
+        startFraction = try fields.decodeIfPresent(Double.self, forKey: .startFraction)
+        endFraction = try fields.decodeIfPresent(Double.self, forKey: .endFraction)
+        roundOrdinal = try fields.decodeIfPresent(Int.self, forKey: .roundOrdinal)
+    }
+}
+
+struct ReaderAppearance: Codable, Equatable {
+    enum Palette: String, CaseIterable, Identifiable, Codable {
+        case system, paper, cream, sepia, night
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .system: return bookDockText("跟随系统")
+            case .paper: return bookDockText("白纸")
+            case .cream: return bookDockText("米黄")
+            case .sepia: return bookDockText("护眼")
+            case .night: return bookDockText("夜间")
+            }
+        }
+
+        init(from decoder: Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            if raw == "dark" {
+                self = .night
+            } else {
+                self = Palette(rawValue: raw) ?? .system
+            }
+        }
+    }
+
+    var fontSize = 18
+    var lineHeight = 1.6
+    var scrolling = false
+    var palette: Palette = .system
+    var systemDark = false
+    var reduceMotion: Bool? = nil
+    var marginalsVisible: Bool? = nil
+    var overrides: Set<String>? = nil
+}
+
+struct ReaderDeviceRecords: Codable {
+    var marks: [ReaderMark] = []
+    var sessions: [ReaderTime] = []
+    var status: ReaderReadStatus = .idle
+    var lastReadAt: Int? = nil
+    var fraction: Double? = nil
+    var automaticDraft: AutomaticReadingDraft? = nil
+    var rounds: [DeviceReadingRound]? = nil
+    var review: DeviceBookReview? = nil
+    var deletedMarks: [String: DeletedReaderMark]? = nil
+
+    var currentRound: Int { rounds?.last?.ordinal ?? 1 }
+
+    mutating func putMark(_ mark: ReaderMark) {
+        var mark = mark
+        mark.createdAt = mark.createdAt ?? AutomaticReadingTimer.now
+        mark.updatedAt = mark.updatedAt ?? mark.createdAt
+        marks.removeAll {
+            $0.id == mark.id || (mark.type != .note && $0.type == mark.type && $0.cfiRange == mark.cfiRange &&
+                                  $0.revisionId == mark.revisionId)
+        }
+        marks.insert(mark, at: 0)
+    }
+}
+
+struct DeletedReaderMark: Codable {
+    let mark: ReaderMark
+    let expiresAt: Int
+    var batchReceiptID: String? = nil
+}
+
+struct DeviceReadingRecords {
+    enum Change {
+        case create(ReaderMark), edit(ReaderMark), delete(String), time(ReaderTime), status(ReaderReadStatus)
+        case deleteWithUndo(markID: String, receiptID: String), undoMark(String)
+        case batchDeleteWithUndo(markIDs: [String], receiptID: String)
+        case review(DeviceBookReview?, expected: DeviceBookReview?)
+        case position(Double?)
+        case automaticDraft(AutomaticReadingDraft?, settling: ReaderTime?)
+        case archiveTime(ReaderTime, replacing: Set<String>, finished: Bool = false), editTime(ReaderTime), deleteTime(String)
+        case round(ArchiveRoundAction), clear(ArchiveScope)
+    }
+
+    let content: ReadingContent
+
+    private func file() throws -> URL {
+        guard case .device = content else { throw CocoaError(.fileWriteNoPermission) }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("ReadingRecords", isDirectory: true)
+            .appendingPathComponent(content.bookKey + ".json")
+    }
+
+    func load() throws -> ReaderDeviceRecords {
+        let url = try file()
+        var records: ReaderDeviceRecords
+        do { records = try JSONDecoder().decode(ReaderDeviceRecords.self, from: Data(contentsOf: url)) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return ReaderDeviceRecords() }
+        if let draft = records.automaticDraft,
+           draft.expiresAt <= AutomaticReadingTimer.now || draft.revisionId != content.revisionID {
+            records.automaticDraft = nil
+            if var time = draft.settled, !records.sessions.contains(where: { $0.id == time.id }) {
+                time.roundOrdinal = records.currentRound
+                records.sessions.insert(time, at: 0)
+            }
+            try write(records, to: url)
+        }
+        return records
+    }
+
+    func remove() throws {
+        let url = try file()
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        let images = ReadingImageStore(content: content).directory
+        if FileManager.default.fileExists(atPath: images.path) { try FileManager.default.removeItem(at: images) }
+    }
+
+    func apply(_ change: Change) throws -> ReaderDeviceRecords {
+        let url = try file()
+        guard case let .device(id, _) = content else { throw CocoaError(.fileWriteNoPermission) }
+        let book = try DeviceLibrary.book(id)
+        guard book.deletedAt == nil, book.catalogRemoved != true else { throw CocoaError(.fileNoSuchFile) }
+        var records = try load()
+        let oldImages = records.marks.flatMap { $0.images ?? [] }
+            + (records.deletedMarks ?? [:]).values.flatMap { $0.mark.images ?? [] }
+        var deleted = records.deletedMarks ?? [:]
+        deleted = deleted.filter { $0.value.expiresAt > AutomaticReadingTimer.now }
+        switch change {
+        case .create(let mark):
+            try validateImages(of: mark, in: records, deleted: deleted)
+            records.putMark(mark)
+        case .edit(var mark):
+            if let index = records.marks.firstIndex(where: { $0.id == mark.id }) {
+                mark.images = mark.images ?? records.marks[index].images
+                try validateImages(of: mark, in: records, deleted: deleted)
+                mark.createdAt = records.marks[index].createdAt
+                mark.updatedAt = AutomaticReadingTimer.now
+                records.marks[index] = mark
+            }
+        case .delete(let id): records.marks.removeAll { $0.id == id }
+        case let .deleteWithUndo(markID, receiptID):
+            guard let mark = records.marks.first(where: { $0.id == markID }) else { throw ReaderServiceError.unavailable }
+            records.marks.removeAll { $0.id == markID }
+            deleted[receiptID] = DeletedReaderMark(mark: mark, expiresAt: AutomaticReadingTimer.now + 60_000)
+        case let .batchDeleteWithUndo(markIDs, receiptID):
+            let ids = Set(markIDs)
+            let marks = records.marks.filter { ids.contains($0.id) }
+            guard !marks.isEmpty, marks.count == ids.count else { throw ReaderServiceError.unavailable }
+            let expiresAt = AutomaticReadingTimer.now + 60_000
+            for mark in marks {
+                deleted[UUID().uuidString] = DeletedReaderMark(mark: mark, expiresAt: expiresAt, batchReceiptID: receiptID)
+            }
+            records.marks.removeAll { ids.contains($0.id) }
+        case .undoMark(let receiptID):
+            let entries = deleted.filter { $0.key == receiptID || $0.value.batchReceiptID == receiptID }
+            guard !entries.isEmpty else { throw ReaderServiceError.unavailable }
+            for (key, entry) in entries {
+                guard !records.marks.contains(where: {
+                    $0.id == entry.mark.id || (entry.mark.type != .note && $0.type == entry.mark.type &&
+                        $0.cfiRange == entry.mark.cfiRange && $0.revisionId == entry.mark.revisionId)
+                }) else { throw ReaderServiceError.unavailable }
+                records.putMark(entry.mark)
+                deleted.removeValue(forKey: key)
+            }
+        case let .review(review, expected):
+            guard records.review == expected else { throw ReaderServiceError.unavailable }
+            records.review = review
+        case .time(var time):
+            time.roundOrdinal = records.currentRound
+            if !records.sessions.contains(where: { $0.id == time.id }) { records.sessions.insert(time, at: 0) }
+        case let .automaticDraft(draft, time):
+            records.automaticDraft = draft
+            if var time, !records.sessions.contains(where: { $0.id == time.id }) {
+                time.roundOrdinal = records.currentRound
+                records.sessions.insert(time, at: 0)
+            }
+        case let .archiveTime(input, replacing, finished):
+            guard !records.sessions.contains(where: { $0.id == input.id }) else { return records }
+            let overlaps = records.sessions.filter {
+                ($0.roundOrdinal ?? 1) == records.currentRound && Self.overlaps($0, input)
+            }
+            guard Set(overlaps.map(\.id)) == replacing else { throw ArchiveOverlap(sessions: overlaps) }
+            records.sessions.removeAll { replacing.contains($0.id) }
+            var time = input
+            time.roundOrdinal = records.currentRound
+            records.sessions.insert(time, at: 0)
+            if finished {
+                var rounds = records.rounds ?? []
+                if rounds.isEmpty {
+                    rounds = [DeviceReadingRound(ordinal: records.currentRound, status: "reading",
+                        startedAt: records.sessions.compactMap(\.startedAt).min(), endedAt: nil)]
+                }
+                if let index = rounds.indices.last {
+                    rounds[index].status = "finished"
+                    rounds[index].endedAt = time.endedAt ?? AutomaticReadingTimer.now
+                }
+                records.rounds = rounds
+                records.status = .finished
+            }
+        case .editTime(var time):
+            guard let index = records.sessions.firstIndex(where: { $0.id == time.id }),
+                  records.sessions[index].source != "auto",
+                  records.sessions[index].source != "legacy" || records.sessions[index].endedAt != nil else { throw ReaderServiceError.unavailable }
+            time.roundOrdinal = records.sessions[index].roundOrdinal
+            let overlaps = records.sessions.filter {
+                $0.id != time.id && ($0.roundOrdinal ?? 1) == (time.roundOrdinal ?? 1) && Self.overlaps($0, time)
+            }
+            guard overlaps.isEmpty else { throw ArchiveOverlap(sessions: overlaps) }
+            records.sessions[index] = time
+        case .deleteTime(let id):
+            records.sessions.removeAll { $0.id == id }
+        case .round(let action):
+            let now = AutomaticReadingTimer.now
+            var rounds = records.rounds ?? []
+            if rounds.isEmpty { rounds = [DeviceReadingRound(ordinal: 1,
+                status: records.status == .finished ? "finished" : records.status == .abandoned ? "abandoned" : "reading",
+                startedAt: records.sessions.compactMap(\.startedAt).min(), endedAt: nil)] }
+            if action == .reread {
+                if var time = records.automaticDraft?.settled, !records.sessions.contains(where: { $0.id == time.id }) {
+                    time.roundOrdinal = rounds.last?.ordinal
+                    records.sessions.insert(time, at: 0)
+                }
+                records.automaticDraft = nil
+                if rounds[rounds.count - 1].status == "reading" {
+                    rounds[rounds.count - 1].status = "abandoned"
+                    rounds[rounds.count - 1].endedAt = now
+                }
+                rounds.append(DeviceReadingRound(ordinal: (rounds.last?.ordinal ?? 0) + 1, status: "reading", startedAt: now))
+                records.fraction = nil
+                records.status = .reading
+            } else {
+                if action == .continue, let last = rounds.last, last.ordinal > 1, last.status == "reading",
+                   records.automaticDraft == nil, !records.sessions.contains(where: { $0.roundOrdinal == last.ordinal }) {
+                    rounds.removeLast()
+                    records.status = rounds.last.flatMap { ReaderReadStatus(rawValue: $0.status) } ?? .reading
+                } else {
+                    let status: ReaderReadStatus = action == .finish ? .finished : action == .abandon ? .abandoned : .reading
+                    rounds[rounds.count - 1].status = status.rawValue
+                    rounds[rounds.count - 1].endedAt = status == .reading ? nil : now
+                    records.status = status
+                }
+            }
+            records.rounds = rounds
+        case .clear(let scope):
+            if scope != .notes {
+                records.sessions = []
+                records.rounds = nil
+                records.automaticDraft = nil
+            }
+            if scope != .time {
+                records.marks = []
+                records.review = nil
+                deleted = [:]
+            }
+        case .status(let status): records.status = status
+        case .position(let fraction):
+            if records.status == .idle || records.status == .wishlist { records.status = .reading }
+            records.lastReadAt = Int(Date().timeIntervalSince1970 * 1000)
+            if let fraction { records.fraction = fraction }
+        }
+        records.deletedMarks = deleted.isEmpty ? nil : deleted
+        try write(records, to: url)
+        if !oldImages.isEmpty {
+            let retained = Set((records.marks.flatMap { $0.images ?? [] } + deleted.values.flatMap { $0.mark.images ?? [] }).map(\.id))
+            let store = ReadingImageStore(content: content)
+            for image in oldImages where !retained.contains(image.id) { store.remove(image) }
+        }
+        return records
+    }
+
+    private func validateImages(of mark: ReaderMark, in records: ReaderDeviceRecords,
+                                deleted: [String: DeletedReaderMark]) throws {
+        guard let images = mark.images, !images.isEmpty else { return }
+        let ids = Set(images.map(\.id))
+        guard mark.type == .note, images.count <= ReaderContentImage.maxIdeaCount, ids.count == images.count,
+              !(records.marks + deleted.values.map(\.mark)).contains(where: {
+                  $0.id != mark.id && ($0.images ?? []).contains { ids.contains($0.id) }
+              }) else { throw ReaderServiceError.invalidInput }
+        let store = ReadingImageStore(content: content)
+        for image in images {
+            let file = try store.file(image)
+            let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            guard size == image.size, (1...ReaderContentImage.maxBytes).contains(image.size) else {
+                throw ReaderServiceError.invalidInput
+            }
+        }
+    }
+
+    struct ArchiveOverlap: Error {
+        let sessions: [ReaderTime]
+    }
+
+    func restartReading() throws {
+        _ = try apply(.round(.reread))
+        UserDefaults.standard.removeObject(forKey: content.positionKey)
+    }
+
+    private static func overlaps(_ existing: ReaderTime, _ input: ReaderTime) -> Bool {
+        guard let start = input.startedAt, let end = input.endedAt, end > start else { return false }
+        if let fragments = existing.fragments, !fragments.isEmpty {
+            return fragments.contains { $0.startedAt < end && start < $0.endedAt }
+        }
+        guard let storedStart = existing.startedAt, let storedEnd = existing.endedAt else { return false }
+        return storedStart < end && start < storedEnd
+    }
+
+    private func write(_ records: ReaderDeviceRecords, to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(records).write(to: url, options: .atomic)
+    }
+}

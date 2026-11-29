@@ -4,10 +4,10 @@ import type {
   ReadingProgressRes,
   ReadingProgressUpdateReq,
 } from '@bookdock/shared'
+import { isAppliedAnnotationDelete, readingSyncRejection } from '@bookdock/shared'
 
-import { ApiError, apiDelete, apiPost, apiPut, apiUpload } from '@/api/client'
+import { ApiError, apiDelete, apiGet, apiPost, apiPut, apiUpload } from '@/api/client'
 import { retryReadingRecords } from '@/features/reader/lib/reading-record-queue'
-import { interactionRequestId } from '@/lib/interaction-request'
 import { queryClient } from '@/lib/query-client'
 import { withReveal } from '@/lib/reveal-hidden'
 import { useAuthStore } from '@/stores/auth.store'
@@ -22,6 +22,7 @@ import {
 import { useRemoteCacheStore } from './remote-cache.store'
 
 const inFlightFlushes = new Set<string>()
+const inFlightProgress = new Map<string, Promise<boolean>>()
 let initialized = false
 
 export function isOfflineOrNetworkError(error: unknown): boolean {
@@ -37,7 +38,12 @@ export function mergePendingProgress(
   pending: OfflinePendingProgress | null,
 ): ReadingProgressRes | null {
   if (!pending) return serverProgress
-  if (serverProgress && pending.updatedAt <= serverProgress.updatedAt) return serverProgress
+  if (serverProgress) {
+    const expected = pending.body.expectedUpdatedAt
+    if (expected !== undefined ? expected !== serverProgress.updatedAt : pending.updatedAt <= serverProgress.updatedAt) {
+      return serverProgress
+    }
+  }
   return {
     id: serverProgress?.id ?? `prog-${pending.bookId}`,
     bookId: pending.bookId,
@@ -86,6 +92,64 @@ export function applyOfflineNoteOps(
   return list
 }
 
+export function flushRemotePendingProgress(
+  accountId: string,
+  bookId: string,
+  repository: RemoteBookCacheRepository = remoteBookCache,
+): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve(false)
+  const scopeKey = remoteCacheScopeKey(accountId)
+  const key = JSON.stringify([scopeKey, bookId])
+  const running = inFlightProgress.get(key)
+  if (running) return running
+
+  const sync = async () => {
+    const progressPath = `/progress/${encodeURIComponent(bookId)}`
+    const readProgress = () => apiGet<{ data: ReadingProgressRes | null }>(
+      withReveal(`${progressPath}?expectedUserId=${encodeURIComponent(accountId)}`),
+    )
+    while (useAuthStore.getState().user?.id === accountId) {
+      const pending = await repository.beginPendingProgress(scopeKey, bookId)
+      if (!pending) return true
+      try {
+        const expected = pending.body.expectedUpdatedAt
+        const latest = expected === undefined && !pending.body.requestId ? await readProgress() : undefined
+        if (latest?.data) await repository.finishPendingProgress(pending, 'progressConflict')
+        if (useAuthStore.getState().user?.id !== accountId) return false
+        const res = latest?.data ? latest : await apiPut<{ data: ReadingProgressRes | null }>(
+          withReveal(progressPath),
+          { ...pending.body, expectedUserId: pending.body.expectedUserId ?? accountId, expectedUpdatedAt: expected ?? null },
+        )
+        if (!res.data) return false
+        await repository.finishPendingProgress(pending, res.data, !latest?.data)
+        await projectProgress(res.data)
+      } catch (error) {
+        if (isOfflineOrNetworkError(error) || !(error instanceof ApiError)) return false
+        const reason = readingSyncRejection(error.status ?? 0, error.code)
+        if (!reason) return true
+        await repository.finishPendingProgress(pending, reason)
+        if (reason === 'progressConflict' && useAuthStore.getState().user?.id === accountId) {
+          const latest = await readProgress().catch(() => null)
+          if (latest?.data) await repository.finishPendingProgress(pending, latest.data)
+          if (latest) await projectProgress(latest.data)
+        }
+      }
+    }
+    return false
+  }
+
+  async function projectProgress(confirmed: ReadingProgressRes | null) {
+    const newer = await repository.getPendingProgress(scopeKey, bookId)
+    if (useAuthStore.getState().user?.id !== accountId) return
+    queryClient.setQueryData(['progress', bookId, 'user'], { data: mergePendingProgress(confirmed, newer) })
+    if (!newer) void queryClient.invalidateQueries({ queryKey: ['progress', bookId, 'user'] })
+  }
+
+  const started = sync().finally(() => { inFlightProgress.delete(key) })
+  inFlightProgress.set(key, started)
+  return started
+}
+
 export async function flushRemoteOfflineOutbox(
   accountId: string,
   targetBookId?: string,
@@ -103,42 +167,36 @@ export async function flushRemoteOfflineOutbox(
     const bookIds = targetBookId ? (summary[targetBookId] ? [targetBookId] : []) : Object.keys(summary)
     for (const bookId of bookIds) {
       if (useAuthStore.getState().user?.id !== accountId) break
-
-      const pendingProgress = await repository.getPendingProgress(scopeKey, bookId)
-      if (pendingProgress) {
-        try {
-          const res = await apiPut<{ data: ReadingProgressRes | null }>(
-            withReveal(`/progress/${encodeURIComponent(bookId)}`),
-            pendingProgress.body,
-          )
-          await repository.clearPendingProgress(scopeKey, bookId, pendingProgress.updatedAt)
-          await repository.updateCachedSnapshot(scopeKey, bookId, (curr) => ({
-            ...curr,
-            progress: res.data ?? curr.progress,
-          }))
-          queryClient.setQueryData(['progress', bookId, 'user'], res)
-        } catch (error) {
-          if (isOfflineOrNetworkError(error)) continue
-          // Drop stale revision or permanent 4xx rejections instead of blocking forever.
-          if (error instanceof ApiError && error.status && error.status >= 400 && error.status < 500 && ![401, 408, 429].includes(error.status)) {
-            await repository.clearPendingProgress(scopeKey, bookId, pendingProgress.updatedAt)
-          }
-        }
-      }
+      if (!await flushRemotePendingProgress(accountId, bookId, repository)) continue
 
       let ops = await repository.getPendingNoteOps(scopeKey, bookId)
       if (ops.length > 0) {
         let networkBlocked = false
 
         while (ops.length > 0) {
-          const op = ops[0]!
+          if (useAuthStore.getState().user?.id !== accountId) break
+          let op = ops[0]!
+          if (op.type === 'create') {
+            const submitted = await repository.beginNoteCreate(scopeKey, bookId, op.opId)
+            if (!submitted) {
+              ops = await repository.getPendingNoteOps(scopeKey, bookId)
+              continue
+            }
+            op = submitted
+          }
+          if (useAuthStore.getState().user?.id !== accountId) break
           try {
             if (op.type === 'create') {
               let draftId = op.body.draftId
               const uploadedImageIds: string[] = [...(op.body.imageIds ?? [])]
               if (op.pendingImageIds?.length) {
-                draftId = draftId ?? interactionRequestId()
+                draftId = draftId ?? op.opId
                 for (const pendingId of op.pendingImageIds) {
+                  const previous = op.uploadedImages?.[pendingId]
+                  if (previous) {
+                    uploadedImageIds.push(previous)
+                    continue
+                  }
                   const blob = await repository.getOutboxImage(scopeKey, bookId, pendingId)
                   if (!blob) continue
                   const query = new URLSearchParams({
@@ -149,14 +207,16 @@ export async function flushRemoteOfflineOutbox(
                   })
                   const file = new File([blob], `${pendingId}.webp`, { type: blob.type || 'image/webp' })
                   const uploaded = await apiUpload<{ data: ContentFile }>(`/content-files?${query}`, file, 'POST')
+                  await repository.acknowledgeOutboxImage(scopeKey, bookId, op.opId, pendingId, uploaded.data.id)
                   uploadedImageIds.push(uploaded.data.id)
-                  await repository.deleteOutboxImage(scopeKey, bookId, pendingId)
                 }
               }
               const created = await apiPost<{ data: AnnotationRes }>(
                 withReveal(`/annotations/book/${encodeURIComponent(bookId)}`),
                 {
                   ...op.body,
+                  expectedUserId: op.body.expectedUserId ?? accountId,
+                  ...(op.body.type === 'note' ? { requestId: op.body.requestId ?? op.opId } : {}),
                   ...(draftId ? { draftId } : {}),
                   ...(uploadedImageIds.length > 0 ? { imageIds: uploadedImageIds } : {}),
                 },
@@ -164,30 +224,43 @@ export async function flushRemoteOfflineOutbox(
               if (created.data?.id) {
                 ops = await repository.resolveCreatedNoteOp(scopeKey, bookId, op.opId, op.tempId, created.data)
               } else {
-                ops = await repository.removeCompletedNoteOp(scopeKey, bookId, op.opId)
+                networkBlocked = true
+                break
               }
             } else if (op.type === 'update') {
-              await apiPut<{ data: AnnotationRes }>(`/annotations/${encodeURIComponent(op.noteId)}`, op.body)
-              ops = await repository.removeCompletedNoteOp(scopeKey, bookId, op.opId)
+              const updated = await apiPut<{ data: AnnotationRes }>(`/annotations/${encodeURIComponent(op.noteId)}`, op.body)
+              if (!updated.data?.id) {
+                networkBlocked = true
+                break
+              }
+              ops = await repository.finishNoteOp(scopeKey, bookId, op, updated.data)
             } else {
               await apiDelete(`/annotations/${encodeURIComponent(op.noteId)}`)
-              ops = await repository.removeCompletedNoteOp(scopeKey, bookId, op.opId)
+              ops = await repository.finishNoteOp(scopeKey, bookId, op, null)
             }
           } catch (error) {
             if (isOfflineOrNetworkError(error)) {
               networkBlocked = true
               break
             }
-            if (error instanceof ApiError && error.status && error.status >= 400 && error.status < 500 && ![401, 408, 429].includes(error.status)) {
-              ops = await repository.removeCompletedNoteOp(scopeKey, bookId, op.opId)
-              continue
+            if (error instanceof ApiError) {
+              const status = error.status ?? 0
+              if (op.type === 'delete' && isAppliedAnnotationDelete(status, error.code)) {
+                ops = await repository.finishNoteOp(scopeKey, bookId, op, null)
+                continue
+              }
+              const reason = readingSyncRejection(status, error.code)
+              if (reason) {
+                ops = await repository.finishNoteOp(scopeKey, bookId, op, reason)
+                continue
+              }
             }
             networkBlocked = true
             break
           }
         }
 
-        if (!networkBlocked && ops.length === 0) {
+        if (!networkBlocked && ops.length === 0 && useAuthStore.getState().user?.id === accountId) {
           void queryClient.invalidateQueries({ queryKey: ['annotations', bookId] })
           void queryClient.invalidateQueries({ queryKey: ['note-archive'] })
           void queryClient.invalidateQueries({ queryKey: ['reader-ideas', bookId] })

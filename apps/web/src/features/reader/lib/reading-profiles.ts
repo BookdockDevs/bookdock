@@ -196,14 +196,17 @@ export function resolveProfileSnapshot(defaults: ReadingSnapshot, snapshot: Part
   return resolved
 }
 
-export function parseReadingConfig(raw: string | null | undefined): ReadingConfig | null {
+export function parseReadingConfig(raw: string | null | undefined, options?: { preservePartialPresets?: boolean }): ReadingConfig | null {
   if (!raw) return null
   try {
     const parsed = JSON.parse(raw) as Partial<ReadingConfig>
     if (!parsed || typeof parsed !== 'object') return null
     const presets = Array.isArray(parsed.presets)
       ? parsed.presets.filter((p) => p && typeof p.id === 'string' && typeof p.name === 'string' && p.snapshot && typeof p.snapshot === 'object')
-        .map((p) => ({ ...p, snapshot: pickReadingPresetSnapshot(resolveProfileSnapshot(READING_PROFILE_DEFAULTS, p.snapshot)) }))
+        .map((p) => ({
+          ...p,
+          snapshot: pickReadingPresetSnapshot(options?.preservePartialPresets ? p.snapshot : resolveProfileSnapshot(READING_PROFILE_DEFAULTS, p.snapshot)),
+        }))
       : []
     const global = parsed.global && typeof parsed.global === 'object' ? parsed.global : null
     if (!global) return null

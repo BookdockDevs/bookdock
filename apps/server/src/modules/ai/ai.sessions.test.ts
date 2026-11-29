@@ -112,6 +112,20 @@ describe('AI session service', () => {
     })
   })
 
+  it('preserves a pinned destination and selection-only context across thread edits', () => {
+    const destinationId = 'a'.repeat(64)
+    const thread = createAiThread('user-1', {
+      bookId: 'book-1',
+      settings: { readingScope: 'to_here', enabledTools: [], modelId: 'original', destinationId },
+    })
+    expect(() => updateAiThread('user-1', thread.id, {
+      settings: { readingScope: 'to_here', enabledTools: [], modelId: 'replacement' },
+    })).toThrow(expect.objectContaining({ code: 'AI_MODEL_UNAVAILABLE' }))
+    expect(prepareAiThread('user-1', 'book-1', thread.id, 'Question', false, {
+      readingScope: 'full_book', enabledTools: ['get_chapter_content'],
+    }).settings).toMatchObject({ modelId: 'original', destinationId, readingScope: 'to_here', enabledTools: [] })
+  })
+
   it('normalizes assistant citations when restoring history', () => {
     const thread = createAiThread('user-1', { bookId: 'book-1' })
     saveAiMessage('user-1', thread.id, { role: 'user', content: '问题' })

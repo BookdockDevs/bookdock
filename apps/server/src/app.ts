@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono } from 'hono'
 import { compress } from 'hono/compress'
+
+import { READING_SYNC_PROTOCOL_VERSION } from '@bookdock/shared'
 import { errorHandler } from './middleware/error'
 import { requestContext } from './middleware/request-context'
 import { authGuard } from './middleware/auth.guard'
@@ -69,7 +71,7 @@ app.use('/api/v1/*', requestContext())
 // Before the guard: a CORS preflight carries no credential and must be answered
 // without one. Emits nothing unless the request is a token request.
 app.use('/api/v1/*', tokenCors())
-app.get('/api/v1/health', (c) => c.json({ data: { ok: true } }))
+app.get('/api/v1/health', (c) => c.json({ data: { ok: true, readingSyncVersion: READING_SYNC_PROTOCOL_VERSION } }))
 // Launcher health gate; must stay above the guard, see modules/system/internal.routes.ts
 app.route('/api/v1/internal', internalRoutes)
 

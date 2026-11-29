@@ -115,6 +115,89 @@ describe('Settings routes - Integrations', () => {
   })
 })
 
+describe('Settings routes - conditional reading settings', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('rejects a stale reading config before any settings write', async () => {
+    vi.mocked(settingsService.getSettings).mockReturnValue({ readingConfig: '{"global":{"fontSize":26}}' })
+    const response = await createApp().request('http://test/api/v1/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expectedReadingConfig: '{"global":{}}',
+        readingConfig: '{"global":{"lineHeight":1.8}}',
+        coverFit: 'crop',
+      }),
+    })
+    expect(response.status).toBe(409)
+    expect((await response.json()).error.code).toBe('READING_CONFIG_CONFLICT')
+    expect(settingsService.updateSettings).not.toHaveBeenCalled()
+  })
+
+  it('accepts null for a missing config and persists only the new settings', async () => {
+    vi.mocked(settingsService.getSettings).mockReturnValue({ coverFit: 'crop' })
+    const readingConfig = '{"global":{"fontSize":28}}'
+    const response = await createApp().request('http://test/api/v1/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedReadingConfig: null, readingConfig }),
+    })
+    expect(response.status).toBe(200)
+    expect(settingsService.updateSettings).toHaveBeenCalledWith('u1', { coverFit: 'crop', readingConfig })
+  })
+
+  it('rejects a stale theme library before writing either themes or related reading settings', async () => {
+    const readingConfig = '{"global":{"themeId":"existing"}}'
+    const customThemes = JSON.stringify([{ id: 'existing' }, { id: 'added' }])
+    vi.mocked(settingsService.getSettings).mockReturnValue({ readingConfig, customThemes })
+
+    const response = await createApp().request('http://test/api/v1/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expectedCustomThemes: JSON.stringify([{ id: 'existing' }]),
+        customThemes: '[]',
+        expectedReadingConfig: readingConfig,
+        readingConfig: '{"global":{}}',
+      }),
+    })
+
+    expect(response.status).toBe(409)
+    expect((await response.json()).error.code).toBe('READING_CONFIG_CONFLICT')
+    expect(settingsService.updateSettings).not.toHaveBeenCalled()
+  })
+
+  it.each([null, '[]'])('updates themes against the last observed value %s without storing the precondition', async (prior) => {
+    const retained = { fontOrder: ['serif'] }
+    vi.mocked(settingsService.getSettings).mockReturnValue({
+      ...retained,
+      ...(prior === null ? {} : { customThemes: prior }),
+    })
+    const customThemes = JSON.stringify([{ id: 'new-theme' }])
+    const response = await createApp().request('http://test/api/v1/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedCustomThemes: prior, customThemes }),
+    })
+
+    expect(response.status).toBe(200)
+    expect(settingsService.updateSettings).toHaveBeenCalledWith('u1', { ...retained, customThemes })
+  })
+
+  it('continues accepting theme updates without a precondition', async () => {
+    vi.mocked(settingsService.getSettings).mockReturnValue({ customThemes: '[]' })
+    const customThemes = JSON.stringify([{ id: 'legacy-client-theme' }])
+    const response = await createApp().request('http://test/api/v1/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customThemes }),
+    })
+
+    expect(response.status).toBe(200)
+    expect(settingsService.updateSettings).toHaveBeenCalledWith('u1', { customThemes })
+  })
+})
+
 describe('Settings routes - reader shortcuts', () => {
   beforeEach(() => vi.clearAllMocks())
 

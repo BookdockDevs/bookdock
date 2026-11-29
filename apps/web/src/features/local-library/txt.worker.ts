@@ -1,4 +1,4 @@
-import { decodeLocalTxt, prepareEditedLocalTxt, prepareLocalTxt } from './prepare-txt'
+import { decodeLocalTxt, prepareEditedLocalTxt, prepareLocalTxt } from '../../reader-core/prepare-txt'
 import type { TxtWorkerInput } from './prepare-txt-worker'
 
 self.onmessage = async (event: MessageEvent<TxtWorkerInput>) => {

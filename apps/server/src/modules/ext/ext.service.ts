@@ -137,7 +137,7 @@ export async function listExternalLibraries(userId: string): Promise<ExternalLib
   }))
 }
 
-function toExternalBook(entry: LibraryVersionEntry, libraryId: string, libraryName: string): ExternalBook {
+export function toExternalBook(entry: LibraryVersionEntry, libraryId: string, libraryName: string): ExternalBook {
   return {
     bookVersionId: entry.bookVersionId,
     libraryId,

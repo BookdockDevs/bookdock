@@ -5,6 +5,7 @@ import Database from 'better-sqlite3'
 import { and, eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
+import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { readingRecordCreateSchema } from '@bookdock/shared'
@@ -13,13 +14,14 @@ import * as client from '../../db/client'
 import { migrateBeforeBookRetirement } from '../../db/migration-stage'
 import * as schema from '../../db/schema'
 import { createId } from '../../lib/id'
-import { AppError } from '../../middleware/error'
+import { AppError, errorHandler } from '../../middleware/error'
 import * as books from '../books/books.service'
 import * as storage from '../../storage'
 import { getOverview, listBooks } from '../archive/archive.service'
 import { getDaily, getSummary } from './reading-records.service'
 import { noteArchive } from '../annotations/note-archive.service'
 import { addLedgerReading, changeReadingRound, claimReadingTimer, deleteLedgerSession, deleteReadingArchive, getReadingBookOverview, getReadingLedger, getReadingLedgerOverview, getReadingLedgerSessions, getReadingLedgerStats, rebuildAllReadingProjections, releaseReadingTimer, updateLedgerSession } from './reading-ledger.service'
+import readingRecordsRoutes from './reading-records.routes'
 
 const migrationsFolder = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../db/migrations')
 
@@ -237,6 +239,58 @@ describe('reading ledger service', () => {
     expect(reread.rounds).toHaveLength(2)
     expect(reread.coverage).toBe(0)
     expect(reread.totalSeconds).toBe(160)
+  })
+
+  it('preserves the recorded round when a device submits an automatic session after reread', async () => {
+    const start = Date.now() - 600_000
+    await addLedgerReading('u1', { bookId: 'v1', date: '2026-10-02', source: 'manual', startedAt: start - 120_000, durationSeconds: 60 })
+    const old = await changeReadingRound('u1', 'v1', 'finish')
+    const reread = await changeReadingRound('u1', 'v1', 'reread')
+    const delayed = await addLedgerReading('u1', {
+      bookId: 'v1', date: '2026-10-02', source: 'auto', durationSeconds: 90, timezone: 'UTC',
+      startedAt: start, endedAt: start + 90_000, fragments: [{ startedAt: start, endedAt: start + 90_000 }],
+      startFraction: 0.1, endFraction: 0.2,
+    })
+    expect(delayed).toMatchObject({ roundId: old.rounds[0].id })
+    expect((await getReadingLedger('u1', 'v1')).rounds.find((round) => round.id === reread.currentRoundId)?.totalSeconds).toBe(0)
+  })
+
+  it('returns the accepted session fragments and stable skip receipt without substituting a day total', async () => {
+    const app = new Hono()
+    app.onError(errorHandler)
+    app.use('*', async (context, next) => {
+      context.set('user', { id: 'u1', username: 'first', role: 'owner', avatarKey: null })
+      await next()
+    })
+    app.route('/reading-records', readingRecordsRoutes)
+    const start = Date.UTC(2026, 9, 2, 10)
+    const base = { bookId: 'v1', date: '2026-10-02', timezone: 'UTC', startFraction: 0.1, endFraction: 0.2 }
+    await addLedgerReading('u1', {
+      ...base, source: 'manual', durationSeconds: 60, startedAt: start, endedAt: start + 60_000, continuous: true,
+    })
+    const write = (requestId: string, end: number) => app.request('/reading-records?receipt=session', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+        ...base, requestId, source: 'auto', coverage: [], durationSeconds: (end - start) / 1000,
+        startedAt: start, endedAt: end, fragments: [{ startedAt: start, endedAt: end }],
+      }),
+    })
+    const accepted = await write('native-auto', start + 125_000)
+    expect(accepted.status).toBe(200)
+    const receipt = await accepted.json()
+    expect(receipt).toMatchObject({ data: {
+      source: 'auto', durationSeconds: 65, fragments: [{ startedAt: start + 60_000, endedAt: start + 125_000 }],
+    } })
+    expect(await (await write('native-auto', start + 125_000)).json()).toEqual(receipt)
+    expect(await (await write('native-skipped', start + 100_000)).json()).toEqual({ data: { skipped: true } })
+
+    for (const action of ['claim', 'release']) {
+      const response = await app.request(`/reading-records/${action}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+          expectedUserId: 'u2', mode: 'auto', deviceId: 'native', activityAt: Date.now(),
+        }),
+      })
+      expect(response.status).toBe(403)
+    }
   })
 
   it('requires explicit takeover of a manual claim and rejects stale automatic activity', () => {

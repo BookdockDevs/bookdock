@@ -23,6 +23,7 @@ export const translationPreferencesSchema = z.object({
 }).strict()
 export const selectedTextTranslationRequestSchema = translationPreferencesSchema.extend({
   text: z.string().trim().min(1).max(TRANSLATION_MAX_CHARS),
+  destinationId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 }).strict()
 export const translationRequestSchema = selectedTextTranslationRequestSchema.extend({
   bookId: z.string().min(1).max(100),

@@ -1,4 +1,4 @@
-import { classificationValueKey } from '@bookdock/shared'
+import { classificationValueKey, mergeBasicReadingSummary } from '@bookdock/shared'
 import type {
   ClientReadingBookView,
   ReadingRecordCategoryItem,
@@ -28,12 +28,10 @@ export function mergeReadingSummaries(
     ...remote,
     wordState: remote.wordState ?? device.wordState,
     firstRecordedDate: earlier,
-    totalSeconds: sum((s) => s.totalSeconds),
+    ...mergeBasicReadingSummary(remote, device),
     undatedDurationSeconds: sum((s) => s.undatedDurationSeconds),
     referenceDurationSeconds: sum((s) => s.referenceDurationSeconds),
-    totalBooks: sum((s) => s.totalBooks),
     totalDays: max((s) => s.totalDays),
-    todaySeconds: sum((s) => s.todaySeconds),
     currentStreak: max((s) => s.currentStreak),
     longestStreak: max((s) => s.longestStreak),
     weekSeconds: sum((s) => s.weekSeconds),
@@ -88,8 +86,10 @@ export function mergeHourly(remote: ReadingRecordHourlyItem[], device: ReadingRe
 }
 
 /** One row per book; a same-ID device copy and server book are the same row. */
-export function mergeByBook(remote: ClientReadingBookView[], device: ClientReadingBookView[]): ClientReadingBookView[] {
-  const byId = new Map<string, ClientReadingBookView>()
+type BookTotals = Pick<ClientReadingBookView, 'bookId' | 'durationSeconds' | 'referenceDurationSeconds' | 'days' | 'progress' | 'readStatus'>
+
+export function mergeByBook<T extends BookTotals>(remote: T[], device: T[]): T[] {
+  const byId = new Map<string, T>()
   for (const item of remote) byId.set(item.bookId, item)
   for (const item of device) {
     const current = byId.get(item.bookId)

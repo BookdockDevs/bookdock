@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import { and, asc, eq, ne, or } from 'drizzle-orm'
 
 import { isAiEmbeddingModel } from '@bookdock/shared'
@@ -71,6 +73,8 @@ function toConnectionRes(row: ConnectionRow, userId: string): AiConnectionRes {
 function toModelEntryRes(row: ModelRow, connection: ConnectionRow, userId: string): AiModelEntryRes {
   return {
     id: row.id,
+    destinationId: destinationId(connection.id, connection.provider,
+      connection.baseUrl?.trim() || AI_PROVIDER_MAP.get(connection.provider)?.defaultBaseUrl || undefined, row.upstreamModelId),
     connectionId: connection.id,
     connectionName: connection.name,
     provider: connection.provider,
@@ -385,7 +389,16 @@ function firstChatCapableModelId(userId: string): string | null {
  * surface's last-used model wins, then the first chat-capable model. Every
  * successful run records itself as the surface's last-used model.
  */
-export function resolveAiExecution(userId: string, role: string, requestedModelId?: string | null, surface?: AiModelSurface): AiModelExecution {
+export function resolveAiExecution(userId: string, role: string, requestedModelId?: string | null, surface?: AiModelSurface, expectedDestination?: string): AiModelExecution {
+  if (expectedDestination) {
+    if (!requestedModelId) throw new AppError('AI_MODEL_UNAVAILABLE', 'A pinned model is required')
+    const execution = resolveExplicitModel(userId, role, requestedModelId)
+    if (destinationId(execution.connectionId, execution.provider, execution.baseUrl, execution.upstreamModelId) !== expectedDestination) {
+      throw new AppError('AI_MODEL_UNAVAILABLE', 'The model destination changed')
+    }
+    if (surface) writeLastUsedModel(userId, surface, execution.modelId)
+    return execution
+  }
   // A stale explicit choice (deleted, switched off or no longer shared) counts
   // as if it was never made: the chain below picks the model instead.
   if (requestedModelId) {
@@ -415,6 +428,10 @@ export function resolveAiExecution(userId: string, role: string, requestedModelI
   }
 
   throw new AppError('AI_NOT_CONFIGURED', 'AI is not configured on this server')
+}
+
+function destinationId(connectionId: string | null, provider: AiProvider, baseUrl?: string, model?: string): string {
+  return createHash('sha256').update(JSON.stringify([connectionId, provider, baseUrl, model])).digest('hex')
 }
 
 /** Owner-facing execution view of a saved connection; used by discovery and saved-state tests. */

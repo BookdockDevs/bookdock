@@ -5,7 +5,7 @@ import { IDBFactory } from 'fake-indexeddb'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { prepareEditedLocalTxt, prepareLocalTxt } from './prepare-txt'
+import { prepareEditedLocalTxt, prepareLocalTxt } from '../../reader-core/prepare-txt'
 import { processLocalEpub, describeEditorEpub, readEditorResource } from './epub-editor'
 import { processEpubInWorker } from './epub-editor-worker'
 import { readLocalEpub, saveLocalEpub } from './publication-editor'

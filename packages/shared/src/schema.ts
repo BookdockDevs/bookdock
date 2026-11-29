@@ -75,6 +75,8 @@ export const legadoExploreSchema = z.object({
 })
 
 export const readingProgressUpdateSchema = z.object({
+  expectedUpdatedAt: z.number().int().nonnegative().nullable().optional(),
+  requestId: z.string().min(1).max(100).optional(),
   expectedUserId: z.string().min(1).max(100).optional(),
   revisionId: z.string().min(1).optional(),
   cfi: z.string().optional(),
@@ -197,8 +199,10 @@ export const settingsUpdateSchema = z.object({
   ttsFollow: z.boolean().optional(),
   // Named reading-setting profiles; JSON serialized by the web client, server passes it through.
   readingConfig: z.string().optional(),
+  expectedReadingConfig: z.string().nullable().optional(),
   readerShortcuts: z.string().max(4096).optional(),
   customThemes: z.string().optional(),
+  expectedCustomThemes: z.string().nullable().optional(),
   // Partial updates are allowed; the server merges onto the stored settings.
   trash: z.object({
     autoCleanDays: z.union([z.literal(0), z.literal(7), z.literal(30)]).optional(),
@@ -246,6 +250,10 @@ export const settingsUpdateSchema = z.object({
       includeEpubMedia: z.boolean().optional(),
     }).optional(),
   }).optional(),
+})
+
+export const permanentBookDeleteQuerySchema = z.object({
+  expectedDeletedAt: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
 })
 
 export const legadoAccessKeySchema = z.object({
@@ -350,6 +358,7 @@ const aiThreadSettingsSchema = z.object({
 }).strict()
 
 export const aiChatSchema = z.object({
+  destinationId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   bookId: z.string().trim().min(1).max(200),
   threadId: z.string().trim().min(1).max(100).optional(),
   regenerate: z.boolean().optional(),
@@ -367,6 +376,7 @@ export const aiChatSchema = z.object({
 }).strict()
 
 export const aiLocalChatSchema = z.object({
+  destinationId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   prompt: z.string().trim().min(1).max(AI_MAX_CHAT_PROMPT_CHARS),
   context: aiContextSchema,
   history: z.array(aiHistoryMessageSchema).optional(),
@@ -517,6 +527,8 @@ export const aiModelEntryUpdateSchema = z.object({
 }).strict()
 
 export const annotationCreateSchema = z.object({
+  expectedUserId: z.string().min(1).max(100).optional(),
+  requestId: z.string().min(1).max(100).optional(),
   ...contentFileAssociationSchema.shape,
   replaceAnnotationIds: z.array(z.string().min(1)).max(100).optional(),
   visibility: z.enum(['private', 'shared']).optional(),

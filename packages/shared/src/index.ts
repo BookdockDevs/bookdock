@@ -6,8 +6,15 @@ export type { PersonalMetadataCandidate, PersonalMetadataFields, PersonalMetadat
 export { BUILTIN_FONTS, findBuiltinFont } from './builtin-fonts'
 export type { BuiltinFont } from './builtin-fonts'
 export { BOOKDOCK_BUILD_INFO } from './build-info'
+export { isAppliedAnnotationDelete, readingSyncRejection, type ReadingSyncRejection } from './reading-sync'
+export { createDeviceShelf, deviceCatalogVisibility, matchesCatalogCategory, projectDeviceTaxonomy, validateDeviceOrganization } from './client-taxonomy'
+export { BOOK_SORT_DEFAULT_DIR, SIDEBAR_DEFAULT_DIR, compareBookSortValues, nextSidebarSort, sidebarSortDir, sortSidebarItems, type SidebarSortableItem, type SortDir } from './library-sort'
+export { publicationBookMetadata, publicationMetadata } from './publication-metadata'
+export { mergeBasicReadingSummary, projectBasicDeviceReadingSummary, type BasicReadingSummary } from './basic-reading-summary'
+export { permanentBookDeleteQuerySchema } from './schema'
 export {
   ANNOTATION_MAX_TEXT_LENGTH,
+  READING_SYNC_PROTOCOL_VERSION,
   BOOKMARK_CONTEXT_MAX_LENGTH,
   AI_CORE_SYSTEM_PROMPT,
   AI_CORE_TOOL_SYSTEM_PROMPT,
@@ -574,8 +581,12 @@ export {
 export type {
   ExternalArchiveRes,
   ExternalBook,
+  ExternalBookChange,
+  ExternalBookChangesQuery,
+  ExternalBookChangesRes,
   ExternalBookDetail,
   ExternalBookListRes,
+  ExternalCatalogBook,
   ExternalCategory,
   ExternalLibrariesRes,
   ExternalLibrary,
@@ -588,6 +599,7 @@ export type {
 export {
   externalArchiveDetailQuerySchema,
   externalArchiveListQuerySchema,
+  externalBookChangesQuerySchema,
   externalBookListQuerySchema,
   externalDownloadLinkSchema,
   externalLibraryIdSchema,

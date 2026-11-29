@@ -13,6 +13,7 @@ import * as client from '../../db/client'
 import { createId } from '../../lib/id'
 import { updateCategoryValue } from '../classification/classification.service'
 import { getBook, savePrivateBook } from '../books/books.service'
+import { getExternalBookChanges } from './ext-book-changes.service'
 import {
   deleteExternalBook,
   getExternalBook,
@@ -69,8 +70,9 @@ describe('external API projection', () => {
     if (!opts.sameVersionAs) {
       db.insert(schema.bookVersions).values({ id: versionId, format: 'epub', size: 100, createdAt, updatedAt: createdAt }).run()
     }
+    const linkId = createId('lbv')
     db.insert(schema.libraryBookVersions).values({
-      id: createId('lbv'), libraryId, libraryBookId: workId, bookVersionId: versionId,
+      id: linkId, libraryId, libraryBookId: workId, bookVersionId: versionId,
       kind: 'personal', status: opts.status ?? 'published', createdAt, updatedAt: createdAt,
     }).run()
     if (!opts.sameVersionAs) {
@@ -79,7 +81,7 @@ describe('external API projection', () => {
         size: 100, chapterCount: 1, wordCount: 10, meta: { fileName: `${opts.title}.epub` }, createdAt: opts.revisionAt,
       }).run()
     }
-    return { workId, versionId }
+    return { workId, versionId, linkId }
   }
 
   beforeEach(() => {
@@ -94,6 +96,135 @@ describe('external API projection', () => {
     db.insert(schema.libraryMemberships).values({
       id: createId('lbm'), libraryId: sharedLibraryId, userId: memberId, role: 'member', createdAt: 1, updatedAt: 1,
     }).run()
+  })
+
+  it('continues a paged snapshot, then syncs changes made during pagination', async () => {
+    const first = seedVersion(privateLibraryId, ownerId, { title: 'First', revisionAt: 1000 })
+    const second = seedVersion(privateLibraryId, ownerId, { title: 'Second', revisionAt: 2000 })
+    const query = { libraryId: privateLibraryId, pageSize: 1 }
+    const start = await getExternalBookChanges(ownerId, query)
+    expect(start).toMatchObject({ mode: 'snapshot', hasMore: true })
+    if (start.mode === 'reset') throw new Error('Expected snapshot')
+    const added = seedVersion(privateLibraryId, ownerId, { title: 'Added', revisionAt: 3000 })
+    const next = await getExternalBookChanges(ownerId, { ...query, cursor: start.cursor })
+    expect(next).toMatchObject({ mode: 'snapshot', hasMore: false })
+    if (next.mode === 'reset') throw new Error('Expected snapshot tail')
+    expect([...start.changes, ...next.changes]).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'upsert', book: expect.objectContaining({ libraryVersionLinkId: first.linkId }) }),
+      expect.objectContaining({ type: 'upsert', book: expect.objectContaining({ libraryVersionLinkId: second.linkId }) }),
+    ]))
+    expect([...start.changes, ...next.changes]).toHaveLength(2)
+    const delta = await getExternalBookChanges(ownerId, { ...query, cursor: next.cursor })
+    expect(delta).toMatchObject({
+      mode: 'delta', hasMore: false, changes: [{ type: 'upsert', book: { libraryVersionLinkId: added.linkId } }],
+    })
+    if (delta.mode === 'reset') throw new Error('Expected delta')
+    expect(await getExternalBookChanges(ownerId, { ...query, cursor: delta.cursor })).toEqual({
+      mode: 'delta', changes: [], cursor: delta.cursor, hasMore: false,
+    })
+  })
+
+  it('isolates cursors and removes only the changed library listing of a linked version', async () => {
+    const privateBook = seedVersion(privateLibraryId, ownerId, { title: 'Mine', revisionAt: 1000 })
+    const sharedBook = seedVersion(sharedLibraryId, ownerId, { title: 'Shared', revisionAt: 1000, sameVersionAs: privateBook.versionId })
+    const query = { libraryId: sharedLibraryId, pageSize: 50 }
+    const start = await getExternalBookChanges(memberId, query)
+    if (start.mode === 'reset') throw new Error('Expected snapshot')
+    expect(await getExternalBookChanges(ownerId, { ...query, cursor: start.cursor })).toEqual({ mode: 'reset' })
+    expect(await getExternalBookChanges(memberId, { ...query, libraryId: privateLibraryId, cursor: start.cursor })).toEqual({ mode: 'reset' })
+
+    db.update(schema.libraryBooks).set({ deletedAt: 2000 }).where(eq(schema.libraryBooks.id, sharedBook.workId)).run()
+    expect(await getExternalBookChanges(memberId, { ...query, cursor: start.cursor })).toMatchObject({
+      mode: 'delta', changes: [{ type: 'remove', libraryVersionLinkId: sharedBook.linkId, bookVersionId: privateBook.versionId }],
+    })
+    expect(await getExternalBookChanges(ownerId, { ...query, libraryId: privateLibraryId })).toMatchObject({
+      mode: 'snapshot', changes: [{ type: 'upsert', book: { libraryVersionLinkId: privateBook.linkId } }],
+    })
+  })
+
+  it('checks membership again before returning cached pages and emits removals for a completed snapshot', async () => {
+    seedVersion(sharedLibraryId, ownerId, { title: 'One', revisionAt: 1000 })
+    seedVersion(sharedLibraryId, ownerId, { title: 'Two', revisionAt: 2000 })
+    const query = { libraryId: sharedLibraryId, pageSize: 1 }
+    const partial = await getExternalBookChanges(memberId, query)
+    const complete = await getExternalBookChanges(memberId, { ...query, pageSize: 50 })
+    if (partial.mode === 'reset' || complete.mode === 'reset') throw new Error('Expected snapshots')
+    db.delete(schema.libraryMemberships).where(eq(schema.libraryMemberships.userId, memberId)).run()
+    expect(await getExternalBookChanges(memberId, { ...query, cursor: partial.cursor })).toEqual({ mode: 'reset' })
+    expect(await getExternalBookChanges(memberId, { ...query, pageSize: 50, cursor: complete.cursor })).toMatchObject({
+      mode: 'delta', changes: [{ type: 'remove' }, { type: 'remove' }], hasMore: false,
+    })
+  })
+
+  it('syncs metadata and revision changes without a timestamp watermark', async () => {
+    const book = seedVersion(privateLibraryId, ownerId, { title: 'Before', revisionAt: 1000 })
+    const query = { libraryId: privateLibraryId, pageSize: 50 }
+    const start = await getExternalBookChanges(ownerId, query)
+    if (start.mode === 'reset') throw new Error('Expected snapshot')
+    const revisionId = createId('rev')
+    db.transaction((tx) => {
+      tx.update(schema.libraryBooks).set({ title: 'After' }).where(eq(schema.libraryBooks.id, book.workId)).run()
+      tx.insert(schema.contentRevisions).values({
+        id: revisionId, bookVersionId: book.versionId, revisionNo: 2, blobKey: 'blobs/aa/after.epub',
+        size: 100, chapterCount: 1, wordCount: 10, meta: {}, createdAt: 1000,
+      }).run()
+    })
+    expect(await getExternalBookChanges(ownerId, { ...query, cursor: start.cursor })).toMatchObject({
+      mode: 'delta', changes: [{ type: 'upsert', book: { title: 'After', revisionId, libraryVersionLinkId: book.linkId } }],
+    })
+  })
+
+  it('removes a collected private listing when its source is no longer readable', async () => {
+    const source = seedVersion(sharedLibraryId, ownerId, { title: 'Shared', revisionAt: 1000 })
+    const personalLibraryId = createId('lib')
+    seedLibrary(personalLibraryId, memberId, 'private', 'Personal')
+    const collected = seedVersion(personalLibraryId, memberId, { title: 'Collected', revisionAt: 1000, sameVersionAs: source.versionId })
+    db.update(schema.libraryBookVersions).set({
+      kind: 'shared', sourceLibraryId: sharedLibraryId, sourceLibraryBookVersionId: source.linkId,
+    }).where(eq(schema.libraryBookVersions.id, collected.linkId)).run()
+    const query = { libraryId: personalLibraryId, pageSize: 50 }
+    const start = await getExternalBookChanges(memberId, query)
+    expect(start).toMatchObject({ changes: [{ type: 'upsert', book: { libraryVersionLinkId: collected.linkId } }] })
+    if (start.mode === 'reset') throw new Error('Expected snapshot')
+    db.update(schema.libraryBookVersions).set({ status: 'unlisted' }).where(eq(schema.libraryBookVersions.id, source.linkId)).run()
+    expect(await getExternalBookChanges(memberId, { ...query, cursor: start.cursor })).toMatchObject({
+      mode: 'delta', changes: [{ type: 'remove', libraryVersionLinkId: collected.linkId }],
+    })
+  })
+
+  it('can update one of two listings of the same version in the same library', async () => {
+    const book = seedVersion(privateLibraryId, ownerId, { title: 'Book', revisionAt: 1000 })
+    const sibling = seedVersion(privateLibraryId, ownerId, { title: 'Another card', revisionAt: 1000, sameVersionAs: book.versionId })
+    db.update(schema.libraryBookVersions).set({ coverKey: 'covers/initial.webp' }).where(eq(schema.libraryBookVersions.id, sibling.linkId)).run()
+    const query = { libraryId: privateLibraryId, pageSize: 50 }
+    const start = await getExternalBookChanges(ownerId, query)
+    if (start.mode === 'reset') throw new Error('Expected snapshot')
+    expect(start.changes).toHaveLength(2)
+    const firstCover = start.changes.find(
+      (change) => change.type === 'upsert' && change.book.libraryVersionLinkId === sibling.linkId,
+    )
+    if (firstCover?.type !== 'upsert') throw new Error('Expected first cover')
+
+    db.update(schema.libraryBookVersions).set({ coverKey: 'covers/replacement.webp' }).where(eq(schema.libraryBookVersions.id, sibling.linkId)).run()
+    const delta = await getExternalBookChanges(ownerId, { ...query, cursor: start.cursor })
+    if (delta.mode === 'reset') throw new Error('Expected delta')
+    expect(delta.changes).toMatchObject([{ type: 'upsert', book: { libraryVersionLinkId: sibling.linkId } }])
+    const [updated] = delta.changes
+    if (updated?.type !== 'upsert') throw new Error('Expected updated cover')
+    expect(updated.book.coverVersion).not.toBe(firstCover.book.coverVersion)
+  })
+
+  it('resets an expired catalog cursor', async () => {
+    const query = { libraryId: privateLibraryId, pageSize: 50 }
+    const start = await getExternalBookChanges(ownerId, query)
+    if (start.mode === 'reset') throw new Error('Expected snapshot')
+    const later = Date.now() + 25 * 60 * 60 * 1000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later)
+    try {
+      expect(await getExternalBookChanges(ownerId, { ...query, cursor: start.cursor })).toEqual({ mode: 'reset' })
+    } finally {
+      clock.mockRestore()
+    }
   })
 
   it('lists the private library and joined shared ones, and reports who may write', async () => {

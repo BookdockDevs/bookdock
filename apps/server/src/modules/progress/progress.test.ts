@@ -242,12 +242,26 @@ describe('progress service', () => {
     expect(saved.chapterIndex).toBe(2)
     expect(saved.progressRevisionId).toBe(revisionId)
     await expect(upsertProgress(ownerId, bookId, { revisionId: 'stale-revision', percent: 40 }))
-      .rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
+      .rejects.toMatchObject({ code: 'READER_REVISION_CHANGED' })
 
     const loaded = await getProgress(ownerId, bookId)
     expect(loaded!.percent).toBe(50)
     expect(loaded!.chapterIndex).toBe(2)
     expect(loaded!.progressRevisionId).toBe(revisionId)
+  })
+
+  it('replays a confirmed save, rejects stale positions, and advances the timestamp', async () => {
+    const initial = { percent: 20, expectedUpdatedAt: null, requestId: 'lost-progress-response' }
+    const first = await upsertProgress(ownerId, bookId, initial)
+    const duplicate = await upsertProgress(ownerId, bookId, initial)
+    expect(duplicate).toEqual(first)
+    await expect(upsertProgress(ownerId, bookId, { ...initial, percent: 40 }))
+      .rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
+    const second = await upsertProgress(ownerId, bookId, { percent: 40, expectedUpdatedAt: first.updatedAt })
+    expect(second.updatedAt).toBeGreaterThan(first.updatedAt)
+    await expect(upsertProgress(ownerId, bookId, { percent: 90, expectedUpdatedAt: first.updatedAt }))
+      .rejects.toMatchObject({ code: 'READING_PROGRESS_CONFLICT' })
+    expect((await getProgress(ownerId, bookId))?.percent).toBe(40)
   })
 
   it('rejects progress access after an account switch', async () => {

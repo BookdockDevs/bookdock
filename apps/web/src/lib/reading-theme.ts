@@ -2,6 +2,8 @@ import { mix, darken, isDark, hexToHsl, hslToHex } from './color'
 
 import type { HighlightRuleDef, HighlightRuleGroup, HighlightRuleLine, HighlightRuleStyle } from '@bookdock/shared'
 
+import { builtInReadingThemes } from '../reader-core/reading-palettes'
+
 import { HIGHLIGHT_LIMITS } from './highlight-match'
 import { sanitizeThemeCssField } from './theme-css-guard'
 
@@ -155,12 +157,7 @@ function isDualColorPair(colors: BaseThemeColors): boolean {
   return isHexColor(colors.pageBg) && isHexColor(colors.outsideBg)
 }
 
-export const PRESET_READING_THEMES: CustomReadingTheme[] = [
-  { id: 'paper', name: '白纸', colors: { bg: '#F4F4F4', fg: '#1c1917', primary: '#57534e' } },
-  { id: 'cream', name: '米黄', colors: { bg: '#F4ECE4', fg: '#2c2622', primary: '#8a7a5f' } },
-  { id: 'sepia', name: '护眼', colors: { bg: '#DFECE4', fg: '#3c342f', primary: '#5f7d5f' } },
-  { id: 'night', name: '夜间', colors: { bg: '#111111', fg: '#d6d6d6', primary: '#8a8a8a' } },
-]
+export const PRESET_READING_THEMES: CustomReadingTheme[] = builtInReadingThemes
 
 export function findReadingTheme(id: string, customThemes: CustomReadingTheme[] = []): CustomReadingTheme | null {
   return customThemes.find((t) => t.id === id)

@@ -45,7 +45,7 @@ import { capturePrivateArchiveSnapshots, deleteOwnedIdeasInTx, deleteOwnedReview
 import { deleteProgressFile, readProgressFile, writeProgressFile } from '../../lib/progress-file'
 import { coverThumbnailKey, detectImageExtension, blobKey, generateCoverThumbnail } from '../../lib/cover'
 import { log } from '../../lib/logger'
-import { LibrarySearchError, normalizeAuthors, normalizeCategoryPath, normalizeTagNames, type AppendContentCandidate, type BookSaveReq, type AppendContentPreviewRes, type BatchOrganizeReq, type BatchSelectionItem, type BookFormat, type BookMetadata, type BookMembershipReq, type CoverPaletteId, type Chapter, type HiddenReason, type LibraryVersionKind, type PrivateBatchShelfReq, type PrivateBatchUpdateReq, type PublishedLinkInfo, type TocPreviewChapter, type TocPreviewRes, type TocRulePattern, type TrashSettings } from '@bookdock/shared'
+import { bookMetadataSchema, LibrarySearchError, normalizeAuthors, normalizeCategoryPath, normalizeTagNames, type AppendContentCandidate, type BookSaveReq, type AppendContentPreviewRes, type BatchOrganizeReq, type BatchSelectionItem, type BookFormat, type BookMetadata, type BookMembershipReq, type CoverPaletteId, type Chapter, type HiddenReason, type LibraryVersionKind, type PrivateBatchShelfReq, type PrivateBatchUpdateReq, type PublishedLinkInfo, type TocPreviewChapter, type TocPreviewRes, type TocRulePattern, type TrashSettings } from '@bookdock/shared'
 
 import { compileSearchExpression } from '../libraries/search-expression'
 
@@ -3034,7 +3034,11 @@ export async function savePrivateBook(
     const meta = { ...(beforeMeta ?? {}) }
     let touched = false
     if (card.bookmeta !== undefined) {
-      meta.bookmeta = card.bookmeta
+      const existing = meta.bookmeta
+      const unrecognized = existing && typeof existing === 'object' && !Array.isArray(existing)
+        ? Object.fromEntries(Object.entries(existing).filter(([key]) => !Object.hasOwn(bookMetadataSchema.shape, key)))
+        : {}
+      meta.bookmeta = { ...unrecognized, ...card.bookmeta }
       touched = true
     }
     if (card.tocRuleId !== undefined) {
@@ -4137,7 +4141,7 @@ export async function purgeAllExpiredTrash() {
   }
 }
 
-export async function deleteBook(userId: string, bookId: string, opts?: { deleteUserData?: boolean }) {
+export async function deleteBook(userId: string, bookId: string, opts?: { deleteUserData?: boolean; expectedDeletedAt?: number }) {
   const db = getDb()
   const storage = getStorage()
   // Removing your own card never requires the source to still be readable:
@@ -4146,6 +4150,9 @@ export async function deleteBook(userId: string, bookId: string, opts?: { delete
   const book = await resolvePrivateBook(userId, bookId, { allowDeleted: true, skipSourceCheck: true, showHidden: true })
   const { libraryBookId } = resolveLibraryBook(userId, bookId)
   const work = db.select().from(libraryBooks).where(eq(libraryBooks.id, libraryBookId)).get()!
+  if (opts?.expectedDeletedAt !== undefined && work.deletedAt !== opts.expectedDeletedAt) {
+    throw new AppError('BOOK_NOT_FOUND', 'Book is no longer in the same trash entry')
+  }
   const deleteUserData = opts?.deleteUserData === true || (work.deletedAt !== null && work.meta.pendingUserDataDeletion === true)
 
   const privateLinks = db.select().from(libraryBookVersions)

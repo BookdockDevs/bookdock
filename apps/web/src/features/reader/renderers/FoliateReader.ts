@@ -1,5 +1,6 @@
 import { remoteBookProvider } from '../content/book-provider'
-import { securePublicationMarkup } from '../content/secure-publication-markup'
+import { manualHighlightOptions } from '../../../reader-core/manual-highlight'
+import { securePublicationMarkup } from '../../../reader-core/secure-publication-markup'
 
 import {
   BlobWriter as ZipBlobWriter,
@@ -72,7 +73,7 @@ import {
   type SearchMatch,
 } from '../lib/book-search'
 import { convertChinese } from '@/lib/chinese'
-import { mix, isDark } from '@/lib/color'
+import { isDark, isLightCssColor, mix } from '@/lib/color'
 import { getContentAccountScope, getSessionEpoch, onSessionScopeChange } from '@/lib/session-scope'
 import { forwardReaderShortcut, readReaderShortcuts } from '../lib/reader-shortcuts'
 
@@ -646,30 +647,6 @@ export function transformEpubStylesheet(
   }
   transformed = transformed.replace(/-epub-/gi, '')
   return transformed
-}
-
-function isLightCssColor(value: string): boolean {
-  if (!value) return true
-  const normalized = value.trim().toLowerCase()
-  if (normalized === 'white') return true
-  if (normalized === 'black') return false
-  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(normalized)
-  if (hex) {
-    try {
-      return !isDark(normalized)
-    } catch {
-      return true
-    }
-  }
-  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(normalized)
-  if (!rgb) return true
-  const red = Number(rgb[1])
-  const green = Number(rgb[2])
-  const blue = Number(rgb[3])
-  const [r, g, b] = [red / 255, green / 255, blue / 255].map((v) =>
-    v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
-  )
-  return (0.2126 * r! + 0.7152 * g! + 0.0722 * b!) >= 0.5
 }
 
 export function transformEpubMarkup(
@@ -4733,12 +4710,7 @@ export class FoliateReader implements BookReader {
         opacity: this.noteInkOpacity(),
       })
     } else if (ann.style === 'highlight') {
-      const dark = !isLightCssColor(this.theme.bg)
-      draw(this.foliateOverlayer.highlight, {
-        color, fillOpacity: dark ? 0.28 : 0.21, pen: true,
-        blendMode: dark ? 'screen' : 'multiply',
-        vertical: writingMode === 'vertical-rl' || writingMode === 'vertical-lr',
-      })
+      draw(this.foliateOverlayer.highlight, manualHighlightOptions(color, !isLightCssColor(this.theme.bg), writingMode))
     } else {
       draw(this.foliateOverlayer.ink, { color, style: ann.style, writingMode })
     }

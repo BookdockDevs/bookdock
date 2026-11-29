@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { LocalLibraryRepository } from './repository'
 
-import { prepareLocalTxt } from './prepare-txt'
+import { prepareLocalTxt } from '../../reader-core/prepare-txt'
 
 vi.mock('./epub-editor-worker', () => ({ preparePublicationRelocationInWorker: vi.fn(async (input) => {
   const { processLocalEpub } = await import('./epub-editor')

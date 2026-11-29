@@ -1,0 +1,217 @@
+import { mergeReaderBookGroups, readerBookSettingsSchema } from '@bookdock/shared'
+import type { InstanceThemeLibraryRes } from '@bookdock/shared'
+
+import { READING_PROFILE_DEFAULTS, parseReadingConfig, pickReadingPresetSnapshot } from '@/features/reader/lib/reading-profiles'
+import { mergeBookSettings } from '@/features/reader/lib/view-settings'
+import { resolveAppearance, themeApplication, toggleAppearanceHighlight, type GlobalAppearanceState } from '@/features/reading-theme/appearance'
+import { INITIAL_THEME_LIBRARY, findThemeCombination, materializeTheme, mergeInstanceThemeLibrary, readThemeLibrary } from '@/features/reading-theme/theme-library'
+import { readingThemeSlot } from '@/lib/reading-theme'
+
+export interface NativeReadingThemeInput {
+  readingConfig?: string
+  deviceConfig?: string
+  customThemes?: string
+  deviceThemes?: string
+  instanceThemes?: string
+  bookSettings?: string
+  activePresetId?: string
+}
+
+const NATIVE_READING_DEFAULTS = {
+  ...READING_PROFILE_DEFAULTS, fontSize: 18, lineHeight: 1.6, readingMode: 'page' as const,
+  pagePageWidth: 0, scrollPageWidth: 0, pageHorizontalPadding: 16, scrollHorizontalPadding: 16,
+  pageVerticalPadding: 12, scrollVerticalPadding: 12, showHeader: true, showFooter: true,
+  headerLeft: 'chapter' as const, footerLeft: 'bookProgress' as const, footerRight: 'time' as const,
+}
+
+export type NativeAppearanceAction =
+  | { kind: 'theme'; id: string }
+  | { kind: 'palette'; id: string }
+  | { kind: 'css'; mode: 'follow' | 'off' | 'card'; id?: string | null }
+  | { kind: 'highlight'; id: string }
+
+export function resolveNativeReadingTheme(
+  input: NativeReadingThemeInput | undefined, systemDark: boolean, pickTheme?: string, forBook = false,
+) {
+  const { layout, theme, library, appearance, book, resolved, presets, effectivePresetId, mode, slot, presetSnapshot } =
+    resolveNativeThemeState(input, systemDark)
+  const themes = library.themes.map(({ id, name, cards }) => ({
+    id,
+    name,
+    colors: library.palettes.find(palette => palette.id === cards.paletteId)?.colors,
+    hasCss: Boolean(cards.cssId),
+    highlightCount: cards.highlightIds.length,
+  }))
+  const palettes = library.palettes.map(({ id, name, colors }) => ({ id, name, colors }))
+  const cssCards = library.css.map(({ id, name }) => ({ id, name }))
+  const highlightCards = library.highlights.map(({ id, name }) => ({ id, name }))
+  const cssMode = book?.theme?.css?.mode ?? appearance.cssMode
+  const themePatch = pickTheme
+    ? buildNativeAppearancePatch(library, appearance, book, resolved, slot, { kind: 'theme', id: pickTheme }, forBook)
+    : undefined
+  return {
+    layout,
+    theme,
+    themes,
+    palettes,
+    cssCards,
+    highlightCards,
+    presets,
+    effectivePresetId,
+    selectedThemeId: resolved.selectedThemeId,
+    effectivePaletteId: resolved.effectivePaletteId,
+    effectiveCssId: resolved.cssId,
+    cssMode,
+    effectiveHighlightIds: resolved.highlightIds,
+    mode,
+    slot,
+    themePatch,
+    presetSnapshot,
+  }
+}
+
+export function resolveNativeAppearancePatch(
+  input: NativeReadingThemeInput | undefined,
+  systemDark: boolean,
+  action: NativeAppearanceAction,
+  forBook = false,
+): Record<string, unknown> | undefined {
+  const { library, appearance, book, resolved, slot } = resolveNativeThemeState(input, systemDark)
+  return buildNativeAppearancePatch(library, appearance, book, resolved, slot, action, forBook)
+}
+
+function buildNativeAppearancePatch(
+  library: ReturnType<typeof mergeInstanceThemeLibrary>,
+  appearance: GlobalAppearanceState,
+  book: ReturnType<typeof readerBookSettingsSchema.safeParse>['data'],
+  resolved: ReturnType<typeof resolveAppearance>,
+  slot: ReturnType<typeof readingThemeSlot>,
+  action: NativeAppearanceAction,
+  forBook: boolean,
+): Record<string, unknown> | undefined {
+  if (action.kind === 'theme') {
+    const selection = findThemeCombination(library, action.id)
+    if (!selection) return undefined
+    if (forBook) {
+      const cssMode = book?.theme?.css?.mode ?? appearance.cssMode
+      const changes = themeApplication(selection, resolved, cssMode === 'follow',
+        book?.theme?.highlights ?? { adds: [], removes: [] }, appearance.highlightRemoves)
+      const updated = mergeReaderBookGroups(book ?? {}, { theme: {
+        selections: { [slot]: { themeId: selection.id, paletteId: selection.cards.paletteId ? null : resolved.effectivePaletteId } },
+        ...changes,
+      } })
+      return { ...updated.theme }
+    }
+    const changes = themeApplication(selection, resolved, appearance.cssMode === 'follow', {
+      adds: appearance.highlightAdds, removes: appearance.highlightRemoves,
+    })
+    return {
+      [slot === 'dark' ? 'darkReadingThemeId' : 'lightReadingThemeId']: selection.id,
+      [slot === 'dark' ? 'darkPaletteId' : 'lightPaletteId']: selection.cards.paletteId ? null : resolved.effectivePaletteId,
+      highlightAdds: changes.highlights?.adds ?? [], highlightRemoves: changes.highlights?.removes ?? [],
+      ...(changes.css ? { appearanceCssMode: changes.css.mode, appearanceCssId: changes.css.cssId ?? null } : {}),
+    }
+  }
+  if (action.kind === 'palette') {
+    if (!library.palettes.some(palette => palette.id === action.id)) return undefined
+    if (forBook) {
+      const existingSlot = book?.theme?.selections?.[slot]
+      const updated = mergeReaderBookGroups(book ?? {}, {
+        theme: { selections: { [slot]: { themeId: existingSlot?.themeId ?? null, paletteId: action.id } } },
+      })
+      return { ...updated.theme }
+    }
+    return { [slot === 'dark' ? 'darkPaletteId' : 'lightPaletteId']: action.id }
+  }
+  if (action.kind === 'css') {
+    const cssId = action.mode === 'card' ? (action.id ?? null) : null
+    if (action.mode === 'card' && (!cssId || !library.css.some(card => card.id === cssId))) return undefined
+    if (forBook) {
+      const css = action.mode === 'card' ? { mode: 'card' as const, cssId } : { mode: action.mode }
+      const updated = mergeReaderBookGroups(book ?? {}, { theme: { css } })
+      return { ...updated.theme }
+    }
+    return { appearanceCssMode: action.mode, appearanceCssId: cssId }
+  }
+  if (!library.highlights.some(rule => rule.id === action.id)) return undefined
+  const highlights = toggleAppearanceHighlight(library, appearance, forBook ? (book?.theme ?? {}) : undefined, slot, action.id)
+  if (!highlights) return undefined
+  if (forBook) {
+    const updated = mergeReaderBookGroups(book ?? {}, { theme: { highlights } })
+    return { ...updated.theme }
+  }
+  return { highlightAdds: highlights.adds, highlightRemoves: highlights.removes }
+}
+
+function resolveNativeThemeState(input: NativeReadingThemeInput | undefined, systemDark: boolean) {
+  const account = parseReadingConfig(input?.readingConfig, { preservePartialPresets: true })
+  const device = parseJSON(input?.deviceConfig) as ReturnType<typeof parseReadingConfig>
+  const rawBook = parseJSON(input?.bookSettings) as { layout?: { lineHeight?: unknown } } | undefined
+  const parsedBook = readerBookSettingsSchema.safeParse({ ...rawBook, layout: { ...rawBook?.layout, lineHeight: undefined } })
+  const book = parsedBook.success ? parsedBook.data : undefined
+  if (book?.layout && typeof rawBook?.layout?.lineHeight === 'number') {
+    book.layout.lineHeight = Math.max(1, Math.min(3, rawBook.layout.lineHeight))
+  }
+  const global = { ...NATIVE_READING_DEFAULTS, ...device?.global }
+  const presetMap = new Map((device?.presets ?? []).map(preset => [preset.id, preset]))
+  for (const preset of account?.presets ?? []) presetMap.set(preset.id, preset)
+  const active = input?.activePresetId ? presetMap.get(input.activePresetId) : undefined
+  const effectivePresetId = active?.id ?? null
+  const activeFields = active ? pickReadingPresetSnapshot(active.snapshot) : {}
+  const overrides = Object.fromEntries(Object.entries(activeFields).filter(([, value]) => value !== undefined))
+  const snapshot = { ...global, ...overrides }
+  const profile = readerBookSettingsSchema.safeParse({
+    font: snapshot, layout: { ...snapshot, lineHeight: undefined }, display: snapshot,
+  })
+  const groups = profile.success ? profile.data : undefined
+  const lineHeight = typeof snapshot.lineHeight === 'number' ? Math.max(1, Math.min(3, snapshot.lineHeight)) : NATIVE_READING_DEFAULTS.lineHeight
+  const layout = mergeBookSettings({
+    ...NATIVE_READING_DEFAULTS, ideaDisplayMode: 'sidebar',
+    ...groups?.font, ...groups?.layout, ...groups?.display, lineHeight,
+  }, book)
+  const personal = readThemeLibrary(input?.customThemes) ?? INITIAL_THEME_LIBRARY
+  const deviceLibrary = readThemeLibrary(input?.deviceThemes)
+  const localThemes = deviceLibrary?.themes.filter(item => !INITIAL_THEME_LIBRARY.themes.some(builtin => builtin.id === item.id)) ?? []
+  const localPalettes = deviceLibrary?.palettes.filter(item => !INITIAL_THEME_LIBRARY.palettes.some(builtin => builtin.id === item.id)) ?? []
+  const combined = {
+    themes: [...personal.themes.filter(item => !localThemes.some(local => local.id === item.id)), ...localThemes],
+    palettes: [...personal.palettes.filter(item => !localPalettes.some(local => local.id === item.id)), ...localPalettes],
+    css: [...personal.css.filter(item => !deviceLibrary?.css.some(local => local.id === item.id)), ...(deviceLibrary?.css ?? [])],
+    highlights: [...personal.highlights.filter(item => !deviceLibrary?.highlights.some(local => local.id === item.id)), ...(deviceLibrary?.highlights ?? [])],
+  }
+  const instance = parseJSON(input?.instanceThemes) as InstanceThemeLibraryRes | undefined
+  const library = mergeInstanceThemeLibrary({
+    ...combined,
+    themes: [...INITIAL_THEME_LIBRARY.themes.filter(theme => !combined.themes.some(item => item.id === theme.id)), ...combined.themes],
+    palettes: [...INITIAL_THEME_LIBRARY.palettes.filter(palette => !combined.palettes.some(item => item.id === palette.id)), ...combined.palettes],
+  }, instance)
+  const mode = global.readingThemeMode === 'light' || global.readingThemeMode === 'dark' ? global.readingThemeMode : 'system'
+  const slot = readingThemeSlot(mode, systemDark ? 'dark' : 'light')
+  const appearance: GlobalAppearanceState = {
+    lightReadingThemeId: stringOrNull(global.lightReadingThemeId) ?? 'paper',
+    darkReadingThemeId: stringOrNull(global.darkReadingThemeId) ?? 'night',
+    lightPaletteId: stringOrNull(global.lightPaletteId),
+    darkPaletteId: stringOrNull(global.darkPaletteId),
+    cssMode: global.appearanceCssMode === 'off' || global.appearanceCssMode === 'card' ? global.appearanceCssMode : 'follow',
+    cssId: stringOrNull(global.appearanceCssId),
+    highlightAdds: strings(global.highlightAdds),
+    highlightRemoves: strings(global.highlightRemoves),
+  }
+  const resolved = resolveAppearance(library, appearance, book?.theme, slot)
+  const theme = materializeTheme(library, {
+    id: 'book-appearance', name: '',
+    cards: { paletteId: resolved.effectivePaletteId, cssId: resolved.cssId, highlightIds: resolved.highlightIds },
+  })
+  const presets = [...presetMap.values()].map(({ id, name }) => ({ id, name }))
+  const presetSnapshot = pickReadingPresetSnapshot({
+    ...snapshot, ...book?.font, ...book?.layout, ...book?.display, ...layout,
+  })
+  return { layout, theme, library, appearance, book, resolved, presets, effectivePresetId, mode, slot, presetSnapshot }
+}
+
+function parseJSON(raw: string | undefined): unknown {
+  try { return raw ? JSON.parse(raw) : undefined } catch { return undefined }
+}
+
+const stringOrNull = (value: unknown): string | null => typeof value === 'string' ? value : null
+const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter(item => typeof item === 'string') : []

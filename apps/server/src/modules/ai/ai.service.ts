@@ -37,6 +37,7 @@ interface EffectiveAiConfig {
   apiKey?: string
   model?: string
   configuredByUser: boolean
+  pinned?: boolean
 }
 
 const activeRequests = new Map<string, { runId: string; controller: AbortController }>()
@@ -1325,6 +1326,7 @@ async function fetchUpstreamResponse(ai: EffectiveAiConfig, messages: Conversati
     method: 'POST',
     headers: upstreamRequest.headers,
     body: upstreamRequest.body,
+    ...(ai.pinned ? { redirect: 'error' as const } : {}),
   }, signal)
   if (!response.ok) throw await providerResponseError(response)
   if (!response.body) throw new AppError('AI_PROVIDER_ERROR', 'AI provider returned an empty response', { retryable: true })
@@ -1415,9 +1417,9 @@ export async function translateAiSelectedText(
   signal: AbortSignal, onText: (text: string) => void,
 ) {
   if (role !== 'owner' && role !== 'member') throw new AppError('AI_NOT_ALLOWED', 'Login required')
-  const execution = resolveAiExecution(userId, role, input.channel.modelId, 'translate')
+  const execution = resolveAiExecution(userId, role, input.channel.modelId, 'translate', input.destinationId)
   assertChatCapable(execution)
-  const ai = executionConfig(execution)
+  const ai = { ...executionConfig(execution), pinned: Boolean(input.destinationId) }
   const controller = reserveAiRequest(userId)
   const timeout = AbortSignal.timeout(config.aiTimeoutMs)
   const combined = AbortSignal.any([signal, controller.signal, timeout])
@@ -1467,6 +1469,7 @@ export async function createAiChatStream(userId: string, role: string, rawInput:
   const startedAt = Date.now()
   let thread: ReturnType<typeof prepareAiThread>
   let resolved: AiModelExecution
+  let destinationId: string | undefined
   try {
     await getActiveBook(userId, input.bookId)
     thread = prepareAiThread(userId, input.bookId, input.threadId, input.prompt, input.regenerate, {
@@ -1476,13 +1479,17 @@ export async function createAiChatStream(userId: string, role: string, rawInput:
       ...(input.assistantModeId ? { assistantModeId: input.assistantModeId } : {}),
     }, input.editMessageId)
     // Conversation choice wins over the account default, which the resolver applies.
-    resolved = resolveAiExecution(userId, role, input.modelId ?? thread.settings?.modelId ?? null, 'chat')
+    destinationId = thread.settings?.destinationId
+    if (input.destinationId && input.destinationId !== destinationId) {
+      throw new AppError('AI_MODEL_UNAVAILABLE', 'The conversation destination does not match')
+    }
+    resolved = resolveAiExecution(userId, role, input.modelId ?? thread.settings?.modelId ?? null, 'chat', destinationId)
     assertChatCapable(resolved)
   } catch (error) {
     activeRequests.delete(userId)
     throw error
   }
-  const ai = executionConfig(resolved)
+  const ai = { ...executionConfig(resolved), pinned: Boolean(destinationId) }
   const diagnostics: AiGenerationDiagnostics = {
     provider: ai.provider,
     ...(ai.model ? { model: ai.model } : {}),
@@ -1942,9 +1949,9 @@ export async function createAiLocalChatStream(
 ): Promise<Omit<AiChatStream, 'runId'>> {
   if (role !== 'owner' && role !== 'member') throw new AppError('AI_NOT_ALLOWED', 'Login required')
   const input = withResolvedPrompt(userId, rawInput)
-  const execution = resolveAiExecution(userId, role, input.modelId, 'chat')
+  const execution = resolveAiExecution(userId, role, input.modelId, 'chat', input.destinationId)
   assertChatCapable(execution)
-  const ai = executionConfig(execution)
+  const ai = { ...executionConfig(execution), pinned: Boolean(input.destinationId) }
   const requestController = reserveAiRequest(userId)
   const startedAt = Date.now()
   const requestId = createId('ai')

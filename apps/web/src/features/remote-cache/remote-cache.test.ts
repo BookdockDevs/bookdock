@@ -168,22 +168,20 @@ describe('RemoteBookCacheRepository', () => {
     expect(await repository.getOutboxImage(scope, 'book-1', 'pending-img-1')).toBeNull()
   })
 
-  it('preserves newer offline pending progress over older clear requests', async () => {
+  it('preserves newer pending progress when an older request is acknowledged', async () => {
     const scope = remoteCacheScopeKey('u1')
+    const confirmed = { id: 'p1', bookId: 'book-1', cfi: 'epubcfi(/6/2)', percent: 10, updatedAt: 2000 } satisfies ReadingProgressRes
     await repository.savePendingProgress({
       bookId: 'book-1',
       scopeKey: scope,
       revisionId: 'rev-1',
-      body: { cfi: 'epubcfi(/6/8)', percent: 75, fraction: 0.75, revisionId: 'rev-1' },
+      body: { cfi: 'epubcfi(/6/8)', percent: 75, fraction: 0.75, revisionId: 'rev-1', requestId: 'new' },
       updatedAt: 5000,
     })
-    await repository.clearPendingProgress(scope, 'book-1', 4000)
-    expect(await repository.getPendingProgress(scope, 'book-1')).not.toBeNull()
-
-    const merged = mergePendingProgress(
-      { id: 'p1', bookId: 'book-1', cfi: 'epubcfi(/6/2)', percent: 10, updatedAt: 2000 } satisfies ReadingProgressRes,
-      await repository.getPendingProgress(scope, 'book-1'),
-    )
+    await repository.finishPendingProgress({
+      bookId: 'book-1', scopeKey: scope, revisionId: 'rev-1', body: { percent: 10, requestId: 'old' }, updatedAt: 5000,
+    }, confirmed)
+    const merged = mergePendingProgress(confirmed, await repository.getPendingProgress(scope, 'book-1'))
     expect(merged?.percent).toBe(75)
   })
 })
@@ -280,13 +278,18 @@ describe('useRemoteCacheStore & offline sync', () => {
       createdAt: 4000,
     })
 
+    apiGetMock.mockResolvedValue({ data: null })
     apiPutMock.mockResolvedValue({ data: { id: 'p1', bookId: 'book-1', cfi: 'epubcfi(/6/6)', percent: 60, updatedAt: 4500 } })
     apiUploadMock.mockResolvedValue({ data: { id: 'srv-img-1' } })
-    apiPostMock.mockResolvedValue({ data: { id: 'srv-note-1', userId: 'u1', bookId: 'book-1', type: 'idea', createdAt: 4500, updatedAt: 4500 } })
+    apiPostMock.mockRejectedValueOnce(new ApiError('UPSTREAM_TIMEOUT', 'Try again', undefined, 503))
+      .mockResolvedValueOnce({ data: { id: 'srv-note-1', userId: 'u1', bookId: 'book-1', type: 'idea', createdAt: 4500, updatedAt: 4500 } })
 
     await flushRemoteOfflineOutbox('u1', 'book-1', repository)
+    expect(await repository.getOutboxImage(scope, 'book-1', 'pending-1')).not.toBeNull()
+    expect(await repository.getPendingNoteOps(scope, 'book-1')).toHaveLength(1)
+    await flushRemoteOfflineOutbox('u1', 'book-1', repository)
 
-    expect(apiPutMock).toHaveBeenCalledWith('/progress/book-1', expect.objectContaining({ percent: 60 }))
+    expect(apiPutMock).toHaveBeenCalledWith('/progress/book-1', expect.objectContaining({ percent: 60, expectedUpdatedAt: null }))
     expect(apiUploadMock).toHaveBeenCalledTimes(1)
     expect(apiPostMock).toHaveBeenCalledWith(
       '/annotations/book/book-1',
@@ -295,6 +298,139 @@ describe('useRemoteCacheStore & offline sync', () => {
     expect(await repository.getPendingProgress(scope, 'book-1')).toBeNull()
     expect(await repository.getPendingNoteOps(scope, 'book-1')).toEqual([])
     expect(await repository.getOutboxImage(scope, 'book-1', 'pending-1')).toBeNull()
+  })
+
+  it('retains a guarded offline position after a server conflict', async () => {
+    const scope = remoteCacheScopeKey('u1')
+    const operation = {
+      bookId: 'book-1',
+      scopeKey: scope,
+      revisionId: 'rev-1',
+      body: { percent: 75, expectedUpdatedAt: 2000, requestId: 'offline-progress' },
+      updatedAt: 5000,
+    }
+    await repository.savePendingProgress(operation)
+    apiPutMock.mockRejectedValue(new ApiError('READING_PROGRESS_CONFLICT', 'Position changed', {}, 409))
+    apiGetMock.mockResolvedValue({ data: { id: 'progress', bookId: 'book-1', updatedAt: 3000, percent: 20 } })
+    await flushRemoteOfflineOutbox('u1', 'book-1', repository)
+
+    expect(await repository.getPendingProgress(scope, 'book-1')).toBeNull()
+    expect(await repository.getRejectedOperations(scope, 'book-1')).toEqual([
+      { type: 'progress', reason: 'progressConflict', operation },
+    ])
+    expect(await repository.getRejectedOperations(remoteCacheScopeKey('u2'), 'book-1')).toEqual([])
+    await flushRemoteOfflineOutbox('u1', 'book-1', repository)
+    expect(apiPutMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([false, true])('syncs navigation queued during an older progress write (lost response: %s)', async (loseResponse) => {
+    const scope = remoteCacheScopeKey('u1')
+    const older = {
+      bookId: 'book-1', scopeKey: scope, revisionId: 'rev-1', updatedAt: 2500,
+      body: { percent: 10, revisionId: 'rev-1', expectedUpdatedAt: 2000, requestId: 'older' },
+    }
+    const olderReceipt = { id: 'progress', bookId: 'book-1', percent: 10, updatedAt: 3000 }
+    const newerReceipt = { ...olderReceipt, percent: 75, updatedAt: 4000 }
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    await remoteBookCache.savePendingProgress(older)
+    apiPutMock.mockImplementationOnce(async () => {
+      started.resolve()
+      await release.promise
+      if (loseResponse) throw new ApiError('NETWORK_ERROR', 'Response lost', {}, 0)
+      return { data: olderReceipt }
+    })
+    if (loseResponse) apiPutMock.mockResolvedValueOnce({ data: olderReceipt })
+    apiPutMock.mockResolvedValueOnce({ data: newerReceipt })
+
+    const flush = flushRemoteOfflineOutbox('u1', 'book-1')
+    await started.promise
+    try {
+      const session = remoteReaderSession('book-1', false)
+      const projected = await session.saveProgress({ percent: 75, revisionId: 'rev-1' })
+      expect(projected.data?.percent).toBe(75)
+      expect(apiPutMock).toHaveBeenCalledTimes(1)
+    } finally {
+      release.resolve()
+      await flush
+    }
+
+    if (loseResponse) {
+      expect((await remoteBookCache.getPendingProgress(scope, 'book-1'))?.body.percent).toBe(75)
+      await remoteBookCache.close()
+      await flushRemoteOfflineOutbox('u1', 'book-1')
+      expect(apiPutMock.mock.calls[1]).toEqual(apiPutMock.mock.calls[0])
+    }
+    expect(apiPutMock).toHaveBeenCalledTimes(loseResponse ? 3 : 2)
+    expect(apiPutMock).toHaveBeenLastCalledWith('/progress/book-1', expect.objectContaining({
+      percent: 75, expectedUpdatedAt: 3000, revisionId: 'rev-1',
+    }))
+    expect(await remoteBookCache.getPendingProgress(scope, 'book-1')).toBeNull()
+    expect(await remoteBookCache.getRejectedOperations(scope, 'book-1')).toEqual([])
+  })
+
+  it('retains a terminal annotation operation and acknowledges only a verified missing annotation', async () => {
+    const scope = remoteCacheScopeKey('u1')
+    const update = { type: 'update', opId: 'edit-1', noteId: 'note-1', body: { note: 'Keep this draft' }, updatedAt: 5000 } as const
+    const remove = { type: 'delete', opId: 'delete-1', noteId: 'note-2', deletedAt: 5100 } as const
+    await repository.enqueueNoteOp(scope, 'book-1', update)
+    await repository.enqueueNoteOp(scope, 'book-1', remove)
+    apiPutMock.mockRejectedValue(new ApiError('READER_REVISION_CHANGED', 'Changed', undefined, 409))
+    apiDeleteMock.mockRejectedValue(new ApiError('ANNOTATION_NOT_FOUND', 'Missing', undefined, 404))
+
+    await flushRemoteOfflineOutbox('u1', 'book-1', repository)
+
+    expect(await repository.getPendingNoteOps(scope, 'book-1')).toEqual([])
+    expect(await repository.getRejectedOperations(scope, 'book-1')).toEqual([
+      { type: 'note', reason: 'revisionChanged', operation: update },
+    ])
+  })
+
+  it('uses the last observed server version when a reader saves again', async () => {
+    const session = remoteReaderSession('book-1', false)
+    apiGetMock.mockResolvedValue({ data: { id: 'progress', bookId: 'book-1', updatedAt: 2000, percent: 10 } })
+    apiPutMock.mockResolvedValueOnce({ data: { id: 'progress', bookId: 'book-1', updatedAt: 3000, percent: 20 } })
+      .mockResolvedValueOnce({ data: { id: 'progress', bookId: 'book-1', updatedAt: 4000, percent: 30 } })
+    await session.getProgress()
+    await session.saveProgress({ percent: 20 })
+    await session.saveProgress({ percent: 30 })
+
+    expect(apiPutMock).toHaveBeenNthCalledWith(1, '/progress/book-1',
+      expect.objectContaining({ percent: 20, expectedUpdatedAt: 2000, expectedUserId: 'u1' }))
+    expect(apiPutMock).toHaveBeenNthCalledWith(2, '/progress/book-1',
+      expect.objectContaining({ percent: 30, expectedUpdatedAt: 3000, expectedUserId: 'u1' }))
+  })
+
+  it('does not retry a stale position or a queued save after a conflict, then accepts new navigation', async () => {
+    const session = remoteReaderSession('book-1', false)
+    const remote = { id: 'progress', bookId: 'book-1', updatedAt: 3000, percent: 70 }
+    apiGetMock.mockResolvedValueOnce({ data: { ...remote, updatedAt: 2000, percent: 10 } })
+      .mockResolvedValueOnce({ data: remote })
+    apiPutMock.mockRejectedValueOnce(new ApiError('READING_PROGRESS_CONFLICT', 'Position changed', {}, 409))
+      .mockResolvedValueOnce({ data: { ...remote, updatedAt: 4000, percent: 40 } })
+    await session.getProgress()
+
+    const conflict = session.saveProgress({ percent: 20 })
+    const buffered = session.saveProgress({ percent: 30 })
+    await expect(conflict).rejects.toMatchObject({ code: 'READING_PROGRESS_CONFLICT' })
+    await expect(buffered).resolves.toEqual({ data: remote })
+    expect(apiPutMock).toHaveBeenCalledTimes(1)
+
+    await session.saveProgress({ percent: 40 })
+    expect(apiPutMock).toHaveBeenLastCalledWith('/progress/book-1',
+      expect.objectContaining({ percent: 40, expectedUpdatedAt: 3000 }))
+  })
+
+  it('preserves an existing server position when a legacy offline write has no base version', async () => {
+    const scope = remoteCacheScopeKey('u1')
+    const operation = { bookId: 'book-1', scopeKey: scope, revisionId: 'rev-1', body: { percent: 75 }, updatedAt: 5000 }
+    await repository.savePendingProgress(operation)
+    apiGetMock.mockResolvedValue({ data: { id: 'progress', bookId: 'book-1', updatedAt: 3000, percent: 20 } })
+    await flushRemoteOfflineOutbox('u1', 'book-1', repository)
+    expect(apiPutMock).not.toHaveBeenCalled()
+    expect(await repository.getRejectedOperations(scope, 'book-1')).toEqual([
+      { type: 'progress', reason: 'progressConflict', operation },
+    ])
   })
 
   it('falls back to cached snapshot when offline and emits a one-time notice on server revision mismatch', async () => {
@@ -363,12 +499,10 @@ describe('useRemoteCacheStore & offline sync', () => {
       },
       createdAt: 100,
     })
-    await repository.replacePendingNoteOps(scope, 'book-1', [
-      ...(await repository.getPendingNoteOps(scope, 'book-1')),
-      { opId: 'op-update', type: 'update', noteId: 'tmp-1', body: { note: 'V2' }, updatedAt: 200 },
-    ])
-
-    apiPostMock.mockResolvedValueOnce({
+    apiPostMock.mockImplementationOnce(async () => {
+      await repository.enqueueNoteOp(scope, 'book-1',
+        { opId: 'op-update', type: 'update', noteId: 'tmp-1', body: { note: 'V2' }, updatedAt: 200 })
+      return {
       data: {
         id: 'srv-note-99',
         bookId: 'book-1',
@@ -386,6 +520,7 @@ describe('useRemoteCacheStore & offline sync', () => {
         createdAt: 100,
         updatedAt: 100,
       },
+      }
     })
     apiPutMock.mockRejectedValueOnce(new ApiError('NETWORK_ERROR', 'offline', undefined, 0))
 

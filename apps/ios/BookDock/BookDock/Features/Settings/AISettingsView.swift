@@ -1,0 +1,1436 @@
+import SwiftUI
+
+struct AIProviderPreset: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let dialect: DeviceAIConnection.Dialect
+    let defaultBaseURL: String
+    let requiresAPIKey: Bool
+
+    static let catalog: [AIProviderPreset] = [
+        AIProviderPreset(id: "openai", name: "OpenAI", dialect: .openAI, defaultBaseURL: "https://api.openai.com/v1", requiresAPIKey: true),
+        AIProviderPreset(id: "anthropic", name: "Claude", dialect: .anthropic, defaultBaseURL: "https://api.anthropic.com", requiresAPIKey: true),
+        AIProviderPreset(id: "gemini", name: "Gemini", dialect: .gemini, defaultBaseURL: "https://generativelanguage.googleapis.com", requiresAPIKey: true),
+        AIProviderPreset(id: "deepseek", name: "DeepSeek", dialect: .openAI, defaultBaseURL: "https://api.deepseek.com", requiresAPIKey: true),
+        AIProviderPreset(id: "qwen", name: "通义千问", dialect: .openAI, defaultBaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", requiresAPIKey: true),
+        AIProviderPreset(id: "glm", name: "智谱 GLM", dialect: .openAI, defaultBaseURL: "https://open.bigmodel.cn/api/paas/v4", requiresAPIKey: true),
+        AIProviderPreset(id: "moonshot", name: "Kimi", dialect: .openAI, defaultBaseURL: "https://api.moonshot.cn/v1", requiresAPIKey: true),
+        AIProviderPreset(id: "openrouter", name: "OpenRouter", dialect: .openAI, defaultBaseURL: "https://openrouter.ai/api/v1", requiresAPIKey: true),
+        AIProviderPreset(id: "siliconflow", name: "SiliconFlow", dialect: .openAI, defaultBaseURL: "https://api.siliconflow.cn/v1", requiresAPIKey: true),
+        AIProviderPreset(id: "minimax", name: "MiniMax", dialect: .openAI, defaultBaseURL: "https://api.minimaxi.com/v1", requiresAPIKey: true),
+        AIProviderPreset(id: "mimo", name: "MiMo", dialect: .openAI, defaultBaseURL: "https://api.xiaomimimo.com/v1", requiresAPIKey: true),
+        AIProviderPreset(id: "ollama", name: "Ollama", dialect: .ollama, defaultBaseURL: "http://localhost:11434", requiresAPIKey: false),
+        AIProviderPreset(id: "lmstudio", name: "LM Studio", dialect: .openAI, defaultBaseURL: "http://localhost:1234/v1", requiresAPIKey: false),
+    ]
+
+    static func preset(for id: String) -> AIProviderPreset? {
+        catalog.first { $0.id == id }
+    }
+}
+
+struct AISettingsPreviewState {
+    var deviceConnections: [DeviceAIConnection] = []
+    var deviceModels: [DeviceAIModel] = []
+    var deviceCommands: [ReaderAICommand] = []
+    var serverConnections: [InstanceAIConnection] = []
+    var serverModels: [InstanceAIModel] = []
+    var serverCommands: [ReaderAICommand] = []
+    var usingServerCommands = false
+}
+
+struct AISettingsView: View {
+    let server: BookDockServer?
+    private let previewState: AISettingsPreviewState?
+
+    @State private var deviceConnections: [DeviceAIConnection] = []
+    @State private var deviceModels: [DeviceAIModel] = []
+    @State private var deviceCommands: [ReaderAICommand] = []
+    @State private var serverConnections: [InstanceAIConnection] = []
+    @State private var serverModels: [InstanceAIModel] = []
+    @State private var serverCommands: [ReaderAICommand] = []
+    @State private var providerPresets: [AIProviderPreset] = AIProviderPreset.catalog
+    @State private var usingServerCommands = false
+    @State private var missingLocalBuiltIns = false
+    @State private var loading = false
+    @State private var busy = false
+
+    @State private var creatingPreset: AIProviderPreset?
+    @State private var editingCommand: (command: ReaderAICommand, isServer: Bool)?
+    @State private var creatingCommand = false
+    @State private var statusMessage: String?
+    @State private var errorMessage: String?
+
+    init(server: BookDockServer?, previewState: AISettingsPreviewState? = nil) {
+        self.server = server
+        self.previewState = previewState
+        if let previewState {
+            _deviceConnections = State(initialValue: previewState.deviceConnections)
+            _deviceModels = State(initialValue: previewState.deviceModels)
+            _deviceCommands = State(initialValue: previewState.deviceCommands)
+            _serverConnections = State(initialValue: previewState.serverConnections)
+            _serverModels = State(initialValue: previewState.serverModels)
+            _serverCommands = State(initialValue: previewState.serverCommands)
+            _usingServerCommands = State(initialValue: previewState.usingServerCommands)
+        }
+    }
+
+    private var isLoggedIn: Bool {
+        server?.account != nil
+    }
+
+    private var activeCommands: [ReaderAICommand] {
+        usingServerCommands ? serverCommands : deviceCommands
+    }
+
+    private var showRestoreCommandsButton: Bool {
+        if usingServerCommands {
+            return serverCommands.filter { $0.builtIn == true }.count < ReaderAI.builtInCommands.count
+        }
+        return missingLocalBuiltIns
+    }
+
+    var body: some View {
+        List {
+            connectionsSection
+            commandsSection
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(bookDockText("AI 助手"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if busy || loading {
+                    ProgressView()
+                }
+            }
+        }
+        .task {
+            guard previewState == nil else { return }
+            await reload()
+        }
+        .sheet(item: $creatingPreset) { preset in
+            AIConnectionCreateSheet(
+                preset: preset,
+                presets: providerPresets,
+                canSaveToServer: isLoggedIn,
+                server: server
+            ) {
+                await reload()
+            }
+        }
+        .sheet(isPresented: $creatingCommand) {
+            AICommandEditorSheet(
+                initial: nil,
+                saveToServer: usingServerCommands,
+                server: server
+            ) {
+                await reload()
+            }
+        }
+        .sheet(item: Binding(
+            get: { editingCommand.map { CommandEditItem(command: $0.command, isServer: $0.isServer) } },
+            set: { if $0 == nil { editingCommand = nil } }
+        )) { item in
+            AICommandEditorSheet(
+                initial: item.command,
+                saveToServer: item.isServer,
+                server: server
+            ) {
+                await reload()
+            }
+        }
+        .alert("BookDock", isPresented: Binding(get: { statusMessage != nil }, set: { if !$0 { statusMessage = nil } })) {
+            Button(bookDockText("好"), role: .cancel) { statusMessage = nil }
+        } message: {
+            Text(statusMessage ?? "")
+        }
+        .alert("BookDock", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button(bookDockText("好"), role: .cancel) { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "")
+        }
+        .tint(.primary)
+    }
+
+    private var connectionsSection: some View {
+        Section {
+            if serverConnections.isEmpty && deviceConnections.isEmpty {
+                Text(bookDockText("暂无 AI 供应商"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(serverConnections) { connection in
+                    let models = serverModels.filter { $0.connectionId == connection.id }
+                    NavigationLink {
+                        AIConnectionDetailView(
+                            target: .server(connection),
+                            deviceModels: [],
+                            serverModels: models,
+                            presets: providerPresets,
+                            server: server,
+                            onChanged: { await reload() }
+                        )
+                    } label: {
+                        connectionRowLabel(
+                            title: connection.name.isEmpty ? providerDisplayName(connection.provider) : connection.name,
+                            badge: bookDockText("云端"),
+                            subtitle: connectionSubtitle(
+                                provider: providerDisplayName(connection.provider),
+                                endpoint: connection.baseUrl,
+                                modelCount: models.count
+                            )
+                        )
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        if connection.mine {
+                            Button(bookDockText("删除"), role: .destructive) {
+                                runBusy {
+                                    guard let server else { return }
+                                    let _: ServiceJSON? = try await server.manageReaderService(
+                                        .aiConnections,
+                                        method: "DELETE",
+                                        path: [connection.id]
+                                    )
+                                    await reload()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                ForEach(deviceConnections) { connection in
+                    let models = deviceModels.filter { $0.connectionID == connection.id }
+                    NavigationLink {
+                        AIConnectionDetailView(
+                            target: .device(connection),
+                            deviceModels: models,
+                            serverModels: [],
+                            presets: providerPresets,
+                            server: server,
+                            onChanged: { await reload() }
+                        )
+                    } label: {
+                        connectionRowLabel(
+                            title: connection.name,
+                            badge: bookDockText("本机"),
+                            subtitle: connectionSubtitle(
+                                provider: connection.dialect.displayName,
+                                endpoint: connection.endpoint.host ?? connection.endpoint.absoluteString,
+                                modelCount: models.count
+                            )
+                        )
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button(bookDockText("删除"), role: .destructive) {
+                            runBusy {
+                                try ReaderAI.shared.deleteConnection(connection.id)
+                                await reload()
+                            }
+                        }
+                    }
+                }
+            }
+
+            Menu {
+                ForEach(providerPresets) { preset in
+                    Button {
+                        creatingPreset = preset
+                    } label: {
+                        Text(preset.name)
+                    }
+                }
+            } label: {
+                Label(bookDockText("添加供应商"), systemImage: "plus")
+            }
+        } header: {
+            Text(bookDockText("AI 供应商"))
+        }
+    }
+
+    private func connectionRowLabel(title: String, badge: String, subtitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .foregroundStyle(.primary)
+                scopeBadge(badge)
+            }
+            Text(subtitle)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func connectionSubtitle(provider: String, endpoint: String?, modelCount: Int) -> String {
+        let countText = String(format: bookDockText("%lld 个模型"), modelCount)
+        if let endpoint, !endpoint.isEmpty {
+            return "\(provider) · \(endpoint) · \(countText)"
+        }
+        return "\(provider) · \(countText)"
+    }
+
+    private var commandsSection: some View {
+        Section {
+            if activeCommands.isEmpty {
+                Text(bookDockText("暂无快捷指令"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(activeCommands) { command in
+                    commandRow(
+                        command,
+                        isServer: usingServerCommands,
+                        editable: usingServerCommands ? (command.mine != false) : true
+                    )
+                }
+            }
+
+            Button {
+                creatingCommand = true
+            } label: {
+                Label(bookDockText("新建快捷指令"), systemImage: "plus")
+            }
+
+            if showRestoreCommandsButton {
+                Button {
+                    restoreDefaultCommands()
+                } label: {
+                    Label(bookDockText("恢复默认指令"), systemImage: "arrow.counterclockwise")
+                }
+            }
+        } header: {
+            Text(bookDockText("快捷指令"))
+        }
+    }
+
+    private func commandRow(_ command: ReaderAICommand, isServer: Bool, editable: Bool) -> some View {
+        HStack(spacing: 12) {
+            Button {
+                guard editable else { return }
+                editingCommand = (command, isServer)
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(command.name)
+                        .foregroundStyle(.primary)
+                    Text(command.prompt)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if editable {
+                Toggle("", isOn: Binding(
+                    get: { command.enabled },
+                    set: { next in
+                        runBusy {
+                            if isServer, let server {
+                                let _: ServiceJSON? = try await server.manageReaderService(
+                                    .aiPrompts,
+                                    method: "PATCH",
+                                    path: [command.id],
+                                    body: ["enabled": next]
+                                )
+                            } else {
+                                var updated = command
+                                updated.enabled = next
+                                try ReaderAI.shared.saveCommand(updated)
+                            }
+                            await reload()
+                        }
+                    }
+                ))
+                .labelsHidden()
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if editable {
+                Button(bookDockText("删除"), role: .destructive) {
+                    runBusy {
+                        if isServer, let server {
+                            let _: ServiceJSON? = try await server.manageReaderService(
+                                .aiPrompts,
+                                method: "DELETE",
+                                path: [command.id]
+                            )
+                        } else {
+                            try ReaderAI.shared.deleteCommand(command.id)
+                        }
+                        await reload()
+                    }
+                }
+            }
+        }
+    }
+
+    private func scopeBadge(_ text: String) -> some View {
+        Text(text)
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color(.tertiarySystemFill), in: Capsule())
+    }
+
+    private func providerDisplayName(_ id: String) -> String {
+        providerPresets.first(where: { $0.id == id })?.name ?? id
+    }
+
+    private func restoreDefaultCommands() {
+        runBusy {
+            if usingServerCommands, let server {
+                let existingIDs = Set(serverCommands.map(\.id))
+                let restored: [ReaderAICommand] = try await server.manageReaderService(
+                    .aiPrompts,
+                    method: "POST",
+                    path: ["restore"]
+                )
+                let added = restored.filter { $0.builtIn == true && !existingIDs.contains($0.id) }.count
+                await reload()
+                statusMessage = String(format: bookDockText("已恢复 %lld 条默认指令"), added)
+            } else {
+                let added = try ReaderAI.shared.restoreBuiltInCommands()
+                await reload()
+                statusMessage = String(format: bookDockText("已恢复 %lld 条默认指令"), added)
+            }
+        }
+    }
+
+    private func reload() async {
+        loading = true
+        defer { loading = false }
+
+        if let local = try? ReaderAI.shared.deviceConfiguration() {
+            deviceConnections = local.connections
+            deviceModels = local.models
+            deviceCommands = local.commands
+        }
+        missingLocalBuiltIns = (try? ReaderAI.shared.hasMissingBuiltInCommands()) ?? false
+
+        if let server, server.account != nil {
+            if let remoteProviders = try? await server.aiProviders(), !remoteProviders.isEmpty {
+                providerPresets = remoteProviders.map { remote in
+                    let fallback = AIProviderPreset.preset(for: remote.id)
+                    return AIProviderPreset(
+                        id: remote.id,
+                        name: remote.name ?? fallback?.name ?? remote.id,
+                        dialect: fallback?.dialect ?? DeviceAIConnection.Dialect.fromServerKind(remote.kind),
+                        defaultBaseURL: remote.defaultBaseUrl ?? fallback?.defaultBaseURL ?? "https://api.openai.com/v1",
+                        requiresAPIKey: remote.requiresApiKey ?? fallback?.requiresAPIKey ?? true
+                    )
+                }
+            }
+            if let remote = try? await server.aiConfiguration() {
+                serverConnections = remote.connections
+                serverModels = remote.models
+                serverCommands = remote.prompts
+                usingServerCommands = true
+                return
+            }
+        }
+
+        serverConnections = []
+        serverModels = []
+        serverCommands = []
+        usingServerCommands = false
+    }
+
+    private func runBusy(_ work: @escaping () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            do { try await work() } catch { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private struct CommandEditItem: Identifiable {
+        let command: ReaderAICommand
+        let isServer: Bool
+        var id: String { command.id }
+    }
+}
+
+private extension DeviceAIConnection.Dialect {
+    static func fromServerKind(_ kind: String?) -> DeviceAIConnection.Dialect {
+        switch kind {
+        case "anthropic": return .anthropic
+        case "gemini": return .gemini
+        case "ollama": return .ollama
+        default: return .openAI
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .openAI: return "OpenAI"
+        case .anthropic: return "Anthropic"
+        case .gemini: return "Gemini"
+        case .ollama: return "Ollama"
+        }
+    }
+}
+
+struct AIConnectionCreateSheet: View {
+    let preset: AIProviderPreset
+    let presets: [AIProviderPreset]
+    let canSaveToServer: Bool
+    let server: BookDockServer?
+    let onSaved: () async -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedPresetID: String
+    @State private var saveToServer: Bool
+    @State private var name: String
+    @State private var endpointText: String
+    @State private var apiKey = ""
+    @State private var saving = false
+    @State private var errorMessage: String?
+
+    init(
+        preset: AIProviderPreset,
+        presets: [AIProviderPreset],
+        canSaveToServer: Bool,
+        server: BookDockServer?,
+        onSaved: @escaping () async -> Void
+    ) {
+        self.preset = preset
+        self.presets = presets
+        self.canSaveToServer = canSaveToServer
+        self.server = server
+        self.onSaved = onSaved
+        _selectedPresetID = State(initialValue: preset.id)
+        _saveToServer = State(initialValue: canSaveToServer)
+        _name = State(initialValue: preset.name)
+        _endpointText = State(initialValue: preset.defaultBaseURL)
+    }
+
+    private var selectedPreset: AIProviderPreset {
+        presets.first { $0.id == selectedPresetID } ?? preset
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if canSaveToServer {
+                        Picker(bookDockText("保存位置"), selection: $saveToServer) {
+                            Text(bookDockText("云端")).tag(true)
+                            Text(bookDockText("本机")).tag(false)
+                        }
+                    }
+
+                    Picker(bookDockText("供应商"), selection: $selectedPresetID) {
+                        ForEach(presets) { item in
+                            Text(item.name).tag(item.id)
+                        }
+                    }
+                    .onChange(of: selectedPresetID) { _, nextID in
+                        guard let next = presets.first(where: { $0.id == nextID }) else { return }
+                        name = next.name
+                        endpointText = next.defaultBaseURL
+                        apiKey = ""
+                    }
+
+                    TextField(bookDockText("供应商名称"), text: $name)
+                    TextField(bookDockText("API 地址"), text: $endpointText)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+
+                Section {
+                    SecureField(
+                        selectedPreset.requiresAPIKey ? bookDockText("API Key") : bookDockText("API Key（可选）"),
+                        text: $apiKey
+                    )
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle(bookDockText("添加供应商"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(bookDockText("取消")) { dismiss() }
+                        .disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(bookDockText("保存")) { save() }
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving)
+                }
+            }
+        }
+        .tint(.primary)
+    }
+
+    private func save() {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedEndpoint = endpointText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        saving = true
+        errorMessage = nil
+        Task { @MainActor in
+            defer { saving = false }
+            do {
+                if saveToServer, let server {
+                    var body: [String: Any] = [
+                        "name": trimmedName,
+                        "provider": selectedPreset.id,
+                        "baseUrl": trimmedEndpoint.isEmpty ? NSNull() : trimmedEndpoint,
+                    ]
+                    if !trimmedKey.isEmpty {
+                        body["apiKey"] = trimmedKey
+                    }
+                    let _: InstanceAIConnection = try await server.manageReaderService(
+                        .aiConnections,
+                        method: "POST",
+                        body: body
+                    )
+                } else {
+                    guard let url = URL(string: trimmedEndpoint) else {
+                        errorMessage = bookDockText("请输入有效的 API 地址")
+                        return
+                    }
+                    let connection = DeviceAIConnection(
+                        name: trimmedName,
+                        dialect: selectedPreset.dialect,
+                        endpoint: url
+                    )
+                    try ReaderAI.shared.saveConnection(connection)
+                    if !trimmedKey.isEmpty {
+                        try ReaderAI.shared.setCredential(trimmedKey, connectionID: connection.id)
+                    }
+                }
+                await onSaved()
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+struct AIConnectionDetailView: View {
+    enum Target {
+        case device(DeviceAIConnection)
+        case server(InstanceAIConnection)
+    }
+
+    let target: Target
+    let initialDeviceModels: [DeviceAIModel]
+    let initialServerModels: [InstanceAIModel]
+    let presets: [AIProviderPreset]
+    let server: BookDockServer?
+    let onChanged: () async -> Void
+
+    @State private var deviceModels: [DeviceAIModel]
+    @State private var serverModels: [InstanceAIModel]
+    @State private var name: String
+    @State private var providerID: String
+    @State private var dialect: DeviceAIConnection.Dialect
+    @State private var endpointText: String
+    @State private var apiKey = ""
+    @State private var hasStoredKey: Bool
+    @State private var busy = false
+    @State private var addingManualModel = false
+    @State private var statusMessage: String?
+    @State private var errorMessage: String?
+
+    init(
+        target: Target,
+        deviceModels: [DeviceAIModel],
+        serverModels: [InstanceAIModel],
+        presets: [AIProviderPreset],
+        server: BookDockServer?,
+        onChanged: @escaping () async -> Void
+    ) {
+        self.target = target
+        self.initialDeviceModels = deviceModels
+        self.initialServerModels = serverModels
+        self.presets = presets
+        self.server = server
+        self.onChanged = onChanged
+        _deviceModels = State(initialValue: deviceModels)
+        _serverModels = State(initialValue: serverModels)
+        switch target {
+        case let .device(conn):
+            _name = State(initialValue: conn.name)
+            _providerID = State(initialValue: conn.dialect.rawValue)
+            _dialect = State(initialValue: conn.dialect)
+            _endpointText = State(initialValue: conn.endpoint.absoluteString)
+            _hasStoredKey = State(initialValue: (try? ReaderAI.shared.hasCredential(connectionID: conn.id)) ?? false)
+        case let .server(conn):
+            _name = State(initialValue: conn.name)
+            _providerID = State(initialValue: conn.provider)
+            _dialect = State(initialValue: .openAI)
+            _endpointText = State(initialValue: conn.baseUrl ?? "")
+            _hasStoredKey = State(initialValue: conn.apiKeyConfigured)
+        }
+    }
+
+    private var canEditConnection: Bool {
+        switch target {
+        case .device: return true
+        case let .server(conn): return conn.mine
+        }
+    }
+
+    private var totalModelCount: Int {
+        switch target {
+        case .device: return deviceModels.count
+        case .server: return serverModels.count
+        }
+    }
+
+    var body: some View {
+        List {
+            connectionSection
+            modelsSection
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(name.isEmpty ? bookDockText("AI 供应商") : name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if busy {
+                    ProgressView()
+                }
+            }
+        }
+        .sheet(isPresented: $addingManualModel) {
+            AIManualModelSheet(target: target, server: server) {
+                await refreshLocalState()
+                await onChanged()
+            }
+        }
+        .alert("BookDock", isPresented: Binding(get: { statusMessage != nil }, set: { if !$0 { statusMessage = nil } })) {
+            Button(bookDockText("好"), role: .cancel) { statusMessage = nil }
+        } message: {
+            Text(statusMessage ?? "")
+        }
+        .alert("BookDock", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button(bookDockText("好"), role: .cancel) { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "")
+        }
+        .tint(.primary)
+    }
+
+    private var connectionSection: some View {
+        Section {
+            if canEditConnection {
+                TextField(bookDockText("供应商名称"), text: $name)
+
+                switch target {
+                case .device:
+                    Picker(bookDockText("接口协议"), selection: $dialect) {
+                        Text("OpenAI").tag(DeviceAIConnection.Dialect.openAI)
+                        Text("Anthropic").tag(DeviceAIConnection.Dialect.anthropic)
+                        Text("Gemini").tag(DeviceAIConnection.Dialect.gemini)
+                        Text("Ollama").tag(DeviceAIConnection.Dialect.ollama)
+                    }
+                case .server:
+                    Picker(bookDockText("供应商"), selection: $providerID) {
+                        ForEach(presets) { item in
+                            Text(item.name).tag(item.id)
+                        }
+                    }
+                    .onChange(of: providerID) { _, nextID in
+                        if let next = presets.first(where: { $0.id == nextID }) {
+                            endpointText = next.defaultBaseURL
+                        }
+                    }
+                }
+
+                TextField(bookDockText("API 地址"), text: $endpointText)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                SecureField(
+                    hasStoredKey ? bookDockText("已配置 API Key（留空保持不变）") : bookDockText("API Key（可选）"),
+                    text: $apiKey
+                )
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+
+                if hasStoredKey {
+                    Button(bookDockText("清除 API Key"), role: .destructive) {
+                        clearAPIKey()
+                    }
+                }
+
+                Button(bookDockText("保存")) {
+                    saveConnection()
+                }
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
+            } else if case let .server(conn) = target {
+                LabeledContent(bookDockText("供应商"), value: presets.first(where: { $0.id == conn.provider })?.name ?? conn.provider)
+                if let url = conn.baseUrl, !url.isEmpty {
+                    LabeledContent(bookDockText("API 地址"), value: url)
+                }
+                Text(bookDockText("仅所有者可编辑连接配置"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text(connectionHeaderTitle)
+        }
+    }
+
+    private var connectionHeaderTitle: String {
+        switch target {
+        case .device: return bookDockText("本机供应商")
+        case .server: return bookDockText("云端供应商")
+        }
+    }
+
+    private var modelsSection: some View {
+        Section {
+            if canEditConnection {
+                HStack(spacing: 12) {
+                    Button {
+                        discoverModels()
+                    } label: {
+                        Label(bookDockText("拉取模型"), systemImage: "arrow.triangle.2.circlepath")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        addingManualModel = true
+                    } label: {
+                        Label(bookDockText("手动添加"), systemImage: "plus")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .disabled(busy)
+            }
+
+            if totalModelCount == 0 {
+                Text(bookDockText("暂无可用模型"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                switch target {
+                case .device:
+                    ForEach(deviceModels) { model in
+                        deviceModelRow(model)
+                    }
+                case .server:
+                    ForEach(serverModels) { model in
+                        serverModelRow(model)
+                    }
+                }
+            }
+        } header: {
+            Text("\(bookDockText("模型")) · \(totalModelCount)")
+        }
+    }
+
+    private func deviceModelRow(_ model: DeviceAIModel) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(model.name)
+                    .foregroundStyle(.primary)
+                if model.name != model.upstreamID {
+                    Text(model.upstreamID)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer()
+            Button(bookDockText("测试")) {
+                runBusy {
+                    try await ReaderAI.shared.testModel(model.id)
+                    statusMessage = String(format: bookDockText("模型 %@ 连接正常"), model.name)
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            Toggle("", isOn: Binding(
+                get: { model.enabled },
+                set: { next in
+                    var updated = model
+                    updated.enabled = next
+                    runBusy {
+                        try ReaderAI.shared.saveModel(updated)
+                        await refreshLocalState()
+                        await onChanged()
+                    }
+                }
+            ))
+            .labelsHidden()
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(bookDockText("删除"), role: .destructive) {
+                runBusy {
+                    try ReaderAI.shared.deleteModel(model.id)
+                    await refreshLocalState()
+                    await onChanged()
+                }
+            }
+        }
+    }
+
+    private func serverModelRow(_ model: InstanceAIModel) -> some View {
+        let isEmbedding = model.capabilities?.embedding == true
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.name)
+                    .foregroundStyle(.primary)
+                if model.name != model.upstreamModelId {
+                    Text(model.upstreamModelId)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                if let caps = model.capabilities {
+                    capabilityTags(caps)
+                }
+            }
+            Spacer()
+            if !isEmbedding {
+                Button(bookDockText("测试")) {
+                    runBusy {
+                        guard let server else { return }
+                        let result = try await server.testAIModel(model.id)
+                        statusMessage = String(format: bookDockText("模型 %@ 连接正常（%lld ms）"), model.name, result.latencyMs)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            if model.mine {
+                Toggle("", isOn: Binding(
+                    get: { model.enabled },
+                    set: { next in
+                        runBusy {
+                            guard let server else { return }
+                            let _: ServiceJSON? = try await server.manageReaderService(
+                                .aiModels,
+                                method: "PATCH",
+                                path: [model.id],
+                                body: ["enabled": next]
+                            )
+                            await refreshLocalState()
+                            await onChanged()
+                        }
+                    }
+                ))
+                .labelsHidden()
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if model.mine {
+                Button(bookDockText("删除"), role: .destructive) {
+                    runBusy {
+                        guard let server else { return }
+                        let _: ServiceJSON? = try await server.manageReaderService(
+                            .aiModels,
+                            method: "DELETE",
+                            path: [model.id]
+                        )
+                        await refreshLocalState()
+                        await onChanged()
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func capabilityTags(_ caps: InstanceAIModel.Capabilities) -> some View {
+        let tags: [String] = [
+            caps.embedding == true ? bookDockText("向量") : nil,
+            caps.vision == true ? bookDockText("视觉") : nil,
+            caps.tools == true ? bookDockText("工具") : nil,
+            caps.reasoning == true ? bookDockText("推理") : nil,
+        ].compactMap { $0 }
+
+        if !tags.isEmpty {
+            HStack(spacing: 4) {
+                ForEach(tags, id: \.self) { tag in
+                    Text(tag)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Color(.tertiarySystemFill), in: Capsule())
+                }
+            }
+        }
+    }
+
+    private func saveConnection() {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedEndpoint = endpointText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        runBusy {
+            switch target {
+            case let .device(conn):
+                guard let url = URL(string: trimmedEndpoint) else {
+                    errorMessage = bookDockText("请输入有效的 API 地址")
+                    return
+                }
+                let updated = DeviceAIConnection(id: conn.id, name: trimmedName, dialect: dialect, endpoint: url)
+                try ReaderAI.shared.saveConnection(updated)
+                if !trimmedKey.isEmpty {
+                    try ReaderAI.shared.setCredential(trimmedKey, connectionID: updated.id)
+                    hasStoredKey = true
+                    apiKey = ""
+                }
+            case let .server(conn):
+                guard let server else { return }
+                var body: [String: Any] = [
+                    "name": trimmedName,
+                    "provider": providerID,
+                    "baseUrl": trimmedEndpoint.isEmpty ? NSNull() : trimmedEndpoint,
+                ]
+                if !trimmedKey.isEmpty {
+                    body["apiKey"] = trimmedKey
+                }
+                let _: InstanceAIConnection = try await server.manageReaderService(
+                    .aiConnections,
+                    method: "PATCH",
+                    path: [conn.id],
+                    body: body
+                )
+                if !trimmedKey.isEmpty {
+                    hasStoredKey = true
+                    apiKey = ""
+                }
+            }
+            await onChanged()
+            statusMessage = bookDockText("已保存")
+        }
+    }
+
+    private func clearAPIKey() {
+        runBusy {
+            switch target {
+            case let .device(conn):
+                try ReaderAI.shared.setCredential(nil, connectionID: conn.id)
+            case let .server(conn):
+                guard let server else { return }
+                let _: InstanceAIConnection = try await server.manageReaderService(
+                    .aiConnections,
+                    method: "PATCH",
+                    path: [conn.id],
+                    body: ["apiKey": NSNull()]
+                )
+            }
+            hasStoredKey = false
+            apiKey = ""
+            await onChanged()
+            statusMessage = bookDockText("已清除 API Key")
+        }
+    }
+
+    private func discoverModels() {
+        runBusy {
+            switch target {
+            case let .device(conn):
+                let discovered = try await ReaderAI.shared.discoverModels(connectionID: conn.id)
+                let existing = Set(deviceModels.map(\.upstreamID))
+                var added = 0
+                for upstream in discovered where !existing.contains(upstream) {
+                    try ReaderAI.shared.saveModel(DeviceAIModel(
+                        connectionID: conn.id,
+                        name: upstream,
+                        upstreamID: upstream,
+                        enabled: true
+                    ))
+                    added += 1
+                }
+                await refreshLocalState()
+                await onChanged()
+                statusMessage = String(format: bookDockText("已添加 %lld 个新模型"), added)
+            case let .server(conn):
+                guard let server else { return }
+                let discovered = try await server.discoverAIConnectionModels(conn.id, kind: .chat)
+                await refreshLocalState()
+                await onChanged()
+                statusMessage = String(format: bookDockText("已拉取 %lld 个模型"), discovered.count)
+            }
+        }
+    }
+
+    private func refreshLocalState() async {
+        switch target {
+        case let .device(conn):
+            if let local = try? ReaderAI.shared.deviceConfiguration() {
+                deviceModels = local.models.filter { $0.connectionID == conn.id }
+            }
+        case let .server(conn):
+            if let server, let remote = try? await server.aiConfiguration() {
+                serverModels = remote.models.filter { $0.connectionId == conn.id }
+            }
+        }
+    }
+
+    private func runBusy(_ work: @escaping () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            do { try await work() } catch { errorMessage = error.localizedDescription }
+        }
+    }
+}
+
+struct AIManualModelSheet: View {
+    let target: AIConnectionDetailView.Target
+    let server: BookDockServer?
+    let onSaved: () async -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var upstreamID = ""
+    @State private var displayName = ""
+    @State private var saving = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField(bookDockText("模型 ID"), text: $upstreamID)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField(bookDockText("显示名称（可选）"), text: $displayName)
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle(bookDockText("手动添加"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(bookDockText("取消")) { dismiss() }
+                        .disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(bookDockText("保存")) { save() }
+                        .disabled(upstreamID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving)
+                }
+            }
+        }
+        .tint(.primary)
+    }
+
+    private func save() {
+        let trimmedUpstream = upstreamID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveName = trimmedName.isEmpty ? trimmedUpstream : trimmedName
+
+        saving = true
+        errorMessage = nil
+        Task { @MainActor in
+            defer { saving = false }
+            do {
+                switch target {
+                case let .device(conn):
+                    try ReaderAI.shared.saveModel(DeviceAIModel(
+                        connectionID: conn.id,
+                        name: effectiveName,
+                        upstreamID: trimmedUpstream,
+                        enabled: true
+                    ))
+                case let .server(conn):
+                    guard let server else { return }
+                    var body: [String: Any] = ["upstreamModelId": trimmedUpstream]
+                    if !trimmedName.isEmpty {
+                        body["name"] = trimmedName
+                    }
+                    let _: InstanceAIModel = try await server.manageReaderService(
+                        .aiConnectionModels(conn.id),
+                        method: "POST",
+                        body: body
+                    )
+                }
+                await onSaved()
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+struct AICommandEditorSheet: View {
+    let initial: ReaderAICommand?
+    let saveToServer: Bool
+    let server: BookDockServer?
+    let onSaved: () async -> Void
+
+    private let variables = ["{SELTEXT}", "{SELPARA}", "{CHAPTER}"]
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var prompt: String
+    @State private var scope: ReaderAICommand.Scope
+    @State private var enabled: Bool
+    @State private var saving = false
+    @State private var errorMessage: String?
+
+    init(
+        initial: ReaderAICommand?,
+        saveToServer: Bool,
+        server: BookDockServer?,
+        onSaved: @escaping () async -> Void
+    ) {
+        self.initial = initial
+        self.saveToServer = saveToServer
+        self.server = server
+        self.onSaved = onSaved
+        _name = State(initialValue: initial?.name ?? "")
+        _prompt = State(initialValue: initial?.prompt ?? "")
+        _scope = State(initialValue: initial?.scope ?? .both)
+        _enabled = State(initialValue: initial?.enabled ?? true)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField(bookDockText("指令名称"), text: $name)
+                    Picker(bookDockText("适用场景"), selection: $scope) {
+                        Text(bookDockText("通用")).tag(ReaderAICommand.Scope.both)
+                        Text(bookDockText("划词")).tag(ReaderAICommand.Scope.selection)
+                        Text(bookDockText("阅读")).tag(ReaderAICommand.Scope.reading)
+                    }
+                }
+
+                Section {
+                    TextEditor(text: $prompt)
+                        .frame(minHeight: 130)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(bookDockText("插入变量"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            ForEach(variables, id: \.self) { token in
+                                Button {
+                                    prompt += token
+                                } label: {
+                                    Text(token)
+                                        .font(.caption.monospaced())
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(Color(.tertiarySystemFill), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    Text(bookDockText("提示词"))
+                }
+
+                Section {
+                    Toggle(bookDockText("启用指令"), isOn: $enabled)
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle(initial == nil ? bookDockText("新建快捷指令") : bookDockText("编辑快捷指令"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(bookDockText("取消")) { dismiss() }
+                        .disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(bookDockText("保存")) { save() }
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving)
+                }
+            }
+        }
+        .tint(.primary)
+    }
+
+    private func save() {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        saving = true
+        errorMessage = nil
+        Task { @MainActor in
+            defer { saving = false }
+            do {
+                if saveToServer, let server {
+                    let body: [String: Any] = [
+                        "name": trimmedName,
+                        "prompt": trimmedPrompt,
+                        "scope": scope.rawValue,
+                        "enabled": enabled,
+                    ]
+                    if let initial {
+                        let _: ReaderAICommand = try await server.manageReaderService(
+                            .aiPrompts,
+                            method: "PATCH",
+                            path: [initial.id],
+                            body: body
+                        )
+                    } else {
+                        let _: ReaderAICommand = try await server.manageReaderService(
+                            .aiPrompts,
+                            method: "POST",
+                            body: body
+                        )
+                    }
+                } else {
+                    let command = ReaderAICommand(
+                        id: initial?.id ?? UUID().uuidString,
+                        name: trimmedName,
+                        prompt: trimmedPrompt,
+                        scope: scope,
+                        enabled: enabled,
+                        builtIn: initial?.builtIn
+                    )
+                    try ReaderAI.shared.saveCommand(command)
+                }
+                await onSaved()
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+#Preview("AI Settings - Configured") {
+    let serverConn = InstanceAIConnection(
+        id: "conn-1",
+        name: "DeepSeek",
+        provider: "deepseek",
+        baseUrl: "https://api.deepseek.com",
+        apiKeyConfigured: true,
+        availability: "user",
+        mine: true
+    )
+    let localConn = DeviceAIConnection(
+        id: UUID(),
+        name: "Ollama (本机)",
+        dialect: .ollama,
+        endpoint: URL(string: "http://localhost:11434")!
+    )
+    let state = AISettingsPreviewState(
+        deviceConnections: [localConn],
+        deviceModels: [
+            DeviceAIModel(connectionID: localConn.id, name: "qwen2.5:14b", upstreamID: "qwen2.5:14b", enabled: true),
+        ],
+        deviceCommands: ReaderAI.builtInCommands,
+        serverConnections: [serverConn],
+        serverModels: [
+            InstanceAIModel(
+                id: "m1",
+                name: "deepseek-chat",
+                connectionId: "conn-1",
+                connectionName: "DeepSeek",
+                upstreamModelId: "deepseek-chat",
+                provider: "deepseek",
+                destinationId: String(repeating: "a", count: 64),
+                enabled: true,
+                mine: true,
+                capabilities: .init(vision: false, tools: true, reasoning: false, embedding: false)
+            ),
+            InstanceAIModel(
+                id: "m2",
+                name: "deepseek-reasoner",
+                connectionId: "conn-1",
+                connectionName: "DeepSeek",
+                upstreamModelId: "deepseek-reasoner",
+                provider: "deepseek",
+                destinationId: String(repeating: "b", count: 64),
+                enabled: true,
+                mine: true,
+                capabilities: .init(vision: false, tools: false, reasoning: true, embedding: false)
+            ),
+        ],
+        serverCommands: ReaderAI.builtInCommands,
+        usingServerCommands: true
+    )
+    return NavigationStack {
+        AISettingsView(server: nil, previewState: state)
+    }
+}
+
+#Preview("Connection Detail") {
+    let conn = InstanceAIConnection(
+        id: "conn-1",
+        name: "OpenAI",
+        provider: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        apiKeyConfigured: true,
+        availability: "user",
+        mine: true
+    )
+    let models = [
+        InstanceAIModel(
+            id: "m1",
+            name: "GPT-4o",
+            connectionId: "conn-1",
+            connectionName: "OpenAI",
+            upstreamModelId: "gpt-4o",
+            provider: "openai",
+            destinationId: String(repeating: "a", count: 64),
+            enabled: true,
+            mine: true,
+            capabilities: .init(vision: true, tools: true, reasoning: false, embedding: false)
+        ),
+        InstanceAIModel(
+            id: "m2",
+            name: "o3-mini",
+            connectionId: "conn-1",
+            connectionName: "OpenAI",
+            upstreamModelId: "o3-mini",
+            provider: "openai",
+            destinationId: String(repeating: "b", count: 64),
+            enabled: false,
+            mine: true,
+            capabilities: .init(vision: false, tools: true, reasoning: true, embedding: false)
+        ),
+    ]
+    return NavigationStack {
+        AIConnectionDetailView(
+            target: .server(conn),
+            deviceModels: [],
+            serverModels: models,
+            presets: AIProviderPreset.catalog,
+            server: nil,
+            onChanged: {}
+        )
+    }
+}
