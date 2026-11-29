@@ -142,10 +142,6 @@ struct DeviceCatalogStore {
         try call("mergeDaily", remote, device)
     }
 
-    func formatShareCard(_ source: ReaderShareSource) throws -> ReaderShareCardText {
-        try call("formatShareCard", source.title, source.chapter, source.excerpt, source.note)
-    }
-
     func normalizeThemeLibrary(_ library: String) throws -> String {
         try call("normalizeThemeLibrary", library)
     }

@@ -123,7 +123,12 @@ extension BookDockServer {
     func deleteFont(_ id: String) async throws { try await bookLifecycle("DELETE", ["fonts", id]) }
 
     func reorderAccountFonts(_ ids: [String]) async throws {
-        let _: ServiceJSON = try await readingMutation("PUT", ["settings"], ["fontOrder": ids])
+        struct FontSettings: Decodable { let fontOrder: [String]? }
+        guard let account else { throw ServerError.status(401) }
+        let settings: FontSettings = try await get(["settings"])
+        guard self.account == account else { throw ServerError.status(403) }
+        let order = ReaderTheme.replacingAccountFontOrder(settings.fontOrder ?? [], with: ids)
+        let _: ServiceJSON = try await readingMutation("PUT", ["settings"], ["fontOrder": order])
     }
 
     func exportAccountFont(_ id: String) async throws -> CatalogFile {

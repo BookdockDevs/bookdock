@@ -313,7 +313,7 @@ struct BookDetailView: View {
                                     }
                                 }
                             } label: {
-                                Label(bookDockText("编辑书籍信息"), systemImage: "pencil")
+                                Label(bookDockText("编辑信息"), systemImage: "pencil")
                             }
                             .disabled(loadingDetail)
 
@@ -330,26 +330,45 @@ struct BookDetailView: View {
                                 Button {
                                     showTocRebuildSheet = true
                                 } label: {
-                                    Label(bookDockText("目录分章"), systemImage: "list.bullet.indent")
+                                    Label(bookDockText("重新分章"), systemImage: "list.bullet.indent")
                                 }
                             }
                         }
 
                         if !isSharedReadOnly || alreadyCollected {
+                            if isEditable {
+                                Divider()
+                            }
+
                             Button {
                                 showArchive = true
                             } label: {
-                                Label(bookDockText("阅读记录与笔记"), systemImage: "clock.arrow.circlepath")
+                                Label(bookDockText("阅读档案"), systemImage: "clock.arrow.circlepath")
                             }
                         }
 
-                        if book.isDevice || (book.serverBook?.readable == true && model.isConnected) {
-                            Button {
-                                exportOriginalFile()
-                            } label: {
-                                Label(bookDockText("导出原文件"), systemImage: "square.and.arrow.up")
+                        let hasTransferActions = (book.isDevice || (book.serverBook?.readable == true && model.isConnected))
+                            || (book.isDevice && model.isConnected && model.allowsServerUpload)
+                            || (book.serverBook != nil)
+
+                        if hasTransferActions && (isEditable || !isSharedReadOnly || alreadyCollected) {
+                            Divider()
+                        }
+
+                        if let serverBook = book.serverBook {
+                            if book.isDownloaded {
+                                Button {
+                                    model.removeDownload(serverBook)
+                                } label: {
+                                    Label(bookDockText("移除离线缓存"), systemImage: "icloud.slash")
+                                }
+                            } else {
+                                Button {
+                                    model.downloadBook(serverBook)
+                                } label: {
+                                    Label(bookDockText("离线下载"), systemImage: "arrow.down.circle")
+                                }
                             }
-                            .disabled(exportingOriginal)
                         }
 
                         if book.isDevice && model.isConnected && model.allowsServerUpload {
@@ -361,20 +380,13 @@ struct BookDetailView: View {
                             .disabled(migrating)
                         }
 
-                        if let serverBook = book.serverBook {
-                            if book.isDownloaded {
-                                Button(role: .destructive) {
-                                    model.removeDownload(serverBook)
-                                } label: {
-                                    Label(bookDockText("移除离线缓存"), systemImage: "icloud.slash")
-                                }
-                            } else {
-                                Button {
-                                    model.downloadBook(serverBook)
-                                } label: {
-                                    Label(bookDockText("下载供离线阅读"), systemImage: "arrow.down.circle")
-                                }
+                        if book.isDevice || (book.serverBook?.readable == true && model.isConnected) {
+                            Button {
+                                exportOriginalFile()
+                            } label: {
+                                Label(bookDockText("导出原文件"), systemImage: "square.and.arrow.up")
                             }
+                            .disabled(exportingOriginal)
                         }
 
                         if isEditable {
@@ -1002,19 +1014,6 @@ struct BookDetailView: View {
         }
     }
 
-    private func splitPublishedDate(_ raw: String) -> (primary: String, secondary: String?) {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = trimmed.split(separator: "-")
-        if parts.count >= 2, parts[0].count == 4 {
-            let year = "\(parts[0])年"
-            if parts.count >= 3 {
-                return (year, "\(parts[1])月\(parts[2])日")
-            }
-            return (year, "\(parts[1])月")
-        }
-        return (trimmed, nil)
-    }
-
     private func formatISODate(_ ms: Int) -> String {
         let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
         let formatter = DateFormatter()
@@ -1023,14 +1022,6 @@ struct BookDetailView: View {
         return formatter.string(from: date)
     }
 
-    private func splitTimestampDate(_ ms: Int) -> (primary: String, secondary: String?) {
-        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
-        let components = Calendar.current.dateComponents([.year, .month, .day], from: date)
-        guard let year = components.year, let month = components.month, let day = components.day else {
-            return (formatISODate(ms), nil)
-        }
-        return ("\(year)年", "\(month)月\(day)日")
-    }
 }
 
 private struct BookDetailShareSheet: UIViewControllerRepresentable {

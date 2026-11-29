@@ -22,6 +22,7 @@ struct BookReviewEditorSheet: View {
     @State private var visibility: ReaderVisibility
     @State private var saving = false
     @State private var errorMessage: String?
+    @FocusState private var bodyFocused: Bool
 
     init(mode: Mode, onSaved: @escaping () async -> Void) {
         self.mode = mode
@@ -58,35 +59,40 @@ struct BookReviewEditorSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section(bookDockText("评分")) {
-                    HStack {
-                        StarRatingView(rating: rating, starSize: 26, interactive: $rating)
-                        Spacer()
-                        if rating != nil {
-                            Button(bookDockText("清除评分")) {
-                                rating = nil
-                            }
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Text(bookDockText("评分"))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    StarRatingView(rating: rating, starSize: 24, interactive: $rating)
+                    Spacer()
+                    if rating != nil {
+                        Button(bookDockText("清除评分")) {
+                            rating = nil
                         }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     }
-                    .padding(.vertical, 4)
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
 
-                Section(bookDockText("书评内容")) {
-                    TextField(bookDockText("标题（可选）"), text: $title)
-                    TextEditor(text: $bodyText)
-                        .frame(minHeight: 160)
-                }
+                Divider()
 
                 if case let .server(_, composer, _, _) = mode, composer.anchor == "source" {
-                    Section {
-                        Picker(bookDockText("可见性"), selection: $visibility) {
-                            Text(bookDockText("私密")).tag(ReaderVisibility.private)
-                            if composer.canPublishShared {
-                                Text(bookDockText("共享")).tag(ReaderVisibility.shared)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(bookDockText("可见性"))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Picker(bookDockText("可见性"), selection: $visibility) {
+                                Text(bookDockText("私密")).tag(ReaderVisibility.private)
+                                if composer.canPublishShared {
+                                    Text(bookDockText("共享")).tag(ReaderVisibility.shared)
+                                }
                             }
+                            .labelsHidden()
                         }
                         if !composer.canPublishShared {
                             Text(bookDockText("当前来源暂不支持公开共享"))
@@ -94,16 +100,50 @@ struct BookReviewEditorSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+
+                    Divider()
                 }
 
                 if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+
+                    Divider()
+                }
+
+                TextField(bookDockText("标题（可选）"), text: $title)
+                    .font(.headline)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+
+                Divider()
+
+                ZStack(alignment: .topLeading) {
+                    if bodyText.isEmpty {
+                        Text(bookDockText("写下你的书评..."))
+                            .font(.body)
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 16)
+                            .allowsHitTesting(false)
                     }
+
+                    TextEditor(text: $bodyText)
+                        .font(.body)
+                        .scrollContentBackground(.hidden)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .focused($bodyFocused)
                 }
             }
+            .background(Color(.systemBackground))
             .navigationTitle(isEditing ? bookDockText("编辑书评") : bookDockText("写书评"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -115,9 +155,19 @@ struct BookReviewEditorSheet: View {
                     Button(bookDockText("保存")) { save() }
                         .disabled(!canSubmit || saving)
                 }
+                ToolbarItemGroup(placement: .keyboard) {
+                    if bodyFocused {
+                        Spacer()
+                        Button {
+                            bodyFocused = false
+                        } label: {
+                            Image(systemName: "keyboard.chevron.compact.down")
+                        }
+                        .accessibilityLabel(bookDockText("收起键盘"))
+                    }
+                }
             }
         }
-        .tint(.primary)
     }
 
     private func save() {

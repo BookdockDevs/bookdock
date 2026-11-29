@@ -1,16 +1,54 @@
 import SwiftUI
+import UIKit
 
 struct ReaderRecordsSheet: View {
-    private enum SectionTab: String, CaseIterable, Identifiable {
+    enum SectionTab: String, CaseIterable, Identifiable {
         case notes
         case stats
         var id: String { rawValue }
+    }
+
+    private enum NoteFilter: String, CaseIterable, Identifiable {
+        case all, highlight, note, bookmark
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .all: return bookDockText("全部")
+            case .highlight: return bookDockText("划线")
+            case .note: return bookDockText("想法")
+            case .bookmark: return bookDockText("书签")
+            }
+        }
+    }
+
+    private enum NoteSort: String, CaseIterable, Identifiable {
+        case chapter, timeDesc, timeAsc
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .chapter: return bookDockText("按章节")
+            case .timeDesc: return bookDockText("最新优先")
+            case .timeAsc: return bookDockText("最早优先")
+            }
+        }
+    }
+
+    private struct ChapterGroup: Identifiable {
+        let id: String
+        let title: String
+        let marks: [ReaderMark]
     }
 
     let records: ReaderDeviceRecords
     let revisionID: String
     let fraction: Double?
     let busy: Bool
+    var chapters: [ReaderControls.Chapter] = []
+    var content: ReadingContent? = nil
+    var initialLedger: BookDockServer.ReadingBookOverview.Ledger? = nil
+    var initialTab: SectionTab = .notes
     var annotationCommands: AnnotationCommands? = nil
     var server: BookDockServer? = nil
     let onJump: (String) -> Void
@@ -19,25 +57,192 @@ struct ReaderRecordsSheet: View {
     var onShareMark: ((ReaderMark) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
-    @State private var selectedTab: SectionTab = .notes
+    @State private var selectedTab: SectionTab
+    @State private var noteFilter: NoteFilter = .all
+    @State private var noteSort: NoteSort = .chapter
+    @State private var isSelecting = false
+    @State private var selectedIDs: Set<String> = []
+    @State private var confirmingBatchDelete = false
+    @State private var ledger: BookDockServer.ReadingBookOverview.Ledger?
+
+    init(
+        records: ReaderDeviceRecords,
+        revisionID: String,
+        fraction: Double?,
+        busy: Bool,
+        chapters: [ReaderControls.Chapter] = [],
+        content: ReadingContent? = nil,
+        initialLedger: BookDockServer.ReadingBookOverview.Ledger? = nil,
+        initialTab: SectionTab = .notes,
+        annotationCommands: AnnotationCommands? = nil,
+        server: BookDockServer? = nil,
+        onJump: @escaping (String) -> Void,
+        onEditMark: @escaping (ReaderMark) -> Void,
+        onDeleteMark: @escaping (ReaderMark) -> Void,
+        onShareMark: ((ReaderMark) -> Void)? = nil
+    ) {
+        self.records = records
+        self.revisionID = revisionID
+        self.fraction = fraction
+        self.busy = busy
+        self.chapters = chapters
+        self.content = content
+        self.initialLedger = initialLedger
+        self.initialTab = initialTab
+        self.annotationCommands = annotationCommands
+        self.server = server
+        self.onJump = onJump
+        self.onEditMark = onEditMark
+        self.onDeleteMark = onDeleteMark
+        self.onShareMark = onShareMark
+        _selectedTab = State(initialValue: initialTab)
+        _ledger = State(initialValue: initialLedger)
+    }
+
+    private var filteredMarks: [ReaderMark] {
+        switch noteFilter {
+        case .all: return records.marks
+        case .highlight: return records.marks.filter { $0.type == .highlight }
+        case .note: return records.marks.filter { $0.type == .note }
+        case .bookmark: return records.marks.filter { $0.type == .bookmark }
+        }
+    }
+
+    private var groupedMarks: [ChapterGroup] {
+        let items = filteredMarks
+        guard !items.isEmpty else { return [] }
+
+        if noteSort == .chapter {
+            var orderLookup: [String: Int] = [:]
+            for (index, chapter) in chapters.enumerated() {
+                let key = chapter.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !key.isEmpty, orderLookup[key] == nil {
+                    orderLookup[key] = index
+                }
+            }
+
+            var buckets: [String: [ReaderMark]] = [:]
+            var encounterOrder: [String] = []
+            for mark in items {
+                let title = normalizedChapterTitle(mark.chapter)
+                if buckets[title] == nil {
+                    encounterOrder.append(title)
+                }
+                buckets[title, default: []].append(mark)
+            }
+
+            let sortedTitles = encounterOrder.sorted { lhs, rhs in
+                let lIdx = orderLookup[lhs] ?? Int.max
+                let rIdx = orderLookup[rhs] ?? Int.max
+                if lIdx != rIdx { return lIdx < rIdx }
+                return (encounterOrder.firstIndex(of: lhs) ?? 0) < (encounterOrder.firstIndex(of: rhs) ?? 0)
+            }
+
+            return sortedTitles.map { title in
+                ChapterGroup(id: "ch:\(title)", title: title, marks: buckets[title] ?? [])
+            }
+        }
+
+        let sorted = items.enumerated().sorted { lhs, rhs in
+            let lTime = lhs.element.createdAt ?? lhs.element.updatedAt ?? 0
+            let rTime = rhs.element.createdAt ?? rhs.element.updatedAt ?? 0
+            if lTime != rTime {
+                return noteSort == .timeDesc ? lTime > rTime : lTime < rTime
+            }
+            return noteSort == .timeDesc ? lhs.offset > rhs.offset : lhs.offset < rhs.offset
+        }.map(\.element)
+
+        var groups: [ChapterGroup] = []
+        for mark in sorted {
+            let title = normalizedChapterTitle(mark.chapter)
+            if let last = groups.last, last.title == title {
+                groups[groups.count - 1] = ChapterGroup(
+                    id: last.id,
+                    title: title,
+                    marks: last.marks + [mark]
+                )
+            } else {
+                groups.append(ChapterGroup(
+                    id: "t:\(groups.count):\(title)",
+                    title: title,
+                    marks: [mark]
+                ))
+            }
+        }
+        return groups
+    }
+
+    private var effectiveTotalSeconds: Int {
+        ledger?.totalSeconds ?? records.sessions.reduce(0) { $0 + $1.durationSeconds }
+    }
+
+    private var effectiveReadingDays: Int {
+        if let days = ledger?.readingDays { return days }
+        let totals = ReaderTime.dailyTotals(records.sessions)
+        return totals.values.filter { $0 >= 60 }.count
+    }
+
+    private var effectiveCoverageIntervals: [(start: Double, end: Double)] {
+        if let intervals = ledger?.coverageIntervals, !intervals.isEmpty {
+            return intervals.compactMap { pair in
+                guard pair.count >= 2 else { return nil }
+                let s = min(1, max(0, pair[0]))
+                let e = min(1, max(0, pair[1]))
+                return e > s ? (s, e) : nil
+            }
+        }
+        if let coverage = ledger?.coverage, coverage > 0 {
+            return [(0, min(1, coverage))]
+        }
+        return []
+    }
 
     private var progressPercentText: String {
-        guard let fraction else { return "—" }
-        let percent = min(100, max(0, Int((fraction * 100).rounded())))
-        return "\(percent)%"
+        let value: Double?
+        if let fraction {
+            value = fraction * 100
+        } else if let coverage = ledger?.coverage {
+            value = coverage * 100
+        } else {
+            value = nil
+        }
+        guard let value else { return "—" }
+        let clamped = min(100, max(0, value))
+        let rounded = Int(clamped.rounded())
+        return "\(rounded)%"
     }
 
-    private var totalSeconds: Int {
-        records.sessions.reduce(0) { $0 + $1.durationSeconds }
+    private var roundBadgeLabel: String {
+        let round = ledger?.rounds.first(where: { $0.id == ledger?.currentRoundId }) ?? ledger?.rounds.first
+        if round?.status == "finished" || (round == nil && records.status == .finished) {
+            return bookDockText("已读完")
+        }
+        let ordinal = max(1, round?.ordinal ?? 1)
+        return String(format: bookDockText("第 %lld 轮"), ordinal)
     }
 
-    private var readingDays: Int {
-        Set(records.sessions.map(\.date)).count
+    private var wordsReadText: String {
+        guard let words = ledger?.totalWordsRead, words > 0 else { return "—" }
+        if words >= 10_000 {
+            return String(format: bookDockText("%.2f 万"), Double(words) / 10_000.0)
+        }
+        return words.formatted()
     }
 
     private var averageDailyText: String {
-        guard readingDays > 0 else { return "—" }
-        return formatDuration(totalSeconds / readingDays)
+        guard effectiveReadingDays > 0, effectiveTotalSeconds > 0 else { return "—" }
+        return formatArchiveDuration(effectiveTotalSeconds / effectiveReadingDays)
+    }
+
+    private var sortedSessions: [ReaderTime] {
+        records.sessions.sorted { lhs, rhs in
+            let lStart = lhs.startedAt ?? 0
+            let rStart = rhs.startedAt ?? 0
+            if lStart != rStart {
+                return lStart > rStart
+            }
+            return lhs.date > rhs.date
+        }
     }
 
     var body: some View {
@@ -52,6 +257,21 @@ struct ReaderRecordsSheet: View {
             .disabled(busy)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if selectedTab == .notes {
+                    if isSelecting {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button(bookDockText("完成")) {
+                                exitSelectionMode()
+                            }
+                            .fontWeight(.semibold)
+                        }
+                    } else if !records.marks.isEmpty {
+                        ToolbarItem(placement: .topBarLeading) {
+                            filterAndSortMenu
+                        }
+                    }
+                }
+
                 ToolbarItem(placement: .principal) {
                     Picker("", selection: $selectedTab) {
                         Text(bookDockText("笔记")).tag(SectionTab.notes)
@@ -69,6 +289,31 @@ struct ReaderRecordsSheet: View {
                     }
                 }
             }
+            .onChange(of: selectedTab) { _, tab in
+                if tab != .notes {
+                    exitSelectionMode()
+                }
+            }
+            .task {
+                guard ledger == nil, let content, let server else { return }
+                if let fetched = try? await server.readingCompletionLedger(for: content) {
+                    ledger = fetched
+                }
+            }
+            .confirmationDialog(
+                String(format: bookDockText("删除选中的 %lld 条笔记？"), selectedIDs.count),
+                isPresented: $confirmingBatchDelete,
+                titleVisibility: .visible
+            ) {
+                Button(bookDockText("删除"), role: .destructive) {
+                    let targets = records.marks.filter { selectedIDs.contains($0.id) }
+                    exitSelectionMode()
+                    for mark in targets {
+                        onDeleteMark(mark)
+                    }
+                }
+                Button(bookDockText("取消"), role: .cancel) {}
+            }
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
@@ -76,124 +321,340 @@ struct ReaderRecordsSheet: View {
 
     @ViewBuilder
     private var notesView: some View {
-        if records.marks.isEmpty {
-            ContentUnavailableView(
-                bookDockText("还没有笔记"),
-                systemImage: "highlighter"
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(.systemGroupedBackground))
-        } else {
-            List {
-                Section {
-                    ForEach(records.marks) { mark in
-                        markRow(mark)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                Button(bookDockText("删除"), role: .destructive) {
-                                    onDeleteMark(mark)
-                                }
-                                Button(bookDockText("编辑")) {
-                                    onEditMark(mark)
-                                }
-                                .tint(.accentColor)
+        Group {
+            if records.marks.isEmpty {
+                ContentUnavailableView(
+                    bookDockText("还没有笔记"),
+                    systemImage: "highlighter",
+                    description: Text(bookDockText("长按正文即可划线、写想法或添加书签"))
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(.systemGroupedBackground))
+            } else if groupedMarks.isEmpty {
+                ContentUnavailableView(
+                    bookDockText("当前筛选下没有笔记"),
+                    systemImage: "line.3.horizontal.decrease.circle"
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(.systemGroupedBackground))
+            } else {
+                List {
+                    ForEach(groupedMarks) { group in
+                        Section {
+                            ForEach(group.marks) { mark in
+                                markRow(mark)
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: !isSelecting) {
+                                        if !isSelecting {
+                                            Button(bookDockText("删除"), role: .destructive) {
+                                                onDeleteMark(mark)
+                                            }
+                                            Button(bookDockText("编辑")) {
+                                                onEditMark(mark)
+                                            }
+                                            .tint(.accentColor)
+                                        }
+                                    }
                             }
+                        } header: {
+                            HStack {
+                                Text(group.title)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text("\(group.marks.count)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
+                .listStyle(.insetGrouped)
+                .listSectionSpacing(.compact)
+                .contentMargins(.top, 8, for: .scrollContent)
             }
-            .listStyle(.insetGrouped)
-            .listSectionSpacing(.compact)
-            .contentMargins(.top, 8, for: .scrollContent)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if isSelecting {
+                selectionBottomBar
+            }
         }
     }
 
-    private var statsView: some View {
-        List {
-            Section {
-                HStack(spacing: 0) {
-                    summaryMetric(value: progressPercentText, label: bookDockText("已读进度"))
-                    Divider().frame(height: 26)
-                    summaryMetric(value: formatDuration(totalSeconds), label: bookDockText("总时长"))
-                    Divider().frame(height: 26)
-                    summaryMetric(value: "\(records.marks.count)", label: bookDockText("笔记"))
-                }
-                .padding(.vertical, 6)
-            }
-
-            Section {
-                HStack(spacing: 0) {
-                    summaryMetric(value: "\(readingDays)", label: bookDockText("阅读天数"))
-                    Divider().frame(height: 26)
-                    summaryMetric(value: averageDailyText, label: bookDockText("平均每天时长"))
-                }
-                .padding(.vertical, 6)
-            }
-
-            Section(bookDockText("阅读明细")) {
-                if records.sessions.isEmpty {
-                    Text(bookDockText("还没有阅读记录"))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(records.sessions) { session in
+    private var filterAndSortMenu: some View {
+        let isFiltered = noteFilter != .all
+        return Menu {
+            Section(bookDockText("筛选")) {
+                ForEach(NoteFilter.allCases) { filter in
+                    let count = filterCount(filter)
+                    Button {
+                        noteFilter = filter
+                    } label: {
                         HStack {
-                            Text(session.date)
-                                .font(.subheadline.monospacedDigit())
-                            Spacer()
-                            Text(formatDuration(session.durationSeconds))
-                                .font(.subheadline.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                            Text(count > 0 ? "\(filter.label) (\(count))" : filter.label)
+                            if noteFilter == filter {
+                                Image(systemName: "checkmark")
+                            }
                         }
                     }
                 }
             }
+
+            Section(bookDockText("排序")) {
+                ForEach(NoteSort.allCases) { option in
+                    Button {
+                        noteSort = option
+                    } label: {
+                        HStack {
+                            Text(option.label)
+                            if noteSort == option {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: isFiltered
+                  ? "line.3.horizontal.decrease.circle.fill"
+                  : "line.3.horizontal.decrease.circle")
+                .foregroundStyle(isFiltered ? Color.accentColor : Color.primary)
         }
-        .listStyle(.insetGrouped)
-        .listSectionSpacing(.compact)
-        .contentMargins(.top, 8, for: .scrollContent)
+        .accessibilityLabel(bookDockText("筛选与排序"))
+    }
+
+    private var selectionBottomBar: some View {
+        let visibleIDs = Set(filteredMarks.map(\.id))
+        let allSelected = !visibleIDs.isEmpty && visibleIDs.isSubset(of: selectedIDs)
+        return VStack(spacing: 0) {
+            Divider()
+            HStack {
+                Button(allSelected ? bookDockText("取消全选") : bookDockText("全选")) {
+                    if allSelected {
+                        selectedIDs.subtract(visibleIDs)
+                    } else {
+                        selectedIDs.formUnion(visibleIDs)
+                    }
+                }
+                .font(.subheadline)
+
+                Spacer()
+
+                Button(role: .destructive) {
+                    confirmingBatchDelete = true
+                } label: {
+                    Text(selectedIDs.isEmpty
+                         ? bookDockText("删除")
+                         : String(format: bookDockText("删除 (%lld)"), selectedIDs.count))
+                        .font(.subheadline.weight(.semibold))
+                }
+                .disabled(selectedIDs.isEmpty)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .background(.bar)
+        }
+    }
+
+    private var statsView: some View {
+        let isEmpty = effectiveTotalSeconds == 0 && sortedSessions.isEmpty && effectiveReadingDays == 0
+        return Group {
+            if isEmpty {
+                ContentUnavailableView(
+                    bookDockText("还没有阅读数据"),
+                    systemImage: "chart.bar",
+                    description: Text(bookDockText("开始阅读后，这里会记录你的阅读时长与进度"))
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(.systemGroupedBackground))
+            } else {
+                List {
+                    Section {
+                        VStack(spacing: 14) {
+                            HStack(spacing: 18) {
+                                VStack(spacing: 8) {
+                                    CoverageRingView(
+                                        intervals: effectiveCoverageIntervals,
+                                        centerText: progressPercentText
+                                    )
+                                    .frame(width: 82, height: 82)
+
+                                    Text(roundBadgeLabel)
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Color(.secondarySystemFill), in: Capsule())
+                                }
+
+                                VStack(alignment: .leading, spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(bookDockText("总时长"))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Text(formatArchiveDuration(effectiveTotalSeconds))
+                                            .font(.title3.bold().monospacedDigit())
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                    }
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(bookDockText("已读字数"))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Text(wordsReadText)
+                                            .font(.title3.bold().monospacedDigit())
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+
+                            Divider()
+
+                            HStack(spacing: 0) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(bookDockText("阅读天数"))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Text(String(format: bookDockText("%lld 天"), effectiveReadingDays))
+                                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(.primary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(bookDockText("平均每天时长"))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Text(averageDailyText)
+                                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(.primary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .padding(.vertical, 6)
+                    }
+
+                    if !sortedSessions.isEmpty {
+                        Section {
+                            ForEach(sortedSessions) { session in
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(session.date)
+                                                .font(.subheadline.weight(.medium).monospacedDigit())
+                                            if let timeRange = sessionTimeRange(session) {
+                                                Text(timeRange)
+                                                    .font(.caption.monospacedDigit())
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+
+                                        Text(sessionSourceLabel(session.source ?? "manual"))
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+
+                                    Spacer()
+
+                                    Text(formatArchiveDuration(session.durationSeconds))
+                                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(.primary)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        } header: {
+                            HStack {
+                                Text(bookDockText("阅读明细"))
+                                Spacer()
+                                Text("\(sortedSessions.count)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .listStyle(.insetGrouped)
+                .listSectionSpacing(.compact)
+                .contentMargins(.top, 8, for: .scrollContent)
+            }
+        }
     }
 
     private func markRow(_ mark: ReaderMark) -> some View {
         let cfi = mark.navigation(in: revisionID)
-        let hasNote = mark.note?.isEmpty == false
+        let accent = markColor(mark)
+        let isSelected = selectedIDs.contains(mark.id)
+        let timestampText = formattedTimestamp(mark.createdAt ?? mark.updatedAt)
 
-        return HStack(alignment: .top, spacing: 12) {
-            Image(systemName: markIcon(mark.type))
-                .font(.subheadline)
-                .foregroundStyle(markTint(mark.type))
-                .frame(width: 20)
-                .padding(.top, 2)
-
-            Button {
-                guard let cfi else { return }
+        return Button {
+            if isSelecting {
+                if isSelected {
+                    selectedIDs.remove(mark.id)
+                } else {
+                    selectedIDs.insert(mark.id)
+                }
+            } else if let cfi {
                 dismiss()
                 onJump(cfi)
-            } label: {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let note = mark.note, !note.isEmpty {
-                        Text(note)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .multilineTextAlignment(.leading)
-                    }
+            }
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                if isSelecting {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                        .padding(.top, 2)
+                }
 
-                    let snippet = mark.text.isEmpty ? (mark.chapter ?? mark.type.label) : mark.text
-                    if hasNote {
-                        HStack(alignment: .top, spacing: 8) {
-                            RoundedRectangle(cornerRadius: 1, style: .continuous)
-                                .fill(markTint(mark.type).opacity(0.45))
-                                .frame(width: 2)
+                VStack(alignment: .leading, spacing: 6) {
+                    switch mark.type {
+                    case .bookmark:
+                        HStack(spacing: 8) {
+                            Image(systemName: "bookmark.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(.blue)
+                            Text(mark.text.isEmpty ? (mark.chapter ?? mark.type.label) : mark.text)
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                        }
+
+                    case .highlight:
+                        HStack(alignment: .top, spacing: 9) {
+                            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                .fill(accent)
+                                .frame(width: 3)
+                            Text(mark.text.isEmpty ? (mark.chapter ?? mark.type.label) : mark.text)
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                                .lineLimit(4)
+                                .multilineTextAlignment(.leading)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    case .note:
+                        if let note = mark.note, !note.isEmpty {
+                            Text(note)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+                        }
+
+                        let snippet = mark.text.isEmpty ? (mark.chapter ?? mark.type.label) : mark.text
+                        HStack(alignment: .top, spacing: 9) {
+                            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                .fill(accent.opacity(0.8))
+                                .frame(width: 3)
                             Text(snippet)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(3)
                                 .multilineTextAlignment(.leading)
                         }
-                    } else {
-                        Text(snippet)
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
-                            .lineLimit(3)
-                            .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                     }
 
                     if let imgs = mark.images, !imgs.isEmpty, let annotationCommands {
@@ -205,26 +666,30 @@ struct ReaderRecordsSheet: View {
                         )
                     }
 
-                    if let chapter = mark.chapter, !chapter.isEmpty, !mark.text.isEmpty {
-                        Text(chapter)
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                    }
-
-                    if cfi == nil {
-                        Text(bookDockText("定位不可用"))
-                            .font(.caption2)
-                            .foregroundStyle(.orange)
+                    if timestampText != nil || cfi == nil {
+                        HStack(spacing: 8) {
+                            if let timestampText {
+                                Text(timestampText)
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            if cfi == nil {
+                                Text(bookDockText("定位不可用"))
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                            }
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .disabled(cfi == nil)
-
-            Menu {
+            .padding(.vertical, 4)
+        }
+        .buttonStyle(.plain)
+        .disabled(!isSelecting && cfi == nil)
+        .contextMenu {
+            if !isSelecting {
                 if let onShareMark,
                    !mark.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                    mark.note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
@@ -234,79 +699,201 @@ struct ReaderRecordsSheet: View {
                         Label(bookDockText("分享"), systemImage: "square.and.arrow.up")
                     }
                 }
-                Button(bookDockText("编辑")) {
+
+                if let copyValue = copyableText(for: mark) {
+                    Button {
+                        UIPasteboard.general.string = copyValue
+                    } label: {
+                        Label(bookDockText("复制"), systemImage: "doc.on.doc")
+                    }
+                }
+
+                Button {
                     onEditMark(mark)
+                } label: {
+                    Label(bookDockText("编辑"), systemImage: "pencil")
                 }
-                Button(bookDockText("删除"), role: .destructive) {
+
+                Button {
+                    isSelecting = true
+                    selectedIDs = [mark.id]
+                } label: {
+                    Label(bookDockText("多选"), systemImage: "checkmark.circle")
+                }
+
+                Divider()
+
+                Button(role: .destructive) {
                     onDeleteMark(mark)
+                } label: {
+                    Label(bookDockText("删除"), systemImage: "trash")
                 }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
         }
-        .padding(.vertical, 4)
     }
 
-    private func summaryMetric(value: String, label: String) -> some View {
-        VStack(spacing: 4) {
-            Text(value)
-                .font(.headline.monospacedDigit())
+    private func filterCount(_ filter: NoteFilter) -> Int {
+        switch filter {
+        case .all: return records.marks.count
+        case .highlight: return records.marks.filter { $0.type == .highlight }.count
+        case .note: return records.marks.filter { $0.type == .note }.count
+        case .bookmark: return records.marks.filter { $0.type == .bookmark }.count
+        }
+    }
+
+    private func normalizedChapterTitle(_ raw: String?) -> String {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? bookDockText("未归类") : trimmed
+    }
+
+    private func markColor(_ mark: ReaderMark) -> Color {
+        if mark.type == .bookmark { return .blue }
+        return ReaderHighlightColor(rawValue: mark.color)?.color ?? .yellow
+    }
+
+    private func copyableText(for mark: ReaderMark) -> String? {
+        let note = mark.note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let text = mark.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !note.isEmpty && !text.isEmpty {
+            return "\(note)\n\n「\(text)」"
+        }
+        if !note.isEmpty { return note }
+        if !text.isEmpty { return text }
+        return nil
+    }
+
+    private func formattedTimestamp(_ ms: Int?) -> String? {
+        guard let ms, ms > 0 else { return nil }
+        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
+        return date.formatted(.dateTime.month().day().hour().minute())
+    }
+
+    private func sessionTimeRange(_ session: ReaderTime) -> String? {
+        guard let startedAt = session.startedAt,
+              let endedAt = session.endedAt,
+              startedAt > 0,
+              endedAt > startedAt else { return nil }
+        let start = Date(timeIntervalSince1970: TimeInterval(startedAt) / 1000)
+        let end = Date(timeIntervalSince1970: TimeInterval(endedAt) / 1000)
+        let startText = start.formatted(Date.FormatStyle.dateTime.hour().minute())
+        let endText = end.formatted(Date.FormatStyle.dateTime.hour().minute())
+        return "\(startText)–\(endText)"
+    }
+
+    private func sessionSourceLabel(_ source: String) -> String {
+        switch source {
+        case "automatic": return bookDockText("自动计时")
+        case "retroactive": return bookDockText("补录")
+        default: return bookDockText("手动计时")
+        }
+    }
+
+    private func exitSelectionMode() {
+        isSelecting = false
+        selectedIDs.removeAll()
+    }
+}
+
+private struct CoverageRingView: View {
+    let intervals: [(start: Double, end: Double)]
+    let centerText: String
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.primary.opacity(0.08), lineWidth: 8)
+
+            ForEach(Array(intervals.enumerated()), id: \.offset) { _, segment in
+                Circle()
+                    .trim(from: segment.start, to: segment.end)
+                    .stroke(Color.green, style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+
+            Text(centerText)
+                .font(.subheadline.bold().monospacedDigit())
                 .foregroundStyle(.primary)
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
         }
-        .frame(maxWidth: .infinity)
-    }
-
-    private func markIcon(_ type: ReaderMarkType) -> String {
-        switch type {
-        case .bookmark: return "bookmark.fill"
-        case .highlight: return "highlighter"
-        case .note: return "text.bubble.fill"
-        }
-    }
-
-    private func markTint(_ type: ReaderMarkType) -> Color {
-        switch type {
-        case .bookmark: return .blue
-        case .highlight: return .orange
-        case .note: return .purple
-        }
-    }
-
-    private func formatDuration(_ seconds: Int) -> String {
-        if seconds < 60 { return bookDockText("\(seconds) 秒") }
-        let minutes = seconds / 60
-        return bookDockText("\(minutes) 分钟")
     }
 }
 
 #if DEBUG
 #Preview("笔记") {
+    let nowMs = Int(Date().timeIntervalSince1970 * 1000)
     Color(red: 0.98, green: 0.96, blue: 0.90)
         .ignoresSafeArea()
         .sheet(isPresented: .constant(true)) {
             ReaderRecordsSheet(
                 records: ReaderDeviceRecords(
                     marks: [
-                        ReaderMark(id: "1", type: .bookmark, cfiRange: "epubcfi(/6/4!/4/2)", cfiAnchor: "epubcfi(/6/4!/4/2)", text: "", note: nil, chapter: "第一章 科学边界", style: "underline", color: "yellow", revisionId: "rev-1", locationAvailable: true),
-                        ReaderMark(id: "2", type: .highlight, cfiRange: "epubcfi(/6/4!/4/6)", cfiAnchor: nil, text: "整个宇宙将为你闪烁。", note: nil, chapter: "第一章 科学边界", style: "highlight", color: "yellow", revisionId: "rev-1", locationAvailable: true),
-                        ReaderMark(id: "3", type: .note, cfiRange: "epubcfi(/6/4!/4/8)", cfiAnchor: nil, text: "物理学还存在吗？", note: "全书的核心悬念起点", chapter: "第二章 台球", style: "underline", color: "yellow", revisionId: "rev-1", locationAvailable: true),
+                        ReaderMark(id: "1", type: .bookmark, cfiRange: "epubcfi(/6/4!/4/2)", cfiAnchor: "epubcfi(/6/4!/4/2)", text: "", note: nil, chapter: "第一章 科学边界", style: "underline", color: "yellow", revisionId: "rev-1", locationAvailable: true, createdAt: nowMs - 7_200_000),
+                        ReaderMark(id: "2", type: .highlight, cfiRange: "epubcfi(/6/4!/4/6)", cfiAnchor: nil, text: "整个宇宙将为你闪烁。", note: nil, chapter: "第一章 科学边界", style: "highlight", color: "yellow", revisionId: "rev-1", locationAvailable: true, createdAt: nowMs - 5_400_000),
+                        ReaderMark(id: "3", type: .highlight, cfiRange: "epubcfi(/6/4!/4/10)", cfiAnchor: nil, text: "物理学从来就没有存在过，将来也不会存在。", note: nil, chapter: "第二章 台球", style: "underline", color: "blue", revisionId: "rev-1", locationAvailable: true, createdAt: nowMs - 3_600_000),
+                        ReaderMark(id: "4", type: .note, cfiRange: "epubcfi(/6/4!/4/14)", cfiAnchor: nil, text: "物理学还存在吗？", note: "全书的核心悬念起点，这里作者把科学危机具象化了。", chapter: "第二章 台球", style: "underline", color: "purple", revisionId: "rev-1", locationAvailable: true, createdAt: nowMs - 1_800_000),
                     ],
                     sessions: [
-                        ReaderTime(id: "t1", startedAt: 0, endedAt: 900_000, durationSeconds: 900, date: "2026-11-26", timezone: "Asia/Shanghai"),
+                        ReaderTime(id: "t1", startedAt: nowMs - 5_400_000, endedAt: nowMs - 2_700_000, durationSeconds: 2700, date: "2026-11-28", timezone: "Asia/Shanghai", source: "automatic"),
+                        ReaderTime(id: "t2", startedAt: nowMs - 90_000_000, endedAt: nowMs - 88_200_000, durationSeconds: 1800, date: "2026-11-26", timezone: "Asia/Shanghai", source: "manual"),
                     ],
                     status: .reading
                 ),
                 revisionID: "rev-1",
                 fraction: 0.42,
                 busy: false,
+                chapters: [
+                    ReaderControls.Chapter(title: "第一章 科学边界", href: "ch1.xhtml", depth: 0),
+                    ReaderControls.Chapter(title: "第二章 台球", href: "ch2.xhtml", depth: 0),
+                ],
+                initialLedger: BookDockServer.ReadingBookOverview.Ledger(
+                    sourceAvailable: true,
+                    currentRoundId: "r1",
+                    rounds: [BookDockServer.ReadingBookOverview.Round(id: "r1", ordinal: 1, status: "reading", startedAt: nil, endedAt: nil, totalSeconds: 4500)],
+                    coverage: 0.42,
+                    coverageIntervals: [[0.0, 0.28], [0.34, 0.42]],
+                    totalSeconds: 4500,
+                    readingDays: 2,
+                    totalWordsRead: 32500,
+                    earliestDate: "2026-11-26"
+                ),
+                onJump: { _ in },
+                onEditMark: { _ in },
+                onDeleteMark: { _ in },
+                onShareMark: { _ in }
+            )
+        }
+}
+
+#Preview("笔记 · 数据") {
+    let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+    Color(red: 0.98, green: 0.96, blue: 0.90)
+        .ignoresSafeArea()
+        .sheet(isPresented: .constant(true)) {
+            ReaderRecordsSheet(
+                records: ReaderDeviceRecords(
+                    marks: [],
+                    sessions: [
+                        ReaderTime(id: "t1", startedAt: nowMs - 5_400_000, endedAt: nowMs - 2_700_000, durationSeconds: 2700, date: "2026-11-28", timezone: "Asia/Shanghai", source: "automatic"),
+                        ReaderTime(id: "t2", startedAt: nowMs - 90_000_000, endedAt: nowMs - 88_200_000, durationSeconds: 1800, date: "2026-11-26", timezone: "Asia/Shanghai", source: "manual"),
+                    ],
+                    status: .reading
+                ),
+                revisionID: "rev-1",
+                fraction: 0.42,
+                busy: false,
+                initialLedger: BookDockServer.ReadingBookOverview.Ledger(
+                    sourceAvailable: true,
+                    currentRoundId: "r1",
+                    rounds: [BookDockServer.ReadingBookOverview.Round(id: "r1", ordinal: 1, status: "reading", startedAt: nil, endedAt: nil, totalSeconds: 4500)],
+                    coverage: 0.42,
+                    coverageIntervals: [[0.0, 0.28], [0.34, 0.42]],
+                    totalSeconds: 4500,
+                    readingDays: 2,
+                    totalWordsRead: 32500,
+                    earliestDate: "2026-11-26"
+                ),
+                initialTab: .stats,
                 onJump: { _ in },
                 onEditMark: { _ in },
                 onDeleteMark: { _ in }

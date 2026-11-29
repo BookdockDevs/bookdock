@@ -17,6 +17,18 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
 
     enum State: Equatable { case idle, preparing, playing, paused, failed }
 
+    enum PlaybackError: LocalizedError {
+        case unavailable, noText, audio
+
+        var errorDescription: String? {
+            switch self {
+            case .unavailable: bookDockText("所选朗读来源暂不可用。")
+            case .noText: bookDockText("当前位置没有可朗读的文字。")
+            case .audio: bookDockText("无法播放朗读音频。")
+            }
+        }
+    }
+
     @Published private(set) var state: State = .idle
     @Published private(set) var segment: Segment?
     private(set) var error: Error?
@@ -26,6 +38,7 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     private var player: AVAudioPlayer?
     private var utterance: AVSpeechUtterance?
     private var generation = 0
+    private var failedPosition: (segment: Segment, anchor: ReaderAnchor?)?
 
     init(controls: ReaderControls) {
         self.controls = controls
@@ -36,7 +49,11 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     static func systemVoices() -> [AVSpeechSynthesisVoice] { AVSpeechSynthesisVoice.speechVoices() }
 
     func start(engine: Engine = .system(voiceID: nil), rate: Double = 1) {
-        guard let controls, controls.ready, rate.isFinite, (0.5...2).contains(rate) else { return }
+        guard let controls, controls.ready, rate.isFinite, (0.5...2).contains(rate) else {
+            fail(PlaybackError.unavailable)
+            return
+        }
+        let retrySegment = failedPosition?.anchor == controls.position ? failedPosition?.segment : nil
         stop()
         let current = generation
         error = nil
@@ -47,7 +64,9 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
             do {
                 try audioSession.setCategory(.playback, mode: .spokenAudio)
                 try audioSession.setActive(true)
-                var candidate = try await controls.speechCommand("start")
+                var candidate = try await controls.speechCommand("start", segment: retrySegment)
+                try Task.checkCancellation()
+                guard candidate != nil else { throw PlaybackError.noText }
                 while let currentSegment = candidate {
                     try Task.checkCancellation()
                     segment = currentSegment
@@ -67,10 +86,12 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
                 if current == generation { stop() }
             } catch {
                 guard current == generation else { return }
-                stop()
-                if !Task.isCancelled || !(error is CancellationError) {
-                    self.error = error
-                    state = .failed
+                if Task.isCancelled || error is CancellationError {
+                    stop()
+                } else {
+                    let failed = segment.map { ($0, controls.position) }
+                    fail(error)
+                    failedPosition = failed
                 }
             }
         }
@@ -78,16 +99,27 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
 
     func pause() {
         guard state == .playing else { return }
-        state = .paused
         if player != nil { player?.pause() }
-        else { synthesizer.pauseSpeaking(at: .immediate) }
+        else if synthesizer.isSpeaking && !synthesizer.pauseSpeaking(at: .immediate) { return }
+        state = .paused
     }
 
     func resume() {
         guard state == .paused else { return }
-        if let player { guard player.play() else { return } }
+        if let player {
+            guard player.play() else {
+                fail(PlaybackError.audio)
+                return
+            }
+        }
         else if synthesizer.isPaused { guard synthesizer.continueSpeaking() else { return } }
         state = .playing
+    }
+
+    func fail(_ error: Error) {
+        stop()
+        self.error = error
+        state = .failed
     }
 
     func stop(clearReader: Bool = true) {
@@ -101,6 +133,8 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         player?.stop()
         player = nil
         segment = nil
+        error = nil
+        failedPosition = nil
         state = .idle
         if wasActive { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
     }
@@ -108,7 +142,7 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     private func playSystem(_ segment: Segment, voiceID: String?, rate: Double) async throws {
         let utterance = AVSpeechUtterance(string: segment.text)
         if let voiceID {
-            guard let voice = AVSpeechSynthesisVoice(identifier: voiceID) else { throw ReaderServiceError.unavailable }
+            guard let voice = AVSpeechSynthesisVoice(identifier: voiceID) else { throw PlaybackError.unavailable }
             utterance.voice = voice
         } else if let language = segment.language {
             utterance.voice = AVSpeechSynthesisVoice(language: language)
@@ -125,12 +159,14 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
 
     private func playInstance(_ segment: Segment, server: BookDockServer, account: ServerAccount, serviceID: String?,
                               voice: String?, rate: Double) async throws {
-        guard server.account == account else { throw ReaderServiceError.unavailable }
-        let audio = try await server.speech(text: segment.text, serviceID: serviceID, voice: voice, rate: rate)
+        guard server.account == account else { throw PlaybackError.unavailable }
+        let audio = try await server.speech(text: segment.text, serviceID: serviceID, voice: voice, rate: 1)
         try Task.checkCancellation()
-        guard server.account == account else { throw ReaderServiceError.unavailable }
-        let player = try AVAudioPlayer(data: audio.data)
-        guard player.play() else { throw ReaderServiceError.invalidResponse }
+        guard server.account == account else { throw PlaybackError.unavailable }
+        guard let player = try? AVAudioPlayer(data: audio.data) else { throw PlaybackError.audio }
+        player.enableRate = true
+        player.rate = Float(rate)
+        guard player.play() else { throw PlaybackError.audio }
         self.player = player
         state = .playing
         let text = segment.text as NSString
@@ -145,9 +181,11 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         }
         var index = 0
         while player.isPlaying || state == .paused {
-            if state == .playing && index < boundaries.count && player.currentTime >= boundaries[index].time {
-                highlight(boundaries[index].range)
-                index += 1
+            guard server.account == account else { throw PlaybackError.unavailable }
+            if state == .playing {
+                let start = index
+                while index < boundaries.count && player.currentTime >= boundaries[index].time { index += 1 }
+                if index > start { highlight(boundaries[index - 1].range) }
             }
             try await Task.sleep(for: .milliseconds(30))
         }

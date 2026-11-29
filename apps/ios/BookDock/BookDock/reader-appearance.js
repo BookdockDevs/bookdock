@@ -52,17 +52,26 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
 
   async function resource(kind, id, cacheOnly) {
     const key = `${kind}/${id}`
-    if (!resourceURLs.has(key)) {
-      resourceURLs.set(key, request('theme-resource', { kind, id, cacheOnly }).then(({ mime, base64 }) => {
+    const existing = resourceURLs.get(key)
+    if (existing?.cacheOnly && !cacheOnly) {
+      const url = await existing.promise
+      if (url) return [id, url]
+    }
+    let entry = resourceURLs.get(key)
+    if (!entry) {
+      entry = { cacheOnly, promise: null }
+      const current = entry
+      entry.promise = request('theme-resource', { kind, id, cacheOnly }).then(({ mime, base64 }) => {
         const binary = atob(base64)
         const bytes = Uint8Array.from(binary, char => char.charCodeAt(0))
         return URL.createObjectURL(new Blob([bytes], { type: mime }))
       }).catch(() => {
-        if (cacheOnly) resourceURLs.delete(key)
+        if (resourceURLs.get(key) === current) resourceURLs.delete(key)
         return null
-      }))
+      })
+      resourceURLs.set(key, entry)
     }
-    return [id, await resourceURLs.get(key)]
+    return [id, await entry.promise]
   }
 
   async function paint() {
@@ -137,8 +146,12 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     const imageURLs = new Map(imageResources)
     const fontStacks = new Map()
     const fontFaces = []
+    const unavailableFontIds = []
     for (const [id, url] of fontResources) {
-      if (!url) continue
+      if (!url) {
+        unavailableFontIds.push(id)
+        continue
+      }
       const alias = `"bd-native-font-${fontStacks.size}"`
       fontStacks.set(id, alias)
       fontFaces.push(`@font-face{font-family:${alias};src:url("${url}");font-display:swap}`)
@@ -232,7 +245,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     }
     if (stamp !== generation) return
     if (restore) void paint()
-    return { ...layout, ...preferences, fontSize, lineHeight, scrolling, background: outside, foreground: fg, fixed: false }
+    return { ...layout, ...preferences, unavailableFontIds, fontSize, lineHeight, scrolling, background: outside, foreground: fg, fixed: false }
   }
 
   return {
@@ -250,7 +263,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       window.removeEventListener('resize', resize)
       highlights.dispose()
       if (workerURL) URL.revokeObjectURL(workerURL)
-      for (const url of resourceURLs.values()) void url.then(value => value && URL.revokeObjectURL(value))
+      for (const { promise } of resourceURLs.values()) void promise.then(value => value && URL.revokeObjectURL(value))
     },
   }
 }

@@ -3,7 +3,6 @@ import UniformTypeIdentifiers
 
 struct LibraryView: View {
     @Bindable var model: AppModel
-    @Binding var showConnectSheet: Bool
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.undoManager) private var undoManager
 
@@ -58,7 +57,13 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack {
-            libraryContent
+            withDialogs(withSheets(libraryContent))
+        }
+        .tint(.primary)
+    }
+
+    private func withSheets<Content: View>(_ content: Content) -> some View {
+        content
             .onChange(of: model.activeLibrary?.id) { _, newLibraryID in
                 if newLibraryID != nil {
                     selectingBooks = false
@@ -83,6 +88,27 @@ struct LibraryView: View {
             .navigationDestination(item: $detailBook) { book in
                 BookDetailView(model: model, initialBook: book)
             }
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.epub, .plainText]) { result in
+                let shouldUpload = uploadToServer
+                uploadToServer = false
+                do {
+                    let file = try result.get()
+                    model.importBook(file, to: shouldUpload ? .server : .device)
+                } catch {
+                    model.alertMessage = error.localizedDescription
+                }
+            }
+            .overlay {
+                if model.busy {
+                    ProgressView()
+                        .padding(20)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+            }
+    }
+
+    private func withDialogs<Content: View>(_ content: Content) -> some View {
+        content
             .alert(
                 bookDockText("新建书架"),
                 isPresented: Binding(get: { createShelfForBook != nil }, set: { if !$0 { createShelfForBook = nil } }),
@@ -174,25 +200,6 @@ struct LibraryView: View {
             } message: { _ in
                 Text(bookDockText("删除本机重复文件，保留本机阅读档案。"))
             }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.epub, .plainText]) { result in
-                let shouldUpload = uploadToServer
-                uploadToServer = false
-                do {
-                    let file = try result.get()
-                    model.importBook(file, to: shouldUpload ? .server : .device)
-                } catch {
-                    model.alertMessage = error.localizedDescription
-                }
-            }
-            .overlay {
-                if model.busy {
-                    ProgressView()
-                        .padding(20)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-            }
-        }
-        .tint(.primary)
     }
 
     private var libraryContent: some View {
@@ -1128,11 +1135,11 @@ private struct BatchOrganizeBooksSheet: View {
 
 #if DEBUG
 #Preview("书架 - 封面网格") {
-    LibraryView(model: .preview(), showConnectSheet: .constant(false))
+    LibraryView(model: .preview())
 }
 
 #Preview("书架 - 空状态") {
-    LibraryView(model: .preview(empty: true), showConnectSheet: .constant(false))
+    LibraryView(model: .preview(empty: true))
 }
 
 #Preview("批量整理弹窗") {

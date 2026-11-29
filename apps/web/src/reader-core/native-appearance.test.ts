@@ -46,13 +46,16 @@ describe('native appearance', () => {
   })
 
   it('uses an explicitly activated preset and then local book overrides without changing the theme', () => {
-    const deviceConfig = JSON.stringify({ global: { lightReadingThemeId: 'day', darkReadingThemeId: 'evening' } })
+    const deviceConfig = JSON.stringify({ global: { fontSize: 22, lightReadingThemeId: 'day', darkReadingThemeId: 'evening' } })
     const source = { readingConfig, deviceConfig, customThemes: personal, instanceThemes: instance }
     const bookSettings = JSON.stringify({ boundPresetId: 'large', layout: { lineHeight: 2.2 } })
-    expect(resolveNativeReadingTheme({ ...source, bookSettings }, false).layout.fontSize).toBe(18)
-    const resolved = resolveNativeReadingTheme({ ...source, bookSettings, activePresetId: 'large' }, false)
+    const input = { ...source, bookSettings, activePresetId: 'large' }
+    const resolved = resolveNativeReadingTheme(input, false)
     expect(resolved.layout).toMatchObject({ fontSize: 34, lineHeight: 2.2 })
     expect(resolved.theme.colors.bg).toBe('#ffeecc')
+    const deselected = resolveNativeReadingTheme({ ...input, activePresetId: undefined }, false)
+    expect(deselected.layout).toMatchObject({ fontSize: 22, lineHeight: 2.2 })
+    expect(deselected.theme).toEqual(resolved.theme)
     expect(resolveNativeReadingTheme(source, true).theme).toMatchObject({
       colors: { bg: '#112233' },
       wallpaperAssetId: 'wall',
@@ -76,6 +79,26 @@ describe('native appearance', () => {
       horizontalPadding: 28,
       paragraphSpacing: 0.7,
     })
+  })
+
+  it('inherits the device conversion and layout when an account preset omits those fields', () => {
+    const source = {
+      deviceConfig: JSON.stringify({ global: { chineseConversion: 'traditional', fontSize: 26, lineHeight: 2.2 } }),
+      readingConfig: JSON.stringify({
+        global: { chineseConversion: 'off', lineHeight: 1.5 },
+        presets: [
+          { id: 'partial', name: 'Partial', snapshot: { fontWeight: 700 } },
+          { id: 'simplified', name: 'Simplified', snapshot: { chineseConversion: 'simplified' } },
+        ],
+      }),
+    }
+    expect(resolveNativeReadingTheme({ ...source, activePresetId: 'partial' }, false).layout).toMatchObject({
+      chineseConversion: 'traditional', fontSize: 26, lineHeight: 2.2, fontWeight: 700,
+    })
+    expect(resolveNativeReadingTheme({ ...source, activePresetId: 'simplified' }, false).layout.chineseConversion).toBe('simplified')
+    expect(resolveNativeReadingTheme({
+      ...source, activePresetId: 'simplified', bookSettings: JSON.stringify({ display: { chineseConversion: 'off' } }),
+    }, false).layout.chineseConversion).toBe('off')
   })
 
   it('applies themes to the current slot while preserving the local mode and independent book slots', () => {

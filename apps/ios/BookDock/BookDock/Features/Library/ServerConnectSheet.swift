@@ -7,12 +7,21 @@ struct ServerConnectSheet: View {
     @State private var address = ""
     @State private var username = ""
     @State private var password = ""
+    @State private var submitting = false
+    @State private var errorMessage: String?
+
+    private var canSubmit: Bool {
+        !submitting
+            && !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !password.isEmpty
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section(bookDockText("服务器")) {
-                    TextField(bookDockText("实例地址"), text: $address)
+                Section(bookDockText("服务器地址")) {
+                    TextField(bookDockText("服务器地址"), text: $address, prompt: Text(verbatim: "https://bookdock.example.com"))
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -27,25 +36,34 @@ struct ServerConnectSheet: View {
                         .textContentType(.password)
                 }
 
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+
                 Section {
                     Button {
-                        let creds = (address, username, password)
-                        password = ""
-                        dismiss()
-                        Task {
-                            await model.login(address: creds.0, username: creds.1, password: creds.2)
-                        }
+                        submitLogin()
                     } label: {
-                        Text(bookDockText("登录"))
-                            .frame(maxWidth: .infinity)
-                            .fontWeight(.semibold)
+                        HStack(spacing: 8) {
+                            Spacer()
+                            if submitting {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                            Text(submitting ? bookDockText("正在登录…") : bookDockText("登录"))
+                                .fontWeight(.semibold)
+                            Spacer()
+                        }
                     }
-                    .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty
-                              || username.trimmingCharacters(in: .whitespaces).isEmpty
-                              || password.isEmpty)
+                    .disabled(!canSubmit)
                 }
             }
-            .navigationTitle(bookDockText("连接实例"))
+            .disabled(submitting)
+            .navigationTitle(bookDockText("登录服务器"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -53,7 +71,29 @@ struct ServerConnectSheet: View {
                         password = ""
                         dismiss()
                     }
+                    .disabled(submitting)
                 }
+            }
+        }
+    }
+
+    private func submitLogin() {
+        errorMessage = nil
+        submitting = true
+        let addr = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let user = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pass = password
+        Task {
+            await model.login(address: addr, username: user, password: pass)
+            submitting = false
+            if model.isConnected {
+                password = ""
+                dismiss()
+            } else if let alert = model.alertMessage {
+                errorMessage = alert
+                model.alertMessage = nil
+            } else {
+                errorMessage = bookDockText("登录失败，请检查服务器地址和账号密码")
             }
         }
     }

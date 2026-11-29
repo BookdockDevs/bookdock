@@ -22,11 +22,7 @@ struct SettingsView: View {
                 accountSection
                 appearanceAndLanguageSection
                 librarySection
-                readingRulesSection
-                aiSection
-                Section {
-                    Toggle(bookDockText("自动阅读计时"), isOn: $model.appPreferences.automaticReadingTimer)
-                }
+                readingSection
                 storageSection
                 aboutSection
                 developerSection
@@ -43,7 +39,6 @@ struct SettingsView: View {
                 Button(bookDockText("取消"), role: .cancel) {}
             }
         }
-        .tint(.primary)
     }
 
     @ViewBuilder
@@ -121,7 +116,7 @@ struct SettingsView: View {
                 Button {
                     showConnectSheet = true
                 } label: {
-                    Label(bookDockText("登录"), systemImage: "person.crop.circle")
+                    Label(bookDockText("登录服务器"), systemImage: "person.crop.circle")
                 }
             }
         }
@@ -144,7 +139,7 @@ struct SettingsView: View {
     }
 
     private var librarySection: some View {
-        Section(bookDockText("书库与导入")) {
+        Section(bookDockText("书库")) {
             if model.allowsServerUpload {
                 Picker(bookDockText("默认添加位置"), selection: $model.appPreferences.defaultImportDestination) {
                     Text(bookDockText("本机")).tag(BookImportDestination.device)
@@ -173,7 +168,7 @@ struct SettingsView: View {
             NavigationLink {
                 DirectorySortSettingsView(model: model)
             } label: {
-                Text(bookDockText("目录排序"))
+                Text(bookDockText("藏书目录"))
             }
 
             Picker(
@@ -206,8 +201,10 @@ struct SettingsView: View {
         }
     }
 
-    private var readingRulesSection: some View {
-        Section(bookDockText("阅读规则")) {
+    private var readingSection: some View {
+        Section(bookDockText("阅读")) {
+            Toggle(bookDockText("自动阅读计时"), isOn: $model.appPreferences.automaticReadingTimer)
+
             NavigationLink {
                 TocRulesSettingsView(model: model)
             } label: {
@@ -219,11 +216,7 @@ struct SettingsView: View {
             } label: {
                 Text(bookDockText("文本替换"))
             }
-        }
-    }
 
-    private var aiSection: some View {
-        Section(bookDockText("AI")) {
             NavigationLink {
                 AISettingsView(server: model.server)
             } label: {
@@ -236,7 +229,7 @@ struct SettingsView: View {
         let usage = currentStorageUsage
         return Section(bookDockText("存储与离线")) {
             LabeledContent(
-                bookDockText("本机导入书籍"),
+                bookDockText("本机书籍"),
                 value: "\(model.deviceBooks.count) · \(formatBytes(usage.deviceBytes))"
             )
 
@@ -244,7 +237,7 @@ struct SettingsView: View {
                 OfflineDownloadsView(model: model)
             } label: {
                 LabeledContent(
-                    bookDockText("已下载离线书籍"),
+                    bookDockText("离线书籍"),
                     value: "\(usage.downloads.count) · \(formatBytes(usage.downloadedBytes))"
                 )
             }
@@ -488,17 +481,17 @@ struct ThirdPartyServicesSettingsView: View {
                         Spacer()
                         Text(bookDockText(configured ? "已配置" : "未配置"))
                             .font(.subheadline)
-                            .foregroundStyle(configured ? Color.primary : Color.secondary)
+                            .foregroundStyle(.secondary)
                         Image(systemName: "chevron.right")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.tertiary)
                     }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
         } header: {
             Text(bookDockText("API 密钥"))
-        } footer: {
-            Text(bookDockText("配置微信读书或 Google Books 密钥后，可在书籍详情中使用对应检索来源。"))
         }
     }
 
@@ -794,7 +787,6 @@ private struct ServiceAPIKeySheet: View {
                 Text(errorMessage ?? "")
             }
         }
-        .tint(.primary)
     }
 
     private func testConnection() async {
@@ -856,6 +848,5 @@ private struct ServiceAPIKeySheet: View {
     return NavigationStack {
         ThirdPartyServicesSettingsView(model: .preview(), previewConfig: config, previewSources: sources)
     }
-    .tint(.primary)
 }
 #endif

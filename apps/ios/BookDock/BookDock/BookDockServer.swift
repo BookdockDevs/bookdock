@@ -176,6 +176,7 @@ final class BookDockServer {
         var shelfSort: DirectorySortPreference?
         var categorySort: DirectorySortPreference?
         var tagSort: DirectorySortPreference?
+        var sidebarModules: [String]?
 
         subscript(kind: DirectoryKind) -> DirectorySortPreference? {
             switch kind {
@@ -288,6 +289,7 @@ final class BookDockServer {
             let currentRoundId: String?
             let rounds: [Round]
             let coverage: Double
+            let coverageIntervals: [[Double]]?
             let totalSeconds: Int
             let readingDays: Int
             let totalWordsRead: Int?
@@ -396,6 +398,7 @@ final class BookDockServer {
     let baseURL: URL
     private(set) var accountID: String?
     private(set) var accountInfo: Account?
+    private var translationPreferenceWrite: Task<InstanceTranslationPreferences, Error>?
     let session: URLSession
     private let redirectGuard: RedirectGuard
     private let cookies: HTTPCookieStorage?
@@ -515,6 +518,10 @@ final class BookDockServer {
         var value = ["mode": choice.mode.rawValue]
         if let direction = choice.dir { value["dir"] = direction.rawValue }
         return try await readingMutation("PUT", ["settings"], ["library": [kind.rawValue + "Sort": value]])
+    }
+
+    func setSidebarModules(_ modules: [String]) async throws -> Preferences {
+        try await readingMutation("PUT", ["settings"], ["library": ["sidebarModules": modules]])
     }
 
     func readingSummary(today: String, from: String? = nil, to: String? = nil) async throws -> ReadingSummary {
@@ -939,6 +946,7 @@ final class BookDockServer {
     private struct ReaderAccountSettings: Decodable {
         let readingConfig: String?
         let customThemes: String?
+        let fontOrder: [String]?
     }
 
     func cachedReaderTheme(for content: ReadingContent) -> ReaderTheme? {
@@ -957,11 +965,13 @@ final class BookDockServer {
         let cached = UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(ReaderTheme.self, from: $0) }
         var theme = cached ?? ReaderTheme()
         var connected = true
+        var fontOrder: [String] = []
         if connected {
             do {
                 let settings: ReaderAccountSettings = try await get(["settings"])
                 theme.readingConfig = settings.readingConfig
                 theme.customThemes = settings.customThemes
+                fontOrder = settings.fontOrder ?? []
             } catch where Self.isTransportFailure(error) {
                 connected = false
             } catch { return nil }
@@ -975,19 +985,23 @@ final class BookDockServer {
 
             struct Font: Decodable {
                 let id: String
+                let family: String?
                 let name: String?
+                let scope: String?
+                let mine: Bool?
             }
             do {
                 let fonts: [Font] = try await get(["fonts"])
-                theme.availableFonts = fonts.map(\.id)
-                theme.availableFontNames = Dictionary(uniqueKeysWithValues: fonts.compactMap { font in
-                    guard let name = font.name, !name.isEmpty else { return nil }
-                    return (font.id, name)
-                })
+                theme.availableFonts = ReaderTheme.orderedFontIDs(fonts.map(\.id), using: fontOrder)
+                theme.availableFontNames = Dictionary(uniqueKeysWithValues: fonts.map { ($0.id, $0.family ?? $0.name ?? $0.id) })
+                theme.ownedAccountFontIDs = Set(fonts.filter { $0.mine == true }.map(\.id))
+                theme.instanceFontIDs = Set(fonts.filter { $0.scope == "instance" }.map(\.id))
             } catch where Self.isTransportFailure(error) {
             } catch {
                 theme.availableFonts = []
                 theme.availableFontNames = nil
+                theme.ownedAccountFontIDs = nil
+                theme.instanceFontIDs = nil
             }
 
             guard self.account == account else { return nil }
@@ -1426,28 +1440,35 @@ extension BookDockServer {
         try await get(["translation", "config"])
     }
 
-    func saveTranslationPreferences(_ preferences: InstanceTranslationPreferences) async throws -> InstanceTranslationPreferences {
+    func saveTranslationPreferences(_ preferences: InstanceTranslationPreferences, for account: ServerAccount) async throws -> InstanceTranslationPreferences {
         let payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(preferences)) as? [String: Any]
         guard let payload else { throw ServerError.invalidResponse }
-        return try await readingMutation("PUT", ["translation", "config"], payload)
+        let previous = translationPreferenceWrite
+        let write = Task {
+            _ = await previous?.result
+            guard self.account == account else { throw CancellationError() }
+            let saved: InstanceTranslationPreferences = try await readingMutation("PUT", ["translation", "config"], payload)
+            guard self.account == account else { throw CancellationError() }
+            return saved
+        }
+        translationPreferenceWrite = write
+        return try await write.value
     }
 
     func translate(_ selection: ReaderAnchor, content: ReadingContent, preferences: InstanceTranslationPreferences,
+                   account: ServerAccount, destinationID: String?,
                    onUpdate: (InstanceTranslationUpdate) -> Void) async throws -> String {
         struct Event: Decodable { let type: String; let text: String?; let code: String?; let message: String? }
-        guard let account else { throw ServerError.status(401) }
-        let text = selection.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !text.isEmpty, text.utf16.count <= 20_000 else { throw ReaderServiceError.invalidInput }
+        try Task.checkCancellation()
+        guard self.account == account else { throw CancellationError() }
+        let text = try ReaderTranslation.text(for: selection)
         var body: [String: Any] = [
             "text": text, "targetLang": preferences.targetLang,
             "channel": ["kind": "ai", "modelId": preferences.channel.modelId.map { $0 as Any } ?? NSNull()]
         ]
-        if let id = preferences.channel.modelId {
-            let status = try await aiStatus()
-            guard self.account == account, let destination = status.models.first(where: { $0.id == id })?.destinationId else {
-                throw ReaderServiceError.unavailable
-            }
-            body["destinationId"] = destination
+        if preferences.channel.modelId != nil {
+            guard let destinationID else { throw ReaderServiceError.unavailable }
+            body["destinationId"] = destinationID
         }
         var route = "selected-text"
         if case .server = content {
@@ -1471,8 +1492,8 @@ extension BookDockServer {
         var result = ""
         for try await line in bytes.lines {
             try Task.checkCancellation()
-            guard self.account == account else { throw ServerError.status(403) }
-            if line.isEmpty { continue }
+            guard self.account == account else { throw CancellationError() }
+            if line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
             let event = try decoder.decode(Event.self, from: Data(line.utf8))
             switch event.type {
             case "delta":

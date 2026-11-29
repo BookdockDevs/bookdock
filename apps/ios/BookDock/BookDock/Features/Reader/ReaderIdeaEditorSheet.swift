@@ -128,11 +128,15 @@ struct ReaderIdeaEditorSheet: View {
     @State private var images: [ReaderContentImage]
     @State private var newlyStaged: [ReaderContentImage] = []
     @State private var visibility: ReaderVisibility
+    @State private var userChangedVisibility = false
     @State private var visibilityEligible = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var importingFiles = false
     @State private var processingImages = false
     @State private var errorMessage: String?
+    @FocusState private var editorFocused: Bool
+
+    private let hasInitialVisibility: Bool
 
     init(
         title: String,
@@ -142,6 +146,7 @@ struct ReaderIdeaEditorSheet: View {
         isRemote: Bool,
         initialImages: [ReaderContentImage] = [],
         initialVisibility: ReaderVisibility? = nil,
+        previewVisibilityEligible: Bool = false,
         commands: AnnotationCommands,
         server: BookDockServer?,
         onSave: @escaping (String, [ReaderContentImage]?, ReaderVisibility?) -> Void,
@@ -151,6 +156,7 @@ struct ReaderIdeaEditorSheet: View {
         self.excerpt = excerpt
         self.isNote = isNote
         self.isRemote = isRemote
+        self.hasInitialVisibility = initialVisibility != nil
         self.commands = commands
         self.server = server
         self.onSave = onSave
@@ -158,6 +164,7 @@ struct ReaderIdeaEditorSheet: View {
         _text = State(initialValue: initialText)
         _images = State(initialValue: initialImages)
         _visibility = State(initialValue: initialVisibility ?? .private)
+        _visibilityEligible = State(initialValue: previewVisibilityEligible)
     }
 
     private var canSave: Bool {
@@ -165,90 +172,70 @@ struct ReaderIdeaEditorSheet: View {
         return hasText || (isNote && !images.isEmpty)
     }
 
+    private var trimmedExcerpt: String? {
+        guard let excerpt else { return nil }
+        let trimmed = excerpt.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     var body: some View {
         NavigationStack {
-            Form {
-                if let excerpt, !excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Section {
-                        Text(excerpt.trimmingCharacters(in: .whitespacesAndNewlines))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(3)
-                    }
-                }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let trimmedExcerpt {
+                        HStack(alignment: .top, spacing: 10) {
+                            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                .fill(Color.secondary.opacity(0.35))
+                                .frame(width: 3)
 
-                Section {
-                    TextEditor(text: $text)
-                        .frame(minHeight: 140)
-                }
-
-                if isNote {
-                    Section {
-                        if !images.isEmpty {
-                            IdeaImageStripView(
-                                images: images,
-                                commands: commands,
-                                server: server,
-                                onRemove: { removed in
-                                    images.removeAll { $0.id == removed.id }
-                                    if let idx = newlyStaged.firstIndex(where: { $0.id == removed.id }) {
-                                        let staged = newlyStaged.remove(at: idx)
-                                        try? commands.discardStagedImage(staged)
-                                    }
-                                }
-                            )
-                            .padding(.vertical, 4)
-                        }
-
-                        if images.count < Self.maxImages {
-                            HStack(spacing: 12) {
-                                PhotosPicker(
-                                    selection: $selectedPhotoItems,
-                                    maxSelectionCount: max(1, Self.maxImages - images.count),
-                                    matching: .images
-                                ) {
-                                    Label(bookDockText("从相册选择"), systemImage: "photo")
-                                }
-                                .buttonStyle(.borderless)
-
-                                Spacer()
-
-                                Button {
-                                    importingFiles = true
-                                } label: {
-                                    Label(bookDockText("选择文件"), systemImage: "folder")
-                                }
-                                .buttonStyle(.borderless)
-                            }
-                            .disabled(processingImages)
-                        }
-                    } header: {
-                        HStack {
-                            Text(bookDockText("图片附件"))
-                            Spacer()
-                            Text("\(images.count)/\(Self.maxImages)")
-                                .font(.caption2.monospacedDigit())
+                            Text(trimmedExcerpt)
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
+                                .lineLimit(3)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .fixedSize(horizontal: false, vertical: true)
+
+                        Divider()
+                            .opacity(0.5)
                     }
 
-                    if isRemote && visibilityEligible {
-                        Section {
-                            Picker(bookDockText("可见性"), selection: $visibility) {
-                                Text(bookDockText("私密")).tag(ReaderVisibility.private)
-                                Text(bookDockText("共享")).tag(ReaderVisibility.shared)
+                    TextField(bookDockText("写下你的想法…"), text: $text, axis: .vertical)
+                        .font(.body)
+                        .lineSpacing(5)
+                        .focused($editorFocused)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if isNote && !images.isEmpty {
+                        IdeaImageStripView(
+                            images: images,
+                            commands: commands,
+                            server: server,
+                            thumbnailSize: 84,
+                            onRemove: { removed in
+                                images.removeAll { $0.id == removed.id }
+                                if let idx = newlyStaged.firstIndex(where: { $0.id == removed.id }) {
+                                    let staged = newlyStaged.remove(at: idx)
+                                    try? commands.discardStagedImage(staged)
+                                }
                             }
-                        }
+                        )
+                        .padding(.top, 4)
                     }
                 }
-
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+                .padding(.bottom, 24)
+                .frame(maxWidth: .infinity, minHeight: 260, alignment: .topLeading)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    editorFocused = true
                 }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(Color(.systemBackground))
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                bottomBar
             }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
@@ -268,7 +255,13 @@ struct ReaderIdeaEditorSheet: View {
                             (isNote && isRemote && visibilityEligible) ? visibility : nil
                         )
                     }
+                    .fontWeight(.semibold)
                     .disabled(!canSave || processingImages)
+                }
+            }
+            .onAppear {
+                if text.isEmpty {
+                    editorFocused = true
                 }
             }
             .onChange(of: selectedPhotoItems) { _, items in
@@ -293,10 +286,123 @@ struct ReaderIdeaEditorSheet: View {
                 guard isNote && isRemote, let server else { return }
                 if let composer = try? await server.ideaComposer(for: commands.content) {
                     visibilityEligible = composer.eligible
+                    if !hasInitialVisibility && !userChangedVisibility {
+                        visibility = composer.defaultVisibility
+                    }
                 }
             }
         }
-        .tint(.primary)
+    }
+
+    @ViewBuilder
+    private var bottomBar: some View {
+        let hasAttachmentBar = isNote
+        let hasVisibility = isNote && isRemote && visibilityEligible
+        if hasAttachmentBar || hasVisibility || errorMessage != nil {
+            VStack(spacing: 0) {
+                if let errorMessage {
+                    HStack(spacing: 8) {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button {
+                            self.errorMessage = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(bookDockText("关闭"))
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(Color(.secondarySystemBackground))
+                }
+
+                if hasAttachmentBar || hasVisibility {
+                    Divider()
+                    HStack(spacing: 12) {
+                        if isNote {
+                            let atLimit = images.count >= Self.maxImages
+                            PhotosPicker(
+                                selection: $selectedPhotoItems,
+                                maxSelectionCount: max(1, Self.maxImages - images.count),
+                                matching: .images
+                            ) {
+                                Image(systemName: "photo")
+                                    .font(.body.weight(.medium))
+                                    .frame(width: 34, height: 34)
+                                    .contentShape(Rectangle())
+                            }
+                            .disabled(processingImages || atLimit)
+                            .accessibilityLabel(bookDockText("从相册选择"))
+
+                            Button {
+                                importingFiles = true
+                            } label: {
+                                Image(systemName: "folder")
+                                    .font(.body.weight(.medium))
+                                    .frame(width: 34, height: 34)
+                                    .contentShape(Rectangle())
+                            }
+                            .disabled(processingImages || atLimit)
+                            .accessibilityLabel(bookDockText("选择文件"))
+
+                            if !images.isEmpty || processingImages {
+                                HStack(spacing: 6) {
+                                    if processingImages {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                    }
+                                    Text("\(images.count)/\(Self.maxImages)")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+
+                        Spacer()
+
+                        if hasVisibility {
+                            Menu {
+                                Button {
+                                    visibility = .private
+                                    userChangedVisibility = true
+                                } label: {
+                                    Label(bookDockText("私密"), systemImage: visibility == .private ? "checkmark" : "lock")
+                                }
+                                Button {
+                                    visibility = .shared
+                                    userChangedVisibility = true
+                                } label: {
+                                    Label(bookDockText("共享"), systemImage: visibility == .shared ? "checkmark" : "globe")
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: visibility == .shared ? "globe" : "lock.fill")
+                                        .font(.caption)
+                                    Text(visibility == .shared ? bookDockText("共享") : bookDockText("私密"))
+                                        .font(.subheadline.weight(.medium))
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Color(.secondarySystemFill), in: Capsule())
+                            }
+                            .accessibilityLabel(bookDockText("可见性"))
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.bar)
+                }
+            }
+        }
     }
 
     private func stagePhotoPickerItems(_ items: [PhotosPickerItem]) async {
@@ -377,6 +483,22 @@ struct ReaderIdeaEditorSheet: View {
         initialText: "读到大低谷纪念碑这一段，非常有力量。",
         isNote: true,
         isRemote: false,
+        commands: AnnotationCommands(content: .device(bookID: UUID(), revisionID: "preview")),
+        server: nil,
+        onSave: { _, _, _ in },
+        onCancel: {}
+    )
+}
+
+#Preview("Idea Editor - Remote") {
+    ReaderIdeaEditorSheet(
+        title: "想法",
+        excerpt: "给岁月以文明，而不是给文明以岁月。",
+        initialText: "",
+        isNote: true,
+        isRemote: true,
+        initialVisibility: .shared,
+        previewVisibilityEligible: true,
         commands: AnnotationCommands(content: .device(bookID: UUID(), revisionID: "preview")),
         server: nil,
         onSave: { _, _, _ in },

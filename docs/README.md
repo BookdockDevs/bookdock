@@ -19,6 +19,7 @@ A self-hosted web e-book library. pnpm monorepo — `@bookdock/shared` (contract
 | [Reading data](./architecture.md#reading-ledger-maturity-2026-10-18) | Current reading-history ownership, timing, correction, statistics, transfer, personal-archive retention boundaries, and `all` / `time` / `notes` scoped archive deletion (v0.8.1) |
 | [Device books and the unified shelf](./architecture.md#dual-library-client-foundation) | Device vault storage, source-scoped references, the unified bookshelf direction (v0.8.0), and connected-service boundaries |
 | [Companion extension](./architecture.md#63-companion-browser-extension) | Independently versioned uploader, scoped access tokens, drop/upload workflow, and separation from the shelved local-reader prototype |
+| [Native iOS reader](./architecture.md#native-publication-reader-boundary) | Device library, account connections, Foliate rendering, and offline reading boundaries |
 | [Book transfer and offline cache](./architecture.md#explicit-local-server-upload-migration-and-browser-full-book-caching) | Explicit device-to-server upload migration (v0.8.1), removable server-book full-book cache, offline write replay, and the boundaries that keep both sources independent |
 
 ## Quick start
@@ -31,5 +32,7 @@ pnpm lint
 pnpm typecheck
 pnpm test
 ```
+
+For local iOS development, open `apps/ios/BookDock/BookDock.xcodeproj` on macOS and select the `BookDock` scheme. The app targets iOS 17 or later. On-device signing uses the same App Group for the app and its share extension. The main project release workflow builds the Docker image, Linux update bundle, and browser extension. iOS signing and distribution are separate.
 
 See [`docs/architecture.md`](./architecture.md) for the full blueprint.

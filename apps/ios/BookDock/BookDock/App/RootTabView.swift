@@ -122,7 +122,7 @@ struct RootTabView: View {
 
     private var tabContent: some View {
         TabView {
-            LibraryView(model: model, showConnectSheet: $showConnectSheet)
+            LibraryView(model: model)
                 .tabItem {
                     Label(bookDockText("书库"), systemImage: "books.vertical")
                 }
@@ -133,6 +133,7 @@ struct RootTabView: View {
                 }
 
             SettingsView(model: model, showConnectSheet: $showConnectSheet)
+                .tint(nil as Color?)
                 .tabItem {
                     Label(bookDockText("设置"), systemImage: "gearshape")
                 }

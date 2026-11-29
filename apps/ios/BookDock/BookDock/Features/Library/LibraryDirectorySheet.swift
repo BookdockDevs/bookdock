@@ -48,15 +48,15 @@ struct LibraryDirectorySheet: View {
             List {
                 librariesSection
 
-                if model.activeLibrary == nil && (!filteredShelves.isEmpty || trimmedQuery.isEmpty) {
+                if model.isDirectoryModuleEnabled(.shelf) && model.activeLibrary == nil && (!filteredShelves.isEmpty || trimmedQuery.isEmpty) {
                     shelvesSection
                 }
 
-                if !filteredCategories.isEmpty || showsUncategorizedCategory {
+                if model.isDirectoryModuleEnabled(.category) && (!filteredCategories.isEmpty || showsUncategorizedCategory) {
                     categoriesSection
                 }
 
-                if !filteredTags.isEmpty {
+                if model.isDirectoryModuleEnabled(.tag) && !filteredTags.isEmpty {
                     tagsSection
                 }
 

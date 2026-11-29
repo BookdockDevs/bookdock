@@ -7,7 +7,6 @@ struct NotificationsView: View {
     @State private var entries: [ReaderNotification] = []
     @State private var page = 1
     @State private var hasMore = false
-    @State private var unreadOnly = false
     @State private var loading = false
     @State private var loadingMore = false
     @State private var mutating = false
@@ -36,82 +35,67 @@ struct NotificationsView: View {
     }
 
     var body: some View {
-        List {
-            Section {
-                Picker(bookDockText("筛选"), selection: $unreadOnly) {
-                    Text(bookDockText("全部")).tag(false)
-                    Text(bookDockText("仅未读")).tag(true)
-                }
-                .pickerStyle(.segmented)
-                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-            }
-
+        Group {
             if loading && entries.isEmpty {
-                Section {
-                    HStack {
-                        Spacer()
-                        ProgressView()
-                        Spacer()
-                    }
-                    .padding(.vertical, 24)
-                }
-            } else if entries.isEmpty {
-                Section {
-                    ContentUnavailableView(
-                        unreadOnly ? bookDockText("没有未读通知") : bookDockText("暂无消息通知"),
-                        systemImage: "bell.slash"
-                    )
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 24)
-                }
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if entries.isEmpty && errorMessage == nil {
+                ContentUnavailableView(
+                    bookDockText("暂无消息通知"),
+                    systemImage: "bell.slash"
+                )
             } else {
-                Section {
-                    ForEach(entries) { entry in
-                        Button {
-                            openNotification(entry)
-                        } label: {
-                            notificationRow(entry)
-                        }
-                        .buttonStyle(.plain)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(bookDockText("删除"), role: .destructive) {
-                                deleteEntry(entry)
-                            }
-                            Button(entry.readAt == nil ? bookDockText("标为已读") : bookDockText("标为未读")) {
-                                toggleRead(entry)
-                            }
-                            .tint(.secondary)
-                        }
-                    }
-
-                    if hasMore {
-                        Button {
-                            Task { await loadNextPage() }
-                        } label: {
-                            HStack {
-                                Spacer()
-                                if loadingMore {
-                                    ProgressView()
-                                } else {
-                                    Text(bookDockText("加载更多"))
+                List {
+                    if !entries.isEmpty {
+                        Section {
+                            ForEach(entries) { entry in
+                                Button {
+                                    openNotification(entry)
+                                } label: {
+                                    notificationRow(entry)
                                 }
-                                Spacer()
+                                .buttonStyle(.plain)
+                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                    Button(bookDockText("删除"), role: .destructive) {
+                                        deleteEntry(entry)
+                                    }
+                                    Button(entry.readAt == nil ? bookDockText("标为已读") : bookDockText("标为未读")) {
+                                        toggleRead(entry)
+                                    }
+                                    .tint(.secondary)
+                                }
+                            }
+
+                            if hasMore {
+                                Button {
+                                    Task { await loadNextPage() }
+                                } label: {
+                                    HStack {
+                                        Spacer()
+                                        if loadingMore {
+                                            ProgressView()
+                                        } else {
+                                            Text(bookDockText("加载更多"))
+                                        }
+                                        Spacer()
+                                    }
+                                }
+                                .disabled(loadingMore)
                             }
                         }
-                        .disabled(loadingMore)
+                    }
+
+                    if let errorMessage {
+                        Section {
+                            Text(errorMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                        }
                     }
                 }
-            }
-
-            if let errorMessage {
-                Section {
-                    Text(errorMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                }
+                .listStyle(.insetGrouped)
             }
         }
-        .listStyle(.insetGrouped)
         .navigationTitle(bookDockText("消息通知"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -137,7 +121,7 @@ struct NotificationsView: View {
         } message: {
             Text(bookDockText("该内容已删除或暂时无法查看"))
         }
-        .task(id: unreadOnly) {
+        .task {
             guard previewEntries == nil else { return }
             await reload()
         }
@@ -145,7 +129,6 @@ struct NotificationsView: View {
             guard previewEntries == nil else { return }
             await reload()
         }
-        .tint(.primary)
     }
 
     private func notificationRow(_ entry: ReaderNotification) -> some View {
@@ -209,7 +192,7 @@ struct NotificationsView: View {
         errorMessage = nil
         defer { loading = false }
         do {
-            let result = try await server.notifications(page: 1, unreadOnly: unreadOnly)
+            let result = try await server.notifications(page: 1, unreadOnly: false)
             entries = result.entries
             page = result.page
             hasMore = result.hasMore
@@ -224,7 +207,7 @@ struct NotificationsView: View {
         loadingMore = true
         defer { loadingMore = false }
         do {
-            let result = try await server.notifications(page: page + 1, unreadOnly: unreadOnly)
+            let result = try await server.notifications(page: page + 1, unreadOnly: false)
             entries.append(contentsOf: result.entries)
             page = result.page
             hasMore = result.hasMore

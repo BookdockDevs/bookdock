@@ -10,7 +10,17 @@ struct DirectorySortPreference: Codable, Equatable {
     var dir: Direction?
 }
 
-enum DirectoryKind: String, Codable, CaseIterable { case shelf, category, tag }
+enum DirectoryKind: String, Codable, CaseIterable {
+    case shelf, category, tag
+
+    var sidebarModuleKey: String {
+        switch self {
+        case .shelf: return "shelves"
+        case .category: return "categories"
+        case .tag: return "tags"
+        }
+    }
+}
 
 enum ArchiveModule: String, Codable, CaseIterable, Identifiable {
     case readingNow
@@ -59,6 +69,7 @@ struct AppPreferences: Codable {
     var defaultImportDestination: BookImportDestination = .device
     var normalizeTitle = true
     var directorySort: [DirectoryKind: DirectorySortPreference] = [:]
+    var directoryModules: Set<DirectoryKind> = Set(DirectoryKind.allCases)
     var hiddenArchiveModules: Set<ArchiveModule> = []
     var automaticReadingTimer = true
 
@@ -71,6 +82,7 @@ struct AppPreferences: Codable {
         defaultImportDestination = try container.decodeIfPresent(BookImportDestination.self, forKey: .defaultImportDestination) ?? .device
         normalizeTitle = try container.decodeIfPresent(Bool.self, forKey: .normalizeTitle) ?? true
         directorySort = try container.decodeIfPresent([DirectoryKind: DirectorySortPreference].self, forKey: .directorySort) ?? [:]
+        directoryModules = try container.decodeIfPresent(Set<DirectoryKind>.self, forKey: .directoryModules) ?? Set(DirectoryKind.allCases)
         hiddenArchiveModules = try container.decodeIfPresent(Set<ArchiveModule>.self, forKey: .hiddenArchiveModules) ?? []
         automaticReadingTimer = try container.decodeIfPresent(Bool.self, forKey: .automaticReadingTimer) ?? true
     }

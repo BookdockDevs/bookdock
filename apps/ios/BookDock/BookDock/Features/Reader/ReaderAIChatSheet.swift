@@ -9,6 +9,7 @@ struct ReaderAIChatPreviewSeed {
     var activeConversation: ReaderAIConversation?
     var attachedSelection: ReaderAnchor?
     var includeChapter = false
+    var inputText = ""
 }
 
 struct ReaderAIChatSheet: View {
@@ -27,12 +28,17 @@ struct ReaderAIChatSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var options: [ReaderAIOption] = []
     @State private var selectedOption: ReaderAIOption?
+    @State private var explicitlySelected = false
+    @State private var loadingCapabilities = true
+    @State private var instanceStatusFailed = false
     @State private var commands: [CommandChoiceItem] = []
     @State private var conversations: [ReaderAIConversation] = []
     @State private var activeConversation: ReaderAIConversation?
     @State private var attachedSelection: ReaderAnchor?
     @State private var includeChapter = false
     @State private var inputText = ""
+    @State private var draftedCommand: CommandChoiceItem?
+    @FocusState private var composerFocused: Bool
     @State private var sending = false
     @State private var streamingText = ""
     @State private var errorMessage: String?
@@ -51,6 +57,7 @@ struct ReaderAIChatSheet: View {
         self.previewSeed = previewSeed
         self.onSend = onSend
         if let previewSeed {
+            _loadingCapabilities = State(initialValue: false)
             _options = State(initialValue: previewSeed.options)
             _selectedOption = State(initialValue: previewSeed.selectedOption ?? previewSeed.options.first)
             _commands = State(initialValue: previewSeed.commands.map {
@@ -60,14 +67,29 @@ struct ReaderAIChatSheet: View {
             _activeConversation = State(initialValue: previewSeed.activeConversation)
             _attachedSelection = State(initialValue: previewSeed.attachedSelection ?? initialSelection)
             _includeChapter = State(initialValue: previewSeed.includeChapter)
+            _inputText = State(initialValue: previewSeed.inputText)
         } else {
             _attachedSelection = State(initialValue: initialSelection)
         }
     }
 
-    private var isModelLocked: Bool {
-        guard let activeConversation else { return false }
-        return !activeConversation.messages.isEmpty || activeConversation.pending != nil
+    private var activeOption: ReaderAIOption? {
+        if let activeConversation {
+            return options.first { $0.destination == activeConversation.destination }
+        }
+        return selectedOption
+    }
+
+    private var canSend: Bool {
+        activeOption != nil && activeConversation?.pending == nil && !loadingCapabilities && !sending
+    }
+
+    private var currentModelLabel: String {
+        activeOption?.name ?? activeConversation.map { $0.modelName ?? bookDockText("原模型") } ?? bookDockText("选择模型")
+    }
+
+    private var trimmedDraft: String {
+        inputText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var filteredCommands: [CommandChoiceItem] {
@@ -104,17 +126,24 @@ struct ReaderAIChatSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if options.isEmpty {
+                if loadingCapabilities && activeConversation == nil && options.isEmpty {
+                    ProgressView(bookDockText("正在加载 AI 模型…"))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if options.isEmpty && activeConversation == nil {
                     ContentUnavailableView {
-                        Label(bookDockText("暂无可用 AI 模型"), systemImage: "sparkles")
+                        Label(
+                            instanceStatusFailed ? bookDockText("无法读取实例 AI 模型") : bookDockText("暂无可用 AI 模型"),
+                            systemImage: "sparkles"
+                        )
                     } description: {
-                        Text(bookDockText("请先添加本机直连供应商，或登录已配置 AI 的 BookDock 实例。"))
+                        EmptyView()
                     } actions: {
-                        Button(bookDockText("配置 AI 模型")) {
-                            showSettings = true
+                        if instanceStatusFailed {
+                            Button(bookDockText("重试"), action: retryConnection)
+                        } else {
+                            Button(bookDockText("配置 AI 模型"), action: openSettings)
+                                .buttonStyle(.borderedProminent)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.primary)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -122,8 +151,25 @@ struct ReaderAIChatSheet: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !options.isEmpty {
-                    composerBar
+                if activeConversation != nil || !options.isEmpty {
+                    VStack(spacing: 0) {
+                        if !loadingCapabilities && !sending && (activeConversation?.pending != nil || (activeConversation != nil && activeOption == nil)) {
+                            recoveryBar
+                        } else if instanceStatusFailed && activeConversation == nil {
+                            HStack {
+                                Text(bookDockText("无法读取实例 AI 模型"))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button(bookDockText("重试"), action: retryConnection)
+                            }
+                            .font(.footnote)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .disabled(loadingCapabilities)
+                            .background(.regularMaterial)
+                        }
+                        composerBar
+                    }
                 }
             }
             .navigationTitle(bookDockText("AI 助手"))
@@ -133,9 +179,7 @@ struct ReaderAIChatSheet: View {
                     conversationMenu
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        showSettings = true
-                    } label: {
+                    Button(action: openSettings) {
                         Image(systemName: "gearshape")
                     }
                     .accessibilityLabel(bookDockText("AI 设置"))
@@ -205,6 +249,23 @@ struct ReaderAIChatSheet: View {
             Image(systemName: "bubble.left.and.bubble.right")
         }
         .accessibilityLabel(bookDockText("对话列表"))
+        .disabled(sending || loadingCapabilities)
+    }
+
+    private var recoveryBar: some View {
+        HStack {
+            Text(activeOption == nil ? bookDockText("原对话的模型暂不可用") : bookDockText("这条消息尚未完成"))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button(bookDockText("重试"), action: retryConnection)
+            Button(bookDockText("新建对话"), action: startNewConversation)
+        }
+        .font(.footnote)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .disabled(loadingCapabilities)
+        .background(.regularMaterial)
     }
 
     private var messagesArea: some View {
@@ -261,40 +322,46 @@ struct ReaderAIChatSheet: View {
         }
     }
 
-    private var modelMenuPill: some View {
-        Menu {
-            ForEach(options) { option in
-                Button {
-                    selectedOption = option
-                } label: {
-                    let label = optionDisplayName(option)
-                    if option.id == selectedOption?.id {
-                        Label(label, systemImage: "checkmark")
-                    } else {
-                        Text(label)
+    @ViewBuilder
+    private var modelControl: some View {
+        if activeConversation == nil && options.count > 1 {
+            Menu {
+                ForEach(options) { option in
+                    Button {
+                        selectedOption = option
+                        explicitlySelected = true
+                    } label: {
+                        if option.id == selectedOption?.id {
+                            Label(option.name, systemImage: "checkmark")
+                        } else {
+                            Text(option.name)
+                        }
                     }
                 }
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "sparkles")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
-                Text(selectedOption.map(optionDisplayName) ?? bookDockText("选择模型"))
-                    .font(.caption.weight(.medium))
-                    .lineLimit(1)
-                if !isModelLocked {
-                    Image(systemName: "chevron.up.chevron.down")
+            } label: {
+                HStack(spacing: 5) {
+                    modelLabel
+                    Image(systemName: "chevron.down")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color(.tertiarySystemFill), in: Capsule())
+            .accessibilityLabel(bookDockText("选择模型"))
+            .accessibilityValue(currentModelLabel)
+            .disabled(sending || loadingCapabilities)
+        } else {
+            modelLabel
+                .frame(minHeight: 44)
         }
-        .disabled(isModelLocked || sending)
+    }
+
+    private var modelLabel: some View {
+        Text(currentModelLabel)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
     }
 
     @ViewBuilder
@@ -333,7 +400,6 @@ struct ReaderAIChatSheet: View {
                 }
                 .font(.subheadline)
                 .foregroundStyle(isUser ? Color(.systemBackground) : .primary)
-                .textSelection(.enabled)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
                 .background(
@@ -345,15 +411,14 @@ struct ReaderAIChatSheet: View {
                         .strokeBorder(Color.primary.opacity(isUser ? 0 : 0.08), lineWidth: 0.5)
                 )
 
-                if !isUser && !message.content.isEmpty {
-                    Button {
-                        UIPasteboard.general.string = message.content
-                    } label: {
-                        Label(bookDockText("复制"), systemImage: "doc.on.doc")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                .contextMenu {
+                    if !message.content.isEmpty {
+                        Button {
+                            UIPasteboard.general.string = message.content
+                        } label: {
+                            Label(bookDockText("复制"), systemImage: "doc.on.doc")
+                        }
                     }
-                    .buttonStyle(.plain)
                 }
             }
             if !isUser { Spacer(minLength: 36) }
@@ -388,116 +453,114 @@ struct ReaderAIChatSheet: View {
     }
 
     private var composerBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if slashQuery != nil {
+        VStack(alignment: .leading, spacing: 0) {
+            if !sending && slashQuery != nil {
                 slashMenu
             }
 
             Divider()
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    if let sel = attachedSelection, let text = sel.text, !text.isEmpty {
-                        HStack(spacing: 4) {
-                            Image(systemName: "text.quote")
-                                .font(.caption2)
-                            Text(text)
-                                .font(.caption)
-                                .lineLimit(1)
-                                .frame(maxWidth: 160)
-                            Button {
+            HStack {
+                modelControl
+                Spacer()
+                composerActionsMenu
+            }
+            .padding(.horizontal, 16)
+
+            if attachedSelection?.text?.isEmpty == false || includeChapter {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if let text = attachedSelection?.text, !text.isEmpty {
+                            attachmentChip(text, systemImage: "text.quote") {
                                 attachedSelection = nil
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
                             }
-                            .buttonStyle(.plain)
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color(.tertiarySystemFill), in: Capsule())
-                    }
-
-                    Button {
-                        includeChapter.toggle()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: includeChapter ? "checkmark.circle.fill" : "doc.text")
-                                .font(.caption2)
-                            Text(bookDockText("附带当前章"))
-                                .font(.caption)
+                        if includeChapter {
+                            attachmentChip(bookDockText("当前章节"), systemImage: "doc.text") {
+                                includeChapter = false
+                            }
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .foregroundStyle(includeChapter ? Color(.systemBackground) : .primary)
-                        .background(
-                            includeChapter ? Color.primary : Color(.tertiarySystemFill),
-                            in: Capsule()
-                        )
                     }
-                    .buttonStyle(.plain)
-
-                    ForEach(filteredCommands) { item in
-                        Button {
-                            let needsChapter = item.command.scope == .reading || item.command.prompt.contains("{CHAPTER}")
-                            send(prompt: item.command.prompt, commandChoice: item.choice, forceIncludeChapter: needsChapter)
-                        } label: {
-                            Text(item.command.name)
-                                .font(.caption.weight(.medium))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color(.secondarySystemFill), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(sending)
-                    }
+                    .padding(.horizontal, 16)
                 }
-                .padding(.horizontal, 16)
+                .disabled(sending)
             }
 
-            TextField(bookDockText("向 AI 提问…"), text: $inputText, axis: .vertical)
-                .lineLimit(1...4)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .padding(.horizontal, 16)
-
-            HStack(spacing: 8) {
-                modelMenuPill
-
-                Spacer()
+            HStack(alignment: .bottom, spacing: 4) {
+                TextField(bookDockText("向 AI 提问…"), text: $inputText, axis: .vertical)
+                    .lineLimit(1...4)
+                    .focused($composerFocused)
+                    .padding(.leading, 12)
+                    .padding(.vertical, 12)
+                    .disabled(sending)
 
                 if sending {
-                    Button {
-                        cancelCurrentGeneration()
-                    } label: {
+                    Button(action: cancelCurrentGeneration) {
                         Image(systemName: "stop.circle.fill")
                             .font(.title2)
                             .foregroundStyle(.primary)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel(bookDockText("停止"))
                 } else {
-                    Button {
-                        let prompt = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !prompt.isEmpty else { return }
-                        inputText = ""
-                        send(prompt: prompt, commandChoice: nil)
-                    } label: {
+                    Button(action: submitDraft) {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.title2)
-                            .foregroundStyle(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.secondary.opacity(0.4) : Color.primary)
-                            .frame(width: 34, height: 34)
+                            .foregroundStyle(canSend && !trimmedDraft.isEmpty ? Color.accentColor : Color.secondary.opacity(0.45))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
-                    .disabled(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!canSend || trimmedDraft.isEmpty)
                     .accessibilityLabel(bookDockText("发送"))
                 }
             }
+            .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 20))
             .padding(.horizontal, 16)
             .padding(.bottom, 10)
         }
         .background(.regularMaterial)
+    }
+
+    private var composerActionsMenu: some View {
+        Menu {
+            Toggle(bookDockText("附带当前章"), isOn: $includeChapter)
+            if !filteredCommands.isEmpty {
+                Section(bookDockText("快捷指令")) {
+                    ForEach(filteredCommands) { item in
+                        Button(item.command.name) { prepareDraft(item) }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "plus.circle")
+                .font(.title3)
+                .foregroundStyle(.primary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(bookDockText("附件与快捷指令"))
+        .disabled(sending)
+    }
+
+    private func attachmentChip(_ title: String, systemImage: String, remove: @escaping () -> Void) -> some View {
+        Button(action: remove) {
+            HStack(spacing: 4) {
+                Image(systemName: systemImage)
+                Text(title)
+                    .lineLimit(1)
+                    .frame(maxWidth: 160)
+                Image(systemName: "xmark")
+                    .font(.caption2)
+            }
+            .font(.caption)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color(.tertiarySystemFill), in: Capsule())
+            .frame(minHeight: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(bookDockText("移除附件"))
     }
 
     private var slashMenu: some View {
@@ -513,10 +576,7 @@ struct ReaderAIChatSheet: View {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(slashCommands) { item in
                             Button {
-                                inputText = item.command.prompt
-                                if item.command.scope == .reading || item.command.prompt.contains("{CHAPTER}") {
-                                    includeChapter = true
-                                }
+                                prepareDraft(item)
                             } label: {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.command.name)
@@ -547,15 +607,6 @@ struct ReaderAIChatSheet: View {
         .padding(.horizontal, 16)
     }
 
-    private func optionDisplayName(_ option: ReaderAIOption) -> String {
-        switch option.destination {
-        case .device:
-            return "\(option.name) · \(bookDockText("本机"))"
-        case .instance:
-            return "\(option.name) · \(bookDockText("云端"))"
-        }
-    }
-
     private func conversationTitle(_ item: ReaderAIConversation) -> String {
         if let first = item.messages.first(where: { $0.role == .user })?.content.trimmingCharacters(in: .whitespacesAndNewlines),
            !first.isEmpty {
@@ -565,28 +616,28 @@ struct ReaderAIChatSheet: View {
     }
 
     private func loadInitialState() async {
+        reloadConversations()
+        if initialSelection == nil { activeConversation = conversations.first }
         await reloadCapabilities()
-        if let existing = try? ReaderAI.shared.conversations(content: content, account: server?.account) {
-            conversations = existing
-            if initialSelection == nil, let latest = existing.first {
-                activeConversation = latest
-                if let match = options.first(where: { $0.destination == latest.destination }) {
-                    selectedOption = match
-                }
-                if latest.pending != nil {
-                    await resumePending(latest)
-                }
-            }
+        if !Task.isCancelled, let activeConversation, activeConversation.pending != nil,
+           activeOption != nil || (activeConversation.pending?.jobID != nil && !instanceStatusFailed) {
+            await resumePending(activeConversation)
         }
     }
 
     private func reloadCapabilities() async {
+        loadingCapabilities = true
+        defer { loadingCapabilities = false }
         let deviceOpts = (try? ReaderAI.shared.deviceOptions()) ?? []
         var instanceOpts: [ReaderAIOption] = []
         var loadedCommands: [CommandChoiceItem] = []
 
         var lastInstanceModel: String?
-        if let server, let account = server.account, let status = try? await server.aiStatus() {
+        let account = server?.account
+        let status = if let server, account != nil { try? await server.aiStatus() } else { nil as InstanceAIStatus? }
+        guard !Task.isCancelled, server?.account == account else { return }
+        instanceStatusFailed = account != nil && status == nil
+        if let account, let status {
             instanceOpts = ReaderAI.shared.instanceOptions(status: status, account: account)
             lastInstanceModel = status.lastUsedModelId
             loadedCommands = status.prompts.map {
@@ -601,7 +652,8 @@ struct ReaderAIChatSheet: View {
         options = deviceOpts + instanceOpts
         commands = loadedCommands
 
-        if selectedOption == nil || !options.contains(where: { $0.id == selectedOption?.id }) {
+        if !explicitlySelected || !options.contains(where: { $0.destination == selectedOption?.destination }) {
+            explicitlySelected = false
             selectedOption = try? ReaderAI.shared.defaultOption(
                 device: deviceOpts,
                 instance: instanceOpts,
@@ -618,28 +670,71 @@ struct ReaderAIChatSheet: View {
     private func selectConversation(_ item: ReaderAIConversation) {
         activeConversation = item
         errorMessage = nil
-        if let match = options.first(where: { $0.destination == item.destination }) {
-            selectedOption = match
-        }
-        if item.pending != nil {
+        if item.pending != nil && (activeOption != nil || (item.pending?.jobID != nil && !instanceStatusFailed)) {
             Task { await resumePending(item) }
         }
     }
 
     private func deleteConversation(_ item: ReaderAIConversation) {
-        try? ReaderAI.shared.deleteConversation(item.id)
+        do {
+            if previewSeed == nil {
+                try ReaderAI.shared.deleteConversation(item.id)
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
         conversations.removeAll { $0.id == item.id }
         if activeConversation?.id == item.id {
             activeConversation = conversations.first
         }
     }
 
-    private func send(prompt: String, commandChoice: ReaderAICommandChoice?, forceIncludeChapter: Bool = false) {
-        guard !sending else { return }
-        guard let option = selectedOption ?? options.first else {
-            showSettings = true
+    private func prepareDraft(_ item: CommandChoiceItem) {
+        inputText = item.command.prompt
+        draftedCommand = item
+        composerFocused = true
+        if item.command.scope == .reading || item.command.prompt.contains("{CHAPTER}") {
+            includeChapter = true
+        }
+    }
+
+    private func submitDraft() {
+        let prompt = trimmedDraft
+        guard canSend, let option = activeOption, !prompt.isEmpty else { return }
+        let command: ReaderAICommandChoice? = draftedCommand.flatMap { item in
+            item.command.prompt.trimmingCharacters(in: .whitespacesAndNewlines) == prompt ? item.choice : nil
+        }
+
+        if previewSeed != nil {
+            var conversation = activeConversation ?? ReaderAIConversation(
+                id: UUID().uuidString, scopeKey: "preview", destination: option.destination, modelName: option.name
+            )
+            conversation.messages.append(ReaderAIMessage(
+                role: .user, content: prompt, context: try? ReaderAIContext(selection: attachedSelection)
+            ))
+            activeConversation = conversation
+            if let index = conversations.firstIndex(where: { $0.id == conversation.id }) {
+                conversations[index] = conversation
+            } else {
+                conversations.insert(conversation, at: 0)
+            }
+            clearSubmittedDraft(prompt)
             return
         }
+        send(prompt: prompt, commandChoice: command, option: option)
+    }
+
+    private func clearSubmittedDraft(_ prompt: String) {
+        if trimmedDraft == prompt {
+            inputText = ""
+            draftedCommand = nil
+        }
+        attachedSelection = nil
+        includeChapter = false
+    }
+
+    private func send(prompt: String, commandChoice: ReaderAICommandChoice?, option: ReaderAIOption) {
         errorMessage = nil
         streamingText = ""
         sending = true
@@ -654,7 +749,7 @@ struct ReaderAIChatSheet: View {
                     let created = try ReaderAI.shared.createConversation(
                         content: content,
                         option: option,
-                        explicitlySelected: true
+                        explicitlySelected: explicitlySelected
                     )
                     activeConversation = created
                     if !conversations.contains(where: { $0.id == created.id }) {
@@ -664,7 +759,7 @@ struct ReaderAIChatSheet: View {
                 }
 
                 let selectionSnapshot = attachedSelection
-                let chapterSnapshot = includeChapter || forceIncludeChapter
+                let chapterSnapshot = includeChapter
                 let updated = try await onSend(
                     targetConversation.id,
                     prompt,
@@ -678,24 +773,30 @@ struct ReaderAIChatSheet: View {
                 if let idx = conversations.firstIndex(where: { $0.id == updated.id }) {
                     conversations[idx] = updated
                 }
-                attachedSelection = nil
+                clearSubmittedDraft(prompt)
             } catch where error is CancellationError {
+                reloadConversations()
             } catch {
+                reloadConversations()
+                if activeConversation?.pending?.message.content.trimmingCharacters(in: .whitespacesAndNewlines) == prompt {
+                    clearSubmittedDraft(prompt)
+                }
                 errorMessage = error.localizedDescription
             }
         }
     }
 
     private func resumePending(_ conversation: ReaderAIConversation) async {
-        guard !sending else { return }
+        guard previewSeed == nil, !sending else { return }
         sending = true
+        errorMessage = nil
         streamingText = ""
         defer { sending = false }
         do {
             let updated = try await ReaderAI.shared.resume(
-                conversationID: conversation.id,
-                content: content,
-                server: server
+                    conversationID: conversation.id,
+                    content: content,
+                    server: server
             ) { job in
                 streamingText = job.content
             }
@@ -704,20 +805,47 @@ struct ReaderAIChatSheet: View {
                 conversations[idx] = updated
             }
         } catch where error is CancellationError {
+            reloadConversations()
         } catch {
+            reloadConversations()
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func reloadConversations() {
+        guard let stored = try? ReaderAI.shared.conversations(content: content, account: server?.account) else { return }
+        let id = activeConversation?.id
+        conversations = stored
+        activeConversation = stored.first { $0.id == id }
+    }
+
+    private func retryConnection() {
+        guard previewSeed == nil else { return }
+        Task {
+            await reloadCapabilities()
+            if let activeConversation, activeConversation.pending != nil {
+                await resumePending(activeConversation)
+            }
+        }
+    }
+
+    private func openSettings() {
+        if previewSeed == nil { showSettings = true }
     }
 
     private func cancelCurrentGeneration() {
         guard let conversation = activeConversation else { return }
         Task {
-            try? await ReaderAI.shared.cancel(
+            do {
+                try await ReaderAI.shared.cancel(
                 conversationID: conversation.id,
                 content: content,
                 server: server
-            )
-            sending = false
+                )
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            reloadConversations()
         }
     }
 }
@@ -757,7 +885,7 @@ struct ReaderAIChatSheet: View {
         commands: ReaderAI.builtInCommands,
         conversations: [conversation],
         activeConversation: conversation,
-        attachedSelection: selection
+        attachedSelection: nil
     )
     return ZStack {
         ReaderAppearance.Palette.paper.swatchColor.ignoresSafeArea()
@@ -766,7 +894,7 @@ struct ReaderAIChatSheet: View {
         ReaderAIChatSheet(
             content: .device(bookID: UUID(), revisionID: "preview"),
             server: nil,
-            initialSelection: selection,
+            initialSelection: nil,
             previewSeed: seed,
             onSend: { _, _, _, _, _, _ in conversation }
         )
@@ -774,20 +902,30 @@ struct ReaderAIChatSheet: View {
 }
 
 #Preview("AI Drawer - New Chat") {
-    let destination = ReaderAIDestination.device(
+    let device = ReaderAIDestination.device(
         connectionID: UUID(),
         destinationID: "preview",
         modelID: UUID(),
         upstreamID: "gpt-4o"
     )
-    let option = ReaderAIOption(destination: destination, name: "GPT-4o", connectionName: "OpenAI")
+    let destination = ReaderAIDestination.instance(
+        account: ServerAccount(instance: URL(string: "https://bookdock.example")!, id: "preview"),
+        modelID: "instance-model",
+        destinationID: "preview"
+    )
+    let option = ReaderAIOption(destination: destination, name: "Qwen", connectionName: "Instance")
     let seed = ReaderAIChatPreviewSeed(
-        options: [option],
+        options: [ReaderAIOption(destination: device, name: "GPT-4o", connectionName: "OpenAI"), option],
         selectedOption: option,
         commands: ReaderAI.builtInCommands,
         conversations: [],
         activeConversation: nil,
-        attachedSelection: nil
+        attachedSelection: ReaderAnchor(
+            cfi: "epubcfi(/6/2!/4/2/1:0)",
+            text: "河水在清晨泛起一层薄雾。"
+        ),
+        includeChapter: true,
+        inputText: "这一段如何引出本章主题？"
     )
     return ZStack {
         ReaderAppearance.Palette.paper.swatchColor.ignoresSafeArea()
@@ -801,6 +939,36 @@ struct ReaderAIChatSheet: View {
             onSend: { _, _, _, _, _, _ in
                 ReaderAIConversation(id: "c1", scopeKey: "preview", destination: destination)
             }
+        )
+    }
+}
+
+#Preview("AI Drawer - Instance Disconnected") {
+    let destination = ReaderAIDestination.instance(
+        account: ServerAccount(instance: URL(string: "https://bookdock.example")!, id: "preview"),
+        modelID: "instance-model",
+        destinationID: "preview"
+    )
+    let conversation = ReaderAIConversation(
+        id: "preview-disconnected", scopeKey: "preview", destination: destination, modelName: "Qwen",
+        messages: [
+            ReaderAIMessage(role: .user, content: "这个章节的主题是什么？"),
+            ReaderAIMessage(role: .assistant, content: "这一章围绕家庭、记忆与时间展开。"),
+        ]
+    )
+    return ZStack {
+        ReaderAppearance.Palette.paper.swatchColor.ignoresSafeArea()
+    }
+    .sheet(isPresented: .constant(true)) {
+        ReaderAIChatSheet(
+            content: .device(bookID: UUID(), revisionID: "preview"),
+            server: nil,
+            initialSelection: nil,
+            previewSeed: ReaderAIChatPreviewSeed(
+                options: [], selectedOption: nil, commands: [], conversations: [conversation],
+                activeConversation: conversation, attachedSelection: nil
+            ),
+            onSend: { _, _, _, _, _, _ in conversation }
         )
     }
 }

@@ -7,7 +7,7 @@ struct BookTocRebuildSheet: View {
         case custom
     }
 
-    private struct RuleOption: Identifiable {
+    struct RuleOption: Identifiable {
         let id: String
         let name: String
         let patterns: [DeviceTocPattern]
@@ -16,6 +16,8 @@ struct BookTocRebuildSheet: View {
     @Bindable var model: AppModel
     let book: LibraryBookItem
     let onApplied: () -> Void
+    private let previewSeedRules: [RuleOption]?
+    private let previewSeedChapters: [TocRulePreviewChapter]?
 
     @Environment(\.dismiss) private var dismiss
     @State private var rules: [RuleOption] = []
@@ -26,32 +28,70 @@ struct BookTocRebuildSheet: View {
     @State private var showingCustomEditor = false
     @State private var previewChapters: [TocRulePreviewChapter] = []
     @State private var totalChapters = 0
+    @State private var currentTotalChapters = 0
+    @State private var isFallback = false
     @State private var loadingRules = false
-    @State private var previewing = false
+    @State private var previewRequestID: UUID?
+    @State private var previewing = true
+    @State private var previewReady = false
     @State private var applying = false
     @State private var errorMessage: String?
+
+    init(
+        model: AppModel,
+        book: LibraryBookItem,
+        previewRules: [RuleOption]? = nil,
+        previewChapters: [TocRulePreviewChapter]? = nil,
+        previewCurrentTotalChapters: Int? = nil,
+        previewFallback: Bool = false,
+        onApplied: @escaping () -> Void
+    ) {
+        self.model = model
+        self.book = book
+        self.previewSeedRules = previewRules
+        self.previewSeedChapters = previewChapters
+        self.onApplied = onApplied
+        if let previewRules {
+            _rules = State(initialValue: previewRules)
+        }
+        if let previewChapters {
+            _previewChapters = State(initialValue: previewChapters)
+            _totalChapters = State(initialValue: previewChapters.count)
+        }
+        if previewRules != nil || previewChapters != nil {
+            _previewing = State(initialValue: false)
+            _previewReady = State(initialValue: previewChapters != nil)
+        }
+        if let previewCurrentTotalChapters {
+            _currentTotalChapters = State(initialValue: previewCurrentTotalChapters)
+        }
+        _isFallback = State(initialValue: previewFallback)
+    }
 
     private var hasValidCustomPatterns: Bool {
         customPatterns.contains { !$0.regex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     private var canApply: Bool {
-        if mode == .custom {
-            return hasValidCustomPatterns && !previewing && !applying
-        }
-        return !previewing && !applying
+        previewReady && !applying
+    }
+
+    private var levelCounts: [(level: Int, count: Int)] {
+        let grouped = Dictionary(grouping: previewChapters, by: \.level)
+        return grouped.keys.sorted().map { ($0, grouped[$0]?.count ?? 0) }
     }
 
     var body: some View {
+        let requestID = previewRequestID
         NavigationStack {
             List {
                 Section(bookDockText("分章方式")) {
                     ruleButton(
-                        title: bookDockText("自动识别"),
+                        title: bookDockText("自动分章"),
+                        subtitle: bookDockText("按所有已启用规则自动匹配"),
                         selected: mode == .auto
                     ) {
-                        mode = .auto
-                        Task { await runPreview() }
+                        requestPreview(for: .auto)
                     }
 
                     if loadingRules && rules.isEmpty {
@@ -62,8 +102,7 @@ struct BookTocRebuildSheet: View {
                                 title: option.name,
                                 selected: mode == .rule(option.id)
                             ) {
-                                mode = .rule(option.id)
-                                Task { await runPreview() }
+                                requestPreview(for: .rule(option.id))
                             }
                         }
                     }
@@ -73,7 +112,7 @@ struct BookTocRebuildSheet: View {
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(bookDockText("自定义规则"))
+                                Text(bookDockText("本书专属规则"))
                                     .foregroundStyle(.primary)
                                 if hasValidCustomPatterns {
                                     Text(String(format: bookDockText("已配置 %lld 级正则"), customPatterns.count))
@@ -85,7 +124,7 @@ struct BookTocRebuildSheet: View {
                             if mode == .custom {
                                 Image(systemName: "checkmark")
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
+                                    .foregroundStyle(Color.accentColor)
                             } else {
                                 Image(systemName: "chevron.right")
                                     .font(.caption2.weight(.semibold))
@@ -93,7 +132,9 @@ struct BookTocRebuildSheet: View {
                             }
                         }
                     }
+                    .buttonStyle(.plain)
                 }
+                .disabled(applying)
 
                 Section {
                     if previewing {
@@ -103,10 +144,16 @@ struct BookTocRebuildSheet: View {
                             Spacer()
                         }
                     } else if previewChapters.isEmpty {
-                        Text(bookDockText("点击规则或预览查看分章结果"))
+                        Text(bookDockText("暂无章节预览"))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     } else {
+                        if isFallback {
+                            Label(bookDockText("未命中任何正则，将按 10KB 兜底分块"), systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                        }
+
                         ForEach(previewChapters) { chapter in
                             HStack(spacing: 8) {
                                 Text(chapter.title)
@@ -123,15 +170,38 @@ struct BookTocRebuildSheet: View {
                         }
                     }
                 } header: {
-                    HStack {
-                        Text(bookDockText("目录预览"))
-                        Spacer()
-                        if totalChapters > 0 {
-                            Text(String(format: bookDockText("共 %lld 章"), totalChapters))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(bookDockText("目录预览"))
+                            Spacer()
+                            if totalChapters > 0 {
+                                if currentTotalChapters > 0 {
+                                    Text(String(format: bookDockText("当前 %lld 章 → 预览 %lld 章"), currentTotalChapters, totalChapters))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text(String(format: bookDockText("共 %lld 章"), totalChapters))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        if !levelCounts.isEmpty {
+                            HStack(spacing: 6) {
+                                ForEach(levelCounts, id: \.level) { item in
+                                    Text("L\(item.level): \(item.count)")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color(.secondarySystemFill), in: Capsule())
+                                }
+                            }
+                            .textCase(nil)
                         }
                     }
+                } footer: {
+                    Text(bookDockText("应用后将重新生成章节，并重置阅读器精确定位"))
                 }
 
                 if let errorMessage {
@@ -143,7 +213,7 @@ struct BookTocRebuildSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle(bookDockText("目录分章"))
+            .navigationTitle(bookDockText("目录规则"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -151,14 +221,14 @@ struct BookTocRebuildSheet: View {
                         .disabled(applying)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(applying ? bookDockText("正在应用…") : bookDockText("应用")) {
+                    Button(applying ? bookDockText("应用中…") : bookDockText("应用")) {
                         Task { await applyRebuild() }
                     }
+                    .fontWeight(.semibold)
                     .disabled(!canApply)
                 }
             }
         }
-        .tint(.primary)
         .sheet(isPresented: $showingCustomEditor) {
             TocRuleEditorSheet(
                 initialPatterns: customPatterns,
@@ -172,24 +242,37 @@ struct BookTocRebuildSheet: View {
             )
         }
         .task {
+            guard previewSeedRules == nil && previewSeedChapters == nil else { return }
             await loadRules()
-            await runPreview()
+            if previewRequestID == nil, !Task.isCancelled { requestPreview(for: mode) }
+        }
+        .task(id: requestID) {
+            if let requestID { await runPreview(requestID) }
         }
     }
 
-    private func ruleButton(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func ruleButton(title: String, subtitle: String? = nil, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
-                Text(title)
-                    .foregroundStyle(.primary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .foregroundStyle(.primary)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Spacer()
                 if selected {
                     Image(systemName: "checkmark")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(Color.accentColor)
                 }
             }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 
     private func loadRules() async {
@@ -249,34 +332,46 @@ struct BookTocRebuildSheet: View {
             }
             await loadRules()
             if let createdID, rules.contains(where: { $0.id == createdID }) {
-                mode = .rule(createdID)
+                requestPreview(for: .rule(createdID))
             } else {
                 customPatterns = patterns
-                mode = .custom
+                requestPreview(for: .custom)
             }
         } else {
             customPatterns = patterns
-            mode = .custom
+            requestPreview(for: .custom)
         }
-        await runPreview()
     }
 
-    private func runPreview() async {
+    private func requestPreview(for mode: Mode) {
+        guard !applying else { return }
+        self.mode = mode
         errorMessage = nil
-        if mode == .custom && !hasValidCustomPatterns {
-            return
+        previewReady = false
+        previewChapters = []
+        totalChapters = 0
+        currentTotalChapters = 0
+        isFallback = false
+        previewing = mode != .custom || hasValidCustomPatterns
+        previewRequestID = previewing ? UUID() : nil
+    }
+
+    private func runPreview(_ requestID: UUID) async {
+        guard previewRequestID == requestID, !Task.isCancelled else { return }
+        defer {
+            if previewRequestID == requestID { previewing = false }
         }
-        previewing = true
-        defer { previewing = false }
         do {
             if let deviceBook = book.deviceBook {
                 let selection = buildDeviceSelection()
                 let chapters = try await ReadingRules.deviceToc(bookID: deviceBook.id, selection: selection, apply: false)
+                guard previewRequestID == requestID, !Task.isCancelled else { return }
                 totalChapters = chapters.count
                 previewChapters = chapters.enumerated().map { idx, ch in
                     TocRulePreviewChapter(id: idx, title: ch.title, level: ch.level, wordCount: ch.wordCount)
                 }
             } else if let serverBook = book.serverBook, let server = model.server {
+                let account = server.account
                 var fields = buildServerFields()
                 fields["limit"] = .number(1000)
                 fields["offset"] = .number(0)
@@ -288,20 +383,25 @@ struct BookTocRebuildSheet: View {
                     preview: true,
                     fields: fields
                 )
+                guard previewRequestID == requestID, !Task.isCancelled,
+                      model.server === server, server.account == account else { return }
                 let parsed = parseServerPreview(response)
                 previewChapters = parsed.chapters
                 totalChapters = parsed.total
+                currentTotalChapters = parsed.currentTotal
+                isFallback = parsed.fallback
+            } else {
+                throw ReaderServiceError.unavailable
             }
+            previewReady = true
         } catch {
-            errorMessage = error.localizedDescription
+            if previewRequestID == requestID, !Task.isCancelled { errorMessage = error.localizedDescription }
         }
     }
 
     private func applyRebuild() async {
+        guard canApply else { return }
         errorMessage = nil
-        if mode == .custom && !hasValidCustomPatterns {
-            return
-        }
         applying = true
         defer { applying = false }
         do {
@@ -320,6 +420,8 @@ struct BookTocRebuildSheet: View {
                     fields: fields
                 )
                 try? await model.reloadActiveContext(includeDirectory: false)
+            } else {
+                throw ReaderServiceError.unavailable
             }
             onApplied()
             dismiss()
@@ -368,14 +470,22 @@ struct BookTocRebuildSheet: View {
         }
     }
 
-    private func parseServerPreview(_ json: ServiceJSON) -> (chapters: [TocRulePreviewChapter], total: Int) {
-        guard case .object(let obj) = json else { return ([], 0) }
+    private func parseServerPreview(_ json: ServiceJSON) -> (chapters: [TocRulePreviewChapter], total: Int, currentTotal: Int, fallback: Bool) {
+        guard case .object(let obj) = json else { return ([], 0, 0, false) }
         var total = 0
         if case .number(let count)? = obj["totalChapters"] {
             total = Int(count)
         }
+        var currentTotal = 0
+        if case .number(let current)? = obj["currentTotalChapters"] {
+            currentTotal = Int(current)
+        }
+        var fallback = false
+        if case .boolean(let flag)? = obj["fallback"] {
+            fallback = flag
+        }
         guard case .array(let items)? = obj["chapters"] else {
-            return ([], total)
+            return ([], total, currentTotal, fallback)
         }
         let chapters: [TocRulePreviewChapter] = items.enumerated().compactMap { idx, entry in
             guard case .object(let fields) = entry,
@@ -394,7 +504,7 @@ struct BookTocRebuildSheet: View {
             }
             return TocRulePreviewChapter(id: idx, title: title, level: level, wordCount: wordCount)
         }
-        return (chapters, total > 0 ? total : chapters.count)
+        return (chapters, total > 0 ? total : chapters.count, currentTotal, fallback)
     }
 }
 
@@ -412,6 +522,17 @@ struct BookTocRebuildSheet: View {
             ),
             downloaded: false
         ),
+        previewRules: [
+            BookTocRebuildSheet.RuleOption(id: "r1", name: "第X章（常见网文）", patterns: []),
+            BookTocRebuildSheet.RuleOption(id: "r2", name: "卷 + 章双层目录", patterns: []),
+        ],
+        previewChapters: [
+            TocRulePreviewChapter(id: 0, title: "第一卷 七玄风云", level: 1, wordCount: 48200),
+            TocRulePreviewChapter(id: 1, title: "第一章 山边小村", level: 2, wordCount: 3120),
+            TocRulePreviewChapter(id: 2, title: "第二章 青牛镇", level: 2, wordCount: 2890),
+            TocRulePreviewChapter(id: 3, title: "第二卷 初入修仙界", level: 1, wordCount: 62400),
+        ],
+        previewCurrentTotalChapters: 12,
         onApplied: {}
     )
 }

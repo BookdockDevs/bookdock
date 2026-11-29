@@ -94,20 +94,6 @@ struct ReaderAutoReadingPreferences: Codable, Equatable {
     var showProgressBar: Bool = true
 }
 
-enum ReaderTranslationSourcePreference: String, Codable, CaseIterable, Identifiable {
-    case system
-    case instance
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .system: return bookDockText("系统翻译")
-        case .instance: return bookDockText("实例翻译")
-        }
-    }
-}
-
 struct ReaderSpeechPreferences: Codable, Equatable {
     var engine: InstanceSpeechConfiguration.Engine = .system
     var serviceID: String? = nil
@@ -121,7 +107,6 @@ enum ReaderPreferencesStore {
     private static let customPresetsKey = "bookdock.reader.customPresets"
     private static let highlightMemoryKey = "bookdock.reader.highlightMemory"
     private static let autoReadingKey = "bookdock.reader.autoReadingPreferences"
-    private static let translationSourceKey = "bookdock.reader.translationSource"
     private static let translationEngineIDKey = "bookdock.reader.translationEngineID"
     private static let translationTargetLangKey = "bookdock.reader.translationTargetLang"
     private static let speechPreferencesKey = "bookdock.reader.speechPreferences"
@@ -135,23 +120,11 @@ enum ReaderPreferencesStore {
     }
 
     static func loadTranslationTargetLang() -> String {
-        UserDefaults.standard.string(forKey: translationTargetLangKey) ?? "zh-CN"
+        UserDefaults.standard.string(forKey: translationTargetLangKey) ?? "zh-Hans"
     }
 
     static func saveTranslationTargetLang(_ lang: String) {
         UserDefaults.standard.set(lang, forKey: translationTargetLangKey)
-    }
-
-    static func loadTranslationSource() -> ReaderTranslationSourcePreference {
-        guard let raw = UserDefaults.standard.string(forKey: translationSourceKey),
-              let value = ReaderTranslationSourcePreference(rawValue: raw) else {
-            return .system
-        }
-        return value
-    }
-
-    static func saveTranslationSource(_ source: ReaderTranslationSourcePreference) {
-        UserDefaults.standard.set(source.rawValue, forKey: translationSourceKey)
     }
 
     static func loadSpeechPreferences() -> ReaderSpeechPreferences {

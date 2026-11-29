@@ -400,10 +400,12 @@ struct ArchiveStatsDetailView: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 150)
             } else {
+                let barWidth: MarkDimension = trendBuckets.count <= 5 ? .fixed(28) : (trendBuckets.count <= 12 ? .fixed(16) : .automatic)
                 Chart(trendBuckets) { bucket in
                     BarMark(
                         x: .value("Period", bucket.key),
-                        y: .value("Minutes", bucket.minutes)
+                        y: .value("Minutes", bucket.minutes),
+                        width: barWidth
                     )
                     .foregroundStyle(
                         selectedTrendKey == nil || selectedTrendKey == bucket.key
@@ -1028,13 +1030,6 @@ struct ArchiveStatsDetailView: View {
             return bookDockText("\(m / 60)小时\(m % 60)分")
         }
         return bookDockText("\(m)分")
-    }
-
-    private func formatCompactWords(_ words: Int) -> String {
-        if words >= 10_000 {
-            return String(format: "%.1f%@", Double(words) / 10_000.0, bookDockText("万字"))
-        }
-        return "\(words) \(bookDockText("字"))"
     }
 
     private func loadStats(includeYearly: Bool) async {

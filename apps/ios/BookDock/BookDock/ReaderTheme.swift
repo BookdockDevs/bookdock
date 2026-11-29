@@ -9,9 +9,25 @@ struct ReaderTheme: Codable, Equatable {
     var bookSettings: String? = nil
     var availableFonts: [String] = []
     var availableFontNames: [String: String]? = nil
+    var ownedAccountFontIDs: Set<String>? = nil
+    var instanceFontIDs: Set<String>? = nil
     var activePresetId: String? = nil
 
     private static let deviceConfigKey = "bookdock.reader.deviceConfig"
+
+    static func orderedFontIDs(_ available: [String], using preference: [String]) -> [String] {
+        var remaining = Set(available)
+        let ordered = preference.filter { remaining.remove($0) != nil }
+        return ordered + available.filter { remaining.contains($0) }
+    }
+
+    static func replacingAccountFontOrder(_ previous: [String], with ids: [String]) -> [String] {
+        let changed = Set(ids)
+        var replacements = ids.makeIterator()
+        var merged = previous.compactMap { changed.contains($0) ? replacements.next() : $0 }
+        while let id = replacements.next() { merged.append(id) }
+        return merged
+    }
 
     static func device(for content: ReadingContent) -> Self {
         Self().withDeviceSettings(for: content, account: nil)
@@ -24,11 +40,9 @@ struct ReaderTheme: Codable, Equatable {
         theme.activePresetId = Self.activePreset(for: account)
         theme.deviceThemes = ReadingResources.deviceThemes()
         let fonts = (try? ReadingResources.deviceFonts()) ?? []
-        var names = theme.availableFontNames ?? [:]
-        for font in fonts where !theme.availableFonts.contains(font.id) {
-            theme.availableFonts.append(font.id)
-            names[font.id] = font.name
-        }
+        theme.availableFonts = theme.availableFonts.filter { !$0.hasPrefix("device-") } + fonts.map(\.id)
+        var names = (theme.availableFontNames ?? [:]).filter { !$0.key.hasPrefix("device-") }
+        for font in fonts { names[font.id] = font.name }
         theme.availableFontNames = names
         return theme
     }
@@ -42,12 +56,22 @@ struct ReaderTheme: Codable, Equatable {
 
     private static func deviceSettings() -> String? {
         let defaults = UserDefaults.standard
-        if let saved = defaults.string(forKey: deviceConfigKey) { return saved }
+        let legacyConversion = defaults.string(forKey: "bookdock.reader.chineseConversion")
+            .flatMap(ReaderControls.ChineseConversion.init(rawValue:))?.rawValue
+        if let saved = defaults.string(forKey: deviceConfigKey) {
+            guard let legacyConversion, var config = try? configObject(saved),
+                  (config["global"] as? [String: Any])?["chineseConversion"] == nil else { return saved }
+            editDefaults(["chineseConversion": legacyConversion], in: &config)
+            guard let updated = try? serialize(config) else { return saved }
+            defaults.set(updated, forKey: deviceConfigKey)
+            return updated
+        }
         let legacy = ReaderPreferencesStore.loadGlobalAppearance()
         var global = legacyFields(legacy)
         let showMarginals = legacy.marginalsVisible ?? ReaderPreferencesStore.loadShowHeaderFooter()
         global["showHeader"] = showMarginals
         global["showFooter"] = showMarginals
+        global["chineseConversion"] = legacyConversion
         if legacy.palette != .system {
             let isNight = legacy.palette == .night
             global["readingThemeMode"] = isNight ? "dark" : "light"
@@ -115,6 +139,24 @@ struct ReaderTheme: Codable, Equatable {
             }
         }
         return items
+    }
+
+    var chineseConversion: ReaderControls.ChineseConversion {
+        func mode(_ value: Any?) -> ReaderControls.ChineseConversion? {
+            (value as? String).flatMap(ReaderControls.ChineseConversion.init(rawValue:))
+        }
+        let book = Self.bookObject(bookSettings)
+        if let bookMode = mode((book["display"] as? [String: Any])?["chineseConversion"]) { return bookMode }
+
+        if let active = availablePresets.first(where: { $0.id == activePresetId }),
+           let config = try? Self.configObject(active.fromAccount == true ? readingConfig : deviceConfig),
+           let presets = config["presets"] as? [[String: Any]],
+           let preset = presets.first(where: { $0["id"] as? String == active.id }),
+           let presetMode = mode((preset["snapshot"] as? [String: Any])?["chineseConversion"]) {
+            return presetMode
+        }
+        let device = try? Self.configObject(deviceConfig)
+        return mode((device?["global"] as? [String: Any])?["chineseConversion"]) ?? .off
     }
 
     static func activePreset(for account: ServerAccount?) -> String? {

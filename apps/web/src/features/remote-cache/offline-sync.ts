@@ -22,6 +22,7 @@ import {
 import { useRemoteCacheStore } from './remote-cache.store'
 
 const inFlightFlushes = new Set<string>()
+const inFlightProgress = new Map<string, Promise<boolean>>()
 let initialized = false
 
 export function isOfflineOrNetworkError(error: unknown): boolean {
@@ -91,6 +92,64 @@ export function applyOfflineNoteOps(
   return list
 }
 
+export function flushRemotePendingProgress(
+  accountId: string,
+  bookId: string,
+  repository: RemoteBookCacheRepository = remoteBookCache,
+): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve(false)
+  const scopeKey = remoteCacheScopeKey(accountId)
+  const key = JSON.stringify([scopeKey, bookId])
+  const running = inFlightProgress.get(key)
+  if (running) return running
+
+  const sync = async () => {
+    const progressPath = `/progress/${encodeURIComponent(bookId)}`
+    const readProgress = () => apiGet<{ data: ReadingProgressRes | null }>(
+      withReveal(`${progressPath}?expectedUserId=${encodeURIComponent(accountId)}`),
+    )
+    while (useAuthStore.getState().user?.id === accountId) {
+      const pending = await repository.beginPendingProgress(scopeKey, bookId)
+      if (!pending) return true
+      try {
+        const expected = pending.body.expectedUpdatedAt
+        const latest = expected === undefined && !pending.body.requestId ? await readProgress() : undefined
+        if (latest?.data) await repository.finishPendingProgress(pending, 'progressConflict')
+        if (useAuthStore.getState().user?.id !== accountId) return false
+        const res = latest?.data ? latest : await apiPut<{ data: ReadingProgressRes | null }>(
+          withReveal(progressPath),
+          { ...pending.body, expectedUserId: pending.body.expectedUserId ?? accountId, expectedUpdatedAt: expected ?? null },
+        )
+        if (!res.data) return false
+        await repository.finishPendingProgress(pending, res.data, !latest?.data)
+        await projectProgress(res.data)
+      } catch (error) {
+        if (isOfflineOrNetworkError(error) || !(error instanceof ApiError)) return false
+        const reason = readingSyncRejection(error.status ?? 0, error.code)
+        if (!reason) return true
+        await repository.finishPendingProgress(pending, reason)
+        if (reason === 'progressConflict' && useAuthStore.getState().user?.id === accountId) {
+          const latest = await readProgress().catch(() => null)
+          if (latest?.data) await repository.finishPendingProgress(pending, latest.data)
+          if (latest) await projectProgress(latest.data)
+        }
+      }
+    }
+    return false
+  }
+
+  async function projectProgress(confirmed: ReadingProgressRes | null) {
+    const newer = await repository.getPendingProgress(scopeKey, bookId)
+    if (useAuthStore.getState().user?.id !== accountId) return
+    queryClient.setQueryData(['progress', bookId, 'user'], { data: mergePendingProgress(confirmed, newer) })
+    if (!newer) void queryClient.invalidateQueries({ queryKey: ['progress', bookId, 'user'] })
+  }
+
+  const started = sync().finally(() => { inFlightProgress.delete(key) })
+  inFlightProgress.set(key, started)
+  return started
+}
+
 export async function flushRemoteOfflineOutbox(
   accountId: string,
   targetBookId?: string,
@@ -108,51 +167,7 @@ export async function flushRemoteOfflineOutbox(
     const bookIds = targetBookId ? (summary[targetBookId] ? [targetBookId] : []) : Object.keys(summary)
     for (const bookId of bookIds) {
       if (useAuthStore.getState().user?.id !== accountId) break
-
-      const pendingProgress = await repository.getPendingProgress(scopeKey, bookId)
-      if (pendingProgress) {
-        const progressPath = `/progress/${encodeURIComponent(bookId)}`
-        const readProgress = () => apiGet<{ data: ReadingProgressRes | null }>(
-          withReveal(`${progressPath}?expectedUserId=${encodeURIComponent(accountId)}`),
-        )
-        try {
-          const expected = pendingProgress.body.expectedUpdatedAt
-          const latest = expected === undefined ? await readProgress() : undefined
-          if (latest?.data) {
-            await repository.finishPendingProgress(pendingProgress, 'progressConflict')
-          }
-          if (useAuthStore.getState().user?.id !== accountId) break
-          const res = latest?.data ? latest : await apiPut<{ data: ReadingProgressRes | null }>(
-            withReveal(progressPath),
-            { ...pendingProgress.body, expectedUserId: pendingProgress.body.expectedUserId ?? accountId,
-              expectedUpdatedAt: expected ?? null },
-          )
-          const received = res.data
-          if (!received) continue
-          await repository.finishPendingProgress(pendingProgress, received)
-          if (useAuthStore.getState().user?.id === accountId) {
-            const newer = await repository.getPendingProgress(scopeKey, bookId)
-            if (useAuthStore.getState().user?.id === accountId) {
-              queryClient.setQueryData(['progress', bookId, 'user'], { data: mergePendingProgress(received, newer) })
-              if (!newer) void queryClient.invalidateQueries({ queryKey: ['progress', bookId, 'user'] })
-            }
-          }
-        } catch (error) {
-          if (isOfflineOrNetworkError(error)) continue
-          if (!(error instanceof ApiError)) continue
-          const reason = readingSyncRejection(error.status ?? 0, error.code)
-          if (reason) await repository.finishPendingProgress(pendingProgress, reason)
-          if (reason === 'progressConflict' && useAuthStore.getState().user?.id === accountId) {
-            const latest = await readProgress().catch(() => null)
-            if (latest?.data) await repository.finishPendingProgress(pendingProgress, latest.data)
-            const newer = await repository.getPendingProgress(scopeKey, bookId)
-            if (latest && useAuthStore.getState().user?.id === accountId) {
-              queryClient.setQueryData(['progress', bookId, 'user'], { data: mergePendingProgress(latest.data, newer) })
-              if (!newer) void queryClient.invalidateQueries({ queryKey: ['progress', bookId, 'user'] })
-            }
-          }
-        }
-      }
+      if (!await flushRemotePendingProgress(accountId, bookId, repository)) continue
 
       let ops = await repository.getPendingNoteOps(scopeKey, bookId)
       if (ops.length > 0) {

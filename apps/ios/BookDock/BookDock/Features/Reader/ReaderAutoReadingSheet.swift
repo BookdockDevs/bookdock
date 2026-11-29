@@ -185,7 +185,6 @@ struct ReaderAutoReadingSheet: View {
                             get: { preferences.mode },
                             set: { next in
                                 preferences.mode = next
-                                ReaderPreferencesStore.saveAutoReadingPreferences(preferences)
                                 onConfigure(next, preferences.speed)
                             }
                         )) {
@@ -210,7 +209,6 @@ struct ReaderAutoReadingSheet: View {
                                     let speed = min(100, max(1, Int(next.rounded())))
                                     guard speed != preferences.speed else { return }
                                     preferences.speed = speed
-                                    ReaderPreferencesStore.saveAutoReadingPreferences(preferences)
                                     onConfigure(effectiveMode, speed)
                                 }
                             ),
@@ -227,13 +225,12 @@ struct ReaderAutoReadingSheet: View {
                             get: { preferences.showProgressBar },
                             set: { next in
                                 preferences.showProgressBar = next
-                                ReaderPreferencesStore.saveAutoReadingPreferences(preferences)
                             }
                         ))
                     }
                 }
 
-                if let error = state?.error, !error.isEmpty {
+                if let error = state?.errorMessage {
                     Section {
                         Text(error)
                             .font(.footnote)
@@ -332,36 +329,65 @@ private struct AutoReadingPreviewPage: View {
         }
 }
 
-#Preview("Running Overlay") {
-    let runningState = ReaderControls.AutoReadingState(
-        status: .running,
+#Preview("Auto Reading - Reader Controls") {
+    @Previewable @State var status: ReaderControls.AutoReadingState.Status = .idle
+    @Previewable @State var showingSettings = false
+    @Previewable @State var preferences = ReaderAutoReadingPreferences()
+
+    let state = ReaderControls.AutoReadingState(
+        status: status,
         mode: .timed,
-        speed: 60,
+        speed: preferences.speed,
         error: nil,
-        stepStartedAt: Date.now.timeIntervalSince1970 * 1_000 - 3_000,
-        stepDuration: 8_000,
-        stepRemaining: 5_000
+        stepStartedAt: status == .running ? Date.now.timeIntervalSince1970 * 1_000 : nil,
+        stepDuration: status == .idle ? nil : 8_000,
+        stepRemaining: status == .paused ? 5_000 : nil
     )
-    ZStack {
+    return ZStack {
         AutoReadingPreviewPage()
         VStack {
             ReaderAutoReadingProgressBar(
-                state: runningState,
+                state: state,
                 isScrolling: false,
-                enabled: true
+                enabled: preferences.showProgressBar
+            )
+            ReaderTopBar(
+                busy: false,
+                timerRunning: false,
+                timerLocked: false,
+                canBookmark: true,
+                autoReadingStatus: status,
+                onClose: {},
+                onBookmark: {},
+                onToggleTimer: {},
+                onAutoReading: { status = status == .running ? .paused : .running }
             )
             Spacer()
-            HStack {
-                Spacer()
-                ReaderAutoReadingPill(
-                    state: runningState,
-                    onTogglePause: {},
-                    onOpenSettings: {},
-                    onStop: {}
-                )
+            if status != .idle {
+                HStack {
+                    Spacer()
+                    ReaderAutoReadingPill(
+                        state: state,
+                        onTogglePause: { status = status == .running ? .paused : .running },
+                        onOpenSettings: { showingSettings = true },
+                        onStop: { status = .idle }
+                    )
+                }
+                .padding(.trailing, 16)
+                .padding(.bottom, 24)
             }
-            .padding(.trailing, 16)
-            .padding(.bottom, 24)
         }
+    }
+    .sheet(isPresented: $showingSettings) {
+        ReaderAutoReadingSheet(
+            isScrolling: false,
+            state: state,
+            preferences: $preferences,
+            onStart: { status = .running },
+            onPause: { status = .paused },
+            onResume: { status = .running },
+            onStop: { status = .idle },
+            onConfigure: { _, _ in }
+        )
     }
 }

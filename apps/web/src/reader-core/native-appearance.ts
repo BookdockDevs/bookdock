@@ -144,7 +144,7 @@ function buildNativeAppearancePatch(
 }
 
 function resolveNativeThemeState(input: NativeReadingThemeInput | undefined, systemDark: boolean) {
-  const account = parseReadingConfig(input?.readingConfig)
+  const account = parseReadingConfig(input?.readingConfig, { preservePartialPresets: true })
   const device = parseJSON(input?.deviceConfig) as ReturnType<typeof parseReadingConfig>
   const rawBook = parseJSON(input?.bookSettings) as { layout?: { lineHeight?: unknown } } | undefined
   const parsedBook = readerBookSettingsSchema.safeParse({ ...rawBook, layout: { ...rawBook?.layout, lineHeight: undefined } })

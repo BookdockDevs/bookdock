@@ -429,7 +429,11 @@ async function loadPublication() {
         if (generation !== speechGeneration) return null
         pauseInlineMedia()
         const tts = await reader.initTTS(false) ?? reader.tts
-        const range = reader.lastLocation?.range
+        const retryPosition = segment?.cfi ? reader.resolveCFI(segment.cfi) : null
+        const retryRange = tts && retryPosition?.index === reader.renderer.primaryIndex
+          ? retryPosition.anchor?.(tts.doc)
+          : null
+        const range = retryRange ?? reader.lastLocation?.range
         if (tts && range?.startContainer.ownerDocument === tts.doc) tts.from(range, { highlight: false })
         if (tts && !tts.currentDetail()) tts.start({ highlight: false })
         if (generation !== speechGeneration) {
@@ -514,8 +518,10 @@ async function loadPublication() {
       const element = node?.nodeType === 1 ? node : node?.parentElement
       const paragraph = element?.closest('p, li, blockquote, pre, h1, h2, h3, h4, h5, h6')?.textContent
       const text = includeChapter ? doc?.body?.innerText?.trim().slice(0, 72_000) : null
+      const sectionId = book.sections?.[index]?.id
       return {
         index, title: reader.getProgressOf(index)?.tocItem?.label?.slice(0, 240) ?? null,
+        href: typeof sectionId === 'string' ? sectionId : null,
         paragraph: paragraph?.trim().slice(0, 8_000) ?? null, text: text ?? null,
       }
     },

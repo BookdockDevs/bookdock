@@ -151,6 +151,10 @@ struct ReaderFontOption: Identifiable, Equatable {
     let name: String
     let isLatin: Bool
     let isServer: Bool
+    var isInstance = false
+    var canDelete = false
+
+    var isDevice: Bool { isServer && id.hasPrefix("device-") }
 
     static let systemFonts: [ReaderFontOption] = [
         ReaderFontOption(id: "sans-serif", name: bookDockText("黑体"), isLatin: false, isServer: false),
@@ -165,6 +169,7 @@ struct ReaderFontOption: Identifiable, Equatable {
 struct ReaderAppearanceSnapshot {
     let fontFamily: String
     let cjkFontFamily: String
+    let unavailableFontIDs: Set<String>
     let fontSize: Int
     let fontWeight: Int
     let overrideBookFont: Bool
@@ -223,7 +228,7 @@ struct ReaderAppearanceSnapshot {
     }
 
     var primaryFontLabel: String {
-        selectedPrimaryFont?.name ?? fontOptions.first?.name ?? bookDockText("黑体")
+        selectedPrimaryFont?.name ?? bookDockText("默认字体")
     }
 
     init(
@@ -232,6 +237,8 @@ struct ReaderAppearanceSnapshot {
         fallbackShowHeaderFooter: Bool,
         availableFonts: [String],
         availableFontNames: [String: String],
+        instanceFontIDs: Set<String> = [],
+        deletableAccountFontIDs: Set<String> = [],
         isTXT: Bool,
         chineseConversion: ReaderControls.ChineseConversion = .off
     ) {
@@ -241,6 +248,7 @@ struct ReaderAppearanceSnapshot {
 
         fontFamily = values["fontFamily"] as? String ?? "sans-serif"
         cjkFontFamily = values["cjkFontFamily"] as? String ?? "sans-serif"
+        unavailableFontIDs = Set(values["unavailableFontIds"] as? [String] ?? [])
         fontSize = Self.int(values["fontSize"]) ?? fallbackAppearance.fontSize
         fontWeight = Self.int(values["fontWeight"]) ?? 400
         overrideBookFont = values["overrideBookFont"] as? Bool ?? false
@@ -294,7 +302,8 @@ struct ReaderAppearanceSnapshot {
         let existingIDs = Set(fonts.map(\.id))
         for id in availableFonts where !existingIDs.contains(id) {
             let name = availableFontNames[id] ?? id
-            fonts.append(ReaderFontOption(id: id, name: name, isLatin: false, isServer: true))
+            fonts.append(ReaderFontOption(id: id, name: name, isLatin: false, isServer: true,
+                                         isInstance: instanceFontIDs.contains(id), canDelete: deletableAccountFontIDs.contains(id)))
         }
         fontOptions = fonts
     }
@@ -353,8 +362,7 @@ struct ReaderAppearanceSheet: View {
     var onSetCss: (ReaderCssMode, String?) -> Void = { _, _ in }
     var onToggleHighlight: (String) -> Void = { _ in }
     let onSetThemeMode: (ReaderThemeMode) -> Void
-    let onApplyPreset: (ReaderPresetItem) -> Void
-    let onClearPreset: () -> Void
+    let onSelectPreset: (String?) -> Void
     var onSavePreset: (String) -> Void = { _ in }
     var onDeletePreset: (ReaderPresetItem) -> Void = { _ in }
     let onToggleBookOverrideGroup: (ReaderSettingGroup, Bool) -> Void
@@ -364,6 +372,7 @@ struct ReaderAppearanceSheet: View {
     var accountThemesRaw: String? = nil
     var onImportDeviceFont: (URL) async throws -> Void = { _ in }
     var onUploadServerFont: (URL) async throws -> Void = { _ in }
+    var onRetryFont: () -> Void = {}
     var onDeleteFont: (String, Bool) async throws -> Void = { _, _ in }
     var onReorderDeviceFonts: ([String]) async throws -> Void = { _ in }
     var onReorderAccountFonts: ([String]) async throws -> Void = { _ in }
@@ -438,15 +447,6 @@ struct ReaderAppearanceSheet: View {
         return "\(bookDockText("行间距")) \(line) · \(indent)"
     }
 
-    private var displaySummary: String {
-        switch (snapshot.showHeader, snapshot.showFooter) {
-        case (true, true): return bookDockText("页眉与页脚")
-        case (true, false): return bookDockText("仅页眉")
-        case (false, true): return bookDockText("仅页脚")
-        case (false, false): return bookDockText("隐藏页眉页脚")
-        }
-    }
-
     private var appearanceMixSummary: String {
         var parts: [String] = []
         if let palette = snapshot.palettes.first(where: { $0.id == snapshot.effectivePaletteId }) {
@@ -509,6 +509,7 @@ struct ReaderAppearanceSheet: View {
                         dismiss()
                     } label: {
                         Label(bookDockText("关闭"), systemImage: "xmark")
+                            .foregroundStyle(.primary)
                     }
                 }
             }
@@ -532,6 +533,7 @@ struct ReaderAppearanceSheet: View {
                         onToggleBookOverride: { onToggleBookOverrideGroup(.font, $0) },
                         onImportDeviceFont: onImportDeviceFont,
                         onUploadServerFont: onUploadServerFont,
+                        onRetryFont: onRetryFont,
                         onDeleteFont: onDeleteFont,
                         onReorderDeviceFonts: onReorderDeviceFonts,
                         onReorderAccountFonts: onReorderAccountFonts,
@@ -572,7 +574,7 @@ struct ReaderAppearanceSheet: View {
                     ReaderPresetManagerView(
                         presets: presets,
                         activePresetID: activePresetID,
-                        onApplyPreset: onApplyPreset,
+                        onSelectPreset: selectPreset,
                         onDeletePreset: onDeletePreset
                     )
                 }
@@ -595,7 +597,7 @@ struct ReaderAppearanceSheet: View {
             if !presets.isEmpty {
                 ForEach(presets) { preset in
                     Button {
-                        onApplyPreset(preset)
+                        selectPreset(preset)
                     } label: {
                         if activePresetID == preset.id {
                             Label(preset.name, systemImage: "checkmark")
@@ -604,18 +606,8 @@ struct ReaderAppearanceSheet: View {
                         }
                     }
                 }
-            }
-
-            if activePresetID != nil {
                 Divider()
-                Button {
-                    onClearPreset()
-                } label: {
-                    Label(bookDockText("返回全局配置"), systemImage: "arrow.uturn.backward")
-                }
             }
-
-            Divider()
 
             Button {
                 newPresetName = ""
@@ -639,7 +631,12 @@ struct ReaderAppearanceSheet: View {
                 Image(systemName: "chevron.down")
                     .font(.caption2.weight(.semibold))
             }
+            .foregroundStyle(.primary)
         }
+    }
+
+    private func selectPreset(_ preset: ReaderPresetItem) {
+        onSelectPreset(activePresetID == preset.id ? nil : preset.id)
     }
 
     private var themeModeMenu: some View {
@@ -657,6 +654,7 @@ struct ReaderAppearanceSheet: View {
             }
         } label: {
             Image(systemName: snapshot.themeMode.systemImage)
+                .foregroundStyle(.primary)
                 .accessibilityLabel(bookDockText("日夜模式"))
         }
     }
@@ -923,8 +921,20 @@ struct ReaderAppearanceSheet: View {
                         lineWidth: selected ? 2.2 : 0.8
                     )
             )
+            .overlay(alignment: .topTrailing) {
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(4)
+                        .background(Color(.systemBackground), in: Circle())
+                        .padding(4)
+                        .accessibilityHidden(true)
+                }
+            }
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var detailGrid: some View {
@@ -948,8 +958,7 @@ struct ReaderAppearanceSheet: View {
             detailTile(
                 route: .display,
                 title: bookDockText("显示"),
-                systemImage: "eye",
-                summary: displaySummary
+                systemImage: "eye"
             )
             detailTile(
                 route: .theme,
@@ -964,7 +973,7 @@ struct ReaderAppearanceSheet: View {
         route: ReaderAppearanceRoute,
         title: String,
         systemImage: String,
-        summary: String
+        summary: String? = nil
     ) -> some View {
         Button {
             path.append(route)
@@ -984,10 +993,11 @@ struct ReaderAppearanceSheet: View {
                     Text(title)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text(summary)
+                    Text(summary ?? "")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(1, reservesSpace: true)
+                        .accessibilityHidden(summary == nil)
                 }
             }
             .padding(.horizontal, 14)
@@ -1032,7 +1042,7 @@ struct ReaderAppearanceSheet: View {
                 Spacer(minLength: 8)
                 Text(bookOverrideSummary)
                     .font(.subheadline)
-                    .foregroundStyle(bookOverrideGroups.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.accentColor))
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.caption2.weight(.semibold))
@@ -1103,12 +1113,14 @@ private struct ReaderFontSettingsView: View {
     let onToggleBookOverride: (Bool) -> Void
     let onImportDeviceFont: (URL) async throws -> Void
     let onUploadServerFont: (URL) async throws -> Void
+    let onRetryFont: () -> Void
     let onDeleteFont: (String, Bool) async throws -> Void
     let onReorderDeviceFonts: ([String]) async throws -> Void
     let onReorderAccountFonts: ([String]) async throws -> Void
     let onExportFont: (String, Bool) async throws -> CatalogFile
 
     @State private var importTarget: ImportTarget?
+    @State private var editMode: EditMode = .inactive
     @State private var busy = false
     @State private var pendingDelete: (font: ReaderFontOption, isDevice: Bool)?
     @State private var sharedFile: SharedExportFile?
@@ -1126,11 +1138,11 @@ private struct ReaderFontSettingsView: View {
     }
 
     private var deviceFonts: [ReaderFontOption] {
-        snapshot.fontOptions.filter { $0.isServer && $0.id.hasPrefix("device-") }
+        snapshot.fontOptions.filter(\.isDevice)
     }
 
     private var serverFonts: [ReaderFontOption] {
-        snapshot.fontOptions.filter { $0.isServer && !$0.id.hasPrefix("device-") }
+        snapshot.fontOptions.filter { $0.isServer && !$0.isDevice }
     }
 
     private var cjkFonts: [ReaderFontOption] {
@@ -1141,69 +1153,22 @@ private struct ReaderFontSettingsView: View {
         snapshot.selectedPrimaryFont?.isLatin == true
     }
 
-    private var canReorder: Bool {
-        deviceFonts.count > 1 || serverFonts.count > 1
-    }
+    private var isReordering: Bool { editMode == .active }
 
     var body: some View {
         List {
-            Section {
-                ForEach(systemFonts) { option in
-                    fontRow(option, selected: snapshot.fontFamily == option.id) {
-                        onUpdateFields(["fontFamily": option.id])
+            if isReordering {
+                reorderSection(bookDockText("本机"), fonts: deviceFonts, onReorder: onReorderDeviceFonts)
+                reorderSection(bookDockText("服务器"), fonts: serverFonts, onReorder: onReorderAccountFonts)
+            } else {
+                Section {
+                    ForEach(systemFonts + deviceFonts + serverFonts) { option in
+                        primaryFontRow(option)
                     }
                 }
             }
 
-            if !deviceFonts.isEmpty {
-                Section(bookDockText("本机字体")) {
-                    ForEach(deviceFonts) { option in
-                        fontRow(option, selected: snapshot.fontFamily == option.id) {
-                            onUpdateFields(["fontFamily": option.id])
-                        }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(bookDockText("删除"), role: .destructive) {
-                                pendingDelete = (option, true)
-                            }
-                            Button(bookDockText("导出")) {
-                                exportFont(option.id, isDevice: true)
-                            }
-                            .tint(.secondary)
-                        }
-                    }
-                    .onMove { source, destination in
-                        var ids = deviceFonts.map(\.id)
-                        ids.move(fromOffsets: source, toOffset: destination)
-                        runAction { try await onReorderDeviceFonts(ids) }
-                    }
-                }
-            }
-
-            if !serverFonts.isEmpty {
-                Section(bookDockText("服务器字体")) {
-                    ForEach(serverFonts) { option in
-                        fontRow(option, selected: snapshot.fontFamily == option.id) {
-                            onUpdateFields(["fontFamily": option.id])
-                        }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(bookDockText("删除"), role: .destructive) {
-                                pendingDelete = (option, false)
-                            }
-                            Button(bookDockText("导出")) {
-                                exportFont(option.id, isDevice: false)
-                            }
-                            .tint(.secondary)
-                        }
-                    }
-                    .onMove { source, destination in
-                        var ids = serverFonts.map(\.id)
-                        ids.move(fromOffsets: source, toOffset: destination)
-                        runAction { try await onReorderAccountFonts(ids) }
-                    }
-                }
-            }
-
-            if showCjkPicker {
+            if !isReordering && showCjkPicker {
                 Section(bookDockText("中文字体")) {
                     ForEach(cjkFonts) { option in
                         fontRow(option, selected: snapshot.cjkFontFamily == option.id) {
@@ -1244,7 +1209,7 @@ private struct ReaderFontSettingsView: View {
                 if busy {
                     ProgressView()
                 }
-                if canReorder {
+                if isReordering || snapshot.fontOptions.contains(where: \.isServer) {
                     EditButton()
                 }
                 if canManageServerResources {
@@ -1275,6 +1240,7 @@ private struct ReaderFontSettingsView: View {
                 }
             }
         }
+        .environment(\.editMode, $editMode)
         .fileImporter(
             isPresented: Binding(
                 get: { importTarget != nil },
@@ -1357,17 +1323,78 @@ private struct ReaderFontSettingsView: View {
         }
     }
 
-    private func fontRow(_ option: ReaderFontOption, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack {
-                Text(option.name)
-                    .foregroundStyle(.primary)
-                Spacer()
-                if selected {
-                    Image(systemName: "checkmark")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
+    @ViewBuilder
+    private func reorderSection(_ title: String, fonts: [ReaderFontOption],
+                                onReorder: @escaping ([String]) async throws -> Void) -> some View {
+        if !fonts.isEmpty {
+            Section(title) {
+                ForEach(fonts) { option in
+                    primaryFontRow(option)
+                        .moveDisabled(busy || fonts.count < 2)
                 }
+                .onMove { source, destination in
+                    var ids = fonts.map(\.id)
+                    ids.move(fromOffsets: source, toOffset: destination)
+                    runAction { try await onReorder(ids) }
+                }
+            }
+        }
+    }
+
+    private func primaryFontRow(_ option: ReaderFontOption) -> some View {
+        fontRow(option, selected: snapshot.fontFamily == option.id) {
+            onUpdateFields(["fontFamily": option.id])
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if option.isDevice || option.canDelete {
+                Button(bookDockText("删除"), role: .destructive) {
+                    pendingDelete = (option, option.isDevice)
+                }
+            }
+            if option.isServer {
+                Button(bookDockText("导出")) {
+                    exportFont(option.id, isDevice: option.isDevice)
+                }
+                .tint(.secondary)
+            }
+        }
+    }
+
+    private func fontRow(_ option: ReaderFontOption, selected: Bool, action: @escaping () -> Void) -> some View {
+        let usingFallback = selected && snapshot.unavailableFontIDs.contains(option.id)
+        return HStack {
+            Button(action: action) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(option.name)
+                            .foregroundStyle(.primary)
+                        if usingFallback {
+                            Text(bookDockText("暂用备用字体"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if isReordering && option.isServer && !option.isDevice {
+                        Text(bookDockText(option.isInstance ? "实例" : "账号"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if selected {
+                        Image(systemName: "checkmark")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+
+            if usingFallback {
+                Button(bookDockText("重试"), action: onRetryFont)
+                    .buttonStyle(.borderless)
             }
         }
     }
@@ -1791,6 +1818,7 @@ private struct ReaderThemeSettingsView: View {
         List {
             Section(bookDockText("配色")) {
                 ForEach(snapshot.palettes) { palette in
+                    let selected = snapshot.effectivePaletteId == palette.id
                     let scope = editableScope(kind: "palettes", id: palette.id)
                     Button {
                         onSelectPalette(palette.id)
@@ -1808,16 +1836,21 @@ private struct ReaderThemeSettingsView: View {
                                     Circle()
                                         .strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.8)
                                 )
+                                .accessibilityHidden(true)
                             Text(palette.name)
                                 .foregroundStyle(.primary)
                             Spacer()
-                            if snapshot.effectivePaletteId == palette.id {
+                            if selected {
                                 Image(systemName: "checkmark")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(Color.accentColor)
+                                    .accessibilityHidden(true)
                             }
                         }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         if let scope {
                             Button(bookDockText("删除"), role: .destructive) {
@@ -1852,9 +1885,13 @@ private struct ReaderThemeSettingsView: View {
                                     Image(systemName: "checkmark")
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(Color.accentColor)
+                                        .accessibilityHidden(true)
                                 }
                             }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             if let scope {
                                 Button(bookDockText("删除"), role: .destructive) {
@@ -1965,14 +2002,12 @@ private struct ReaderThemeSettingsView: View {
         .sheet(item: $editingPalette) { draft in
             ReaderPaletteEditorSheet(
                 initial: draft,
-                canChooseAccountScope: canManageAccountThemes,
                 onSave: onSavePalette
             )
         }
         .sheet(item: $editingCss) { draft in
             ReaderCssEditorSheet(
                 initial: draft,
-                canChooseAccountScope: canManageAccountThemes,
                 onSave: onSaveCssCard
             )
         }
@@ -2066,7 +2101,7 @@ private struct ReaderThemeSettingsView: View {
 private struct ReaderPresetManagerView: View {
     let presets: [ReaderPresetItem]
     let activePresetID: String?
-    let onApplyPreset: (ReaderPresetItem) -> Void
+    let onSelectPreset: (ReaderPresetItem) -> Void
     let onDeletePreset: (ReaderPresetItem) -> Void
 
     private var customPresets: [ReaderPresetItem] {
@@ -2083,7 +2118,7 @@ private struct ReaderPresetManagerView: View {
             } else {
                 ForEach(customPresets) { preset in
                     Button {
-                        onApplyPreset(preset)
+                        onSelectPreset(preset)
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -2098,9 +2133,11 @@ private struct ReaderPresetManagerView: View {
                                 Image(systemName: "checkmark")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(Color.accentColor)
+                                    .accessibilityHidden(true)
                             }
                         }
                     }
+                    .accessibilityAddTraits(activePresetID == preset.id ? .isSelected : [])
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                         Button(bookDockText("删除"), role: .destructive) {
                             onDeletePreset(preset)
@@ -2128,6 +2165,11 @@ private func formatStep(_ value: Double) -> String {
 
 #if DEBUG
 private struct ReaderAppearancePreviewHost: View {
+    private let presets = [
+        ReaderPresetItem(id: "p1", name: "夜间长文", fontSize: 19, lineHeight: 1.7, scrolling: true, palette: .night, isBuiltIn: false),
+        ReaderPresetItem(id: "p2", name: "大字分页", fontSize: 24, lineHeight: 1.8, scrolling: false, palette: .paper, isBuiltIn: false),
+    ]
+
     @Environment(\.colorScheme) private var colorScheme
     @State private var themeMode: ReaderThemeMode = .system
     @State private var lightThemeId = "paper"
@@ -2142,7 +2184,20 @@ private struct ReaderAppearancePreviewHost: View {
     @State private var horizontalPadding = 16.0
     @State private var scrolling = false
     @State private var pageAnimation = true
+    @State private var showHeader = true
+    @State private var showFooter = true
     @State private var bookOverrideGroups: Set<ReaderSettingGroup> = []
+    @State private var activePresetID: String?
+
+    init(showBookOverride: Bool = false) {
+        if showBookOverride {
+            _activePresetID = State(initialValue: "p1")
+            _bookOverrideGroups = State(initialValue: [.layout])
+            _fontSize = State(initialValue: 19)
+            _lineHeight = State(initialValue: 2.1)
+            _scrolling = State(initialValue: true)
+        }
+    }
 
     private var isDarkSlot: Bool {
         themeMode == .dark || (themeMode == .system && colorScheme == .dark)
@@ -2185,6 +2240,8 @@ private struct ReaderAppearancePreviewHost: View {
                         "horizontalPadding": horizontalPadding,
                         "scrolling": scrolling,
                         "pageAnimation": pageAnimation,
+                        "showHeader": showHeader,
+                        "showFooter": showFooter,
                         "mode": themeMode.rawValue,
                         "slot": isDarkSlot ? "dark" : "light",
                         "selectedThemeId": activePaletteId == activeThemeId ? activeThemeId : NSNull(),
@@ -2205,16 +2262,16 @@ private struct ReaderAppearancePreviewHost: View {
                     isTXT: false
                 ),
                 bookOverrideGroups: bookOverrideGroups,
-                presets: [
-                    ReaderPresetItem(id: "p1", name: "夜间长文", fontSize: 19, lineHeight: 1.7, scrolling: true, palette: .night, isBuiltIn: false),
-                ],
-                activePresetID: nil,
+                presets: presets,
+                activePresetID: activePresetID,
                 onUpdateFields: { fields, _ in
                     if let size = fields["fontSize"] as? Int { fontSize = size }
                     if let lh = fields["lineHeight"] as? Double { lineHeight = lh }
                     if let hp = fields["horizontalPadding"] as? Double { horizontalPadding = hp }
                     if let mode = fields["readingMode"] as? String { scrolling = mode == "scroll" }
                     if let anim = fields["pageAnimation"] as? Bool { pageAnimation = anim }
+                    if let enabled = fields["showHeader"] as? Bool { showHeader = enabled }
+                    if let enabled = fields["showFooter"] as? Bool { showFooter = enabled }
                 },
                 onSelectTheme: { id in
                     if isDarkSlot {
@@ -2240,8 +2297,13 @@ private struct ReaderAppearancePreviewHost: View {
                     }
                 },
                 onSetThemeMode: { themeMode = $0 },
-                onApplyPreset: { _ in },
-                onClearPreset: {},
+                onSelectPreset: { id in
+                    activePresetID = id
+                    let preset = presets.first { $0.id == id }
+                    fontSize = preset?.fontSize ?? 18
+                    scrolling = preset?.scrolling ?? false
+                    if !bookOverrideGroups.contains(.layout) { lineHeight = preset?.lineHeight ?? 1.6 }
+                },
                 onToggleBookOverrideGroup: { group, enabled in
                     if enabled { bookOverrideGroups.insert(group) } else { bookOverrideGroups.remove(group) }
                 },
@@ -2255,5 +2317,39 @@ private struct ReaderAppearancePreviewHost: View {
 
 #Preview("排版与主题") {
     ReaderAppearancePreviewHost()
+}
+
+#Preview("排版 · 命名预设与单书覆盖") {
+    ReaderAppearancePreviewHost(showBookOverride: true)
+}
+
+#Preview("字体 · 本机和实例资源") {
+    @Previewable @State var values: [String: Any] = [
+        "fontFamily": "sans-serif",
+        "unavailableFontIds": ["instance-preview"],
+    ]
+
+    NavigationStack {
+        ReaderFontSettingsView(
+            snapshot: ReaderAppearanceSnapshot(
+                values: values,
+                fallbackAppearance: ReaderAppearance(),
+                fallbackShowHeaderFooter: true,
+                availableFonts: ["device-preview", "personal-preview", "instance-preview"],
+                availableFontNames: [
+                    "device-preview": "本机样例字体",
+                    "personal-preview": "账号样例字体",
+                    "instance-preview": "实例样例字体",
+                ],
+                instanceFontIDs: ["instance-preview"], deletableAccountFontIDs: ["personal-preview"], isTXT: false
+            ),
+            isBookOverride: true, canManageServerResources: true,
+            onUpdateFields: { values.merge($0) { _, updated in updated } }, onToggleBookOverride: { _ in },
+            onImportDeviceFont: { _ in }, onUploadServerFont: { _ in },
+            onRetryFont: { values["unavailableFontIds"] = [String]() }, onDeleteFont: { _, _ in },
+            onReorderDeviceFonts: { _ in }, onReorderAccountFonts: { _ in },
+            onExportFont: { _, _ in throw ReaderServiceError.unavailable }
+        )
+    }
 }
 #endif

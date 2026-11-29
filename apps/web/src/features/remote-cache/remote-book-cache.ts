@@ -53,6 +53,12 @@ export interface OfflinePendingProgress {
   updatedAt: number
 }
 
+type ProgressOutboxEntry = OfflinePendingProgress | {
+  submitted: OfflinePendingProgress
+  next?: OfflinePendingProgress
+  nextWasSubmitted?: boolean
+}
+
 export type OfflineNoteOp =
   | {
       opId: string
@@ -246,26 +252,70 @@ export class RemoteBookCacheRepository {
     })
   }
 
-  async savePendingProgress(entry: OfflinePendingProgress): Promise<void> {
-    await this.transaction(['outbox'], 'readwrite', async (tx) => {
-      await request(tx.objectStore('outbox').put(entry, progressOutboxKey(entry.scopeKey, entry.bookId)))
+  async savePendingProgress(
+    entry: OfflinePendingProgress,
+    mode: 'pending' | 'afterPending' | 'submitted' = 'pending',
+  ): Promise<OfflinePendingProgress | null> {
+    return this.transaction(['outbox'], 'readwrite', async (tx) => {
+      const outbox = tx.objectStore('outbox')
+      const key = progressOutboxKey(entry.scopeKey, entry.bookId)
+      const current = await request<ProgressOutboxEntry | undefined>(outbox.get(key))
+      const latest = current && 'submitted' in current ? current.next ?? current.submitted : current
+      if (mode === 'afterPending' && !latest) return null
+      const pending = mode === 'afterPending'
+        ? { ...entry, body: { ...entry.body, expectedUpdatedAt: latest?.body.expectedUpdatedAt } }
+        : entry
+      if (current && 'submitted' in current) {
+        // Keep the original request intact so a lost response can be retried with the same payload.
+        await request(outbox.put({ submitted: current.submitted, next: pending, nextWasSubmitted: mode === 'submitted' }, key))
+      } else if (mode === 'submitted') {
+        await request(outbox.put({ submitted: entry, next: current }, key))
+      } else {
+        await request(outbox.put(pending, key))
+      }
+      return pending
     })
   }
 
   async getPendingProgress(scopeKey: string, bookId: string): Promise<OfflinePendingProgress | null> {
     return this.transaction(['outbox'], 'readonly', async (tx) => {
-      return await request<OfflinePendingProgress | undefined>(tx.objectStore('outbox').get(progressOutboxKey(scopeKey, bookId))) ?? null
+      const current = await request<ProgressOutboxEntry | undefined>(tx.objectStore('outbox').get(progressOutboxKey(scopeKey, bookId)))
+      return current && 'submitted' in current ? current.next ?? current.submitted : current ?? null
     })
   }
 
-  async finishPendingProgress(entry: OfflinePendingProgress, result: ReadingProgressRes | ReadingSyncRejection | null): Promise<void> {
+  async beginPendingProgress(scopeKey: string, bookId: string): Promise<OfflinePendingProgress | null> {
+    return this.transaction(['outbox'], 'readwrite', async (tx) => {
+      const outbox = tx.objectStore('outbox')
+      const key = progressOutboxKey(scopeKey, bookId)
+      const current = await request<ProgressOutboxEntry | undefined>(outbox.get(key))
+      if (!current) return null
+      if ('submitted' in current) return current.submitted
+      await request(outbox.put({ submitted: current }, key))
+      return current
+    })
+  }
+
+  async finishPendingProgress(entry: OfflinePendingProgress, result: ReadingProgressRes | ReadingSyncRejection | null, acknowledged = false): Promise<void> {
     await this.transaction(['outbox', 'books'], 'readwrite', async (tx) => {
       const { scopeKey, bookId } = entry
       const outbox = tx.objectStore('outbox')
       const key = progressOutboxKey(scopeKey, bookId)
-      const current = await request<OfflinePendingProgress | undefined>(outbox.get(key))
-      if (current && (entry.body.requestId ? current.body.requestId === entry.body.requestId : current.updatedAt === entry.updatedAt)) {
-        await request(outbox.delete(key))
+      const queued = await request<ProgressOutboxEntry | undefined>(outbox.get(key))
+      const current = queued && 'submitted' in queued ? queued.submitted : queued
+      if (current && current.body.requestId === entry.body.requestId &&
+          (entry.body.requestId !== undefined || current.updatedAt === entry.updatedAt)) {
+        const next = queued && 'submitted' in queued ? queued.next : undefined
+        if (next) {
+          const sameBase = next.revisionId === entry.revisionId && next.body.expectedUpdatedAt === entry.body.expectedUpdatedAt
+          const nextWasSubmitted = queued && 'submitted' in queued && queued.nextWasSubmitted
+          const pending = acknowledged && result && typeof result !== 'string' && sameBase && !nextWasSubmitted
+            ? { ...next, body: { ...next.body, expectedUpdatedAt: result.updatedAt } }
+            : next
+          await request(outbox.put(nextWasSubmitted ? { submitted: pending } : pending, key))
+        } else {
+          await request(outbox.delete(key))
+        }
       }
       if (typeof result === 'string') {
         const keys = `rejected:${bookKey(scopeKey, bookId)}`

@@ -65,13 +65,32 @@ struct ReaderTopBar: View {
     let timerRunning: Bool
     let timerLocked: Bool
     let canBookmark: Bool
-    let autoReadingActive: Bool
-    var speechActive: Bool = false
+    var autoReadingStatus: ReaderControls.AutoReadingState.Status = .idle
+    var canAutoRead = true
+    var speechState: ReaderSpeech.State = .idle
     let onClose: () -> Void
     let onBookmark: () -> Void
     let onToggleTimer: () -> Void
     let onAutoReading: () -> Void
     var onSpeech: (() -> Void)? = nil
+
+    private var autoReadingAction: (title: String, icon: String) {
+        switch autoReadingStatus {
+        case .idle: (bookDockText("自动阅读"), "play.circle")
+        case .running: (bookDockText("暂停自动阅读"), "pause.circle.fill")
+        case .paused: (bookDockText("继续自动阅读"), "play.circle.fill")
+        }
+    }
+
+    private var speechAction: (title: String, icon: String) {
+        switch speechState {
+        case .idle: (bookDockText("朗读"), "speaker.wave.2")
+        case .preparing: (bookDockText("准备中…"), "speaker.wave.2.fill")
+        case .playing: (bookDockText("暂停朗读"), "pause.fill")
+        case .paused: (bookDockText("继续朗读"), "play.fill")
+        case .failed: (bookDockText("重试朗读"), "arrow.clockwise")
+        }
+    }
 
     var body: some View {
         HStack {
@@ -88,15 +107,6 @@ struct ReaderTopBar: View {
             Spacer()
 
             HStack(spacing: 2) {
-                Button(action: onAutoReading) {
-                    Image(systemName: autoReadingActive ? "play.circle.fill" : "play.circle")
-                        .font(.body.weight(.medium))
-                        .frame(width: 42, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .disabled(busy)
-                .accessibilityLabel(bookDockText("自动阅读"))
-
                 Button(action: onBookmark) {
                     Image(systemName: "bookmark")
                         .font(.body.weight(.medium))
@@ -109,12 +119,15 @@ struct ReaderTopBar: View {
                 Menu {
                     if let onSpeech {
                         Button(action: onSpeech) {
-                            Label(
-                                bookDockText("朗读"),
-                                systemImage: speechActive ? "speaker.wave.2.fill" : "speaker.wave.2"
-                            )
+                            Label(speechAction.title, systemImage: speechAction.icon)
                         }
+                        .disabled(speechState == .preparing)
                     }
+
+                    Button(action: onAutoReading) {
+                        Label(autoReadingAction.title, systemImage: autoReadingAction.icon)
+                    }
+                    .disabled(busy || !canAutoRead)
 
                     Button {
                         onToggleTimer()
@@ -336,6 +349,16 @@ struct ReaderSelectionBubble: View {
             }
             .disabled(busy)
 
+            Divider()
+                .frame(height: 16)
+
+            Button(action: onCopy) {
+                Text(bookDockText("复制"))
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 10)
+            }
+
             if let onTranslate {
                 Divider()
                     .frame(height: 16)
@@ -362,14 +385,18 @@ struct ReaderSelectionBubble: View {
                 .disabled(busy)
             }
 
-            Divider()
-                .frame(height: 16)
+            if let onShare {
+                Divider()
+                    .frame(height: 16)
 
-            Button(action: onCopy) {
-                Text(bookDockText("复制"))
-                    .font(.subheadline.weight(.medium))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 10)
+                Button(action: onShare) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 10)
+                }
+                .disabled(busy)
+                .accessibilityLabel(bookDockText("分享"))
             }
 
             if let onReplace {
@@ -383,20 +410,6 @@ struct ReaderSelectionBubble: View {
                         .padding(.vertical, 10)
                 }
                 .disabled(busy)
-            }
-
-            if let onShare {
-                Divider()
-                    .frame(height: 16)
-
-                Button(action: onShare) {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.subheadline.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 10)
-                }
-                .disabled(busy)
-                .accessibilityLabel(bookDockText("分享"))
             }
         }
         .foregroundStyle(.primary)
@@ -558,7 +571,8 @@ private struct SquigglyLineShape: Shape {
             onCopy: {},
             onTranslate: {},
             onAskAI: {},
-            onReplace: {}
+            onReplace: {},
+            onShare: {}
         )
 
         VStack(spacing: 10) {
@@ -567,11 +581,11 @@ private struct SquigglyLineShape: Shape {
                 timerRunning: true,
                 timerLocked: false,
                 canBookmark: true,
-                autoReadingActive: false,
                 onClose: {},
                 onBookmark: {},
                 onToggleTimer: {},
-                onAutoReading: {}
+                onAutoReading: {},
+                onSpeech: {}
             )
 
             Spacer()

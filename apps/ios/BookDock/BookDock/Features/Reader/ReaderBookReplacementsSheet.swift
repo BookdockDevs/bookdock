@@ -71,6 +71,7 @@ struct ReaderBookReplacementsSheet: View {
                     Button(bookDockText("关闭")) {
                         dismiss()
                     }
+                    .tint(.primary)
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if busy {
@@ -82,13 +83,13 @@ struct ReaderBookReplacementsSheet: View {
                         } label: {
                             Image(systemName: "plus")
                         }
+                        .tint(.primary)
                         .disabled(busy)
                         .accessibilityLabel(bookDockText("新建规则"))
                     }
                 }
             }
         }
-        .tint(.primary)
         .sheet(isPresented: $creatingNew) {
             ReplacementRuleEditorSheet(
                 initial: nil,

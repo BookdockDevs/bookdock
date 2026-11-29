@@ -569,6 +569,42 @@ final class AppModel {
         if server === connection { serverPreferences = result }
     }
 
+    func isDirectoryModuleEnabled(_ kind: DirectoryKind) -> Bool {
+        if server != nil {
+            return serverPreferences?.library?.sidebarModules?.contains(kind.sidebarModuleKey) ?? true
+        }
+        return appPreferences.directoryModules.contains(kind)
+    }
+
+    var enabledDirectoryModules: [DirectoryKind] {
+        DirectoryKind.allCases.filter { isDirectoryModuleEnabled($0) }
+    }
+
+    func setDirectoryModule(_ kind: DirectoryKind, enabled: Bool) async throws {
+        let connection = server
+        let account = connection?.account
+        if let connection, serverPreferences == nil {
+            let preferences = try await connection.preferences()
+            guard server === connection, connection.account == account else { return }
+            if serverPreferences == nil { serverPreferences = preferences }
+        }
+        var next = Set(enabledDirectoryModules)
+        if enabled {
+            next.insert(kind)
+        } else if next.count > 1 {
+            next.remove(kind)
+        } else {
+            return
+        }
+        let canonical = DirectoryKind.allCases.filter { next.contains($0) }
+        guard let connection else {
+            appPreferences.directoryModules = Set(canonical)
+            return
+        }
+        let result = try await connection.setSidebarModules(canonical.map(\.sidebarModuleKey))
+        if server === connection, connection.account == account { serverPreferences = result }
+    }
+
     private func sortedDirectory<Item: DirectoryEntry>(_ items: [Item], kind: DirectoryKind) -> [Item] {
         let input = items.map { DeviceCatalogStore.Sortable(id: $0.id, name: $0.name,
             bookCount: $0.bookCount, createdAt: $0.createdAt ?? 0, updatedAt: $0.updatedAt ?? 0, pinned: $0.pinned) }

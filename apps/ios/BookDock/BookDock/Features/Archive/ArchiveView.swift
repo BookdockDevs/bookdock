@@ -87,21 +87,23 @@ struct ArchiveView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button {
+                            showModuleSettings = true
+                        } label: {
+                            Label(bookDockText("自定义模块"), systemImage: "slider.horizontal.3")
+                        }
+
+                        Divider()
+
+                        Button {
                             showImportSheet = true
                         } label: {
-                            Label(bookDockText("导入阅读记录"), systemImage: "square.and.arrow.down")
+                            Label(bookDockText("导入阅读档案"), systemImage: "square.and.arrow.down")
                         }
 
                         Button {
                             showExportSheet = true
                         } label: {
-                            Label(bookDockText("导出阅读数据"), systemImage: "square.and.arrow.up")
-                        }
-
-                        Button {
-                            showModuleSettings = true
-                        } label: {
-                            Label(bookDockText("自定义模块"), systemImage: "slider.horizontal.3")
+                            Label(bookDockText("导出阅读档案"), systemImage: "square.and.arrow.up")
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
@@ -504,8 +506,6 @@ struct ArchiveModuleSettingsSheet: View {
                             }
                         }
                     }
-                } footer: {
-                    Text(bookDockText("关闭开关可隐藏档案首页中对应的模块。"))
                 }
             }
             .listStyle(.insetGrouped)
@@ -667,7 +667,7 @@ struct ArchiveDataExportSheet: View {
                     .disabled(exporting)
                 }
             }
-            .navigationTitle(bookDockText(bookEntry == nil ? "导出阅读数据" : "导出本书档案"))
+            .navigationTitle(bookDockText(bookEntry == nil ? "导出阅读档案" : "导出本书档案"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -820,7 +820,7 @@ struct ArchiveImportSheet: View {
                 }
                 actionSection
             }
-            .navigationTitle(bookDockText("导入外部阅读数据"))
+            .navigationTitle(bookDockText("导入阅读档案"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

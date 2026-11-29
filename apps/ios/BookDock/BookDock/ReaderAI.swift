@@ -36,6 +36,7 @@ struct ReaderAIConversation: Codable, Identifiable {
     let id: String
     let scopeKey: String
     let destination: ReaderAIDestination
+    var modelName: String?
     var messages: [ReaderAIMessage] = []
     var serverThreadID: String?
     var pending: ReaderAIPending?
@@ -309,16 +310,16 @@ final class ReaderAI {
             if case let .instance(_, id, _) = option.destination { return lastInstanceModel == id }
             return false
         } ?? instance.first
-        if deviceDefault == nil || instanceDefault == nil { return deviceDefault ?? instanceDefault }
         switch state.preferredSource {
-        case .device: return deviceDefault
-        case .instance: return instanceDefault
-        case nil: return nil
+        case .device: return deviceDefault ?? instanceDefault
+        case .instance, nil: return instanceDefault ?? deviceDefault
         }
     }
 
     func createConversation(content: ReadingContent, option: ReaderAIOption, explicitlySelected: Bool) throws -> ReaderAIConversation {
-        let conversation = ReaderAIConversation(id: UUID().uuidString, scopeKey: content.readerAIKey, destination: option.destination)
+        let conversation = ReaderAIConversation(
+            id: UUID().uuidString, scopeKey: content.readerAIKey, destination: option.destination, modelName: option.name
+        )
         try update { state in
             state.conversations.append(conversation)
             if explicitlySelected {
@@ -330,7 +331,7 @@ final class ReaderAI {
     }
 
     func conversations(content: ReadingContent, account: ServerAccount?) throws -> [ReaderAIConversation] {
-        try read().conversations.filter { conversation in
+        try read().conversations.reversed().filter { conversation in
             guard conversation.scopeKey == content.readerAIKey else { return false }
             if case let .instance(bound, _, _) = conversation.destination { return bound == account }
             return true

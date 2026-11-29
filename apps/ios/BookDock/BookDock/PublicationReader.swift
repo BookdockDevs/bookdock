@@ -31,6 +31,11 @@ final class ReaderControls: ObservableObject {
         let stepStartedAt: Double?
         let stepDuration: Double?
         let stepRemaining: Double?
+
+        var errorMessage: String? {
+            guard let error, !error.isEmpty else { return nil }
+            return error == "reader.autoReadingFailed" ? bookDockText("自动阅读失败") : error
+        }
     }
 
     struct Chapter {
@@ -112,13 +117,10 @@ final class ReaderControls: ObservableObject {
         searchFailed = false
     }
 
-    func setChineseConversion(_ mode: ChineseConversion, persistDeviceDefault: Bool = true) {
+    func setChineseConversion(_ mode: ChineseConversion) {
         guard mode != chineseConversion else { return }
         speech.stop()
         preparePublicationReload()
-        if persistDeviceDefault {
-            UserDefaults.standard.set(mode.rawValue, forKey: "bookdock.reader.chineseConversion")
-        }
         chineseConversion = mode
     }
 
@@ -173,6 +175,7 @@ final class ReaderControls: ObservableObject {
         struct Context: Decodable {
             let index: Int
             let title: String?
+            let href: String?
             let paragraph: String?
             let text: String?
         }
@@ -191,7 +194,8 @@ final class ReaderControls: ObservableObject {
         let chapter = context.text.flatMap { text in
             text.isEmpty ? nil : ReaderAIContext.ChapterReference(chapterIndex: context.index, chapterTitle: context.title, text: text)
         }
-        return try ReaderAIContext(selection: selection, paragraph: context.paragraph, chapter: chapter, chapterIndex: context.index)
+        return try ReaderAIContext(selection: selection, paragraph: context.paragraph, chapter: chapter,
+                                   chapterIndex: context.index, chapterHref: context.href)
     }
 
     func command(_ action: String, _ value: any Encodable) {
@@ -216,10 +220,6 @@ final class ReaderControls: ObservableObject {
             let source: ReaderTheme?
         }
         command("appearance", Update(appearance: appearance, source: theme))
-    }
-
-    func resolveTheme(_ id: String, source: ReaderTheme, systemDark: Bool, forBook: Bool, apply: @escaping ([String: Any]) -> Void) {
-        resolveAppearancePatch(kind: "theme", id: id, mode: nil, source: source, systemDark: systemDark, forBook: forBook, apply: apply)
     }
 
     func resolveAppearancePatch(
@@ -407,6 +407,7 @@ struct PublicationReader: UIViewRepresentable {
         let importDirectory: URL?
         let importFileName: String?
         private let chineseConversion: ReaderControls.ChineseConversion
+        private let appearanceAccount: ServerAccount?
         var validation: CheckedContinuation<DeviceBookMetadata, any Error>?
         var closed = false
         private var ready = false
@@ -419,6 +420,7 @@ struct PublicationReader: UIViewRepresentable {
             self.importDirectory = importDirectory
             self.importFileName = importFileName
             chineseConversion = reader.controls.chineseConversion
+            appearanceAccount = reader.server?.account
         }
 
         func finishValidation(_ result: Result<DeviceBookMetadata, any Error>) {
@@ -585,9 +587,9 @@ struct PublicationReader: UIViewRepresentable {
                         let asset: ReaderThemeResource
                         if id.hasPrefix("device-") {
                             asset = try ReadingResources.resource(kind: kind, id: id)
-                        } else if let server = reader.server {
+                        } else if let server = reader.server, let appearanceAccount, server.account == appearanceAccount {
                             asset = try await server.readerThemeResource(
-                                kind: kind, id: id, offline: cacheOnly || reader.publication.usingDownload)
+                                kind: kind, id: id, offline: cacheOnly)
                         } else { throw ReaderServiceError.unavailable }
                         replyHandler(["mime": asset.mime, "base64": asset.data.base64EncodedString()], nil)
                     } catch {

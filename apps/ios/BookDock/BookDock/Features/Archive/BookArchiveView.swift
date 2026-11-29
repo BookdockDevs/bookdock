@@ -251,7 +251,7 @@ struct BookArchiveView: View {
             .padding(.bottom, 36)
         }
         .background(Color(.systemGroupedBackground))
-        .navigationTitle(bookDockText("阅读记录与笔记"))
+        .navigationTitle(bookDockText("阅读档案"))
         .navigationBarTitleDisplayMode(.inline)
         .tint(.primary)
         .toolbar {

@@ -323,6 +323,52 @@ describe('useRemoteCacheStore & offline sync', () => {
     expect(apiPutMock).toHaveBeenCalledTimes(1)
   })
 
+  it.each([false, true])('syncs navigation queued during an older progress write (lost response: %s)', async (loseResponse) => {
+    const scope = remoteCacheScopeKey('u1')
+    const older = {
+      bookId: 'book-1', scopeKey: scope, revisionId: 'rev-1', updatedAt: 2500,
+      body: { percent: 10, revisionId: 'rev-1', expectedUpdatedAt: 2000, requestId: 'older' },
+    }
+    const olderReceipt = { id: 'progress', bookId: 'book-1', percent: 10, updatedAt: 3000 }
+    const newerReceipt = { ...olderReceipt, percent: 75, updatedAt: 4000 }
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    await remoteBookCache.savePendingProgress(older)
+    apiPutMock.mockImplementationOnce(async () => {
+      started.resolve()
+      await release.promise
+      if (loseResponse) throw new ApiError('NETWORK_ERROR', 'Response lost', {}, 0)
+      return { data: olderReceipt }
+    })
+    if (loseResponse) apiPutMock.mockResolvedValueOnce({ data: olderReceipt })
+    apiPutMock.mockResolvedValueOnce({ data: newerReceipt })
+
+    const flush = flushRemoteOfflineOutbox('u1', 'book-1')
+    await started.promise
+    try {
+      const session = remoteReaderSession('book-1', false)
+      const projected = await session.saveProgress({ percent: 75, revisionId: 'rev-1' })
+      expect(projected.data?.percent).toBe(75)
+      expect(apiPutMock).toHaveBeenCalledTimes(1)
+    } finally {
+      release.resolve()
+      await flush
+    }
+
+    if (loseResponse) {
+      expect((await remoteBookCache.getPendingProgress(scope, 'book-1'))?.body.percent).toBe(75)
+      await remoteBookCache.close()
+      await flushRemoteOfflineOutbox('u1', 'book-1')
+      expect(apiPutMock.mock.calls[1]).toEqual(apiPutMock.mock.calls[0])
+    }
+    expect(apiPutMock).toHaveBeenCalledTimes(loseResponse ? 3 : 2)
+    expect(apiPutMock).toHaveBeenLastCalledWith('/progress/book-1', expect.objectContaining({
+      percent: 75, expectedUpdatedAt: 3000, revisionId: 'rev-1',
+    }))
+    expect(await remoteBookCache.getPendingProgress(scope, 'book-1')).toBeNull()
+    expect(await remoteBookCache.getRejectedOperations(scope, 'book-1')).toEqual([])
+  })
+
   it('retains a terminal annotation operation and acknowledges only a verified missing annotation', async () => {
     const scope = remoteCacheScopeKey('u1')
     const update = { type: 'update', opId: 'edit-1', noteId: 'note-1', body: { note: 'Keep this draft' }, updatedAt: 5000 } as const

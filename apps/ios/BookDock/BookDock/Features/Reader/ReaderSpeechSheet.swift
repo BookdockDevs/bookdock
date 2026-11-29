@@ -23,11 +23,16 @@ struct ReaderSpeechPill: View {
                         ProgressView()
                             .controlSize(.mini)
                     } else {
-                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        Image(systemName: state == .failed ? "exclamationmark.circle" : (isPlaying ? "pause.fill" : "play.fill"))
                             .font(.caption.weight(.semibold))
                     }
-                    Text(isPreparing ? bookDockText("准备中…") : (isPlaying ? bookDockText("朗读中") : bookDockText("已暂停")))
-                        .font(.caption.weight(.medium))
+                    if state == .failed {
+                        Text(bookDockText("朗读失败"))
+                            .font(.caption.weight(.medium))
+                    } else {
+                        Text(isPreparing ? bookDockText("准备中…") : (isPlaying ? bookDockText("朗读中") : bookDockText("已暂停")))
+                            .font(.caption.weight(.medium))
+                    }
                 }
                 .padding(.leading, 12)
                 .padding(.trailing, 8)
@@ -48,7 +53,7 @@ struct ReaderSpeechPill: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(bookDockText("朗读"))
+            .accessibilityLabel(bookDockText("朗读设置"))
 
             Button(action: onStop) {
                 Image(systemName: "stop.fill")
@@ -88,9 +93,25 @@ struct ReaderSpeechSheet: View {
     @State private var serviceVoices: [InstanceSpeechVoice] = []
     @State private var loadingServices = false
     @State private var loadingVoices = false
+    @State private var loadedServices = false
+    @State private var serviceListFailed = false
+    @State private var voiceListFailed = false
+    @State private var voiceReload = 0
 
     private var isActive: Bool {
         state == .preparing || state == .playing || state == .paused
+    }
+
+    private var serviceOptions: [InstanceSpeechService] {
+        services.filter { $0.enabled && $0.credentialsConfigured }
+    }
+
+    private var sourceUnavailable: Bool {
+        guard preferences.engine != .system else { return false }
+        guard server?.account != nil else { return true }
+        guard preferences.engine == .service else { return false }
+        guard let id = preferences.serviceID, !id.isEmpty else { return true }
+        return loadedServices && !serviceOptions.contains { $0.id == id }
     }
 
     private var primaryTitle: String {
@@ -98,7 +119,8 @@ struct ReaderSpeechSheet: View {
         case .preparing: return bookDockText("准备中…")
         case .playing: return bookDockText("暂停")
         case .paused: return bookDockText("继续")
-        case .idle, .failed: return bookDockText("开始朗读")
+        case .idle: return bookDockText("开始朗读")
+        case .failed: return bookDockText("重试")
         }
     }
 
@@ -148,7 +170,7 @@ struct ReaderSpeechSheet: View {
                             .background(Color.primary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .disabled(state == .preparing)
+                        .disabled(state == .preparing || (sourceUnavailable && !isActive))
 
                         if isActive {
                             Button {
@@ -176,9 +198,13 @@ struct ReaderSpeechSheet: View {
                         Text(bookDockText("系统语音")).tag("system")
                         if server?.account != nil {
                             Text("Edge TTS").tag("edge")
-                            ForEach(services.filter(\.enabled)) { service in
+                            ForEach(serviceOptions) { service in
                                 Text(service.name).tag("service:\(service.id)")
                             }
+                        }
+                        if sourceUnavailable || (preferences.engine == .service
+                            && !serviceOptions.contains { $0.id == preferences.serviceID }) {
+                            Text(bookDockText("已选朗读来源")).tag(engineSelectionKey)
                         }
                     }
 
@@ -199,7 +225,6 @@ struct ReaderSpeechSheet: View {
                                     let rounded = (min(2.0, max(0.5, next)) * 10).rounded() / 10
                                     guard rounded != preferences.rate else { return }
                                     preferences.rate = rounded
-                                    ReaderPreferencesStore.saveSpeechPreferences(preferences)
                                 }
                             ),
                             in: 0.5...2.0,
@@ -208,12 +233,29 @@ struct ReaderSpeechSheet: View {
                     }
                     .padding(.vertical, 2)
                 }
+                .disabled(isActive)
 
-                if state == .failed, let errorMessage, !errorMessage.isEmpty {
+                if state == .failed || sourceUnavailable || serviceListFailed {
                     Section {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
+                        if let errorMessage, state == .failed, !errorMessage.isEmpty {
+                            Text(errorMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        if sourceUnavailable || serviceListFailed {
+                            Text(sourceUnavailable ? bookDockText("所选朗读来源暂不可用。") : bookDockText("无法读取实例朗读服务。"))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        if serviceListFailed {
+                            Button(bookDockText("重新加载朗读服务")) { Task { await loadServerServices() } }
+                        }
+                        if !isActive && preferences.engine != .system {
+                            Button(bookDockText("用系统语音继续")) {
+                                updateEngine(from: "system")
+                                onStart()
+                            }
+                        }
                     }
                 }
             }
@@ -229,12 +271,10 @@ struct ReaderSpeechSheet: View {
             }
         }
         .tint(.primary)
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .task {
-            await loadServerServices()
-            await loadVoicesIfNeeded()
-        }
+        .task { await loadServerServices() }
+        .task(id: "\(engineSelectionKey):\(voiceReload)") { await loadVoicesIfNeeded() }
     }
 
     @ViewBuilder
@@ -245,12 +285,14 @@ struct ReaderSpeechSheet: View {
                 get: { preferences.voiceID ?? "" },
                 set: { next in
                     preferences.voiceID = next.isEmpty ? nil : next
-                    ReaderPreferencesStore.saveSpeechPreferences(preferences)
                 }
             )) {
                 Text(bookDockText("系统默认")).tag("")
                 ForEach(sortedSystemVoices, id: \.identifier) { voice in
                     Text("\(voice.name) (\(voice.language))").tag(voice.identifier)
+                }
+                if let id = preferences.voiceID, !sortedSystemVoices.contains(where: { $0.identifier == id }) {
+                    Text(bookDockText("已选声音不可用")).tag(id)
                 }
             }
         case .edge:
@@ -258,7 +300,6 @@ struct ReaderSpeechSheet: View {
                 get: { preferences.voiceID ?? "" },
                 set: { next in
                     preferences.voiceID = next.isEmpty ? nil : next
-                    ReaderPreferencesStore.saveSpeechPreferences(preferences)
                 }
             )) {
                 Text(bookDockText("默认语音")).tag("")
@@ -267,7 +308,9 @@ struct ReaderSpeechSheet: View {
                 }
             }
         case .service:
-            if loadingVoices {
+            if sourceUnavailable {
+                EmptyView()
+            } else if loadingVoices {
                 HStack {
                     Text(bookDockText("声音"))
                     Spacer()
@@ -278,13 +321,18 @@ struct ReaderSpeechSheet: View {
                     get: { preferences.voiceID ?? "" },
                     set: { next in
                         preferences.voiceID = next.isEmpty ? nil : next
-                        ReaderPreferencesStore.saveSpeechPreferences(preferences)
                     }
                 )) {
                     Text(bookDockText("服务默认")).tag("")
                     ForEach(serviceVoices) { voice in
                         Text("\(voice.name) (\(voice.lang))").tag(voice.id)
                     }
+                    if let id = preferences.voiceID, !serviceVoices.contains(where: { $0.id == id }) {
+                        Text(id).tag(id)
+                    }
+                }
+                if voiceListFailed {
+                    Button(bookDockText("重新加载声音")) { voiceReload += 1 }
                 }
             }
         }
@@ -299,13 +347,13 @@ struct ReaderSpeechSheet: View {
             dismiss()
         case .idle, .failed:
             onStart()
-            dismiss()
         case .preparing:
             break
         }
     }
 
     private func updateEngine(from key: String) {
+        guard key != engineSelectionKey else { return }
         if key == "system" {
             preferences.engine = .system
             preferences.serviceID = nil
@@ -318,38 +366,49 @@ struct ReaderSpeechSheet: View {
             preferences.engine = .service
             preferences.serviceID = String(key.dropFirst(8))
             preferences.voiceID = nil
-            Task { await loadVoicesIfNeeded() }
         }
-        ReaderPreferencesStore.saveSpeechPreferences(preferences)
     }
 
     private func loadServerServices() async {
-        guard let server, server.account != nil, !loadingServices else { return }
+        guard let server, let account = server.account, !loadingServices else { return }
         loadingServices = true
         defer { loadingServices = false }
-        if let fetched = try? await server.speechServices() {
+        do {
+            let fetched = try await server.speechServices()
+            guard !Task.isCancelled, server.account == account else { return }
             services = fetched
-            if preferences.engine == .service,
-               let id = preferences.serviceID,
-               !fetched.contains(where: { $0.id == id && $0.enabled }) {
-                preferences.engine = .system
-                preferences.serviceID = nil
-                preferences.voiceID = nil
-                ReaderPreferencesStore.saveSpeechPreferences(preferences)
-            }
+            loadedServices = true
+            serviceListFailed = false
+        } catch {
+            guard !Task.isCancelled, server.account == account else { return }
+            serviceListFailed = true
         }
     }
 
     private func loadVoicesIfNeeded() async {
+        let engineKey = engineSelectionKey
+        serviceVoices = []
+        voiceListFailed = false
         guard preferences.engine == .service,
               let serviceID = preferences.serviceID,
-              let server, server.account != nil else {
-            serviceVoices = []
+              let server, let account = server.account else {
+            loadingVoices = false
             return
         }
         loadingVoices = true
-        defer { loadingVoices = false }
-        serviceVoices = (try? await server.speechVoices(serviceID: serviceID)) ?? []
+        defer {
+            if !Task.isCancelled && engineSelectionKey == engineKey && server.account == account {
+                loadingVoices = false
+            }
+        }
+        do {
+            let fetched = try await server.speechVoices(serviceID: serviceID)
+            guard !Task.isCancelled, engineSelectionKey == engineKey, server.account == account else { return }
+            serviceVoices = fetched
+        } catch {
+            guard !Task.isCancelled, engineSelectionKey == engineKey, server.account == account else { return }
+            voiceListFailed = true
+        }
     }
 }
 
@@ -372,22 +431,74 @@ struct ReaderSpeechSheet: View {
     }
 }
 
-#Preview("Speech Playing Overlay") {
+#Preview("Speech Sheet - Instance Unavailable") {
+    @Previewable @State var prefs = ReaderSpeechPreferences(engine: .service, serviceID: "preview", rate: 1.4)
+    ZStack {
+        ReaderAppearance.Palette.paper.swatchColor.ignoresSafeArea()
+    }
+    .sheet(isPresented: .constant(true)) {
+        ReaderSpeechSheet(
+            state: .idle,
+            errorMessage: nil,
+            server: nil,
+            preferences: $prefs,
+            onStart: {},
+            onPause: {},
+            onResume: {},
+            onStop: {}
+        )
+    }
+}
+
+#Preview("Speech - Reader Controls") {
+    @Previewable @State var state: ReaderSpeech.State = .idle
+    @Previewable @State var showingSettings = false
+    @Previewable @State var preferences = ReaderSpeechPreferences()
+
     ZStack {
         ReaderAppearance.Palette.paper.swatchColor.ignoresSafeArea()
         VStack {
+            ReaderTopBar(
+                busy: false,
+                timerRunning: false,
+                timerLocked: false,
+                canBookmark: true,
+                speechState: state,
+                onClose: {},
+                onBookmark: {},
+                onToggleTimer: {},
+                onAutoReading: {},
+                onSpeech: { state = state == .playing ? .paused : .playing }
+            )
             Spacer()
-            HStack {
-                Spacer()
-                ReaderSpeechPill(
-                    state: .playing,
-                    onTogglePause: {},
-                    onOpenSettings: {},
-                    onStop: {}
-                )
+            if state != .idle {
+                HStack {
+                    Spacer()
+                    ReaderSpeechPill(
+                        state: state,
+                        onTogglePause: { state = state == .playing ? .paused : .playing },
+                        onOpenSettings: { showingSettings = true },
+                        onStop: { state = .idle }
+                    )
+                }
+                .padding(.trailing, 16)
+                .padding(.bottom, 24)
             }
-            .padding(.trailing, 16)
-            .padding(.bottom, 24)
         }
+    }
+    .sheet(isPresented: $showingSettings) {
+        ReaderSpeechSheet(
+            state: state,
+            errorMessage: nil,
+            server: nil,
+            preferences: $preferences,
+            onStart: {
+                state = .playing
+                showingSettings = false
+            },
+            onPause: { state = .paused },
+            onResume: { state = .playing },
+            onStop: { state = .idle }
+        )
     }
 }

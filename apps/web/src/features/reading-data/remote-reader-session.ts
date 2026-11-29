@@ -7,7 +7,7 @@ import { withReveal } from '@/lib/reveal-hidden'
 import { getAuthSessionRevision, useAuthStore } from '@/stores/auth.store'
 import { remoteBookCache, remoteCacheScopeKey } from '@/features/remote-cache/remote-book-cache'
 import { useRemoteCacheStore } from '@/features/remote-cache/remote-cache.store'
-import { createPendingProgressBody, flushRemoteOfflineOutbox, isOfflineOrNetworkError, mergePendingProgress } from '@/features/remote-cache/offline-sync'
+import { createPendingProgressBody, flushRemoteOfflineOutbox, flushRemotePendingProgress, isOfflineOrNetworkError, mergePendingProgress } from '@/features/remote-cache/offline-sync'
 import { getGuestProgress, saveGuestProgress } from '../reader/lib/guest-progress'
 
 export function remoteReaderSession(bookId: string, guest: boolean) {
@@ -111,10 +111,23 @@ export function remoteReaderSession(bookId: string, guest: boolean) {
     }
     if (generation !== writeGeneration) return { data: observed?.userId === userId ? observed.data : null }
     const scope = remoteCacheScopeKey(userId)
-    const existing = await remoteBookCache.getPendingProgress(scope, bookId).catch(() => null)
-    let expected = existing?.body.expectedUpdatedAt
-    if (!existing && observed?.userId === userId) expected = observed.data?.updatedAt ?? null
-    if (!existing && expected === undefined) {
+    const request = { ...body, expectedUserId: userId, requestId: interactionRequestId() }
+    const afterPending = createPendingProgressBody(request, bookId, scope)
+    const queued = await remoteBookCache.savePendingProgress(afterPending, 'afterPending').catch(() => null)
+    if (queued) {
+      const cached = await remoteBookCache.getBookRecord(scope, bookId).catch(() => null)
+      const current = await remoteBookCache.getPendingProgress(scope, bookId).catch(() => null)
+      await useRemoteCacheStore.getState().refreshPendingSync(userId)
+      if (epoch === getAuthSessionRevision() && userId === currentUserId()) {
+        void flushRemotePendingProgress(userId, bookId)
+          .then(() => useRemoteCacheStore.getState().refreshPendingSync(userId))
+          .catch(() => {})
+      }
+      return { data: mergePendingProgress(cached?.progress ?? null, current ?? queued) }
+    }
+
+    let expected = observed?.userId === userId ? observed.data?.updatedAt ?? null : undefined
+    if (expected === undefined) {
       try {
         const res = await readServerProgress(userId)
         expected = res.data?.updatedAt ?? null
@@ -124,15 +137,9 @@ export function remoteReaderSession(bookId: string, guest: boolean) {
         if (cached) expected = cached.progress?.updatedAt ?? null
       }
     }
-    const request = {
-      ...body,
-      expectedUserId: userId,
-      expectedUpdatedAt: expected,
-      requestId: interactionRequestId(),
-    }
-    const pending = createPendingProgressBody(request, bookId, scope)
-    const persistOffline = async () => {
-      await remoteBookCache.savePendingProgress(pending)
+    const pending = createPendingProgressBody({ ...request, expectedUpdatedAt: expected }, bookId, scope)
+    const persistOffline = async (submitted = false) => {
+      await remoteBookCache.savePendingProgress(pending, submitted ? 'submitted' : 'pending')
       const cached = await remoteBookCache.getBookRecord(scope, bookId).catch(() => null)
       const optimistic = mergePendingProgress(cached?.progress ?? null, pending)
       await useRemoteCacheStore.getState().refreshPendingSync(userId)
@@ -146,18 +153,17 @@ export function remoteReaderSession(bookId: string, guest: boolean) {
       return persistOffline()
     }
     try {
-      const res = await apiPut<{ data: ReadingProgressRes | null }>(withReveal(progressPath), request)
+      const res = await apiPut<{ data: ReadingProgressRes | null }>(withReveal(progressPath), pending.body)
       if (epoch === getAuthSessionRevision() && userId === currentUserId()) observed = { userId, data: res.data }
-      if (res.data) await remoteBookCache.finishPendingProgress(existing ?? pending, res.data).catch(() => {})
+      if (res.data) await remoteBookCache.finishPendingProgress(pending, res.data).catch(() => {})
       return res
     } catch (error) {
-      if (isOfflineOrNetworkError(error)) return persistOffline()
+      if (isOfflineOrNetworkError(error)) return persistOffline(true)
       if (error instanceof ApiError) {
         const reason = readingSyncRejection(error.status ?? 0, error.code)
         if (reason === 'progressConflict') {
           writeGeneration++
           observed = undefined
-          if (existing) await remoteBookCache.finishPendingProgress(existing, reason).catch(() => {})
           await remoteBookCache.finishPendingProgress(pending, reason).catch(() => {})
           try {
             const latest = await readServerProgress(userId)

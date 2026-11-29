@@ -10,9 +10,12 @@ struct AccountProfileView: View {
 
     @State private var username: String
     @State private var bio: String
+    @State private var savedUsername: String
+    @State private var savedBio: String
     @State private var avatarKey: String?
     @State private var avatarImage: UIImage?
     @State private var selectedPhoto: PhotosPickerItem?
+    @State private var showingPhotoPicker = false
     @State private var savingProfile = false
     @State private var updatingAvatar = false
     @State private var showChangePassword = false
@@ -21,15 +24,31 @@ struct AccountProfileView: View {
     init(model: AppModel, previewProfile: AccountProfile.Author? = nil) {
         self.model = model
         self.previewProfile = previewProfile
-        _username = State(initialValue: previewProfile?.name ?? model.activeAccount?.username ?? "")
-        _bio = State(initialValue: previewProfile?.bio ?? model.activeAccount?.bio ?? "")
+        let initialName = previewProfile?.name ?? model.activeAccount?.username ?? ""
+        let initialBio = previewProfile?.bio ?? model.activeAccount?.bio ?? ""
+        _username = State(initialValue: initialName)
+        _bio = State(initialValue: initialBio)
+        _savedUsername = State(initialValue: initialName)
+        _savedBio = State(initialValue: initialBio)
         _avatarKey = State(initialValue: previewProfile?.avatarKey ?? model.activeAccount?.avatarKey)
+    }
+
+    private var hasProfileChanges: Bool {
+        username.trimmingCharacters(in: .whitespacesAndNewlines) != savedUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+            || bio.trimmingCharacters(in: .whitespacesAndNewlines) != savedBio.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var canSaveProfile: Bool {
+        hasProfileChanges
+            && !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !savingProfile
     }
 
     var body: some View {
         Form {
             avatarSection
             profileSection
+            bioSection
             securitySection
 
             if let errorMessage {
@@ -42,6 +61,20 @@ struct AccountProfileView: View {
         }
         .navigationTitle(bookDockText("账号资料"))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                if savingProfile {
+                    ProgressView()
+                } else {
+                    Button(bookDockText("保存")) {
+                        saveProfile()
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(!canSaveProfile)
+                }
+            }
+        }
+        .photosPicker(isPresented: $showingPhotoPicker, selection: $selectedPhoto, matching: .images)
         .onChange(of: selectedPhoto) { _, item in
             guard let item else { return }
             selectedPhoto = nil
@@ -54,88 +87,91 @@ struct AccountProfileView: View {
             guard previewProfile == nil else { return }
             await loadProfile()
         }
-        .tint(.primary)
     }
 
     private var avatarSection: some View {
         Section {
-            HStack(spacing: 16) {
-                Group {
-                    if let avatarImage {
-                        Image(uiImage: avatarImage)
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        Image(systemName: "person.crop.circle.fill")
-                            .resizable()
-                            .scaledToFit()
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(width: 60, height: 60)
-                .clipShape(Circle())
-
-                VStack(alignment: .leading, spacing: 8) {
-                    PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                        Label(bookDockText("更换头像"), systemImage: "photo")
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(updatingAvatar)
-
-                    if avatarKey != nil {
-                        Button(bookDockText("移除头像"), role: .destructive) {
-                            removeAvatar()
+            VStack(spacing: 12) {
+                ZStack {
+                    Group {
+                        if let avatarImage {
+                            Image(uiImage: avatarImage)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            Image(systemName: "person.crop.circle.fill")
+                                .resizable()
+                                .scaledToFit()
+                                .foregroundStyle(.secondary.opacity(0.6))
                         }
-                        .buttonStyle(.borderless)
-                        .disabled(updatingAvatar)
+                    }
+                    .frame(width: 88, height: 88)
+                    .clipShape(Circle())
+
+                    if updatingAvatar {
+                        Circle()
+                            .fill(.ultraThinMaterial)
+                            .frame(width: 88, height: 88)
+                        ProgressView()
                     }
                 }
 
-                Spacer()
+                if avatarKey != nil {
+                    Menu {
+                        Button {
+                            showingPhotoPicker = true
+                        } label: {
+                            Label(bookDockText("从相册选择"), systemImage: "photo")
+                        }
 
-                if updatingAvatar {
-                    ProgressView()
+                        Button(role: .destructive) {
+                            removeAvatar()
+                        } label: {
+                            Label(bookDockText("移除头像"), systemImage: "trash")
+                        }
+                    } label: {
+                        Text(bookDockText("更换头像"))
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .disabled(updatingAvatar)
+                } else {
+                    PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                        Text(bookDockText("更换头像"))
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .disabled(updatingAvatar)
                 }
             }
-            .padding(.vertical, 4)
-        } header: {
-            Text(bookDockText("头像"))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
         }
     }
 
     private var profileSection: some View {
         Section {
-            TextField(bookDockText("用户名"), text: $username)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-
-            TextField(bookDockText("个人简介"), text: $bio, axis: .vertical)
-                .lineLimit(3...5)
-
-            Button {
-                saveProfile()
-            } label: {
-                HStack {
-                    Text(bookDockText("保存资料"))
-                    Spacer()
-                    if savingProfile {
-                        ProgressView()
-                    }
-                }
+            LabeledContent(bookDockText("用户名")) {
+                TextField(bookDockText("用户名"), text: $username)
+                    .multilineTextAlignment(.trailing)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
             }
-            .disabled(username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || savingProfile)
-        } header: {
-            Text(bookDockText("个人资料"))
+        }
+    }
+
+    private var bioSection: some View {
+        Section(bookDockText("个人简介")) {
+            TextField(bookDockText("介绍一下自己"), text: $bio, axis: .vertical)
+                .lineLimit(3...5)
         }
     }
 
     private var securitySection: some View {
-        Section {
+        Section(bookDockText("安全")) {
             Button(bookDockText("修改密码")) {
                 showChangePassword = true
             }
-        } header: {
-            Text(bookDockText("安全"))
         }
     }
 
@@ -144,6 +180,8 @@ struct AccountProfileView: View {
         if let profile = try? await server.accountProfile() {
             username = profile.name
             bio = profile.bio ?? ""
+            savedUsername = profile.name
+            savedBio = profile.bio ?? ""
             avatarKey = profile.avatarKey
         }
         if let avatarKey, let data = try? await server.avatarData(key: avatarKey), let image = UIImage(data: data) {
@@ -165,8 +203,12 @@ struct AccountProfileView: View {
                     username: trimmedName,
                     bio: trimmedBio.isEmpty ? "" : trimmedBio
                 )
-                username = updated.username ?? trimmedName
-                bio = updated.bio ?? trimmedBio
+                let finalName = updated.username ?? trimmedName
+                let finalBio = updated.bio ?? trimmedBio
+                username = finalName
+                bio = finalBio
+                savedUsername = finalName
+                savedBio = finalBio
                 model.showToast(.success, bookDockText("个人资料已更新"))
             } catch {
                 errorMessage = error.localizedDescription

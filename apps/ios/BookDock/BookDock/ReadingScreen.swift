@@ -47,7 +47,7 @@ struct ReadingScreen: View {
     @State private var manualStartAnchor: ReaderAnchor?
     @State private var replacementRules: [ReaderReplacementRule]?
     @State private var replacementVersion = 0
-    @State private var speechPlaying = false
+    @State private var speechState: ReaderSpeech.State = .idle
     @State private var pendingTime: ReaderTime?
     @State private var timeZone = TimeZone.current
     @State private var automaticTimer = AutomaticReadingTimer()
@@ -65,6 +65,8 @@ struct ReadingScreen: View {
     @State private var dismissedEndOfBook = false
 
     private let timerLog = Logger(subsystem: "BookDock", category: "ReadingTimer")
+
+    private var speechPlaying: Bool { speechState == .playing || speechState == .preparing }
 
     private enum Panel: String, Identifiable {
         case contents, appearance, records, autoReading, replacements, speech, ai
@@ -121,24 +123,12 @@ struct ReadingScreen: View {
         )
     }
 
-    private var resolvedFontSize: Int {
-        return controls.layout?.fontSize ?? appearance.fontSize
-    }
-
-    private var resolvedLineHeight: Double {
-        return controls.layout?.lineHeight ?? appearance.lineHeight
-    }
-
     private var resolvedScrolling: Bool {
         return controls.layout?.scrolling ?? appearance.scrolling
     }
 
     private var effectiveSystemDark: Bool {
         (systemColorScheme ?? colorScheme) == .dark
-    }
-
-    private var isNightMode: Bool {
-        (controls.layout?.values["slot"] as? String ?? (effectiveSystemDark ? "dark" : "light")) == "dark"
     }
 
     private var readingContent: some View {
@@ -237,14 +227,7 @@ struct ReadingScreen: View {
                         Spacer()
                         ReaderAutoReadingPill(
                             state: autoState,
-                            onTogglePause: {
-                                if autoState.status == .running {
-                                    controls.pauseAutoReading()
-                                } else {
-                                    let effectiveMode = resolvedScrolling ? autoReadingPrefs.mode : .timed
-                                    controls.startAutoReading(mode: effectiveMode, speed: autoReadingPrefs.speed)
-                                }
-                            },
+                            onTogglePause: performAutoReadingAction,
                             onOpenSettings: { panel = .autoReading },
                             onStop: { controls.stopAutoReading() }
                         )
@@ -255,18 +238,21 @@ struct ReadingScreen: View {
                 .transition(.opacity)
             }
 
-            if controls.speech.state == .preparing || controls.speech.state == .playing || controls.speech.state == .paused {
+            if speechState != .idle && (speechState != .failed || controls.autoReadingState?.status != .running
+                && controls.autoReadingState?.status != .paused) {
                 VStack {
                     Spacer()
                     HStack {
                         Spacer()
                         ReaderSpeechPill(
-                            state: controls.speech.state,
+                            state: speechState,
                             onTogglePause: {
-                                if controls.speech.state == .playing {
+                                if speechState == .playing {
                                     controls.speech.pause()
-                                } else if controls.speech.state == .paused {
+                                } else if speechState == .paused {
                                     controls.speech.resume()
+                                } else if speechState == .failed {
+                                    panel = .speech
                                 }
                             },
                             onOpenSettings: { panel = .speech },
@@ -327,7 +313,16 @@ struct ReadingScreen: View {
         .onReceive(controls.speech.$state.removeDuplicates()) { state in
             let speaking = state == .playing || state == .preparing
             if speaking && !speechPlaying { pauseAutomatic() }
-            speechPlaying = speaking
+            speechState = state
+        }
+        .onChange(of: speechPrefs) { _, preferences in
+            ReaderPreferencesStore.saveSpeechPreferences(preferences)
+        }
+        .onChange(of: autoReadingPrefs) { _, preferences in
+            ReaderPreferencesStore.saveAutoReadingPreferences(preferences)
+        }
+        .onChange(of: controls.autoReadingState?.errorMessage) { _, error in
+            if let error, panel != .autoReading { notice = error }
         }
         .onReceive(controls.readingActivity) { anchor, activity in
             if automaticTimingEnabled && scenePhase == .active && panel != nil && activity == .jump {
@@ -476,16 +471,8 @@ struct ReadingScreen: View {
         .sheet(item: $translationDraft) { item in
             ReaderTranslationSheet(
                 selection: item.selection,
-                server: server,
-                onTranslateInstance: { preferences, onUpdate in
-                    guard let server else { throw ServerError.status(401) }
-                    return try await ReaderTranslation.translate(
-                        item.selection,
-                        content: publication.content,
-                        source: .instance(server, preferences),
-                        onUpdate: onUpdate
-                    )
-                }
+                content: publication.content,
+                server: server
             )
         }
         .sheet(isPresented: Binding(
@@ -523,8 +510,9 @@ struct ReadingScreen: View {
                 timerRunning: timerStart != nil,
                 timerLocked: timerStart != nil || pendingTime != nil,
                 canBookmark: controls.position != nil,
-                autoReadingActive: controls.autoReadingState.map { $0.status == .running || $0.status == .paused } ?? false,
-                speechActive: controls.speech.state == .preparing || controls.speech.state == .playing || controls.speech.state == .paused,
+                autoReadingStatus: controls.autoReadingState?.status ?? .idle,
+                canAutoRead: controls.ready && !controls.atBookEnd,
+                speechState: speechState,
                 onClose: close,
                 onBookmark: {
                     if let position = controls.position {
@@ -538,12 +526,8 @@ struct ReadingScreen: View {
                         startTimer()
                     }
                 },
-                onAutoReading: {
-                    panel = .autoReading
-                },
-                onSpeech: {
-                    panel = .speech
-                }
+                onAutoReading: performAutoReadingAction,
+                onSpeech: performSpeechAction
             )
             .transition(.move(edge: .top).combined(with: .opacity))
 
@@ -611,6 +595,10 @@ struct ReadingScreen: View {
                     fallbackShowHeaderFooter: showHeaderFooter,
                     availableFonts: theme?.availableFonts ?? [],
                     availableFontNames: theme?.availableFontNames ?? [:],
+                    instanceFontIDs: theme?.instanceFontIDs ?? [],
+                    deletableAccountFontIDs: server?.accountInfo?.role == "owner"
+                        ? Set(theme?.availableFonts ?? [])
+                        : theme?.ownedAccountFontIDs ?? [],
                     isTXT: publication.format == "txt",
                     chineseConversion: controls.chineseConversion
                 ),
@@ -635,14 +623,7 @@ struct ReadingScreen: View {
                 onSetThemeMode: { mode in
                     setReadingThemeMode(mode.rawValue)
                 },
-                onApplyPreset: { preset in
-                    activatePreset(preset.id)
-                },
-                onClearPreset: {
-                    if let active = theme?.activePresetId {
-                        activatePreset(active)
-                    }
-                },
+                onSelectPreset: activatePreset,
                 onSavePreset: savePreset,
                 onDeletePreset: deletePreset,
                 onToggleBookOverrideGroup: setBookOverrideGroup,
@@ -652,6 +633,7 @@ struct ReadingScreen: View {
                 accountThemesRaw: theme?.customThemes,
                 onImportDeviceFont: importDeviceFont,
                 onUploadServerFont: uploadServerFont,
+                onRetryFont: { controls.applyAppearance(appearance, theme: theme) },
                 onDeleteFont: deleteFont,
                 onReorderDeviceFonts: reorderDeviceFonts,
                 onReorderAccountFonts: reorderAccountFonts,
@@ -670,6 +652,9 @@ struct ReadingScreen: View {
                 revisionID: publication.content.revisionID,
                 fraction: controls.position?.fraction,
                 busy: busy,
+                chapters: controls.chapters,
+                content: publication.content,
+                initialLedger: completionLedger,
                 annotationCommands: annotationCommands,
                 server: server,
                 onJump: { cfi in controls.command("chapter", cfi) },
@@ -692,21 +677,11 @@ struct ReadingScreen: View {
                 isScrolling: resolvedScrolling,
                 state: controls.autoReadingState,
                 preferences: $autoReadingPrefs,
-                onStart: {
-                    let effectiveMode = resolvedScrolling ? autoReadingPrefs.mode : .timed
-                    controls.startAutoReading(mode: effectiveMode, speed: autoReadingPrefs.speed)
-                    panel = nil
-                    chromeVisible = false
-                },
+                onStart: beginAutoReading,
                 onPause: {
                     controls.pauseAutoReading()
                 },
-                onResume: {
-                    let effectiveMode = resolvedScrolling ? autoReadingPrefs.mode : .timed
-                    controls.startAutoReading(mode: effectiveMode, speed: autoReadingPrefs.speed)
-                    panel = nil
-                    chromeVisible = false
-                },
+                onResume: beginAutoReading,
                 onStop: {
                     controls.stopAutoReading()
                 },
@@ -739,15 +714,11 @@ struct ReadingScreen: View {
             )
         case .speech:
             ReaderSpeechSheet(
-                state: controls.speech.state,
+                state: speechState,
                 errorMessage: controls.speech.error?.localizedDescription,
                 server: server,
                 preferences: $speechPrefs,
-                onStart: {
-                    startSpeech()
-                    panel = nil
-                    chromeVisible = false
-                },
+                onStart: beginSpeech,
                 onPause: {
                     controls.speech.pause()
                 },
@@ -783,11 +754,6 @@ struct ReadingScreen: View {
         case .center:
             chromeVisible.toggle()
         }
-    }
-
-    private func toggleQuickNight() {
-        let mode = controls.layout?.values["mode"] as? String ?? "system"
-        setReadingThemeMode(mode == "system" ? "light" : mode == "light" ? "dark" : "system")
     }
 
     func setReadingThemeMode(_ mode: String) {
@@ -872,18 +838,12 @@ struct ReadingScreen: View {
             } else {
                 editReaderDefaults(fields)
             }
-            if group == "display",
-               let raw = changes["chineseConversion"] as? String,
-               let mode = ReaderControls.ChineseConversion(rawValue: raw) {
-                controls.setChineseConversion(mode, persistDeviceDefault: !isGroupOverride)
-            }
         } catch { notice = error.localizedDescription }
     }
 
-    func activatePreset(_ id: String) {
-        let selected = theme?.activePresetId == id ? nil : id
-        ReaderTheme.activatePreset(selected, for: server?.account)
-        theme?.activePresetId = selected
+    private func activatePreset(_ id: String?) {
+        ReaderTheme.activatePreset(id, for: server?.account)
+        theme?.activePresetId = id
     }
 
     private func savePreset(_ name: String) {
@@ -902,10 +862,11 @@ struct ReadingScreen: View {
 
     private func editPresetLibrary(fromAccount: Bool, edit: @escaping (inout [String: Any]) throws -> Void) {
         do {
-            guard fromAccount, let server else {
+            guard fromAccount else {
                 try editDeviceReaderConfig(edit)
                 return
             }
+            guard let server, let account = server.account else { throw ServerError.status(401) }
             var config = try ReaderTheme.configObject(theme?.readingConfig)
             try edit(&config)
             theme?.readingConfig = try ReaderTheme.serialize(config)
@@ -914,14 +875,15 @@ struct ReadingScreen: View {
             let version = presetWriteVersion
             presetWrite = Task { @MainActor in
                 await previous?.value
+                guard server.account == account else { return }
                 do {
                     let saved = try await server.updateReaderConfig(edit)
-                    if version == presetWriteVersion { theme?.readingConfig = saved }
+                    if version == presetWriteVersion, server.account == account { theme?.readingConfig = saved }
                 } catch {
-                    if version == presetWriteVersion {
-                        theme?.readingConfig = await server.readerTheme(for: publication.content, offline: true)?.readingConfig
+                    if version == presetWriteVersion, server.account == account {
+                        theme?.readingConfig = server.cachedReaderTheme(for: publication.content)?.readingConfig
+                        notice = error.localizedDescription
                     }
-                    notice = error.localizedDescription
                 }
             }
         } catch { notice = error.localizedDescription }
@@ -960,15 +922,7 @@ struct ReadingScreen: View {
             }
             return
         }
-        var current = theme ?? ReaderTheme.device(for: publication.content)
-        current.availableFonts.removeAll { $0.hasPrefix("device-") }
-        if var names = current.availableFontNames {
-            for key in names.keys where key.hasPrefix("device-") {
-                names.removeValue(forKey: key)
-            }
-            current.availableFontNames = names
-        }
-        theme = current.withDeviceSettings(for: publication.content, account: server?.account)
+        theme = (theme ?? ReaderTheme()).withDeviceSettings(for: publication.content, account: server?.account)
     }
 
     private func importDeviceFont(_ url: URL) async throws {
@@ -1091,13 +1045,15 @@ struct ReadingScreen: View {
         syncChineseConversionFromTheme(theme)
         replacementRules = await ReadingRules.replacements(for: publication.content, server: server)
         initialized = true
-        if let server, !publication.usingDownload {
+        if let server {
             async let refreshTheme = server.readerTheme(for: publication.content)
-            do {
-                try await remoteStore?.refreshRecords(publication.content, from: server)
-            } catch where BookDockServer.isTransportFailure(error) || error is CancellationError {
-            } catch {
-                notice = error.localizedDescription
+            if !publication.usingDownload {
+                do {
+                    try await remoteStore?.refreshRecords(publication.content, from: server)
+                } catch where BookDockServer.isTransportFailure(error) || error is CancellationError {
+                } catch {
+                    notice = error.localizedDescription
+                }
             }
             if let refreshed = await refreshTheme, !Task.isCancelled {
                 theme = refreshed
@@ -1107,49 +1063,7 @@ struct ReadingScreen: View {
     }
 
     private func syncChineseConversionFromTheme(_ theme: ReaderTheme?) {
-        let resolved = resolvedChineseConversion(from: theme)
-        if resolved != controls.chineseConversion {
-            controls.setChineseConversion(resolved, persistDeviceDefault: false)
-        }
-    }
-
-    private func resolvedChineseConversion(from theme: ReaderTheme?) -> ReaderControls.ChineseConversion {
-        let book = ReaderTheme.bookObject(theme?.bookSettings)
-        if let display = book["display"] as? [String: Any],
-           let raw = display["chineseConversion"] as? String,
-           let mode = ReaderControls.ChineseConversion(rawValue: raw) {
-            return mode
-        }
-
-        if let activePresetId = theme?.activePresetId {
-            for rawConfig in [theme?.readingConfig, theme?.deviceConfig] {
-                guard let config = try? ReaderTheme.configObject(rawConfig),
-                      let presets = config["presets"] as? [[String: Any]],
-                      let preset = presets.first(where: { $0["id"] as? String == activePresetId }),
-                      let snapshot = preset["snapshot"] as? [String: Any],
-                      let raw = snapshot["chineseConversion"] as? String,
-                      let mode = ReaderControls.ChineseConversion(rawValue: raw) else {
-                    continue
-                }
-                return mode
-            }
-        }
-
-        for rawConfig in [theme?.readingConfig, theme?.deviceConfig] {
-            guard let config = try? ReaderTheme.configObject(rawConfig),
-                  let global = config["global"] as? [String: Any],
-                  let raw = global["chineseConversion"] as? String,
-                  let mode = ReaderControls.ChineseConversion(rawValue: raw) else {
-                continue
-            }
-            return mode
-        }
-
-        if let saved = UserDefaults.standard.string(forKey: "bookdock.reader.chineseConversion"),
-           let mode = ReaderControls.ChineseConversion(rawValue: saved) {
-            return mode
-        }
-        return .off
+        controls.setChineseConversion(theme?.chineseConversion ?? .off)
     }
 
     private func loadRemoteSnapshot() throws {
@@ -1448,38 +1362,73 @@ struct ReadingScreen: View {
         replacementVersion += 1
     }
 
-    func translateSelection(_ selection: ReaderAnchor, source: ReaderTranslation.Source,
-                            onUpdate: (InstanceTranslationUpdate) -> Void = { _ in }) async throws -> InstanceTranslationUpdate {
-        guard controls.selection == selection else { throw ReaderServiceError.unavailable }
-        let result = try await ReaderTranslation.translate(selection, content: publication.content, source: source) { update in
-            if readerVisible, controls.selection == selection { onUpdate(update) }
+    private func performAutoReadingAction() {
+        if controls.autoReadingState?.status == .running {
+            controls.pauseAutoReading()
+        } else {
+            beginAutoReading()
         }
-        guard readerVisible, controls.selection == selection else { throw CancellationError() }
-        return result
     }
 
-    private func startSpeech() {
-        controls.stopAutoReading()
+    private func beginAutoReading() {
+        guard controls.ready, !controls.atBookEnd else { return }
+        let mode = resolvedScrolling ? autoReadingPrefs.mode : .timed
+        controls.startAutoReading(mode: mode, speed: autoReadingPrefs.speed)
+        panel = nil
+        chromeVisible = false
+    }
+
+    private func performSpeechAction() {
+        switch controls.speech.state {
+        case .idle, .failed:
+            beginSpeech()
+        case .playing:
+            controls.speech.pause()
+        case .paused:
+            controls.speech.resume()
+            chromeVisible = false
+        case .preparing:
+            break
+        }
+    }
+
+    private func beginSpeech() {
+        if startSpeech() {
+            panel = nil
+            chromeVisible = false
+        } else {
+            panel = .speech
+        }
+    }
+
+    private func startSpeech() -> Bool {
+        guard controls.ready else {
+            controls.speech.fail(ReaderSpeech.PlaybackError.unavailable)
+            return false
+        }
         let engine: ReaderSpeech.Engine
         switch speechPrefs.engine {
         case .system:
             engine = .system(voiceID: speechPrefs.voiceID)
         case .edge:
-            if let server, let account = server.account {
-                engine = .edge(server: server, account: account, voice: speechPrefs.voiceID)
-            } else {
-                engine = .system(voiceID: speechPrefs.voiceID)
+            guard let server, let account = server.account else {
+                controls.speech.fail(ReaderSpeech.PlaybackError.unavailable)
+                return false
             }
+            engine = .edge(server: server, account: account, voice: speechPrefs.voiceID)
         case .service:
-            if let server, let account = server.account, let serviceID = speechPrefs.serviceID, !serviceID.isEmpty {
-                engine = .instance(server: server, account: account, serviceID: serviceID, voice: speechPrefs.voiceID)
-            } else {
-                engine = .system(voiceID: speechPrefs.voiceID)
+            guard let server, let account = server.account, let serviceID = speechPrefs.serviceID, !serviceID.isEmpty else {
+                controls.speech.fail(ReaderSpeech.PlaybackError.unavailable)
+                return false
             }
+            engine = .instance(server: server, account: account, serviceID: serviceID, voice: speechPrefs.voiceID)
         }
+        controls.stopAutoReading()
         controls.speech.start(engine: engine, rate: speechPrefs.rate)
+        return controls.speech.state == .preparing
     }
 
+    @MainActor
     func sendAIMessage(conversationID: String, prompt: String, selection: ReaderAnchor?,
                        includeChapter: Bool, command: ReaderAICommandChoice? = nil,
                        onUpdate: (InstanceAIJob) -> Void = { _ in }) async throws -> ReaderAIConversation {

@@ -211,16 +211,19 @@ struct ReaderAIContext: Codable {
         let chapterIndex: Int
         let chapterTitle: String?
         let text: String
+        var chapterHref: String?
     }
 
     let chapterIndex: Int
     let chapterTitle: String?
+    let chapterHref: String?
     let cfiRange: String
     let selection: String
     let paragraph: String?
     let chapterReferences: [ChapterReference]?
 
-    init(selection: ReaderAnchor?, paragraph: String? = nil, chapter: ChapterReference? = nil, chapterIndex: Int = -1) throws {
+    init(selection: ReaderAnchor?, paragraph: String? = nil, chapter: ChapterReference? = nil,
+         chapterIndex: Int = -1, chapterHref: String? = nil) throws {
         let text = selection?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let index = chapter?.chapterIndex ?? chapterIndex
         let paragraph = paragraph?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -233,11 +236,14 @@ struct ReaderAIContext: Codable {
         }
         self.chapterIndex = index
         chapterTitle = (selection?.chapter ?? chapter?.chapterTitle).map { String($0.prefix(240)) }
+        let href = (chapterHref ?? selection?.spineHref).flatMap { $0.utf16.count <= 2_000 ? $0 : nil }
+        self.chapterHref = href
         cfiRange = selection?.cfi ?? "none"
         self.selection = text
         self.paragraph = paragraph
         chapterReferences = chapter.map {
-            [ChapterReference(chapterIndex: $0.chapterIndex, chapterTitle: $0.chapterTitle.map { String($0.prefix(240)) }, text: chapterText)]
+            [ChapterReference(chapterIndex: $0.chapterIndex, chapterTitle: $0.chapterTitle.map { String($0.prefix(240)) },
+                              text: chapterText, chapterHref: href)]
         }
     }
 }
