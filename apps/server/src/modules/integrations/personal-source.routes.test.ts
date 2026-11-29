@@ -9,11 +9,14 @@ import * as service from './personal-source.service'
 vi.mock('./personal-source-install', () => ({
   installPersonalSourceFromGitHub: vi.fn(),
   installPersonalSourceFromZip: vi.fn(),
+  withPersonalSourceLock: (_userId: string, task: () => Promise<unknown>) => task(),
 }))
 vi.mock('./personal-source.service', () => ({
   listPersonalSources: vi.fn(() => []),
   removePersonalSource: vi.fn(),
   getPersonalSourceIcon: vi.fn(),
+  getPersonalSourceVariables: vi.fn(),
+  updatePersonalSourceVariables: vi.fn(),
 }))
 
 function createApp(userId: string | null) {
@@ -73,5 +76,29 @@ describe('personal metadata source routes', () => {
     const icon = await app.request('/api/v1/integrations/personal-sources/example-books/icon')
     expect(icon.status).toBe(200)
     expect(icon.headers.get('content-type')).toBe('image/png')
+  })
+
+  it('serves and updates variable configuration for owned sources only', async () => {
+    const config = { sourceId: 'src1', variables: [], values: {}, secrets: {} }
+    vi.mocked(service.getPersonalSourceVariables).mockReturnValue(config)
+    vi.mocked(service.updatePersonalSourceVariables).mockReturnValue(config)
+    const app = createApp('u1')
+
+    const read = await app.request('/api/v1/integrations/personal-sources/src1/variables')
+    expect(read.status).toBe(200)
+    expect(await read.json()).toEqual({ data: config })
+    expect(service.getPersonalSourceVariables).toHaveBeenCalledWith('u1', 'src1')
+
+    const write = await app.request('/api/v1/integrations/personal-sources/src1/variables', {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ values: { api_key: 'v', gone: null } }),
+    })
+    expect(write.status).toBe(200)
+    expect(service.updatePersonalSourceVariables).toHaveBeenCalledWith('u1', 'src1', { api_key: 'v', gone: null })
+
+    const malformed = await app.request('/api/v1/integrations/personal-sources/src1/variables', {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ values: 3 }),
+    })
+    expect(malformed.status).toBe(400)
+    expect((await createApp(null).request('/api/v1/integrations/personal-sources/src1/variables')).status).toBe(401)
   })
 })

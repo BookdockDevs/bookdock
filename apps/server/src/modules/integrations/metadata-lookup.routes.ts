@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { metadataConfigUpdateSchema, metadataConnectionTestSchema, metadataCoverSchema, metadataDetailSchema, metadataSearchSchema, parsePersonalProvider } from '@bookdock/shared'
-import type { MetadataProviderId } from '@bookdock/shared'
+import type { MetadataProvider, MetadataProviderId } from '@bookdock/shared'
 
 import { AppError } from '../../middleware/error'
 import { fetchMetadataCover, getDoubanMetadata, getQidianMetadata, metadataConfiguration, searchMetadata, updateMetadataSecret } from './metadata-lookup.service'
@@ -52,7 +52,7 @@ routes.post('/search', async (c) => {
     if (!key) throw new AppError('VALIDATION_ERROR', 'WeRead API key is not configured')
     return c.json({ data: await searchWeRead(key, parsed.data.query, parsed.data.weReadScope) })
   }
-  return c.json({ data: await searchMetadata(parsed.data.provider as MetadataProviderId, parsed.data.query, undefined, c.get('user')!.id) })
+  return c.json({ data: await searchMetadata(parsed.data.provider as MetadataProvider, parsed.data.query, undefined, c.get('user')!.id) })
 })
 
 routes.post('/detail', async (c) => {

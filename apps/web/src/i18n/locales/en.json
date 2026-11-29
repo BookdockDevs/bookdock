@@ -148,7 +148,12 @@
     "save": "Save",
     "statusTesting": "Testing connection…",
     "saveSuccess": "Configuration saved",
-    "keyDeleted": "Key cleared"
+    "keyDeleted": "Key cleared",
+    "variablesSaved": "Source configuration saved",
+    "variablesLoadError": "Could not load the source configuration.",
+    "secretSavedHint": "A key is saved; leave the field empty to keep it.",
+    "configureSource": "Configure source",
+    "retry": "Retry"
   },
   "eink": {
     "turningNext": "Turning to next page…",

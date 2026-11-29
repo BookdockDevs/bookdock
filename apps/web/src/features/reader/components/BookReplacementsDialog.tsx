@@ -1,17 +1,19 @@
 import { useLocalReader } from '@/features/reading-data/reader-source-context'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 
 import type { TextReplacementRes } from '@bookdock/shared'
 
 import { useBookReplacements, useDeleteReplacement } from '@/api/hooks/useReplacements'
 import { useTranslation } from '@/hooks/useTranslation'
 import { notify } from '@/lib/notifications'
+import { getSessionEpoch, onSessionScopeChange } from '@/lib/session-scope'
 
 import ReplacementForm from '../../settings/components/ReplacementForm'
 import BookReplacementsSection from '../../library/components/BookReplacementsSection'
 import Modal from '@/components/ui/Modal'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import { useReaderApi } from '../hooks/useReaderApi'
+import type { ReplacementCountInputRule } from '../lib/text-replacements'
 import { useReaderState } from '../state/reader-state'
 
 interface BookReplacementsDialogProps {
@@ -21,10 +23,12 @@ interface BookReplacementsDialogProps {
 
 type FormState = { mode: 'create' } | { mode: 'edit'; rule: TextReplacementRes } | null
 
-// Match counts are expensive to (re)compute for big books; keying by
-// bookId + rule signature means reopening the dialog or toggling a rule
-// never re-walks the book (a rule edit changes the signature and recomputes).
-const countCache = new Map<string, { counts: Record<string, number> }>()
+// Match counts are expensive to (re)compute for big books. Keyed by
+// namespace|book + content revision + rule signature, so reopening the dialog
+// or toggling a rule never rescans (a rule edit changes the signature), and a
+// revision change cannot show counts computed against old content.
+const countCache = new Map<string, Record<string, number>>()
+onSessionScopeChange(() => countCache.clear())
 
 export default function BookReplacementsDialog({ bookId, onClose }: BookReplacementsDialogProps) {
   const local = useLocalReader()
@@ -46,31 +50,35 @@ export default function BookReplacementsDialog({ bookId, onClose }: BookReplacem
     [data],
   )
   const countSignature = useMemo(
-    () => JSON.stringify(patternRules.map((r) => [r.id, r.pattern, r.replacement, r.isRegex, r.applyTo])),
+    () => JSON.stringify(patternRules.filter((rule) => rule.pattern)
+      .map(({ id, matchType, pattern, isRegex, applyTo }) => ({ id, matchType, pattern, isRegex, applyTo }))
+      .sort((a, b) => a.id.localeCompare(b.id))),
     [patternRules],
   )
-  const [counts, setCounts] = useState<Record<string, number>>({})
+  const epoch = useSyncExternalStore(onSessionScopeChange, getSessionEpoch)
+  const revision = renderer?.serverRevisionId?.() ?? null
+  const cacheKey = JSON.stringify([epoch, local?.namespace, bookId, revision, countSignature])
+  const [countResult, setCountResult] = useState<{ key: string; counts: Record<string, number> }>()
+  const counts = countResult?.key === cacheKey ? countResult.counts : undefined
   useEffect(() => {
-    let cancelled = false
-    const cacheKey = `${local?.namespace ?? bookId}|${countSignature}`
+    if (!renderer || countSignature === '[]') return
     const cached = countCache.get(cacheKey)
     if (cached) {
-      setCounts(cached.counts)
+      setCountResult({ key: cacheKey, counts: cached })
       return
     }
-    if (!patternRules.length) {
-      setCounts({})
-      return
-    }
-    void renderer?.countReplacementMatches(patternRules)
-      .then((c) => {
-        if (cancelled) return
-        setCounts(c)
-        countCache.set(cacheKey, { counts: c })
-      })
-      .catch(() => { if (!cancelled) setCounts({}) })
-    return () => { cancelled = true }
-  }, [local?.namespace, renderer, bookId, countSignature, patternRules])
+    const controller = new AbortController()
+    // Start after Strict Mode's synchronous setup/cleanup replay.
+    void Promise.resolve().then(async () => {
+      if (controller.signal.aborted) return
+      const rules: ReplacementCountInputRule[] = JSON.parse(countSignature)
+      const result = await renderer.countReplacementMatches(rules, controller.signal)
+      if (controller.signal.aborted || epoch !== getSessionEpoch() || result.status !== 'complete' || result.revisionId !== revision) return
+      countCache.set(cacheKey, result.counts)
+      setCountResult({ key: cacheKey, counts: result.counts })
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [cacheKey, countSignature, epoch, renderer, revision])
 
   // "N 处" only matters for rules that are actually effective in this book:
   // a global rule switched off here (or a disabled rule) shows no count —
@@ -78,7 +86,7 @@ export default function BookReplacementsDialog({ bookId, onClose }: BookReplacem
   const effectiveCounts = useMemo(() => {
     const out: Record<string, number> = {}
     for (const r of patternRules) {
-      if ((r.effectiveEnabled ?? r.enabled) && counts[r.id] !== undefined) out[r.id] = counts[r.id]
+      if ((r.effectiveEnabled ?? r.enabled) && counts?.[r.id] !== undefined) out[r.id] = counts[r.id]
     }
     return out
   }, [patternRules, counts])

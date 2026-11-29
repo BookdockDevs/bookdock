@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 vi.hoisted(() => { process.env.JWT_SECRET = 'test-secret' })
 
 import * as client from '../../db/client'
-import { getWeReadKey, getWeReadMetadata, isWeReadCover, searchWeRead, updateWeReadKey } from './weread.service'
+import { getWeReadKey, getWeReadMetadata, isWeReadCover, searchWeRead, updateWeReadKey, wereadGateway } from './weread.service'
 import { metadataConfiguration, updateMetadataSecret } from './metadata-lookup.service'
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
@@ -52,7 +52,10 @@ describe('WeRead integration', () => {
 
   it('rejects gateway errors and upgrade responses instead of treating them as empty results', async () => {
     vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response(JSON.stringify({ upgrade_info: { message: 'upgrade' } }))))
-    await expect(searchWeRead('secret', 'Book')).rejects.toThrow('WeRead source returned an error or requires an upgrade')
+    const expected = { code: 'VALIDATION_ERROR', message: 'WeRead source returned an error or requires an upgrade' }
+    await expect(searchWeRead('secret', 'Book')).rejects.toMatchObject(expected)
+    await expect(getWeReadMetadata('secret', '123')).rejects.toMatchObject(expected)
+    await expect(wereadGateway('secret', { api_name: '/user/notebooks' })).rejects.toMatchObject(expected)
   })
 
   it('ignores the placeholder date', async () => {

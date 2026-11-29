@@ -209,4 +209,36 @@ describe('MetadataSourcesSection', () => {
     expect(mocks.apiDelete).toHaveBeenCalledTimes(1)
     expect(mocks.notifyError).not.toHaveBeenCalled()
   })
+
+  it('shows a configuration entry for sources with variables and saves filled values', async () => {
+    const source: PersonalMetadataSourceView = {
+      sourceId: 'vars1', name: '变量源', version: '1.0.0', originType: 'zip', hasIcon: false, hasDetail: false,
+      variables: [{ key: 'api_key', label: 'API Key', secret: true, required: true }, { key: 'base_url', label: 'Base URL' }],
+      variablesReady: false, createdAt: 1,
+    }
+    mocks.apiGet.mockImplementation(async (path: string) => {
+      if (path === '/integrations/personal-sources') return { data: [source] }
+      if (path === '/integrations/personal-sources/vars1/variables') {
+        return { data: { sourceId: 'vars1', variables: source.variables, values: {}, secrets: { api_key: false } } }
+      }
+      return { data: {} }
+    })
+    mocks.apiPut.mockResolvedValue({ data: { sourceId: 'vars1', variables: source.variables, values: {}, secrets: { api_key: true } } })
+    renderSection()
+
+    expect(await screen.findByRole('button', { name: 'metadataLookup.configureSource 变量源' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'metadataLookup.configureSource 变量源' })).toHaveTextContent('metadataLookup.notConfigured')
+    fireEvent.click(screen.getByRole('button', { name: 'metadataLookup.configureSource 变量源' }))
+
+    fireEvent.change(await screen.findByLabelText('API Key'), { target: { value: 'token-1' } })
+    fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'https://x.example' } })
+    fireEvent.click(screen.getByRole('button', { name: 'metadataLookup.save' }))
+
+    await waitFor(() => {
+      expect(mocks.apiPut).toHaveBeenCalledWith('/integrations/personal-sources/vars1/variables', {
+        values: { api_key: 'token-1', base_url: 'https://x.example' },
+      })
+    })
+    await waitFor(() => expect(mocks.notifySuccess).toHaveBeenCalledWith({ key: 'metadataLookup.variablesSaved' }))
+  })
 })

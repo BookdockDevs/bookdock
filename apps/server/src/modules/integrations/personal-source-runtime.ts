@@ -34,6 +34,8 @@ const MAX_FETCHES = 20
 
 export interface PersonalSourceRunOptions {
   fetch?: (url: string, init: PersonalSourceFetchInit) => Promise<PersonalSourceFetchResult>
+  /** User-configured values injected as `context.variables`; secrets arrive already decrypted. */
+  variables?: Record<string, string>
 }
 
 // Install-time capability probe. It applies the exact check the runtime makes
@@ -177,6 +179,21 @@ export async function runPersonalSource(source: string, operation: 'search' | 'g
     const fn = context.getProp(provider, operation)
     const input = context.newString(argument)
     const contextObject = context.newObject()
+    if (options.fetch) {
+      const fetchFn = context.getProp(context.global, 'fetch')
+      context.setProp(contextObject, 'fetch', fetchFn)
+      fetchFn.dispose()
+    }
+    if (options.variables) {
+      const variables = context.newObject()
+      for (const [key, value] of Object.entries(options.variables)) {
+        const item = context.newString(value)
+        context.setProp(variables, key, item)
+        item.dispose()
+      }
+      context.setProp(contextObject, 'variables', variables)
+      variables.dispose()
+    }
     try {
       if (context.typeof(fn) !== 'function') {
         if (operation === 'getDetail') return null

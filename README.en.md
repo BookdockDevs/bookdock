@@ -21,7 +21,8 @@ Organize EPUB and TXT books, read them online, and keep your highlights, notes, 
 
 - **Web**: Use Bookdock in a browser on a computer, phone, or tablet, with offline device books and removable full-book caches of server books for offline reading and writing.
 - **Browser extension**: Install the standalone Chrome, Edge, or Firefox extension to drag and drop or pick EPUB/TXT files from any web page straight into your self-hosted library (see [the extension guide](./apps/extension/README.md)).
-- **Android / iOS**: Access your library with a reader that supports Legado book sources.
+- **Android**: Access your library with a reader that supports Legado book sources.
+- **iOS**: Native app in development; for now you can also access your library with a reader that supports Legado book sources.
 - **Kindle and other e-ink devices**: Use a lightweight reading interface designed for e-ink screens.
 
 ## Features

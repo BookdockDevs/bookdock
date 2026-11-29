@@ -72,12 +72,13 @@ function PaletteIcon({ className = 'h-5 w-5' }: { className?: string }) {
   )
 }
 
-function Region({ label, count, addLabel, onAdd, editing, children }: {
+function Region({ label, count, addLabel, onAdd, editing, emptyLabel, children }: {
   label: string
   count: number
   addLabel: string
   onAdd: () => void
   editing: boolean
+  emptyLabel?: string
   children: ReactNode
 }) {
   return (
@@ -93,7 +94,9 @@ function Region({ label, count, addLabel, onAdd, editing, children }: {
           </button>
         )}
       </div>
-      {children}
+      {count === 0 && emptyLabel
+        ? <p className="rounded-lg border border-dashed border-stone-200 px-3 py-3 text-center text-xs text-stone-400 dark:border-stone-700 dark:text-stone-500">{emptyLabel}</p>
+        : children}
     </section>
   )
 }
@@ -589,15 +592,14 @@ export default function ReadingThemesSettingsSection() {
               addLabel={_('reader.newTheme')}
               onAdd={() => groupAction('theme')}
               editing={editing}
+              emptyLabel={_('reader.readingThemesEmpty')}
             >
               <SortableContext items={library.themes.map((theme) => `theme:${theme.id}`)} strategy={rectSortingStrategy}>
                 <div className="flex flex-wrap gap-1.5">
-                  {library.themes.length === 0
-                    ? <span className="text-xs text-stone-400 dark:text-stone-500">{_('reader.readingThemesEmpty')}</span>
-                    : chips('theme', library.themes, (id) => {
-                        const theme = library.themes.find((item) => item.id === id)
-                        if (theme) setThemeEditor({ theme, existing: true })
-                      }, { selectable: (id) => !BUILTIN_IDS.has(id) })}
+                  {chips('theme', library.themes, (id) => {
+                    const theme = library.themes.find((item) => item.id === id)
+                    if (theme) setThemeEditor({ theme, existing: true })
+                  }, { selectable: (id) => !BUILTIN_IDS.has(id) })}
                 </div>
               </SortableContext>
             </Region>
@@ -641,15 +643,14 @@ export default function ReadingThemesSettingsSection() {
               addLabel={_('reader.themeNewCss')}
               onAdd={() => groupAction('css')}
               editing={editing}
+              emptyLabel={_('reader.themeCssEmpty')}
             >
               <SortableContext items={library.css.map((card) => `css:${card.id}`)} strategy={rectSortingStrategy}>
                 <div className="flex flex-wrap gap-1.5">
-                  {library.css.length === 0
-                    ? <span className="text-xs text-stone-400 dark:text-stone-500">{_('reader.themeCssEmpty')}</span>
-                    : chips('css', library.css, (id) => {
-                        const card = library.css.find((item) => item.id === id)
-                        if (card) setCardEditor({ edit: { kind: 'css', card } })
-                      })}
+                  {chips('css', library.css, (id) => {
+                    const card = library.css.find((item) => item.id === id)
+                    if (card) setCardEditor({ edit: { kind: 'css', card } })
+                  })}
                 </div>
               </SortableContext>
             </Region>
@@ -660,15 +661,14 @@ export default function ReadingThemesSettingsSection() {
               addLabel={_('reader.themeNewHighlight')}
               onAdd={() => groupAction('highlight')}
               editing={editing}
+              emptyLabel={_('reader.themeHighlightEmpty')}
             >
               <SortableContext items={library.highlights.map((rule) => `highlight:${rule.id}`)} strategy={rectSortingStrategy}>
                 <div className="flex flex-wrap gap-1.5">
-                  {library.highlights.length === 0
-                    ? <span className="text-xs text-stone-400 dark:text-stone-500">{_('reader.themeHighlightEmpty')}</span>
-                    : chips('highlight', library.highlights, (id) => {
-                        const card = library.highlights.find((item) => item.id === id)
-                        if (card) setCardEditor({ edit: { kind: 'highlight', card } })
-                      })}
+                  {chips('highlight', library.highlights, (id) => {
+                    const card = library.highlights.find((item) => item.id === id)
+                    if (card) setCardEditor({ edit: { kind: 'highlight', card } })
+                  })}
                 </div>
               </SortableContext>
             </Region>

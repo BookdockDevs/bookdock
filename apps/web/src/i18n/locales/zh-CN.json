@@ -148,7 +148,12 @@
     "save": "保存",
     "statusTesting": "测试连接中…",
     "saveSuccess": "配置已保存",
-    "keyDeleted": "已清空保存的密钥"
+    "keyDeleted": "已清空保存的密钥",
+    "variablesSaved": "来源配置已保存",
+    "variablesLoadError": "来源配置加载失败。",
+    "secretSavedHint": "已保存密钥，留空表示保持不变。",
+    "configureSource": "配置来源",
+    "retry": "重试"
   },
   "eink": {
     "turningNext": "正在翻到下一页…",

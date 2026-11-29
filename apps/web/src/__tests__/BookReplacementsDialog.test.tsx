@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { StrictMode } from 'react'
 
 import type { TextReplacementRes } from '@bookdock/shared'
 
@@ -176,5 +177,49 @@ describe('BookReplacementsDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: '第一章' }))
 
     expect(display).toHaveBeenCalledWith('replacement-hit:c1:12:%E6%96%B0%E6%96%87')
+  })
+
+  it('shows the match badge when the count scan completes and hides it on a partial scan', async () => {
+    const countReplacementMatches = vi.fn(async () => ({ counts: { t1: 3 }, status: 'complete' as const, revisionId: 'rev-1' }))
+    vi.mocked(useReaderApi).mockReturnValue({
+      renderer: { serverRevisionId: () => 'rev-1', countReplacementMatches },
+    } as unknown as ReturnType<typeof useReaderApi>)
+    // A fresh bookId per test keeps the module-level count cache isolated.
+    mockRules([rule({ id: 't1', pattern: '广告词' })])
+    const { unmount } = render(<BookReplacementsDialog bookId={`complete-${Math.random()}`} onClose={() => {}} />)
+
+    await waitFor(() => expect(countReplacementMatches).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByText('3 处')).toBeInTheDocument())
+    unmount()
+
+    // A partial scan must not display (or cache) a smaller wrong number.
+    const partial = vi.fn(async () => ({ counts: {}, status: 'partial' as const, revisionId: 'rev-1' }))
+    vi.mocked(useReaderApi).mockReturnValue({
+      renderer: { serverRevisionId: () => 'rev-1', countReplacementMatches: partial },
+    } as unknown as ReturnType<typeof useReaderApi>)
+    render(<BookReplacementsDialog bookId={`partial-${Math.random()}`} onClose={() => {}} />)
+    await waitFor(() => expect(partial).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.queryByText(/处/)).not.toBeInTheDocument())
+  })
+
+  it('starts one request in Strict Mode, cancels it on close and rescans on reopen', async () => {
+    const countReplacementMatches = vi.fn((_rules: unknown, signal: AbortSignal) => new Promise((resolve) => {
+      signal.addEventListener('abort', () => resolve({ counts: {}, status: 'partial', revisionId: 'rev-1' }), { once: true })
+    }))
+    vi.mocked(useReaderApi).mockReturnValue({
+      renderer: { serverRevisionId: () => 'rev-1', countReplacementMatches },
+    } as unknown as ReturnType<typeof useReaderApi>)
+    mockRules([rule({ id: 't1' })])
+    const dialog = <StrictMode><BookReplacementsDialog bookId="restart-count" onClose={() => {}} /></StrictMode>
+
+    const first = render(dialog)
+    await waitFor(() => expect(countReplacementMatches).toHaveBeenCalledTimes(1))
+    first.unmount()
+    expect(countReplacementMatches.mock.calls[0]![1].aborted).toBe(true)
+
+    const second = render(dialog)
+    await waitFor(() => expect(countReplacementMatches).toHaveBeenCalledTimes(2))
+    expect(countReplacementMatches.mock.calls[1]![1].aborted).toBe(false)
+    second.unmount()
   })
 })

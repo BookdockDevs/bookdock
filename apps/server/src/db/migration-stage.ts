@@ -50,6 +50,9 @@ export function revertInstanceAndAiJobsSchema(
   if (table('ai_chat_jobs')) sqlite.exec('DROP TABLE ai_chat_jobs')
   if (table('instance_invite_libraries')) sqlite.exec('DROP TABLE instance_invite_libraries')
   if (table('instance_invites')) sqlite.exec('DROP TABLE instance_invites')
+  // 0073 adds a nullable manifest column on a table every fixture keeps; its
+  // ledger row replays too, so the column has to go with the watermark reset.
+  if (table('personal_metadata_sources') && columns('personal_metadata_sources').has('variables')) sqlite.exec('ALTER TABLE personal_metadata_sources DROP COLUMN variables')
   if (table('instance') && columns('instance').has('registration_mode')) sqlite.exec('ALTER TABLE instance DROP COLUMN registration_mode')
   if (table('instance') && columns('instance').has('allow_user_resource_upload')) sqlite.exec('ALTER TABLE instance DROP COLUMN allow_user_resource_upload')
   // 0063_anchor_evidence also replays after a watermark reset; its columns are

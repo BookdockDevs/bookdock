@@ -42,7 +42,6 @@
     "nanoid": "^5.0.0",
     "opencc-js": "^1.4.1",
     "pako": "~1.0.2",
-    "parse5": "8.0.1",
     "process-nextick-args": "~2.0.0",
     "quickjs-emscripten": "0.32.0",
     "quickjs-emscripten-core": "0.32.0",

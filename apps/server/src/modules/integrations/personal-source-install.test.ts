@@ -66,6 +66,22 @@ describe('extractPackage', () => {
     await expect(extractPackage(await zipFrom({ 'manifest.json': JSON.stringify({ ...manifest, id: 'Bad Id' }), 'index.js': 'export default {}' }))).rejects.toThrow('package contract')
     await expect(extractPackage(await zipFrom({ 'manifest.json': JSON.stringify({ ...manifest, entry: '../evil.js' }), 'index.js': 'export default {}' }))).rejects.toThrow('package contract')
     await expect(extractPackage(await zipFrom({ 'manifest.json': JSON.stringify({ ...manifest, icon: '../evil.png' }) }))).rejects.toThrow('package contract')
+    await expect(extractPackage(await zipFrom({
+      'manifest.json': JSON.stringify({ ...manifest, variables: [{ key: 'api_key', label: 'API Key', secret: true, default: 'x' }] }),
+      'index.js': 'export default {}',
+    }))).rejects.toThrow('package contract')
+  })
+
+  it('keeps declared variables through extraction', async () => {
+    const variables = [
+      { key: 'api_key', label: 'API Key', secret: true, required: true },
+      { key: 'base_url', label: 'Base URL', default: 'https://example.com' },
+    ]
+    const archive = await zipFrom({
+      'manifest.json': JSON.stringify({ ...manifest, variables }),
+      'index.js': 'export default {}',
+    })
+    expect((await extractPackage(archive)).manifest.variables).toEqual(variables)
   })
 
   it('rejects entries that exceed the size cap', async () => {

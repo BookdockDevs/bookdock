@@ -17,7 +17,7 @@ import { personalMetadataSourceManifestSchema } from '@bookdock/shared'
 import type { PersonalMetadataSourceManifest, PersonalMetadataSourceView } from '@bookdock/shared'
 
 import { getDb } from '../../db/client'
-import { personalMetadataSources } from '../../db/schema'
+import { personalMetadataSources, settings } from '../../db/schema'
 import { createId } from '../../lib/id'
 import { AppError } from '../../middleware/error'
 import { config } from '../../config'
@@ -47,6 +47,10 @@ export interface InstallOrigin {
 
 export function sourceStoragePrefix(userId: string, sourceId: string): string {
   return `sources/${userId}/${sourceId}`
+}
+
+export function sourceVariablesSettingsKey(sourceId: string): string {
+  return `personal-source-vars:${sourceId}`
 }
 
 function invalidPackage(message: string): AppError {
@@ -274,6 +278,7 @@ export function toPersonalSourceView(row: typeof personalMetadataSources.$inferS
     gitCommit: row.gitCommit ?? undefined,
     hasIcon: Boolean(row.iconType),
     hasDetail: row.hasDetail,
+    variables: row.variables ?? undefined,
     createdAt: row.createdAt,
   }
 }
@@ -303,12 +308,17 @@ async function persistSource(userId: string, pkg: ExtractedPackage, origin: Inst
     gitCommit: origin.gitCommit,
     entryPath: pkg.manifest.entry,
     iconType: pkg.icon?.contentType ?? null,
+    variables: pkg.manifest.variables ?? null,
     hasDetail,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   }
   const storage = getStorage()
   const prefix = sourceStoragePrefix(userId, pkg.manifest.id)
+  if (existing?.variables?.length) {
+    // A replacement package can reuse the source ID and request the same secrets.
+    db.delete(settings).where(and(eq(settings.userId, userId), eq(settings.key, sourceVariablesSettingsKey(row.sourceId)))).run()
+  }
   await storage.put(`${prefix}/entry.js`, pkg.entry)
   // An overwrite must also clear a stale icon when the new package ships none.
   if (pkg.icon) await storage.put(`${prefix}/icon`, pkg.icon.data)
@@ -330,6 +340,7 @@ async function persistSource(userId: string, pkg: ExtractedPackage, origin: Inst
         gitCommit: row.gitCommit,
         entryPath: row.entryPath,
         iconType: row.iconType,
+        variables: row.variables,
         hasDetail: row.hasDetail,
         updatedAt: row.updatedAt,
       })
@@ -361,6 +372,7 @@ async function persistSource(userId: string, pkg: ExtractedPackage, origin: Inst
     gitCommit: row.gitCommit ?? undefined,
     hasIcon: Boolean(row.iconType),
     hasDetail,
+    variables: row.variables ?? undefined,
     createdAt: row.createdAt,
   }
 }
@@ -370,15 +382,17 @@ async function persistSource(userId: string, pkg: ExtractedPackage, origin: Inst
 // loser's cleanup would delete the winner's files (or overwrite its entry).
 const installLocks = new Map<string, Promise<unknown>>()
 
-function withInstallLock<T>(userId: string, task: () => Promise<T>): Promise<T> {
+export function withPersonalSourceLock<T>(userId: string, task: () => Promise<T>): Promise<T> {
   const previous = installLocks.get(userId) ?? Promise.resolve()
   const next = previous.then(task, task)
-  installLocks.set(userId, next.catch(() => {}))
+  installLocks.set(userId, next)
+  const release = () => { if (installLocks.get(userId) === next) installLocks.delete(userId) }
+  void next.then(release, release)
   return next
 }
 
 export function installPersonalSourceFromGitHub(userId: string, url: string): Promise<PersonalMetadataSourceView> {
-  return withInstallLock(userId, async () => {
+  return withPersonalSourceLock(userId, async () => {
     const target = parseGitHubUrl(url)
     const resolved = await resolveGitHubRef(target)
     // Download by the resolved commit, not the mutable ref: a branch or tag
@@ -396,7 +410,7 @@ export function installPersonalSourceFromGitHub(userId: string, url: string): Pr
 }
 
 export function installPersonalSourceFromZip(userId: string, file: File): Promise<PersonalMetadataSourceView> {
-  return withInstallLock(userId, async () => {
+  return withPersonalSourceLock(userId, async () => {
     const pkg = await extractPackageFromFile(file)
     return persistSource(userId, pkg, {
       originType: 'zip',

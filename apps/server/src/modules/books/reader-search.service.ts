@@ -11,9 +11,10 @@ const RESULT_LIMIT = 2000
 const BATCH_LIMIT = 50
 // Regex keeps a tight cap so pathological patterns fail fast; plain contains
 // matching may legitimately need to parse and convert multi-MB chapters, so
-// it gets headroom for weak self-hosted hardware.
-const REGEX_CHAPTER_TIMEOUT_MS = 3000
-const CONTAINS_CHAPTER_TIMEOUT_MS = 10_000
+// it gets headroom for weak self-hosted hardware. Exported for the
+// replacement-count scan, which shares the worker and its deadlines.
+export const REGEX_CHAPTER_TIMEOUT_MS = 3000
+export const CONTAINS_CHAPTER_TIMEOUT_MS = 10_000
 // Repeated chapter timeouts must not hold the single search slot open
 // indefinitely: a pathological pattern times out on every chapter. Once one
 // search has burned this much time in scan timeouts, it gives up and reports
@@ -147,7 +148,7 @@ export function createScanTimeoutBudget(budgetMs = SCAN_TIMEOUT_BUDGET_MS) {
 
 interface ChapterHit { start: number; end: number; excerpt: { pre: string; match: string; post: string } }
 
-function createSearchWorker(): Worker {
+export function createSearchWorker(): Worker {
   const bundledWorker = new URL('./reader-search.worker.mjs', import.meta.url)
   const workerPath = existsSync(fileURLToPath(bundledWorker))
     ? bundledWorker

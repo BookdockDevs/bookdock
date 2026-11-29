@@ -263,7 +263,7 @@ async function runReplacementJobs(jobs: ReplacementJob[], createWorker: () => Wo
 // produced by an earlier replacement) are ignored, a deliberate approximation.
 export function countPatternMatches(
   html: string,
-  rules: TextReplacementRule[],
+  rules: ReplacementCountInputRule[],
   docType: DOMParserSupportedType = 'text/html',
 ): Record<string, number> {
   const active = rules.filter((r) => r.matchType === 'pattern' && r.pattern && r.id)
@@ -294,6 +294,8 @@ export function countPatternMatches(
   }
   return counts
 }
+
+export type ReplacementCountInputRule = Pick<TextReplacementRule, 'id' | 'matchType' | 'pattern' | 'isRegex' | 'applyTo'>
 
 function isTitleTextNode(node: Text): boolean {
   let ancestor = node.parentElement

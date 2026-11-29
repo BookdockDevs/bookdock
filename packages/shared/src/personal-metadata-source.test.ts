@@ -33,4 +33,24 @@ describe('personal metadata source contract', () => {
       tags: ['classic', 'space'],
     })
   })
+
+  it('accepts declared variables and rejects duplicates, secret defaults and bad keys', () => {
+    const variables = [
+      { key: 'api_key', label: 'API Key', secret: true, required: true },
+      { key: 'base_url', label: 'Base URL', default: 'https://example.com' },
+    ]
+    expect(personalMetadataSourceManifestSchema.safeParse({ ...manifest, variables }).success).toBe(true)
+    expect(personalMetadataSourceManifestSchema.safeParse({ ...manifest, variables: [
+      { key: 'api_key', label: 'A' }, { key: 'api_key', label: 'B' },
+    ] }).success).toBe(false)
+    expect(personalMetadataSourceManifestSchema.safeParse({ ...manifest, variables: [
+      { key: 'api_key', label: 'A', secret: true, default: 'x' },
+    ] }).success).toBe(false)
+    for (const key of ['API_KEY', '9keys', '-key', 'key space']) {
+      expect(personalMetadataSourceManifestSchema.safeParse({ ...manifest, variables: [{ key, label: 'A' }] }).success).toBe(false)
+    }
+    expect(personalMetadataSourceManifestSchema.safeParse({ ...manifest, variables: [{ key: 'k', label: ' ' }] }).success).toBe(false)
+    const tooMany = Array.from({ length: 9 }, (_, index) => ({ key: `v${index}_x`, label: 'V' }))
+    expect(personalMetadataSourceManifestSchema.safeParse({ ...manifest, variables: tooMany }).success).toBe(false)
+  })
 })

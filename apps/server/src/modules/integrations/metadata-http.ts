@@ -1,4 +1,20 @@
+import type { MetadataSourceFetchInit, MetadataSourceFetchResult } from '@bookdock/shared'
+
 import { AppError } from '../../middleware/error'
+
+export async function fetchBuiltInMetadata(url: string, init?: MetadataSourceFetchInit): Promise<MetadataSourceFetchResult> {
+  // request() handles HTTP errors and accepts all successful 2xx responses.
+  return { status: 200, body: await request(url, init) }
+}
+
+export async function runBuiltInMetadata<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation()
+  } catch (error) {
+    if (error instanceof AppError) throw error
+    throw new AppError('VALIDATION_ERROR', error instanceof Error && error.message ? error.message : 'Metadata source failed')
+  }
+}
 
 // Bounded, code-only description of why the outbound fetch failed (timeout,
 // connection reset, DNS...). Never includes remote content.

@@ -10,6 +10,14 @@ describe('personal metadata source runtime', () => {
     await expect(runPersonalSource(source, 'getDetail', '1')).resolves.toBeNull()
   })
 
+  it('injects variables into the context argument and stays empty otherwise', async () => {
+    const echo = 'export default { search(query, context) { const vars = context.variables ?? {}; return [{ id: "1", title: `${vars.api_key ?? "none"}:${vars.mode ?? "none"}` }] } }'
+    await expect(runPersonalSource(echo, 'search', '', { variables: { api_key: 'abc', mode: 'fast' } }))
+      .resolves.toEqual([{ id: '1', title: 'abc:fast' }])
+    await expect(runPersonalSource(echo, 'search', ''))
+      .resolves.toEqual([{ id: '1', title: 'none:none' }])
+  })
+
   it('does not expose Node globals or allow invalid results', async () => {
     const source = 'export default { search() { return [{ id: "1", title: typeof process }] } }'
     await expect(runPersonalSource(source, 'search', '')).resolves.toEqual([{ id: '1', title: 'undefined' }])
@@ -27,8 +35,8 @@ describe('personal metadata source runtime', () => {
 })
 
 describe('personal metadata source runtime with host fetch', () => {
-  it('resolves await fetch through the host and validates results', async () => {
-    const source = 'export default { async search(query) { const res = await fetch("https://example.com/api", { method: "POST", body: query }); return JSON.parse(res.body).items } }'
+  it.each(['fetch', 'context.fetch'])('resolves %s through the host and validates results', async (fetchName) => {
+    const source = `export default { async search(query, context) { const res = await ${fetchName}("https://example.com/api", { method: "POST", body: query }); return JSON.parse(res.body).items } }`
     const fetchMock = vi.fn(async () => ({ status: 200, body: JSON.stringify({ items: [{ id: '1', title: 'From fetch' }] }) }))
     await expect(runPersonalSource(source, 'search', 'Book', { fetch: fetchMock })).resolves.toEqual([{ id: '1', title: 'From fetch' }])
     expect(fetchMock).toHaveBeenCalledWith('https://example.com/api', expect.objectContaining({ method: 'POST', body: 'Book' }))

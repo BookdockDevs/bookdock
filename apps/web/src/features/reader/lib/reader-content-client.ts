@@ -9,6 +9,7 @@ import {
   type ReaderManifest,
   type ReaderManifestEntry,
   type ReaderTextBatchRes,
+  type ReaderReplacementCountRequest,
   type ReaderSearchRequest,
 } from '@bookdock/shared'
 
@@ -363,6 +364,31 @@ export function fetchReaderSearch(contentUrl: string, revisionId: string, reques
   })
 }
 
+export function fetchReaderReplacementCounts(contentUrl: string, revisionId: string, request: Omit<ReaderReplacementCountRequest, 'revisionId'>, signal: AbortSignal): Promise<Response> {
+  const [pathPart, query = ''] = contentUrl.split('?', 2)
+  const params = new URLSearchParams(query)
+  params.set('revisionId', revisionId)
+  return fetch(`${pathPart.replace(/\/file$/, '/reader/replacement-counts')}?${params}`, {
+    method: 'POST', credentials: 'same-origin', cache: 'no-store', signal,
+    headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
+    body: JSON.stringify({ ...request, revisionId }),
+  })
+}
+
+/** True when the endpoint itself is absent on an older server: a 404 without
+ * the standard error envelope. A 404 WITH an envelope (book deleted, access
+ * revoked) must not be classified as route-missing — those failures end the
+ * count instead of triggering the client-side full-book fallback walk. */
+export async function isRouteMissingResponse(response: Response): Promise<boolean> {
+  if (response.status !== 404) return false
+  try {
+    const body = await response.json() as { error?: { code?: unknown } }
+    return body.error?.code === undefined
+  } catch {
+    return true
+  }
+}
+
 export async function fetchLatestReaderManifest(contentUrl: string, signal?: AbortSignal) {
   const [pathPart, query = ''] = contentUrl.split('?', 2)
   if (!pathPart) throw new ReaderContentError('READER_ENTRY_FAILED', 'Reader content URL is invalid')
@@ -562,6 +588,13 @@ export class ReaderContentSession {
   async search(request: Omit<ReaderSearchRequest, 'revisionId'>, signal: AbortSignal): Promise<Response> {
     this.assertReadable()
     const response = await fetchReaderSearch(this.contentUrl, this.manifest.revisionId, request, signal)
+    this.assertReadable()
+    return response
+  }
+
+  async countReplacements(request: Omit<ReaderReplacementCountRequest, 'revisionId'>, signal: AbortSignal): Promise<Response> {
+    this.assertReadable()
+    const response = await fetchReaderReplacementCounts(this.contentUrl, this.manifest.revisionId, request, signal)
     this.assertReadable()
     return response
   }

@@ -1,7 +1,7 @@
 import { eq, sql } from 'drizzle-orm'
 import { sqliteTable, text, integer, real, uniqueIndex, index, primaryKey, type AnySQLiteColumn } from 'drizzle-orm/sqlite-core'
 
-import type { ReadingTimeFragment, ReadingCoverageInterval, AiChatJobRes, AccessTokenPermission, ActivityAudience, ActivityEventType, AiCitation, AiContextReceipt, AiGenerationDiagnostics, AiGenerationUsage, AiModelCapabilities, AiNormalizedEvent, AiPromptScope, AiProvider, AiRetryRecipe, AiThreadSettings, TocRulePattern, AnnotationAnchorFragment } from '@bookdock/shared'
+import type { ReadingTimeFragment, ReadingCoverageInterval, AiChatJobRes, AccessTokenPermission, ActivityAudience, ActivityEventType, AiCitation, AiContextReceipt, AiGenerationDiagnostics, AiGenerationUsage, AiModelCapabilities, AiNormalizedEvent, AiPromptScope, AiProvider, AiRetryRecipe, AiThreadSettings, TocRulePattern, AnnotationAnchorFragment, PersonalSourceVariable } from '@bookdock/shared'
 import type { ProgressFileData } from '../lib/progress-file'
 
 export const users = sqliteTable('users', {
@@ -1340,6 +1340,9 @@ export const personalMetadataSources = sqliteTable('personal_metadata_sources', 
   gitCommit: text('git_commit'),
   entryPath: text('entry_path').notNull(),
   iconType: text('icon_type'),
+  // Variable declarations from the manifest, persisted at install so the
+  // config UI can render the form without re-reading the package entry.
+  variables: text('variables', { mode: 'json' }).$type<PersonalSourceVariable[] | null>(),
   // Probed at install time. Sources installed before probing existed keep the
   // default of true, which preserves the old attempt-detail-then-fall-back
   // behavior until they are reinstalled.

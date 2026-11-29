@@ -265,9 +265,40 @@ export function applyPointMatch(runs: TextRun[], match: PointMatch, replacement:
   runs[match.endRunIndex]!.text = runs[match.endRunIndex]!.text.slice(match.endLocal)
 }
 
-export function countRuleInText(text: string, rule: ReplacementRuleLike): number {
+/** Counting never needs the replacement text, so callers may pass just the
+ * match-relevant fields (the full rule shape satisfies this structurally). */
+export interface ReplacementCountRuleLike {
+  pattern: string | null
+  isRegex: boolean
+}
+
+/** Count non-overlapping matches with the same semantics as getReplacementEdits
+ * (global matching, zero-width advance) without materializing the edits: dense
+ * matches previously built every edit and expanded every replacement string
+ * just to take the array length. */
+export function countRuleInText(text: string, rule: ReplacementCountRuleLike): number {
+  const pattern = rule.pattern ?? ''
+  if (!pattern) return 0
+  if (!rule.isRegex) {
+    let count = 0
+    let from = 0
+    while (from <= text.length - pattern.length) {
+      const start = text.indexOf(pattern, from)
+      if (start < 0) break
+      count += 1
+      from = start + pattern.length
+    }
+    return count
+  }
   try {
-    return getReplacementEdits(text, rule).length
+    const regex = compileReplacementRegex(pattern)
+    let count = 0
+    let match: RegExpExecArray | null
+    while ((match = regex.exec(text))) {
+      count += 1
+      if (match[0].length === 0) regex.lastIndex++
+    }
+    return count
   } catch {
     return 0
   }

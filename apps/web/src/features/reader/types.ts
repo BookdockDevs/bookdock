@@ -1,6 +1,6 @@
 import type { HighlightRuleDef, ReaderSearchError } from '@bookdock/shared'
 import type { ThemeAssetResolver } from '../../lib/theme-css-guard'
-import type { TextReplacementRule } from './lib/text-replacements'
+import type { ReplacementCountInputRule, TextReplacementRule } from './lib/text-replacements'
 import type { MediaOverlayCue } from './lib/media-overlay'
 
 export interface ReaderLocation {
@@ -216,6 +216,17 @@ export interface ThemeFontSources {
   faces: Map<string, string>
 }
 
+/** Whole-book replacement match count ("N 处"). `status: 'complete'` carries
+ * exact counts; `'partial'` means some chapters failed or the scan hit its
+ * budget and the counts must not be displayed or cached. `revisionId` is the
+ * server content revision the counts were computed against (null for
+ * device-local books counted in the browser). */
+export interface ReaderReplacementCountResult {
+  counts: Record<string, number>
+  status: 'complete' | 'partial'
+  revisionId: string | null
+}
+
 export interface BookReader {
   readonly isFixedLayout: boolean
   /** Position to carry across a renderer replacement for the same book. */
@@ -295,9 +306,13 @@ export interface BookReader {
   getAiCorpusVersion(): string
   /**
    * Match counts per pattern rule across the whole book ("N 处" badges).
-   * Counts against the original section markup, one parse per section.
+   * Counts against the original section markup. Server-backed books stream
+   * the count from the replacement-count endpoint; device-local books walk
+   * their own markup. Only `status: 'complete'` carries displayable counts.
    */
-  countReplacementMatches(rules: TextReplacementRule[]): Promise<Record<string, number>>
+  countReplacementMatches(rules: ReplacementCountInputRule[], signal?: AbortSignal): Promise<ReaderReplacementCountResult>
+  /** Server content revision this renderer is pinned to (null for device-local books). */
+  serverRevisionId(): string | null
   /** Render highlight/note annotations on the content and keep them in sync */
   setAnnotations(annotations: ReaderAnnotation[]): void
   /** Collapse any in-content text selection (e.g. after a toolbar action) */

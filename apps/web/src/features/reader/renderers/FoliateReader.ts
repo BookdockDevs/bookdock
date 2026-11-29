@@ -25,6 +25,7 @@ import type {
   PopupRect,
   ReaderAnnotation,
   ReaderLocation,
+  ReaderReplacementCountResult,
   ReadingMode,
   RendererEvents,
   SearchOptions,
@@ -50,16 +51,16 @@ import { bookmarkContext, extractAnnotationText } from '../lib/annotation-text'
 import { composeMarginalLine, DEFAULT_MARGINAL_CONFIG } from '../lib/marginals'
 import { MediaOverlaySection, type MediaOverlayCue } from '../lib/media-overlay'
 import { applyBrowserTextReplacements } from '../lib/browser-text-replacements'
-import { countPatternMatches, textContentOffset, textContentRangeNearOffset, type TextReplacementRule } from '../lib/text-replacements'
+import { countPatternMatches, textContentOffset, textContentRangeNearOffset, type ReplacementCountInputRule, type TextReplacementRule } from '../lib/text-replacements'
 import { NavigationPending, type NavigationTarget } from '../lib/navigation-pending'
 import { chapterTextNamespaceFromUrl, withTextCache } from '../lib/chapter-text-cache'
-import { canFallbackReaderContent, consumePreparedReaderContentText, fetchReaderManifest, fetchReaderSearch, ReaderContentError, ReaderContentSession } from '../lib/reader-content-client'
+import { canFallbackReaderContent, consumePreparedReaderContentText, fetchReaderManifest, fetchReaderReplacementCounts, fetchReaderSearch, isRouteMissingResponse, ReaderContentError, ReaderContentSession } from '../lib/reader-content-client'
 import { chapterIndexAtFraction, sectionFractionBoundaries } from '../lib/progress-model'
 import { forwardTextPaths } from '../lib/forward-text-paths'
 import { getSelectionGeometry } from '../lib/selection-geometry'
 import { ttsBoundaryRange } from '../lib/tts-text-range'
 import { waitForReaderFonts } from '../lib/reader-font-ready'
-import { BOOKMARK_CONTEXT_MAX_LENGTH, applyTitleReplacements, readerSearchEventSchema, type BookFormat, type ReaderManifestEntry, type ReaderSearchRequest } from '@bookdock/shared'
+import { BOOKMARK_CONTEXT_MAX_LENGTH, applyTitleReplacements, readerReplacementCountEventSchema, readerSearchEventSchema, type BookFormat, type ReaderManifestEntry, type ReaderSearchRequest } from '@bookdock/shared'
 
 import {
   createExcerptBuilder,
@@ -1767,6 +1768,11 @@ let autoMarkSelectionMode = false
 export function setAutoMarkSelectionMode(enabled: boolean) {
   autoMarkSelectionMode = enabled
 }
+// Sentinel for "the replacement-count endpoint does not exist on this server"
+// (404 without an error envelope). The only failure that may fall back to the
+// client-side whole-book walk; every other failure ends the count.
+class ReplacementCountRouteMissingError extends Error {}
+
 const CONVERTIBLE_MEDIA_TYPES = new Set(['application/xhtml+xml', 'text/html'])
 
 function attachBookDataTransform(book: any, cleanReading = false, mediaUrl?: (path: string) => string) {
@@ -4781,9 +4787,7 @@ export class FoliateReader implements BookReader {
     const book = this.book
     const conversion = this.conversion
     const replacements = [...this.replacements]
-    const [contentPath, contentQuery = ''] = this.url.split('?', 2)
-    const serverRevisionId = this.contentSession?.manifest.revisionId
-      ?? (/^\/api\/v1\/books\/[^/]+\/file$/.test(contentPath) ? new URLSearchParams(contentQuery).get('revisionId') : null)
+    const serverRevisionId = this.serverRevisionId()
     if (opts?.scope !== 'chapter' && serverRevisionId && typeof navigator !== 'undefined' && navigator.onLine) {
       const results = await this.searchOnline(q, opts, onProgress, controller, serverRevisionId)
       if (this.searchAbort === controller) this.searchAbort = null
@@ -5206,35 +5210,133 @@ export class FoliateReader implements BookReader {
     }
   }
 
+  /** The server content revision this renderer reads, mirroring the search
+   * gate: the reader session's manifest revision, else the /file URL query
+   * (Range fallback path has no session). Null for device-local books. */
+  serverRevisionId(): string | null {
+    const [contentPath, contentQuery = ''] = this.url.split('?', 2)
+    return this.contentSession?.manifest.revisionId
+      ?? (/^\/api\/v1\/books\/[^/]+\/file$/.test(contentPath) ? new URLSearchParams(contentQuery).get('revisionId') : null)
+  }
+
   // Match counts per pattern rule across the whole book ("N 处" badges in the
-  // reader's per-book dialog). Reads the raw section markup through the same
-  // memoized loader the render pipeline uses (original text, pre-replacements),
-  // so counting never re-applies the rules. Cost: one parse per section, so
-  // the caller shows it async and caches by rule signature.
-  async countReplacementMatches(rules: TextReplacementRule[]): Promise<Record<string, number>> {
+  // reader's per-book dialog). Server-backed books stream counts from the
+  // replacement-count endpoint so the dialog never pulls the whole book over
+  // the network; device-local books walk their own markup locally. Counts run
+  // against original text (pre-replacements), one parse per chapter, so the
+  // caller shows it async and caches by rule signature.
+  async countReplacementMatches(rules: ReplacementCountInputRule[], signal?: AbortSignal): Promise<ReaderReplacementCountResult> {
     const book = this.book
-    if (!book) return {}
+    if (!book) return { counts: {}, status: 'complete', revisionId: null }
     const patternRules = rules.filter((r) => r.matchType === 'pattern' && r.pattern && r.id)
-    if (!patternRules.length) return {}
+    if (!patternRules.length) return { counts: {}, status: 'complete', revisionId: this.serverRevisionId() }
+    const serverRevisionId = this.serverRevisionId()
+    if (serverRevisionId && typeof navigator !== 'undefined' && navigator.onLine) {
+      try {
+        return await this.countReplacementMatchesOnline(patternRules, serverRevisionId, signal)
+      } catch (error) {
+        // Only a missing endpoint (older server) falls back to the client-side
+        // walk; busy, permission, revision-conflict and stream failures end
+        // this count instead of pulling the whole book over the network.
+        if (error instanceof ReplacementCountRouteMissingError) return this.countReplacementMatchesLocally(patternRules, serverRevisionId, signal)
+        throw error
+      }
+    }
+    return this.countReplacementMatchesLocally(patternRules, serverRevisionId, signal)
+  }
+
+  private async countReplacementMatchesOnline(
+    patternRules: ReplacementCountInputRule[],
+    revisionId: string,
+    signal?: AbortSignal,
+  ): Promise<ReaderReplacementCountResult> {
+    const request = {
+      rules: patternRules.map((rule) => ({
+        id: rule.id,
+        pattern: rule.pattern ?? '',
+        isRegex: rule.isRegex,
+        applyTo: rule.applyTo ?? 'content',
+      })),
+    }
+    const effectiveSignal = signal ?? new AbortController().signal
+    const session = this.contentSession
+    const epoch = getSessionEpoch()
+    const response = await (session
+      ? session.countReplacements(request, effectiveSignal)
+      : fetchReaderReplacementCounts(this.url, revisionId, request, effectiveSignal))
+    effectiveSignal.throwIfAborted()
+    if (!response.ok) {
+      if (await isRouteMissingResponse(response)) throw new ReplacementCountRouteMissingError()
+      throw new Error(`Reader replacement count failed (${response.status})`)
+    }
+    if (!response.body) throw new Error('Reader replacement count response has no body')
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let pending = ''
+    let result: ReaderReplacementCountResult | undefined
+    try {
+      while (!effectiveSignal.aborted) {
+        const { value, done } = await reader.read()
+        effectiveSignal.throwIfAborted()
+        session?.assertReadable()
+        if (this.destroyed || epoch !== getSessionEpoch() || this.serverRevisionId() !== revisionId) {
+          throw new DOMException('Reader replacement count is no longer current', 'AbortError')
+        }
+        pending += decoder.decode(value, { stream: !done })
+        const lines = pending.split('\n')
+        pending = lines.pop() ?? ''
+        for (const line of lines) {
+          if (!line) continue
+          const parsed = readerReplacementCountEventSchema.safeParse(JSON.parse(line))
+          if (result || !parsed.success || parsed.data.revisionId !== revisionId) throw new Error('Invalid reader replacement count response')
+          const event = parsed.data
+          if (event.type === 'progress') continue
+          if (event.status === 'canceled') throw new DOMException('Reader replacement count was canceled', 'AbortError')
+          result = { counts: event.status === 'complete' ? event.counts : {}, status: event.status, revisionId }
+        }
+        if (done) break
+      }
+      effectiveSignal.throwIfAborted()
+      if (pending.trim()) throw new Error('Incomplete reader replacement count response')
+      if (!result) throw new Error('Reader replacement count stream ended without a terminal event')
+      return result
+    } finally {
+      void reader.cancel().catch(() => {})
+      reader.releaseLock()
+    }
+  }
+
+  // Device-local books (and the legacy fallback for servers without the count
+  // endpoint): read the raw section markup through the same memoized loader
+  // the render pipeline uses, so counting never re-applies the rules.
+  private async countReplacementMatchesLocally(patternRules: ReplacementCountInputRule[], revisionId: string | null, signal?: AbortSignal): Promise<ReaderReplacementCountResult> {
+    const book = this.book
+    if (!book) return { counts: {}, status: 'partial', revisionId }
     const counts = Object.fromEntries(patternRules.map((r) => [r.id, 0]))
     const indices: number[] = []
     for (let i = 0; i < (book.sections ?? []).length; i++) {
       const section = book.sections[i]
       if (section?.id && section.linear !== 'no') indices.push(i)
     }
+    let incomplete = false
     for (const index of indices) {
-      if (this.destroyed) break
+      if (this.destroyed || signal?.aborted) return { counts: {}, status: 'partial', revisionId }
       let markup: unknown
       try {
-        markup = await book.loadSectionText?.(book.sections[index].id)
+        markup = await book.loadSectionText?.(book.sections[index].id, signal)
       } catch {
+        incomplete = true
         continue
       }
-      if (typeof markup !== 'string') continue
+      if (typeof markup !== 'string') {
+        incomplete = true
+        continue
+      }
       const per = countPatternMatches(markup, patternRules, 'application/xhtml+xml')
       for (const [id, n] of Object.entries(per)) counts[id] = (counts[id] ?? 0) + n
     }
-    return counts
+    if (incomplete || this.destroyed || signal?.aborted) return { counts: {}, status: 'partial', revisionId }
+    return { counts, status: 'complete', revisionId }
   }
 
   private aiCorpusSectionIndices(): number[] {

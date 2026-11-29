@@ -1,9 +1,9 @@
 import { Hono } from 'hono'
-import { personalSourceGitHubInstallSchema } from '@bookdock/shared'
+import { personalSourceGitHubInstallSchema, personalSourceVariablesUpdateSchema } from '@bookdock/shared'
 
 import { AppError } from '../../middleware/error'
-import { installPersonalSourceFromGitHub, installPersonalSourceFromZip } from './personal-source-install'
-import { getPersonalSourceIcon, listPersonalSources, removePersonalSource } from './personal-source.service'
+import { installPersonalSourceFromGitHub, installPersonalSourceFromZip, withPersonalSourceLock } from './personal-source-install'
+import { getPersonalSourceIcon, getPersonalSourceVariables, listPersonalSources, removePersonalSource, updatePersonalSourceVariables } from './personal-source.service'
 
 const routes = new Hono()
 const recentInstalls = new Map<string, number[]>()
@@ -41,6 +41,19 @@ routes.post('/install/zip', async (c) => {
 routes.delete('/:sourceId', async (c) => {
   await removePersonalSource(c.get('user')!.id, c.req.param('sourceId'))
   return c.json({ data: { success: true } }, 200)
+})
+
+routes.get('/:sourceId/variables', (c) => {
+  return c.json({ data: getPersonalSourceVariables(c.get('user')!.id, c.req.param('sourceId')) })
+})
+
+routes.put('/:sourceId/variables', async (c) => {
+  const parsed = personalSourceVariablesUpdateSchema.safeParse(await c.req.json().catch(() => null))
+  if (!parsed.success) throw new AppError('VALIDATION_ERROR', 'Invalid variable values')
+  const userId = c.get('user')!.id
+  const sourceId = c.req.param('sourceId')
+  const data = await withPersonalSourceLock(userId, async () => updatePersonalSourceVariables(userId, sourceId, parsed.data.values))
+  return c.json({ data })
 })
 
 routes.get('/:sourceId/icon', async (c) => {

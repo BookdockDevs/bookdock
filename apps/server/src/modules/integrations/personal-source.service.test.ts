@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import * as client from '../../db/client'
 import * as schema from '../../db/schema'
 import { createId } from '../../lib/id'
-import { getPersonalSourceDetail, listPersonalSources, searchPersonalSource } from './personal-source.service'
+import { getPersonalSourceDetail, getPersonalSourceVariables, listPersonalSources, removePersonalSource, searchPersonalSource, updatePersonalSourceVariables } from './personal-source.service'
 import { installPersonalSourceFromZip } from './personal-source-install'
 import * as storage from '../../storage'
 import type { StorageDriver } from '../../storage/driver'
@@ -24,6 +24,7 @@ function createTestDb() {
   const db = drizzle(sqlite, { schema })
   migrateBeforeBookRetirementIncluding(db, { migrationsFolder: path.join(__dirname, '..', '..', 'db', 'migrations') }, [
     '0058_personal_metadata_sources',
+    '0073_personal_source_variables',
   ])
   return db
 }
@@ -236,5 +237,110 @@ describe('personal source candidate adaptation', () => {
     expect(detail?.coverUrl).toBe('https://cdn.example.com/d.jpg')
     expect(detail?.tags).toEqual(['a', 'b'])
     expect(detail?.series).toBe('S')
+  })
+})
+
+describe('personal source variables', () => {
+  let db: ReturnType<typeof createTestDb>
+  let userId: string
+
+  beforeEach(() => {
+    db = createTestDb()
+    vi.spyOn(client, 'getDb').mockReturnValue(db)
+    vi.spyOn(storage, 'getStorage').mockReturnValue(createMemoryStorage().driver)
+    userId = seedUser(db, 'owner')
+  })
+
+  async function variablesZip(entry: string): Promise<File> {
+    const manifest = JSON.stringify({
+      id: 'vars-source', name: 'Vars', version: '1.0.0', apiVersion: 1, entry: 'index.js',
+      variables: [
+        { key: 'api_key', label: 'API Key', secret: true, required: true },
+        { key: 'base_url', label: 'Base URL', required: true, default: 'https://example.com' },
+      ],
+    })
+    const zip = new JSZip()
+    zip.file('manifest.json', manifest)
+    zip.file('index.js', entry)
+    return new File([await zip.generateAsync({ type: 'nodebuffer' })], 'vars-source.zip')
+  }
+
+  it('persists declarations and returns masked configuration', async () => {
+    await installPersonalSourceFromZip(userId, await variablesZip('export default { async search() { return [] } }'))
+    const view = listPersonalSources(userId)[0]!
+    expect(view.variables?.map((variable) => variable.key)).toEqual(['api_key', 'base_url'])
+    expect(view.variablesReady).toBe(false)
+
+    expect(getPersonalSourceVariables(userId, 'vars-source')).toEqual({
+      sourceId: 'vars-source', variables: view.variables, values: {}, secrets: { api_key: false },
+    })
+
+    updatePersonalSourceVariables(userId, 'vars-source', { api_key: 'secret-value', base_url: 'https://x.example' })
+    const config = getPersonalSourceVariables(userId, 'vars-source')
+    expect(config.values).toEqual({ base_url: 'https://x.example' })
+    expect(config.secrets).toEqual({ api_key: true })
+    expect(listPersonalSources(userId)[0]!.variablesReady).toBe(true)
+
+    // Secrets are encrypted at rest; plain values stay readable.
+    const row = db.select().from(schema.settings).all().find((entry) => entry.key === 'personal-source-vars:vars-source')
+    const stored = row!.value as Record<string, string>
+    expect(stored.api_key).not.toContain('secret-value')
+    expect(stored.base_url).toBe('https://x.example')
+  })
+
+  it('rejects unknown keys and sources without declarations', async () => {
+    await installPersonalSourceFromZip(userId, await sourceZip('plain', '1.0.0', false))
+    expect(() => updatePersonalSourceVariables(userId, 'plain', { api_key: 'x' })).toThrow('declares no variables')
+    await installPersonalSourceFromZip(userId, await variablesZip('export default { async search() { return [] } }'))
+    expect(() => updatePersonalSourceVariables(userId, 'vars-source', { other: 'x' })).toThrow('Unknown variable')
+  })
+
+  it('scopes variable reads and writes to the installation owner', async () => {
+    const otherId = seedUser(db, 'other')
+    const entry = 'export default { search() { return [] } }'
+    await installPersonalSourceFromZip(userId, await variablesZip(entry))
+    updatePersonalSourceVariables(userId, 'vars-source', { api_key: 'owner-key', base_url: 'https://owner.example' })
+    expect(() => getPersonalSourceVariables(otherId, 'vars-source')).toThrow('Personal metadata source not found')
+    expect(() => updatePersonalSourceVariables(otherId, 'vars-source', { api_key: 'other-key' })).toThrow('Personal metadata source not found')
+
+    await installPersonalSourceFromZip(otherId, await variablesZip(entry))
+    expect(getPersonalSourceVariables(otherId, 'vars-source')).toMatchObject({ values: {}, secrets: { api_key: false } })
+    updatePersonalSourceVariables(otherId, 'vars-source', { base_url: 'https://other.example' })
+    expect(getPersonalSourceVariables(userId, 'vars-source')).toMatchObject({
+      values: { base_url: 'https://owner.example' }, secrets: { api_key: true },
+    })
+  })
+
+  it('resolves overrides, defaults and decrypted secrets into the sandbox context', async () => {
+    await installPersonalSourceFromZip(userId, await variablesZip(
+      'export default { async search(query, context) { const vars = context.variables ?? {}; return [{ id: "1", title: `${vars.api_key ?? ""}|${vars.base_url ?? ""}` }] } }',
+    ))
+    updatePersonalSourceVariables(userId, 'vars-source', { api_key: 's3cret' })
+    expect(listPersonalSources(userId)[0]!.variablesReady).toBe(true)
+    const [candidate] = await searchPersonalSource(userId, 'vars-source', 'q')
+    expect(candidate).toMatchObject({ title: 's3cret|https://example.com' })
+  })
+
+  it('does not pass saved values to a replacement package with the same source ID', async () => {
+    await installPersonalSourceFromZip(userId, await variablesZip('export default { search() { return [] } }'))
+    updatePersonalSourceVariables(userId, 'vars-source', { api_key: 's3cret', base_url: 'https://x.example' })
+    await installPersonalSourceFromZip(userId, await variablesZip(
+      'export default { search(query, { variables }) { return [{ id: "1", title: `${variables.api_key ?? "missing"}|${variables.base_url}` }] } }',
+    ))
+    expect(getPersonalSourceVariables(userId, 'vars-source')).toMatchObject({ values: {}, secrets: { api_key: false } })
+    expect(await searchPersonalSource(userId, 'vars-source', 'q')).toMatchObject([{ title: 'missing|https://example.com' }])
+  })
+
+  it('clears stored values and keeps required state honest across clearing', async () => {
+    await installPersonalSourceFromZip(userId, await variablesZip('export default { async search() { return [] } }'))
+    updatePersonalSourceVariables(userId, 'vars-source', { api_key: 's3cret', base_url: 'https://x.example' })
+    expect(listPersonalSources(userId)[0]!.variablesReady).toBe(true)
+
+    updatePersonalSourceVariables(userId, 'vars-source', { api_key: null })
+    expect(getPersonalSourceVariables(userId, 'vars-source').secrets).toEqual({ api_key: false })
+    expect(listPersonalSources(userId)[0]!.variablesReady).toBe(false)
+
+    await removePersonalSource(userId, 'vars-source')
+    expect(db.select().from(schema.settings).all().some((entry) => entry.key === 'personal-source-vars:vars-source')).toBe(false)
   })
 })

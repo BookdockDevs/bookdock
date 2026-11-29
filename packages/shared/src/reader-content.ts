@@ -168,6 +168,31 @@ export type ReaderSearchHit = z.infer<typeof readerSearchHitSchema>
 export type ReaderSearchEvent = z.infer<typeof readerSearchEventSchema>
 export type ReaderSearchError = z.infer<typeof readerSearchErrorSchema>
 
+/** Per-rule replacement match counting ("N 处" badges). Counting never expands
+ * replacement strings, so the request carries only the match-relevant fields.
+ * Rules are counted independently against original text — the same semantics as
+ * the renderer's client-side counter, including rules that are currently
+ * disabled (the caller filters for display). */
+export const readerReplacementCountRuleSchema = z.object({
+  id: z.string().min(1).max(200),
+  pattern: z.string().min(1).max(8192),
+  isRegex: z.boolean(),
+  applyTo: z.enum(['content', 'title', 'both']),
+})
+export type ReaderReplacementCountRule = z.infer<typeof readerReplacementCountRuleSchema>
+
+export const readerReplacementCountRequestSchema = z.object({
+  revisionId: z.string().min(1).max(200),
+  rules: z.array(readerReplacementCountRuleSchema).max(200),
+})
+export type ReaderReplacementCountRequest = z.infer<typeof readerReplacementCountRequestSchema>
+
+export const readerReplacementCountEventSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('progress'), revisionId: z.string().min(1), scanned: z.number().int().nonnegative(), total: z.number().int().nonnegative() }),
+  z.object({ type: z.literal('terminal'), revisionId: z.string().min(1), status: z.enum(['complete', 'partial', 'canceled']), scanned: z.number().int().nonnegative(), total: z.number().int().nonnegative(), counts: z.record(z.string(), z.number().int().nonnegative()) }),
+])
+export type ReaderReplacementCountEvent = z.infer<typeof readerReplacementCountEventSchema>
+
 export function isReaderMarkupType(mediaType: string): boolean {
   const type = mediaType.split(';', 1)[0]?.trim().toLowerCase()
   return type === 'application/xhtml+xml' || type === 'text/html' || type === 'text/xml' || type === 'application/xml'

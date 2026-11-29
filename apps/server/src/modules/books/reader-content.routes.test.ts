@@ -99,6 +99,31 @@ describe('reader content route authorization', () => {
     expect(readReaderEntryForWeb).not.toHaveBeenCalled()
   })
 
+  it('binds replacement counts to book read access and the current revision', async () => {
+    const route = '/api/v1/books/book-1/reader/replacement-counts'
+    const request = (revisionId: string) => ({
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revisionId, rules: [{ id: 'r1', pattern: 'needle', isRegex: false, applyTo: 'content' }] }),
+    })
+    const guest = await appFor(null).request(route, request('revision-1'))
+    expect(guest.status).toBe(403)
+    expect(getActiveBook).not.toHaveBeenCalled()
+
+    vi.mocked(getActiveBook).mockRejectedValueOnce(new AppError('FORBIDDEN', 'Book is not readable'))
+    expect((await appFor().request(route, request('revision-1'))).status).toBe(403)
+    vi.mocked(getActiveBook).mockResolvedValue(activeBook as Awaited<ReturnType<typeof getActiveBook>>)
+    expect((await appFor().request(route, request('old-revision'))).status).toBe(409)
+    expect(getReaderManifest).not.toHaveBeenCalled()
+
+    vi.mocked(getReaderManifest).mockResolvedValue({ spine: [] } as unknown as Awaited<ReturnType<typeof getReaderManifest>>)
+    const response = await appFor().request(route, request('revision-1'))
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('application/x-ndjson')
+    expect(JSON.parse((await response.text()).trim())).toEqual({
+      type: 'terminal', revisionId: 'revision-1', status: 'complete', scanned: 0, total: 0, counts: { r1: 0 },
+    })
+  })
+
   it('authorizes online search and binds it to the visible revision without returning chapter bodies', async () => {
     vi.mocked(getActiveBook).mockResolvedValue(activeBook as Awaited<ReturnType<typeof getActiveBook>>)
     const response = await appFor().request('/api/v1/books/book-1/reader/search', {

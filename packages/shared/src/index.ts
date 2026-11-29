@@ -1,8 +1,8 @@
 export type { AiReadingScope, AiToolName, BookFormat, CoverPaletteId, RegistrationMode, SortField, ReadStatus } from './constants'
 export { metadataConfigUpdateSchema, metadataConnectionTestSchema, metadataCoverSchema, metadataDetailSchema, metadataProviderSchema, metadataProviderIdSchema, metadataSearchSchema, parsePersonalProvider, personalProviderPattern } from './metadata-lookup'
 export type { MetadataCandidate, MetadataConfiguration, MetadataProvider, MetadataProviderId, MetadataSearchResponse, WeReadSearchScope } from './metadata-lookup'
-export { personalMetadataCandidateSchema, personalMetadataFieldsSchema, personalSourceGitHubInstallSchema, personalMetadataSourceManifestSchema } from './personal-metadata-source'
-export type { PersonalMetadataCandidate, PersonalMetadataFields, PersonalMetadataSourceManifest, PersonalMetadataSourceView } from './personal-metadata-source'
+export { personalMetadataCandidateSchema, personalMetadataFieldsSchema, personalSourceGitHubInstallSchema, personalMetadataSourceManifestSchema, personalSourceVariableSchema, personalSourceVariablesUpdateSchema } from './personal-metadata-source'
+export type { PersonalMetadataCandidate, PersonalMetadataFields, PersonalMetadataSourceManifest, PersonalMetadataSourceView, PersonalSourceVariable, PersonalSourceVariablesRes } from './personal-metadata-source'
 export { BUILTIN_FONTS, findBuiltinFont } from './builtin-fonts'
 export type { BuiltinFont } from './builtin-fonts'
 export { BOOKDOCK_BUILD_INFO } from './build-info'
@@ -607,6 +607,9 @@ export {
 } from './ext'
 
 export { getAiModelCapabilityFlags, isAiEmbeddingModel } from './ai-models'
+
+export { builtInMetadataSources, isWeReadCover, parseSourceJson, sourceText, wereadGateway } from './metadata-sources'
+export type { MetadataSourceCandidate, MetadataSourceContext, MetadataSourceFetchInit, MetadataSourceFetchResult, MetadataSourceModule } from './metadata-sources'
 
 export {
   applyRuleToText,

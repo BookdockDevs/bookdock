@@ -2,6 +2,31 @@
 
 All notable changes to Bookdock are documented here.
 
+## [Unreleased]
+
+### Added
+
+- Connected apps can use `GET /api/v1/ext/books/changes` to refresh a library incrementally. The endpoint requests a full refresh when the saved cursor can no longer be used.
+- Personal metadata sources can declare settings such as an API key or site URL. Configure them in Bookdock Settings, where you can see whether required values are set. Secret values are encrypted and hidden after saving.
+
+### Changed
+
+- When a section is too long or has too many highlights to render within the budget, the reader now shows a notice that the remaining highlights were skipped instead of doing so silently.
+- Opening text replacements for an online EPUB or TXT now counts matches on the server, reducing how much chapter content the browser downloads.
+- The Web reader’s manual reading-time entry offers presets of 15 minutes, 30 minutes, 1 hour, and 2 hours.
+
+### Fixed
+
+- If another device has already updated the reading position, a stale save is rejected. The reader keeps the current page open and uses the latest confirmed position the next time you resume.
+- Retrying an offline idea sync reuses the original idea and any acknowledged image uploads. Edits made while the upload is in progress sync separately.
+- Automatic reading time synced after starting a new reading round is credited to the round in which it was recorded.
+- When a client saves reader settings or personal themes against an outdated copy, the server rejects the save so it cannot overwrite newer changes from another device.
+
+### Upgrade notes
+
+- The server applies migrations `0072` and `0073` on startup. They add idea sync receipts and support for personal metadata source settings. Existing ideas and source installations are retained.
+- Replacing a personal metadata source package clears its saved settings. Enter the required values again after installation.
+
 ## [0.8.10] - Unreleased
 
 ### Highlights
@@ -1469,6 +1494,31 @@ All notable changes to Bookdock are documented here.
 - This release does not include an in-app backup center or online restore.
 
 ## 中文
+
+### [未发布]
+
+#### 新增
+
+- 连接的应用可通过 `GET /api/v1/ext/books/changes` 增量刷新指定书库。已保存的游标失效时，接口会要求全量刷新。
+- 个人元数据来源可以声明 API 密钥、站点地址等参数。可在 Bookdock 设置中填写，并查看必填项是否已配置。密钥加密保存，保存后不会显示原值。
+
+#### 变更
+
+- 章节过长或高亮数量超出渲染预算时，阅读器会提示剩余高亮已跳过，不再静默省略。
+- 在线阅读 EPUB 或 TXT 时，文本替换的命中次数由服务端统计，打开弹窗时可减少浏览器下载的章节正文。
+- Web 阅读器补录时长提供 15 分钟、30 分钟、1 小时和 2 小时四个快捷选项。
+
+#### 修复
+
+- 另一台设备已更新阅读进度时，服务端会拒绝过期的保存。当前页面留在原处，下次续读使用最新确认的位置。
+- 离线创建的想法在同步重试时会复用原有记录及已确认上传的图片。上传期间的编辑会单独同步。
+- 开启新一轮阅读后才同步的自动计时时长，会计入实际发生时的阅读轮次。
+- 客户端基于旧数据保存阅读设置或个人主题时，服务端会拒绝此次保存，避免覆盖其他设备上的新改动。
+
+#### 升级说明
+
+- 服务端启动时自动执行 `0072` 和 `0073` 迁移，增加想法同步回执及个人元数据来源参数支持，保留已有想法和已安装的来源。
+- 替换个人元数据来源的安装包会清空该来源已保存的配置，请在安装后重新填写必填项。
 
 ### [0.8.10] - 待发布
 

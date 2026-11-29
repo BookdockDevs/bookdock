@@ -1,10 +1,13 @@
 import { parentPort } from 'node:worker_threads'
 
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom'
-import { applyPointMatch, applyRuleToRuns, findPointMatch, findSearchMatches, type TextRun } from '@bookdock/shared'
+import { applyPointMatch, applyRuleToRuns, countRuleInText, findPointMatch, findSearchMatches, type TextRun } from '@bookdock/shared'
 import { Converter } from 'opencc-js'
 
 export interface SearchInput {
+  // Discriminator for the worker's dual job protocol: search (default) or
+  // replacement count. Absent on search messages sent by existing callers.
+  kind?: undefined
   markup: string
   query: string
   mode: 'contains' | 'regex'
@@ -24,6 +27,16 @@ export interface SearchInput {
     originalText: string | null
   }>
   spineHref: string
+}
+
+export interface ReplacementCountInput {
+  kind: 'count'
+  markup: string
+  rules: Array<{ id: string; pattern: string; isRegex: boolean; applyTo: 'content' | 'title' | 'both' }>
+}
+
+export interface ReplacementCountResult {
+  counts: Record<string, number>
 }
 
 const blocks = new Set(['address', 'article', 'aside', 'blockquote', 'dd', 'div', 'dl', 'dt', 'fieldset', 'figcaption', 'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'li', 'main', 'nav', 'ol', 'p', 'pre', 'section', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul'])
@@ -162,8 +175,63 @@ export function processReaderSearchChapter(input: SearchInput) {
   return { text, matches: matches(text, input).map((match) => ({ ...match, excerpt: excerpt(text, match.start, match.end) })) }
 }
 
-parentPort?.on('message', (input: SearchInput) => {
+// The browser client counts with DOMParser('application/xhtml+xml'), which
+// rejects any non-well-formed input (the renderer then leaves that chapter
+// untransformed, so its match count is zero). xmldom is lenient — it downgrades
+// e.g. unquoted attributes to warnings and still returns a DOM — so counting
+// treats ANY onError event as a browser-parse failure instead of falling back
+// to HTML parsing like the search parser does. (The legacy `errorHandler`
+// option is unusable here: xmldom 0.9 emits a deprecation warning for the
+// option itself on every parse.)
+function parseStrict(markup: string): Document | null {
+  let failed = false
+  let unresolvedEntity = false
+  let doc: Document
   try {
+    doc = new DOMParser({ onError: (_level, message) => {
+      failed = true
+      if (message.startsWith('entity not found:')) unresolvedEntity = true
+    } }).parseFromString(markup, 'application/xml') as unknown as Document
+  } catch {
+    return null
+  }
+  // XHTML mode resolves HTML names even without a DTD. XML mode instead
+  // flags unknown names, including valid entities xmldom cannot read from a DTD.
+  if (unresolvedEntity && doc.doctype) throw new Error('Reader chapter uses unsupported DTD entities')
+  return failed ? null : doc
+}
+
+// Same traversal and matching semantics as the renderer's countPatternMatches:
+// text nodes minus script/style/head, all non-title text joined into one
+// content stream, titles grouped per heading, and every rule counted
+// independently against the original text.
+export function processReaderCountChapter(input: ReplacementCountInput): ReplacementCountResult {
+  const counts = Object.fromEntries(input.rules.map(({ id }) => [id, 0]))
+  const doc = parseStrict(input.markup)
+  if (!doc) return { counts }
+  const nodes = textNodes(doc, false)
+  const contentText = nodes.filter((node) => !titleElement(node)).map((node) => node.nodeValue ?? '').join('')
+  const titleTexts = new Map<Element, string>()
+  for (const node of nodes) {
+    const title = titleElement(node)
+    if (!title) continue
+    titleTexts.set(title, `${titleTexts.get(title) ?? ''}${node.nodeValue ?? ''}`)
+  }
+  for (const rule of input.rules) {
+    if (rule.applyTo !== 'title') counts[rule.id] = (counts[rule.id] ?? 0) + countRuleInText(contentText, rule)
+    if (rule.applyTo !== 'content') {
+      for (const text of titleTexts.values()) counts[rule.id] = (counts[rule.id] ?? 0) + countRuleInText(text, rule)
+    }
+  }
+  return { counts }
+}
+
+parentPort?.on('message', (input: SearchInput | ReplacementCountInput) => {
+  try {
+    if (input.kind === 'count') {
+      parentPort?.postMessage(processReaderCountChapter(input))
+      return
+    }
     parentPort?.postMessage(processReaderSearchChapter(input))
   } catch {
     parentPort?.postMessage({ error: 'regex-failed' })
