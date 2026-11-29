@@ -69,8 +69,12 @@ function introHtmlText(value: string): string {
   return escapeHtml(value).replace(/\r\n?|\n/g, '<br>')
 }
 
+// Indent every stored line, not just the paragraph start: the web renders each
+// newline as a hard line, so a single-newline block would otherwise indent only
+// its first line and sit misaligned beside the per-line indented info rows.
 function introHtmlParagraph(value: string): string {
-  return `<div>　　${introHtmlText(value)}</div>`
+  const lines = value.split(/\r\n?|\n/).map((line) => line.trim()).filter(Boolean)
+  return `<div>${lines.map((line) => `　　${escapeHtml(line)}`).join('<br>')}</div>`
 }
 
 function formatBookSize(size: number): string {

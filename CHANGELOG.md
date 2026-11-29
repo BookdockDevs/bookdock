@@ -17,6 +17,7 @@ All notable changes to Bookdock are documented here.
 
 ### Fixed
 
+- In book details shown through the Legado book source, every line of the content description is indented. Previously only the first line was, which sat unevenly beside the indented book information rows below.
 - If another device has already updated the reading position, a stale save is rejected. The reader keeps the current page open and uses the latest confirmed position the next time you resume.
 - Retrying an offline idea sync reuses the original idea and any acknowledged image uploads. Edits made while the upload is in progress sync separately.
 - Automatic reading time synced after starting a new reading round is credited to the round in which it was recorded.
@@ -1510,6 +1511,7 @@ All notable changes to Bookdock are documented here.
 
 #### 修复
 
+- 通过开源阅读书源查看书籍详情时，内容简介的每一行都带首行缩进。此前只有第一行缩进，与下方逐行缩进的书籍信息排在一起显得不齐。
 - 另一台设备已更新阅读进度时，服务端会拒绝过期的保存。当前页面留在原处，下次续读使用最新确认的位置。
 - 离线创建的想法在同步重试时会复用原有记录及已确认上传的图片。上传期间的编辑会单独同步。
 - 开启新一轮阅读后才同步的自动计时时长，会计入实际发生时的阅读轮次。

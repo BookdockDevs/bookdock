@@ -840,7 +840,7 @@ describe('Legado book-source adapter', () => {
 
     await expect(response.json()).resolves.toMatchObject({
       data: {
-        intro: '<usehtml><div>内容简介：</div><div>　　A &lt;short&gt; &amp; useful<br>summary</div><div><br></div><div>　　Second paragraph</div><div><br></div><div>书籍信息：</div><div>　　文件大小：100 B</div><div>　　原始文件：Book &lt;One&gt;.epub</div><div>　　添加时间：2026-01-02 00:00</div><div>　　最后更新：2026-01-03 00:00</div></usehtml>',
+        intro: '<usehtml><div>内容简介：</div><div>　　A &lt;short&gt; &amp; useful<br>　　summary</div><div><br></div><div>　　Second paragraph</div><div><br></div><div>书籍信息：</div><div>　　文件大小：100 B</div><div>　　原始文件：Book &lt;One&gt;.epub</div><div>　　添加时间：2026-01-02 00:00</div><div>　　最后更新：2026-01-03 00:00</div></usehtml>',
       },
     })
   })

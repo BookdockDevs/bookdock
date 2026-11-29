@@ -50,3 +50,6 @@ docs/local/
 
 # Test coverage
 coverage/
+
+# Local demo instance
+/demo/
