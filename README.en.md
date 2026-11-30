@@ -64,7 +64,7 @@ Organize EPUB and TXT books, read them online, and keep your highlights, notes, 
 | **Device books** | Save and read EPUB and TXT books locally in your browser without uploading to the server, with offline/signed-out support, device storage overview, and a one-click **Upload** migration into your private server library. |
 | **Offline full-book cache** | Cache a readable server book in the browser to keep reading and recording progress, annotations and reading time offline; queued writes sync on reconnect, with explicit cache update and clear actions. |
 | **Browser extension** | Deliver EPUB and TXT files from any ordinary web page or upload tab via standalone Chrome/Edge and Firefox release packages. |
-| **Book metadata** | Search built-in or personally installed sources to update book information and covers. |
+| **Book metadata** | Search built-in or personally installed sources to update book information and covers. Configure source settings such as API keys and site URLs in Settings. |
 | **Legado book source** | Generate a book source to browse, search, and read your library in readers that support it. |
 
 ### Reading & Tools
@@ -73,6 +73,7 @@ Organize EPUB and TXT books, read them online, and keep your highlights, notes, 
 | :--- | :--- |
 | **Reading** | Customize fonts, layout, and page turns. Build day and night themes with palettes, wallpapers, book CSS, and automatic highlights. Apply them per book, share them as packages, or publish them on your instance. Use reading presets, the table of contents, bookmarks, full-book search, and Simplified/Traditional Chinese conversion. |
 | **Fonts and media** | Use built-in fonts or upload your own, and play audio and video embedded in EPUB books. |
+| **EPUB notes** | Read and copy notes in a popup, and return to your reading position after following a link within the book. |
 | **E-ink reading** | Use a lightweight bookshelf and paginated reader, adjust display and tap zones, apply text replacements, and synchronize reading progress. |
 | **Reading tools** | Look up words with custom MDict dictionaries, translate selections with AI, and use text-to-speech, automatic reading, and an AI reading assistant; configure services and customize the selection toolbar. |
 | **Reading records** | Save progress, highlights, bookmarks, thoughts, and reviews; track reading time with customizable modules, multi-mode visualization charts, and an archive overview dashboard; clear a book's archive by All / Time / Notes scope. |

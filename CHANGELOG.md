@@ -4,32 +4,32 @@ All notable changes to Bookdock are documented here.
 
 ## [Unreleased]
 
+## [0.8.11] - 2026-12-01
+
 ### Added
 
-- Connected apps can use `GET /api/v1/ext/books/changes` to refresh a library incrementally. The endpoint requests a full refresh when the saved cursor can no longer be used.
-- Personal metadata sources can declare settings such as an API key or site URL. Configure them in Bookdock Settings, where you can see whether required values are set. Secret values are encrypted and hidden after saving.
-- In the Web reader, copy text from an EPUB note popup or jump to the note in the book when it has a link.
+- Personal metadata sources can declare settings such as API keys and site URLs. Configure them in Settings and see which required fields are still missing. Secrets are encrypted at rest, and Settings shows only whether a secret is set.
+- Connected clients can refresh a library incrementally with `GET /api/v1/ext/books/changes` and the `ext:books` permission. If a cursor expires, the client can fetch a fresh snapshot.
 
 ### Changed
 
-- When a section is too long or has too many highlights to render within the budget, the reader now shows a notice that the remaining highlights were skipped instead of doing so silently.
-- Opening text replacements for an online EPUB or TXT now counts matches on the server, reducing how much chapter content the browser downloads.
+- EPUB note popups fit their content, follow the reading theme, and open as a bottom sheet on touch screens. You can copy the note text or open its location in the book when a link is available.
+- The Web reader shows a notice when it reaches the rendering limit for automatic highlights in a section.
+- Text replacement match counts for server EPUB and TXT books run on the server, so the browser can show counts without downloading the whole book.
 - The Web reader’s manual reading-time entry offers presets of 15 minutes, 30 minutes, 1 hour, and 2 hours.
-- Web EPUB note popups size to their content, follow the reading theme, and use a bottom sheet on touch screens.
-- Overriding an EPUB’s font in the Web reader preserves the relative sizes of body text, headings, and notes. The font and layout override descriptions are clearer.
-- The English and Chinese READMEs now group features by use and include update, backup, and local development instructions.
 
 ### Fixed
 
-- In book details shown through the Legado book source, every line of the content description is indented. Previously only the first line was, which sat unevenly beside the indented book information rows below.
-- If another device has already updated the reading position, a stale save is rejected. The reader keeps the current page open and uses the latest confirmed position the next time you resume.
-- Retrying an offline idea sync reuses the original idea and any acknowledged image uploads. Edits made while the upload is in progress sync separately.
-- Automatic reading time synced after starting a new reading round is credited to the round in which it was recorded.
-- When a client saves reader settings or personal themes against an outdated copy, the server rejects the save so it cannot overwrite newer changes from another device.
-- A publication date stored as a full ISO timestamp such as `2019-10-16T16:00:00+00:00` now shows only its date part in book details. Other date formats are untouched.
-- The Web reader opens EPUB notes with numbered references and verified return links, including mixed styles such as `[11]` and `(1)`. Fixed a popup loading failure that could make a note click appear to do nothing.
-- Web EPUB readers can return to their previous reading position after following an in-book link. A note’s return link closes the popup and leaves the original passage in place.
-- The Web reader supports Duokan notes that store plain text in image descriptions and keeps image-only note controls tappable in Clean Reading mode.
+- The Web reader opens more EPUB notes reliably, including mixed reference styles such as `[11]` and `(1)` and Duokan notes that store text in image descriptions. Image-only note links also work in Clean Reading mode.
+- After following an in-book EPUB link, you can return to where you were reading. Following a note’s return link closes the popup and keeps the original passage in view.
+- Overriding an EPUB’s font preserves the relative sizes of body text, headings, and notes.
+- When a reading position conflicts with a newer save, the Web reader keeps the current page open and resumes from the latest confirmed position the next time you open the book.
+- The settings API can reject outdated saves of reader settings and personal themes when the client supplies the values it last read.
+- Retrying offline idea sync reuses the original idea and confirmed image uploads. Edits made during the upload sync separately.
+- Automatic reading time synced after starting a new round is credited to the round in which it was recorded.
+- Saving a private book’s details preserves additional metadata stored with the book.
+- Book details display just the date when publication metadata contains a full ISO timestamp.
+- Book descriptions in Legado indent each line consistently.
 
 ### Upgrade notes
 
@@ -1506,32 +1506,32 @@ All notable changes to Bookdock are documented here.
 
 ### [未发布]
 
+### [0.8.11] - 2026-12-01
+
 #### 新增
 
-- 连接的应用可通过 `GET /api/v1/ext/books/changes` 增量刷新指定书库。已保存的游标失效时，接口会要求全量刷新。
-- 个人元数据来源可以声明 API 密钥、站点地址等参数。可在 Bookdock 设置中填写，并查看必填项是否已配置。密钥加密保存，保存后不会显示原值。
-- Web 阅读器可从 EPUB 注释浮层复制文字，有注释链接时还可跳转到书内对应位置。
+- 个人元数据来源可声明 API 密钥、站点地址等参数。在设置中可填写参数并查看哪些必填项尚未配置。密钥加密保存，保存后隐藏原值。
+- 已连接的客户端可使用 `ext:books` 权限，通过 `GET /api/v1/ext/books/changes` 增量刷新指定书库。游标失效时可重新获取完整书库目录。
 
-#### 变更
+#### 优化
 
-- 章节过长或高亮数量超出渲染预算时，阅读器会提示剩余高亮已跳过，不再静默省略。
-- 在线阅读 EPUB 或 TXT 时，文本替换的命中次数由服务端统计，打开弹窗时可减少浏览器下载的章节正文。
+- Web 阅读器的 EPUB 注释浮层随内容调整高度，跟随阅读主题，在触屏上以底部面板显示。可复制注释文字，有链接时也可跳到书内对应位置。
+- 章节的自动高亮达到渲染上限时，Web 阅读器会提示剩余高亮已跳过。
+- 服务端书库中的 EPUB 和 TXT 由服务端统计文本替换命中次数，浏览器无需下载全书即可显示结果。
 - Web 阅读器补录时长提供 15 分钟、30 分钟、1 小时和 2 小时四个快捷选项。
-- Web EPUB 注释浮层随内容调整高度，跟随阅读主题，触屏上以底部面板显示。
-- Web 阅读器覆盖 EPUB 字体时保留正文、标题和注释的字号层次。字体和布局覆盖的说明也更简明。
-- 中英文 README 按用途整理功能，并补充更新、备份与本地开发说明。
 
 #### 修复
 
-- 通过开源阅读书源查看书籍详情时，内容简介的每一行都带首行缩进。此前只有第一行缩进，与下方逐行缩进的书籍信息排在一起显得不齐。
-- 另一台设备已更新阅读进度时，服务端会拒绝过期的保存。当前页面留在原处，下次续读使用最新确认的位置。
-- 离线创建的想法在同步重试时会复用原有记录及已确认上传的图片。上传期间的编辑会单独同步。
+- Web 阅读器可正常打开更多 EPUB 注释，包括 `[11]` 和 `(1)` 混用的编号，以及把注释文字存放在图片描述里的多看电子书。纯净阅读中也能点击仅用图片显示的注释入口。
+- 点击 EPUB 书内链接跳转后，可返回跳转前的阅读位置。点击注释里的回链会关闭浮层，留在原文。
+- 覆盖 EPUB 字体时保留正文、标题和注释之间的字号比例。
+- 阅读进度与其他设备的较新记录冲突时，Web 阅读器保留当前页面，下次打开书籍时从最新确认的位置续读。
+- 客户端调用设置接口时可附带上次读取的值，避免保存时覆盖其他设备更新的阅读设置或个人主题。
+- 离线想法重试同步时会复用原记录及已确认上传的图片。上传期间的编辑会单独同步。
 - 开启新一轮阅读后才同步的自动计时时长，会计入实际发生时的阅读轮次。
-- 客户端基于旧数据保存阅读设置或个人主题时，服务端会拒绝此次保存，避免覆盖其他设备上的新改动。
-- 书籍详情中的出版日期若是带时间的 ISO 时间戳（如 `2019-10-16T16:00:00+00:00`），现在只显示日期部分，其他写法保持不变。
-- Web 阅读器可根据编号和回链识别 EPUB 注释，兼容 `[11]` 和 `(1)` 混用。修复了点击注释后浮层可能一直打不开的问题。
-- 在 Web 阅读器中点击 EPUB 书内链接跳转后，可以返回跳转前的阅读位置。点击注释里的回链会关闭浮层，留在原文。
-- Web 阅读器支持把注释文字存放在图片替代文本里的多看电子书。纯净阅读中，只用图片显示的多看注释入口仍可点击。
+- 保存私人书籍详情时，会保留书籍原有的额外元数据字段。
+- 书籍详情中的出版日期如果是完整的 ISO 时间戳，只显示日期部分。
+- 「阅读」书源的书籍详情中，简介逐行统一缩进。
 
 #### 升级说明
 

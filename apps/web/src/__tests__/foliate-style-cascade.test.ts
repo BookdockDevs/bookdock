@@ -96,17 +96,17 @@ describe('FoliateReader computed-style cascade compatibility', () => {
     expect(css).not.toContain(':where(pre, code, kbd) {')
   })
 
-  it('normalizes body-copy font sizes only when font override is enabled', () => {
-    const disabledCss = appliedReaderStyles()
-    const enabledCss = appliedReaderStyles((reader) => {
+  it.each([false, true])('normalizes body-copy font sizes only for TXT with font override set to %s', (overrideBookFont) => {
+    const configure = (reader: FoliateReader) => {
       ;(reader as any).font = {
         ...(reader as any).font,
-        overrideBookFont: true,
+        overrideBookFont,
       }
-    })
+    }
+    const bodySizeRule = 'p, li, div, pre, dd {\n        font-size: max(1rem, var(--bd-min-font-size, 8px)) !important;'
 
-    expect(disabledCss).not.toContain('p, li, div, pre, dd {\n        font-size: max(1rem, var(--bd-min-font-size, 8px)) !important;')
-    expect(enabledCss).toContain('p, li, div, pre, dd {\n        font-size: max(1rem, var(--bd-min-font-size, 8px)) !important;')
+    expect(appliedReaderStyles(configure, 'epub')).not.toContain(bodySizeRule)
+    expect(appliedReaderStyles(configure, 'txt')).toContain(bodySizeRule)
   })
 
   it('preserves an authored centered paragraph when layout override is enabled', () => {

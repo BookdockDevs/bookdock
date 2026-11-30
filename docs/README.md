@@ -10,12 +10,14 @@ A self-hosted web e-book library. pnpm monorepo — `@bookdock/shared` (contract
 | [`architecture.md`](./architecture.md) | Authoritative architecture blueprint (design principles, module layout, schema, API, ADRs) |
 | [`../apps/extension/README.md`](../apps/extension/README.md) | Companion browser extension installation, workflow, i18n, and packaging |
 | [Reading themes](./architecture.md#62-reader) | Day and night appearance, per-book overrides, automatic highlights, image sync, instance sharing, and portable theme packages |
+| [Reader navigation](./architecture.md#page-back-navigation-v1) | In-book link history, EPUB note return links, and page back behavior |
+| [Personal metadata sources](./architecture.md#metadata-lookup-and-editing) | Source installation, configuration variables, and metadata lookup |
 | [Content editing](./architecture.md#content-editing-and-revision-mapping) | TXT chapter tools, EPUB file browsing and XHTML editing, local drafts, and revision mapping |
 | [Dictionaries](./architecture.md#personal-dictionaries) | MDict imports, personal and instance scope, resource isolation and file ownership |
 | [Selection toolbar](./architecture.md#selection-toolbar-preferences) | Action ordering, visibility and account preference synchronization |
 | [Selection translation](./architecture.md#selection-translation) | AI service selection, streamed results and preference ownership |
 | [Book download links](./architecture.md#book-download-links) | Public downloads, source and revision binding, expiry and revocation |
-| [External API](./architecture.md#5-api-design) | Scoped tokens, catalog filtering and updates, and personal reading archive access |
+| [External API](./architecture.md#5-api-design) | Scoped tokens, catalog filtering, updates and incremental refresh, and personal reading archive access |
 | [Reading data](./architecture.md#reading-ledger-maturity-2026-10-18) | Current reading-history ownership, timing, correction, statistics, transfer, personal-archive retention boundaries, and `all` / `time` / `notes` scoped archive deletion (v0.8.1) |
 | [Device books and the unified shelf](./architecture.md#dual-library-client-foundation) | Device vault storage, source-scoped references, the unified bookshelf direction (v0.8.0), and connected-service boundaries |
 | [Companion extension](./architecture.md#63-companion-browser-extension) | Independently versioned uploader, scoped access tokens, drop/upload workflow, and separation from the shelved local-reader prototype |
