@@ -2127,7 +2127,7 @@ export class FoliateReader implements BookReader {
   private footnoteEntries: FootnoteEntry[] = []
   private footnoteEntryId = 0
   private footnoteGeneration = 0
-  private footnoteRequests = new Map<number, number>()
+  private footnoteRequests = new Set<number>()
   private handleDocInteraction = (e: MouseEvent) => {
     if (this.footnoteEntries.length > 0) this.closeFootnote()
     const sel = (e.target as Node | null)?.ownerDocument?.defaultView?.getSelection?.()
@@ -2290,7 +2290,7 @@ export class FoliateReader implements BookReader {
 
   private invalidateFootnoteRequests() {
     this.footnoteGeneration += 1
-    for (const requestId of this.footnoteRequests.keys()) this.footnoteHandler?.cancel?.(requestId)
+    for (const requestId of this.footnoteRequests) this.footnoteHandler?.cancel?.(requestId)
     this.footnoteRequests.clear()
   }
 
@@ -2337,96 +2337,132 @@ export class FoliateReader implements BookReader {
     }
   }
 
-  private handleFootnoteBeforeRender = (event: Event) => {
-    const detail = (event as CustomEvent).detail ?? {}
-    const requestId = detail.requestId
-    const generation = this.footnoteRequests.get(requestId)
-    if (generation !== undefined && (generation !== this.footnoteGeneration || this.destroyed)) {
-      this.footnoteHandler?.cancel?.(requestId)
-      return
-    }
-    this.applyFootnoteStyles(detail.view, Boolean(detail.hidden))
-  }
-
   private handleFootnoteLink = (event: Event) => {
     const detail = (event as CustomEvent).detail ?? {}
     const href = typeof detail.href === 'string' ? detail.href : ''
     const sourceView = event.currentTarget as HTMLElement
     const mainView = this.view
     const isMainView = sourceView === mainView
-    if (!href || !this.footnoteHandler || !this.book) return
+    if (!this.footnoteHandler || !this.book) return
+    const returnReference = this.footnoteEntries.find(entry => entry.view === sourceView)?.reference
+    if (href && returnReference && this.footnoteHandler.isReturnLink(
+      this.book, href, returnReference.index, returnReference.anchor,
+    )) {
+      event.preventDefault()
+      if (this.footnoteEntries.length > 1) this.backFootnote()
+      else this.closeFootnote()
+      return
+    }
 
-    const request = this.footnoteHandler.handle(this.book, event) as (Promise<any> & { requestId?: number }) | undefined
+    let entry: FootnoteEntry | undefined
+    const showEntry = (view: HTMLElement, type: string | null, onMount?: () => void) => {
+      entry = {
+        id: ++this.footnoteEntryId,
+        href,
+        type,
+        hidden: false,
+        view,
+        onMount,
+        reference: Number.isInteger(detail.index) && detail.a ? { index: detail.index, anchor: detail.a } : undefined,
+        anchorRect: this.footnoteAnchorRect(detail.a),
+        canGoBack: this.footnoteEntries.length > 0,
+      }
+      view.addEventListener('link', this.handleFootnoteLink)
+      this.footnoteEntries.push(entry)
+      this.emit('footnoteOpen', entry)
+    }
+    const mount = (view: HTMLElement) => new Promise<void>((resolve) => {
+      if (generation !== this.footnoteGeneration || this.destroyed) {
+        resolve()
+        return
+      }
+      this.applyFootnoteStyles(view)
+      // The paginator's iframe can only load while the popup view is connected.
+      showEntry(view, null, resolve)
+    })
+    const request = this.footnoteHandler.handle(this.book, event, mount) as
+      (Promise<any> & { requestId?: number }) | undefined
     if (!request) {
-      if (!isMainView || this.footnoteEntries.length > 0) {
+      if (href) {
         event.preventDefault()
-        if (this.footnoteEntries.length > 0) this.closeFootnote()
-        void this.display(href)
+        if (this.footnoteRequests.size || this.footnoteEntries.length) this.closeFootnote()
+        void this.display(href, { bookLink: true })
       }
       return
     }
 
     if (isMainView && this.footnoteEntries.length > 0) this.closeFootnote()
-    const generation = ++this.footnoteGeneration
+    else this.invalidateFootnoteRequests()
+    const generation = this.footnoteGeneration
     const requestId = request.requestId as number | undefined
-    if (requestId !== undefined) this.footnoteRequests.set(requestId, generation)
+    if (requestId !== undefined) this.footnoteRequests.add(requestId)
     void Promise.resolve(request).then((result) => {
       if (requestId !== undefined) this.footnoteRequests.delete(requestId)
       if (!result || result.kind === 'cancelled') return
       if (generation !== this.footnoteGeneration || this.destroyed) {
-        this.disposeFootnoteView(result.view)
+        if (result.view) this.disposeFootnoteView(result.view)
         return
       }
       if (result.kind === 'fallback') {
-        if (this.footnoteEntries.length > 0) this.closeFootnote()
-        void this.display(href)
+        this.closeFootnote()
+        void this.display(href, { bookLink: true })
         return
       }
-      const view = result.view as HTMLElement
-      view.style.display = 'block'
-      view.style.width = '100%'
-      view.style.height = '100%'
-      view.addEventListener('link', this.handleFootnoteLink)
-      if (isMainView) this.disposeFootnoteEntries()
-      const entry: FootnoteEntry = {
-        id: ++this.footnoteEntryId,
-        href: result.href,
-        type: result.type ?? null,
-        hidden: Boolean(result.hidden),
-        view,
-        anchorRect: this.footnoteAnchorRect(detail.a),
-        canGoBack: !isMainView && this.footnoteEntries.length > 0,
+      if (result.kind === 'inline') {
+        const view = document.createElement('div')
+        const noteFontSize = Math.max(13, Math.min(18, Math.round(this.font.size * 0.92)))
+        const noteLineHeight = Math.max(1.5, Math.min(1.8, this.font.lineHeight))
+        view.textContent = result.text
+        view.style.cssText = 'box-sizing: border-box; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; padding: 12px 16px'
+        view.style.fontFamily = this.font.fontStack ?? FONT_OPTIONS[0].value
+        view.style.fontSize = `${noteFontSize}px`
+        view.style.lineHeight = String(noteLineHeight)
+        showEntry(view, result.type)
+      } else if (entry) {
+        const ready = { ...entry, type: result.type ?? null, hidden: Boolean(result.hidden), onMount: undefined }
+        const index = this.footnoteEntries.indexOf(entry)
+        if (index < 0) return
+        this.footnoteEntries[index] = ready
+        this.emit('footnoteOpen', ready)
       }
-      this.footnoteEntries.push(entry)
-      this.emit('footnoteOpen', entry)
     }).catch(() => {
       if (generation !== this.footnoteGeneration || this.destroyed) return
-      if (this.footnoteEntries.length > 0) this.closeFootnote()
-      void this.display(href)
+      this.closeFootnote()
+      if (href) void this.display(href, { bookLink: true })
     })
   }
 
-  private applyFootnoteStyles(view: any, hidden: boolean) {
+  private applyFootnoteStyles(view: any) {
     const renderer = view?.renderer
     if (!renderer) return
     renderer.setAttribute('flow', 'scrolled')
-    renderer.setAttribute('max-inline-size', '100000')
-    renderer.setAttribute('gutter', '0')
-    renderer.setAttribute('top-margin', '0')
-    renderer.setAttribute('bottom-margin', '0')
+    renderer.setAttribute('max-inline-size', '100000px')
+    renderer.setAttribute('gap', '0%')
+    renderer.setAttribute('gutter', '0px')
+    renderer.setAttribute('top-margin', '0px')
+    renderer.setAttribute('bottom-margin', '0px')
+    renderer.setAttribute('margin-top', '0px')
+    renderer.setAttribute('margin-bottom', '0px')
+    renderer.setAttribute('margin-left', '0px')
+    renderer.setAttribute('margin-right', '0px')
     renderer.removeAttribute('snap-turn')
     renderer.removeAttribute('continuous')
+    renderer.setAttribute('no-continuous-scroll', '')
     renderer.removeAttribute('show-header')
     renderer.removeAttribute('show-footer')
     renderer.setAttribute('background-color', this.theme.bg)
     this.applyScrolledThemeAttributes(renderer, this.theme)
     const fontStack = this.font.fontStack ?? FONT_OPTIONS[0].value
+    const noteFontSize = Math.max(13, Math.min(18, Math.round(this.font.size * 0.92)))
+    const noteLineHeight = Math.max(1.5, Math.min(1.8, this.font.lineHeight))
     renderer.setStyles?.(`
       ${this.font.fontCss ?? ''}
       html, body {
+        height: auto !important;
+        min-height: 0 !important;
         font-family: ${fontStack} !important;
-        font-size: ${this.font.size}px !important;
-        line-height: ${this.font.lineHeight} !important;
+        font-size: ${noteFontSize}px !important;
+        line-height: ${noteLineHeight} !important;
         font-weight: ${this.font.fontWeight} !important;
         letter-spacing: ${this.paragraph.letterSpacing}px !important;
         color: ${this.theme.text} !important;
@@ -2439,10 +2475,11 @@ export class FoliateReader implements BookReader {
      body {
        box-sizing: border-box !important;
        margin: 0 !important;
-       padding: 8px !important;
+       padding: 12px 16px !important;
        overflow-wrap: anywhere !important;
      }
       a:any-link {
+        color: var(--bd-theme-primary) !important;
         text-decoration: none;
         padding: unset;
         margin: unset;
@@ -2455,6 +2492,23 @@ export class FoliateReader implements BookReader {
         margin: unset !important;
         text-indent: unset !important;
       }
+      [data-bd-footnote-body] {
+        font-size: inherit !important;
+        position: static !important;
+        float: none !important;
+        inline-size: auto !important;
+        block-size: auto !important;
+        min-inline-size: 0 !important;
+        max-inline-size: 100% !important;
+      }
+      [data-bd-clean-hidden], [data-bd-footnote-marker] img { display: none !important; }
+      [data-bd-footnote-marker]::after { content: '※'; }
+      [data-bd-inline-footnote] { cursor: pointer; }
+      ${this.shouldForceBookdockFont() ? `
+        body *:not(pre, code, kbd, .code):not(pre *, code *, kbd *, .code *) {
+          font-family: ${fontStack} !important;
+        }
+      ` : ''}
       div {
         margin: unset !important;
         padding: unset !important;
@@ -2471,14 +2525,16 @@ export class FoliateReader implements BookReader {
         display: block !important;
       }
      p {
-        text-indent: ${this.paragraph.indent}em !important;
-        margin-bottom: ${this.paragraph.paragraphSpacing}em !important;
+        text-indent: 0 !important;
+        margin-bottom: 0.5em !important;
         text-align: ${this.paragraph.textAlignJustify ? 'justify' : 'start'} !important;
+      }
+      p:last-child {
+        margin-bottom: 0 !important;
       }
       img { max-width: 100% !important; height: auto !important; }
       audio, video, object, embed { max-width: 100% !important; box-sizing: border-box !important; }
       table { max-width: 100% !important; overflow-x: auto !important; }
-      ${hidden ? 'aside { display: block !important; }' : ''}
     `)
   }
 
@@ -2704,7 +2760,6 @@ export class FoliateReader implements BookReader {
       const FootnoteHandler = foliate.FootnoteHandler
       if (FootnoteHandler) {
         this.footnoteHandler = new FootnoteHandler()
-        this.footnoteHandler.addEventListener('before-render', this.handleFootnoteBeforeRender)
       }
       const tMount1 = performance.now()
 
@@ -3111,7 +3166,7 @@ export class FoliateReader implements BookReader {
     return this.navigationPending.begin()
   }
 
-  async display(target?: string, opts?: { internal?: boolean; showPending?: boolean }) {
+  async display(target?: string, opts?: { internal?: boolean; showPending?: boolean; bookLink?: boolean }) {
     if (!this.view) return
     if (this.hasRevisionChanged && !opts?.internal) {
       this.emitRevisionNavigation(target)
@@ -3124,6 +3179,21 @@ export class FoliateReader implements BookReader {
       const intent = ++this.navigationIntent
       const gen = this.beginPendingNavigation(resolvedTarget)
       try {
+        if (opts?.bookLink && target) {
+          const view = this.view
+          const book = this.book
+          const destination = book?.resolveHref?.(target) ?? book?.resolveHref?.(decodeURI(target))
+          const section = book?.sections?.[destination?.index]
+          if (!section) throw new Error('Reading position is unavailable')
+          if (target.split('#')[1] && typeof destination.anchor === 'function') {
+            const currentDoc = view.renderer?.getContents?.().find(
+              (content: { index: number }) => content.index === destination.index,
+            )?.doc
+            const doc = currentDoc ?? await section.createDocument?.()
+            if (intent !== this.navigationIntent || view !== this.view || this.destroyed) return
+            if (doc && destination.anchor(doc) == null) throw new Error('Reading position is unavailable')
+          }
+        }
         const resolved = await this.navigateTo(target, opts)
         if (resolved === false) throw new Error('Reading position is unavailable')
       } catch (err) {
@@ -3148,8 +3218,10 @@ export class FoliateReader implements BookReader {
         if (opts?.internal && !opts.showPending) throw err
       } finally {
         this.navigationPending.end(gen)
-        this.emit('navigatePending', { pending: false })
-        this.pendingJumpFrom = null
+        if (intent === this.navigationIntent) {
+          this.emit('navigatePending', { pending: false })
+          this.pendingJumpFrom = null
+        }
       }
       return
     }
@@ -5704,7 +5776,6 @@ export class FoliateReader implements BookReader {
     this.invalidateFootnoteRequests()
     this.footnoteHandler?.disposeAll?.()
     this.disposeFootnoteEntries()
-    this.footnoteHandler?.removeEventListener?.('before-render', this.handleFootnoteBeforeRender)
     this.footnoteHandler = null
     this.releaseReplacementInvalidListener?.()
     this.releaseReplacementInvalidListener = null
@@ -5854,7 +5925,7 @@ export class FoliateReader implements BookReader {
         font-family: var(${THEME_CONTENT_FONT_PROPERTY}, ${fontStack}) !important;
       }`
       : ''
-    const fontBodySizeStyles = forceBookdockFont
+    const fontBodySizeStyles = this.bookFormat === 'txt'
       ? `
       p, li, div, pre, dd {
         font-size: max(1rem, var(--bd-min-font-size, 8px)) !important;
@@ -6028,6 +6099,9 @@ export class FoliateReader implements BookReader {
         width: 0.8em;
         height: 0.8em;
       }
+      [data-bd-footnote-marker] img { display: none !important; }
+      [data-bd-footnote-marker]::after { content: '※'; }
+      [data-bd-inline-footnote] { cursor: pointer; }
       sup img {
         height: 1em;
       }
@@ -6418,6 +6492,13 @@ export class FoliateReader implements BookReader {
       a:any-link {
         color: var(--bd-theme-primary) !important;
         text-decoration: none !important;
+      }
+      a:where(.duokan-footnote, [role~="doc-noteref"], [*|type~="noteref"], [epub\\:type~="noteref"]) {
+        font-size: 0.9em;
+        color: var(--bd-theme-primary) !important;
+      }
+      :where(p.note, p.footnote, p.endnote, [role~="doc-footnote"], [role~="doc-endnote"], [*|type~="footnote"], [*|type~="endnote"]) {
+        font-size: 0.9rem;
       }
       table {
         display: table !important;

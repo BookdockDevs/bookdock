@@ -232,9 +232,9 @@
     - 影响/验证：不改变新 SSML API；旧句段调用不显示意外高亮（`{ highlight: false }`）；`tts.test.ts`、Reader TTS tests，浏览器朗读验收。
 
 21. **`footnotes.js` / `FootnoteHandler` 判定、提取、取消和 dispose**
-    - 需求：显式 `epub:type=noteref`、`role=doc-noteref`、已知类名优先；superscript 只在目标有注释语义或可提取非空块时启用；支持 hidden aside、`li`、`.note`、`dt`+连续`dd`、跨章目标；请求带 requestId，可取消并清理临时 view。
+    - 需求：优先使用显式 `epub:type=noteref`、`role=doc-noteref` 和已知类名。无显式声明的编号依赖注释目标语义或可核验的回链。支持 hidden aside、`li`、`.note`、`dt`+连续`dd` 和跨章目标，也支持无 href 的多看图标从 `img alt` 读出纯文本。请求带 requestId，可取消并清理临时 view。
     - 不能只放适配层：脚注目标需要核心 `View`、CFI/fragment resolve、before-render/render 事件和 iframe disposal，宿主无法安全替代。
-    - 影响/验证：数字索引簇/backlink/不可提取目标回退普通 display；`footnotes-handler.test.ts` 五类用例，浏览器脚注验收。
+    - 影响/验证：普通数字索引和无法提取的脚注进入书内跳转。弹窗指回原引用时返回上一层或关闭。回归用例位于 `footnotes-handler.test.ts`。
 
 22. **`view.js` / 正文 click-view 与脚注会话**
     - 需求：正文点击只发 `click-view`，由 FoliateReader 统一关闭脚注会话、消费点击并避免误翻页；不再调用旧的全局 `window.isFootNoteOpen` 空桩。

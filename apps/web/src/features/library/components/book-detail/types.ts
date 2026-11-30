@@ -169,6 +169,20 @@ export function formatLanguage(lang: string, locale: string): string {
 }
 
 /**
+ * Publication dates are free text: a bare year, `2019-10`, a locale string, or
+ * a full ISO timestamp such as `2019-10-16T16:00:00+00:00` (what Sigil and
+ * Calibre write into `dc:date`). The grid shows a date, so an ISO timestamp
+ * keeps only its literal date part. The offset is deliberately not applied: a
+ * publication date is not an instant, and converting `…T16:00:00+00:00` to
+ * +08:00 would invent the next day. Anything that is not an ISO timestamp is
+ * returned unchanged.
+ */
+export function formatPublishedDate(value: string): string {
+  const match = /^(\d{4}-\d{2}-\d{2})[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/i.exec(value.trim())
+  return match?.[1] ?? value
+}
+
+/**
  * Detail-view word count: exact below the compact threshold, 万 above it in
  * Chinese (起点/微信读书 style) and k words in English. Both detail views
  * share it so the same book reads identically everywhere.

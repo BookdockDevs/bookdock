@@ -24,7 +24,18 @@ function clamp(value: number, min: number, max: number) {
 }
 
 export function footnotePopupMaxHeight(viewportHeight: number) {
-  return Math.max(120, Math.min(520, viewportHeight * 0.6))
+  return Math.max(120, Math.min(360, Math.floor(viewportHeight * 0.5)))
+}
+
+export function footnotePopupContentHeight(
+  measuredContentHeight: number | null,
+  maxTotalHeight: number,
+  headerHeight = 40,
+): number {
+  if (measuredContentHeight === null) {
+    return Math.min(maxTotalHeight, headerHeight + 64)
+  }
+  return Math.min(maxTotalHeight, Math.max(headerHeight + 48, headerHeight + Math.ceil(measuredContentHeight)))
 }
 
 export function footnotePopupPosition(

@@ -6,7 +6,7 @@ import { formatBytes, formatDate, formatDateTime } from '@/lib/utils'
 
 import type { MetaRow } from './MetaGrid'
 import type { EditableMetadataField } from './metadata-field'
-import { formatLanguage, formatWordCount, isMachineIdentifier } from './types'
+import { formatLanguage, formatPublishedDate, formatWordCount, isMachineIdentifier } from './types'
 
 /** What a detail body knows about the book on screen, whichever side it lives on. */
 export interface MetaRowValues {
@@ -51,7 +51,7 @@ export function buildMetaRows(values: MetaRowValues, { t, onFilterSeries, onEdit
     })
   }
   if (bookmeta?.publisher) rows.push({ label: t('library.publisher'), value: bookmeta.publisher, onEdit: edit('publisher', t('library.publisher')) })
-  if (bookmeta?.published) rows.push({ label: t('library.published'), value: bookmeta.published, onEdit: edit('published', t('library.published')) })
+  if (bookmeta?.published) rows.push({ label: t('library.published'), value: formatPublishedDate(bookmeta.published), onEdit: edit('published', t('library.published')) })
   if (bookmeta?.language) {
     rows.push({ label: t('library.language'), value: formatLanguage(bookmeta.language, i18n.language), onEdit: edit('language', t('library.language')) })
   }

@@ -15,6 +15,16 @@
     "adding": "读取中…",
     "addFailed": "添加失败"
   },
+  "footnote": {
+    "title": "注释",
+    "footnote": "脚注",
+    "endnote": "尾注",
+    "back": "返回上一条注释",
+    "close": "关闭注释",
+    "copy": "复制注释",
+    "copied": "已复制",
+    "jumpToSource": "跳转到原文位置"
+  },
   "dictionary": {
     "accountRequired": "此词典服务需要连接账号；本机阅读仍可继续",
     "audioFailed": "词典音频暂时无法播放，请重试",
@@ -1321,9 +1331,9 @@
     "textAlignJustify": "两端对齐",
     "textAlignJustifyHint": "使文字均匀分布在每一行",
     "overrideBookFont": "覆盖书籍字体",
-    "overrideBookFontHint": "强制使用上述字体设置，忽略书籍内置字体",
+    "overrideBookFontHint": "强制使用当前字体，保留书内字号层次",
     "overrideBookLayout": "覆盖书籍布局",
-    "overrideBookLayoutHint": "强制使用上述文本排版设置，覆盖书籍行高、缩进、段距和对齐",
+    "overrideBookLayoutHint": "强制使用当前排版设置",
     "verticalPadding": "上下边距",
     "horizontalPadding": "左右边距",
     "customTheme": "自定义主题",

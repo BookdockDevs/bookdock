@@ -19,6 +19,8 @@ const refTypes = ['biblioref', 'glossref', 'noteref']
 const refRoles = ['doc-biblioref', 'doc-glossref', 'doc-noteref']
 const knownClasses = new Set(['duokan-footnote', 'footnote-link', 'footnote-ref', 'footnote'])
 const isBacklink = el => getTypes(el).has('backlink') || getRoles(el).has('doc-backlink')
+    || el?.matches?.('.backlink, .footnote-backref, .reversefootnote')
+    || !isExplicitReference(el) && /^(?:[↩↑←⏎]|戻る|もどる|back|return)$/i.test(el?.textContent?.trim() ?? '')
 const isExplicitReference = el => {
     const types = getTypes(el)
     const roles = getRoles(el)
@@ -47,8 +49,6 @@ const elementOf = value => {
         ? value.startContainer : value.startContainer.parentElement
     return null
 }
-const hasNoteContent = el => Boolean(el && !el.matches?.(isInline)
-    && el.textContent?.trim())
 const isNumberLink = el => /^\d{1,4}[.)]?$/.test(el?.textContent?.trim() ?? '')
 const isNumberLinkCluster = anchor => {
     if (!isNumberLink(anchor)) return false
@@ -59,7 +59,24 @@ const isNumberLinkCluster = anchor => {
     }
     return false
 }
-export const classifyFootnoteReference = (anchor, target) => {
+const noteBlockSelector = ':is(p, li, div, aside, section).note, .footnote, .endnote, .epubtype-footnote, .duokan-footnote-item'
+const markerText = /^(?:[[({【〔〈〖]?(?:[a-z]{0,2}|[注註])\d{1,4}[\])}】〕〉〗.、]?|[*※†‡]\d{0,4})$/i
+const isMarkerLink = el => {
+    const text = el?.textContent?.trim().normalize('NFKC').replace(/\s+/g, '') ?? ''
+    return markerText.test(text)
+}
+const findNoteBlock = target => {
+    for (let el = target, depth = 0; el && depth <= 4 && !el.matches('body, html'); el = el.parentElement, depth++) {
+        if (getReferencedType(el) || (!el.matches(isInline) && el.matches(noteBlockSelector))) return el
+    }
+    return null
+}
+
+export const getDuokanInlineNote = anchor => anchor?.matches?.('a.duokan-footnote:not([href])')
+    ? anchor.querySelector('img[alt]')?.getAttribute('alt')?.trim() || ''
+    : ''
+
+export const classifyFootnoteReference = (anchor, target, hasReturnLink = false) => {
     if (!anchor?.getAttribute?.('href') || isBacklink(anchor)) return { kind: 'normal' }
     if (isExplicitReference(anchor)) {
         const types = getTypes(anchor)
@@ -68,18 +85,39 @@ export const classifyFootnoteReference = (anchor, target) => {
             : refTypes.some(t => types.has(t)) ? 'epub-type' : 'known-class'
         return { kind: 'explicit', reason }
     }
-    if (isNumberLinkCluster(anchor) || !isSuperscriptCandidate(anchor))
-        return { kind: 'normal' }
     const targetElement = elementOf(target)
-    return getReferencedType(targetElement) || hasNoteContent(targetElement)
-        ? { kind: 'heuristic', reason: 'superscript-note-target' }
-        : { kind: 'normal' }
+    if (!targetElement) return { kind: 'normal' }
+    const noteBlock = findNoteBlock(targetElement)
+    const superscript = isSuperscriptCandidate(anchor) && !isNumberLinkCluster(anchor)
+    if ((isMarkerLink(anchor) || superscript) && (getReferencedType(noteBlock) || hasReturnLink))
+        return { kind: 'heuristic', reason: hasReturnLink ? 'verified-return-link' : 'declared-note-target' }
+    if (superscript && (noteBlock || /^(?:fn|footnote|endnote|note)[-_.:]?\d/i.test(targetElement.id)))
+        return { kind: 'heuristic', reason: 'superscript-note-target' }
+    return { kind: 'normal' }
 }
+
+const isReturnLink = (book, href, sectionIndex, reference) => {
+    if (!href?.includes('#') || !reference || !Number.isInteger(sectionIndex)) return false
+    const resolved = book.resolveHref(href)
+    if (resolved?.index !== sectionIndex) return false
+    const target = resolved.anchor(reference.ownerDocument)
+    if (!target) return false
+    if (target === reference) return true
+    // Calibre often puts the return anchor immediately before the reference.
+    let previous = reference.previousSibling
+    while (previous?.nodeType === 8 || previous?.nodeType === 3 && !previous.textContent.trim())
+        previous = previous.previousSibling
+    return target === previous && previous.matches?.('a[id]:not([href]), a[name]:not([href])')
+        && !previous.textContent.trim()
+}
+
 const extractFootnote = (doc, anchor) => {
     const rawTarget = anchor(doc)
     const target = elementOf(rawTarget)
     let el = target
     if (!el) throw new Error('Failed to resolve footnote target')
+    const noteBlock = findNoteBlock(el)
+    if (noteBlock) return noteBlock
     while (el.matches(isInline)) {
         const parent = el.parentElement
         if (!parent) break
@@ -98,7 +136,11 @@ export class FootnoteHandler extends EventTarget {
     #nextRequestId = 0
     #pending = new Map()
     #cancelled = new Set()
-    #showFragment(book, { index, anchor, check }, href, requestId) {
+    isReturnLink(book, href, index, reference) {
+        try { return isReturnLink(book, href, index, reference) }
+        catch { return false }
+    }
+    #showFragment(book, { index, anchor, singleBlock }, href, requestId, mount) {
         const view = document.createElement('foliate-view')
         return new Promise((resolve, reject) => {
             if (this.#cancelled.delete(requestId)) {
@@ -125,8 +167,8 @@ export class FootnoteHandler extends EventTarget {
                 try {
                     const { doc } = e.detail
                     const raw = anchor(doc)
-                    const el = elementOf(raw)
-                    if (!el) throw new Error('Failed to resolve footnote target')
+                    const el = raw?.startContainer ? elementOf(raw) : extractFootnote(doc, () => raw)
+                    if (!el || el === doc.body || el === doc.documentElement) throw new Error('Failed to resolve footnote target')
                     const type = getReferencedType(el)
                     const hidden = el?.matches?.('aside') && type === 'footnote'
                     if (hidden) {
@@ -148,16 +190,18 @@ export class FootnoteHandler extends EventTarget {
                                 range.setEndAfter(lastDD || el)
                             } else if (el.closest('li')) {
                                 range.selectNodeContents(el.closest('li'))
-                            } else if (el.closest('.note')) {
-                                range.selectNodeContents(el.closest('.note'))
+                            } else if (singleBlock || findNoteBlock(el) === el) {
+                                if (el.matches('p')) {
+                                    el.setAttribute('data-bd-footnote-body', '')
+                                    range.selectNode(el)
+                                }
+                                else range.selectNodeContents(el)
                             } else if (el.querySelector('a')) {
                                 range.setStartBefore(el)
                                 let next = el.nextElementSibling
                                 while (next && !next.querySelector('a')) next = next.nextElementSibling
                                 if (next) range.setEndBefore(next)
                                 else range.setEndAfter(el.parentNode.lastChild)
-                                if (check && el.children.length > 3)
-                                    throw new Error('Failed to locate footnote content')
                             } else {
                                 const hasContent = el.textContent?.trim() || el.children.length > 0
                                 if (!hasContent && el.parentElement) range.selectNodeContents(el.parentElement)
@@ -176,13 +220,22 @@ export class FootnoteHandler extends EventTarget {
                 } catch (e) {
                     settled = true
                     cleanup()
+                    try { view.close() } catch { /* partial init */ }
+                    view.remove()
                     reject(e)
                 }
             }
             view.addEventListener('load', onLoad)
             view.open(book)
-                .then(() => this.dispatchEvent(new CustomEvent('before-render', { detail: { view, requestId } })))
+                .then(() => {
+                    if (settled) return
+                    this.dispatchEvent(new CustomEvent('before-render', { detail: { view, requestId } }))
+                    return mount?.(view)
+                })
                 .then(() => settled ? undefined : view.goTo(index))
+                .then(() => {
+                    if (!settled) throw new Error('Footnote view did not load')
+                })
                 .catch(e => {
                     if (settled) return
                     settled = true
@@ -210,13 +263,19 @@ export class FootnoteHandler extends EventTarget {
     }
     disposeAll() {
         for (const requestId of this.#pending.keys()) this.cancel(requestId)
-        this.#cancelled.clear()
     }
-    handle(book, e) {
-        const { a, href, follow } = e.detail
+    handle(book, e, mount) {
+        const { a, href, follow, index: sourceIndex } = e.detail
+        const inlineText = getDuokanInlineNote(a)
+        if (inlineText) {
+            e.preventDefault()
+            return Promise.resolve({ kind: 'inline', text: inlineText, type: 'footnote' })
+        }
+        if (!href || isBacklink(a)) return
         const classification = classifyFootnoteReference(a)
         const candidate = follow || classification.kind === 'explicit'
-            || isSuperscriptCandidate(a) && !isNumberLinkCluster(a)
+            || this.detectFootnotes && href.includes('#')
+                && (isSuperscriptCandidate(a) && !isNumberLinkCluster(a) || isMarkerLink(a))
         if (!candidate) return
         e.preventDefault()
         const requestId = ++this.#nextRequestId
@@ -225,16 +284,22 @@ export class FootnoteHandler extends EventTarget {
             if (classification.kind !== 'explicit' && !follow) {
                 const doc = await book.sections?.[target.index]?.createDocument?.()
                 const rawTarget = doc ? target.anchor(doc) : null
-                const extracted = doc ? extractFootnote(doc, target.anchor) : null
-                if (classifyFootnoteReference(a, extracted ?? rawTarget).kind !== 'heuristic')
+                if (!rawTarget) return { kind: 'fallback', href }
+                const extracted = extractFootnote(doc, () => rawTarget)
+                const section = book.sections[target.index]
+                const noteBlock = findNoteBlock(extracted)
+                const hasReturnLink = Array.from(extracted.querySelectorAll('a[href]')).some(link => {
+                    if (!noteBlock && !isBacklink(link)) return false
+                    const href = link.getAttribute('href')
+                    return this.isReturnLink(book, section.resolveHref?.(href) ?? href, sourceIndex, a)
+                })
+                if (classifyFootnoteReference(a, rawTarget, Boolean(hasReturnLink)).kind !== 'heuristic')
                     return { kind: 'fallback', href }
-                return this.#showFragment(book, {
-                    index: target.index,
-                    anchor: doc2 => extractFootnote(doc2, target.anchor),
-                }, href, requestId)
+                return this.#showFragment(book, { ...target, singleBlock: true }, href, requestId, mount)
             }
-            return this.#showFragment(book, target, href, requestId)
+            return this.#showFragment(book, target, href, requestId, mount)
         }).catch(() => ({ kind: 'fallback', href }))
+            .finally(() => this.#cancelled.delete(requestId))
         result.requestId = requestId
         return result
     }

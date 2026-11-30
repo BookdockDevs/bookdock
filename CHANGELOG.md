@@ -8,12 +8,16 @@ All notable changes to Bookdock are documented here.
 
 - Connected apps can use `GET /api/v1/ext/books/changes` to refresh a library incrementally. The endpoint requests a full refresh when the saved cursor can no longer be used.
 - Personal metadata sources can declare settings such as an API key or site URL. Configure them in Bookdock Settings, where you can see whether required values are set. Secret values are encrypted and hidden after saving.
+- In the Web reader, copy text from an EPUB note popup or jump to the note in the book when it has a link.
 
 ### Changed
 
 - When a section is too long or has too many highlights to render within the budget, the reader now shows a notice that the remaining highlights were skipped instead of doing so silently.
 - Opening text replacements for an online EPUB or TXT now counts matches on the server, reducing how much chapter content the browser downloads.
 - The Web reader’s manual reading-time entry offers presets of 15 minutes, 30 minutes, 1 hour, and 2 hours.
+- Web EPUB note popups size to their content, follow the reading theme, and use a bottom sheet on touch screens.
+- Overriding an EPUB’s font in the Web reader preserves the relative sizes of body text, headings, and notes. The font and layout override descriptions are clearer.
+- The English and Chinese READMEs now group features by use and include update, backup, and local development instructions.
 
 ### Fixed
 
@@ -22,6 +26,10 @@ All notable changes to Bookdock are documented here.
 - Retrying an offline idea sync reuses the original idea and any acknowledged image uploads. Edits made while the upload is in progress sync separately.
 - Automatic reading time synced after starting a new reading round is credited to the round in which it was recorded.
 - When a client saves reader settings or personal themes against an outdated copy, the server rejects the save so it cannot overwrite newer changes from another device.
+- A publication date stored as a full ISO timestamp such as `2019-10-16T16:00:00+00:00` now shows only its date part in book details. Other date formats are untouched.
+- The Web reader opens EPUB notes with numbered references and verified return links, including mixed styles such as `[11]` and `(1)`. Fixed a popup loading failure that could make a note click appear to do nothing.
+- Web EPUB readers can return to their previous reading position after following an in-book link. A note’s return link closes the popup and leaves the original passage in place.
+- The Web reader supports Duokan notes that store plain text in image descriptions and keeps image-only note controls tappable in Clean Reading mode.
 
 ### Upgrade notes
 
@@ -1502,12 +1510,16 @@ All notable changes to Bookdock are documented here.
 
 - 连接的应用可通过 `GET /api/v1/ext/books/changes` 增量刷新指定书库。已保存的游标失效时，接口会要求全量刷新。
 - 个人元数据来源可以声明 API 密钥、站点地址等参数。可在 Bookdock 设置中填写，并查看必填项是否已配置。密钥加密保存，保存后不会显示原值。
+- Web 阅读器可从 EPUB 注释浮层复制文字，有注释链接时还可跳转到书内对应位置。
 
 #### 变更
 
 - 章节过长或高亮数量超出渲染预算时，阅读器会提示剩余高亮已跳过，不再静默省略。
 - 在线阅读 EPUB 或 TXT 时，文本替换的命中次数由服务端统计，打开弹窗时可减少浏览器下载的章节正文。
 - Web 阅读器补录时长提供 15 分钟、30 分钟、1 小时和 2 小时四个快捷选项。
+- Web EPUB 注释浮层随内容调整高度，跟随阅读主题，触屏上以底部面板显示。
+- Web 阅读器覆盖 EPUB 字体时保留正文、标题和注释的字号层次。字体和布局覆盖的说明也更简明。
+- 中英文 README 按用途整理功能，并补充更新、备份与本地开发说明。
 
 #### 修复
 
@@ -1516,6 +1528,10 @@ All notable changes to Bookdock are documented here.
 - 离线创建的想法在同步重试时会复用原有记录及已确认上传的图片。上传期间的编辑会单独同步。
 - 开启新一轮阅读后才同步的自动计时时长，会计入实际发生时的阅读轮次。
 - 客户端基于旧数据保存阅读设置或个人主题时，服务端会拒绝此次保存，避免覆盖其他设备上的新改动。
+- 书籍详情中的出版日期若是带时间的 ISO 时间戳（如 `2019-10-16T16:00:00+00:00`），现在只显示日期部分，其他写法保持不变。
+- Web 阅读器可根据编号和回链识别 EPUB 注释，兼容 `[11]` 和 `(1)` 混用。修复了点击注释后浮层可能一直打不开的问题。
+- 在 Web 阅读器中点击 EPUB 书内链接跳转后，可以返回跳转前的阅读位置。点击注释里的回链会关闭浮层，留在原文。
+- Web 阅读器支持把注释文字存放在图片替代文本里的多看电子书。纯净阅读中，只用图片显示的多看注释入口仍可点击。
 
 #### 升级说明
 

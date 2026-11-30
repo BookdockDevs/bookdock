@@ -93,6 +93,41 @@ describe('Foliate request memo cancellation', () => {
     expect(onJumpConfirmed).toHaveBeenCalledExactlyOnceWith({ cfi: 'chapter:3:0.42' })
   })
 
+  it('records a book link jump only when its fragment exists and the reader moves', async () => {
+    const reader = new FoliateReader('')
+    const doc = document.implementation.createHTMLDocument()
+    doc.body.innerHTML = '<p id="target">Destination</p>'
+    const goTo = vi.fn(async () => {
+      ;(reader as any).handleRelocate({ cfi: 'chapter:1:0.5', section: { current: 1, total: 2 }, fraction: 0.5 })
+    })
+    const onJumpConfirmed = vi.fn()
+    const onNavigateError = vi.fn()
+    reader.on('jumpConfirmed', onJumpConfirmed)
+    reader.on('navigateError', onNavigateError)
+    const state = reader as any
+    state.view = { renderer: { goTo } }
+    state.book = {
+      sections: [{}, { createDocument: async () => doc }],
+      resolveHref: (href: string) => ({
+        index: 1, anchor: (doc: Document) => doc.getElementById(href.split('#')[1]!),
+      }),
+    }
+    state.lastCfi = 'chapter:0:0.42'
+
+    await reader.display('chapter.xhtml#target', { bookLink: true })
+    expect(onJumpConfirmed).toHaveBeenCalledExactlyOnceWith({ cfi: 'chapter:0:0.42' })
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await reader.display('chapter.xhtml#missing', { bookLink: true })
+      expect(goTo).toHaveBeenCalledOnce()
+      expect(onJumpConfirmed).toHaveBeenCalledOnce()
+      expect(onNavigateError).toHaveBeenCalledOnce()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   it('releases one resource waiter while another consumer keeps the shared transfer alive', async () => {
     let transferSignal: AbortSignal | undefined
     let resolveBlob!: (blob: Blob) => void
@@ -590,6 +625,7 @@ describe('FoliateReader book-style overrides', () => {
     expect(css).toContain('p {')
     expect(css).toContain('line-height: 1.9 !important;')
     expect(css).toContain('body *:not(pre, code, kbd, .code):not(pre *, code *, kbd *, .code *)')
+    expect(css).not.toContain('font-size: max(1rem, var(--bd-min-font-size, 8px)) !important;')
     expect(css).toContain('max-width: 100% !important;')
     expect(css).toContain('.duokan-image-gallery-cell')
     expect(css).toContain('p[width][height] > img:only-child')

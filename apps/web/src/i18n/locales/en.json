@@ -15,6 +15,16 @@
     "adding": "Reading file…",
     "addFailed": "Could not add book"
   },
+  "footnote": {
+    "title": "Note",
+    "footnote": "Footnote",
+    "endnote": "Endnote",
+    "back": "Previous note",
+    "close": "Close note",
+    "copy": "Copy note",
+    "copied": "Copied",
+    "jumpToSource": "Go to note location"
+  },
   "dictionary": {
     "accountRequired": "Connect an account to use this dictionary service. Reading on this device remains available.",
     "audioFailed": "Dictionary audio could not play. Try again.",
@@ -1320,7 +1330,7 @@
     "textAlignJustify": "Justify",
     "textAlignJustifyHint": "Distribute text evenly across each line",
     "overrideBookFont": "Override Book Font",
-    "overrideBookFontHint": "Force the above font settings, ignoring book styles",
+    "overrideBookFontHint": "Replace book fonts while preserving relative sizes for body text, headings, and notes",
     "overrideBookLayout": "Override Book Layout",
     "overrideBookLayoutHint": "Force the text layout settings above, overriding the book's line height, indent, spacing, and alignment",
     "verticalPadding": "Vertical Padding",

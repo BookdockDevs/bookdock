@@ -2689,6 +2689,10 @@ export default function Reader() {
             entry={footnoteEntry}
             onBack={() => rendererRef.current?.backFootnote()}
             onClose={() => rendererRef.current?.closeFootnote()}
+            onNavigate={(href) => {
+              rendererRef.current?.closeFootnote()
+              void rendererRef.current?.display(href, { bookLink: true })
+            }}
           />
         )}
         <ShareCardDialog bookId={id} />

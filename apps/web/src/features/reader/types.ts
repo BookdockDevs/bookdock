@@ -44,6 +44,8 @@ export interface FootnoteEntry {
   type: string | null
   hidden: boolean
   view: HTMLElement
+  onMount?: () => void
+  reference?: { index: number; anchor: Element }
   anchorRect?: PopupRect
   canGoBack: boolean
 }
@@ -232,7 +234,7 @@ export interface BookReader {
   /** Position to carry across a renderer replacement for the same book. */
   getCurrentPosition?(): { cfi: string | null; fraction: number | null }
   mount(container: HTMLElement, initialTarget?: string, initialFraction?: number): Promise<void>
-  display(target?: string, opts?: { internal?: boolean; showPending?: boolean }): Promise<void>
+  display(target?: string, opts?: { internal?: boolean; showPending?: boolean; bookLink?: boolean }): Promise<void>
   next(): Promise<void>
   prev(): Promise<void>
   applyReadingMode(mode: ReadingMode): void

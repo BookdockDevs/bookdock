@@ -1,4 +1,5 @@
 import * as CFI from './epubcfi.js'
+import { getDuokanInlineNote } from './footnotes.js'
 import { TOCProgress, SectionProgress, PageProgress } from './progress.js'
 import { Overlayer } from './overlayer.js'
 import { textWalker } from './text-walker.js'
@@ -7,6 +8,7 @@ const SEARCH_PREFIX = 'foliate-search:'
 const SEARCH_ACTIVE_PREFIX = 'foliate-search-active:'
 
 const NOTE_PREFIX = 'foliate-note:'
+const INLINE_DUOKAN_NOTE = 'a.duokan-footnote[data-bd-inline-footnote]:not([href])'
 
 const isZip = async file => {
     const arr = new Uint8Array(await file.slice(0, 4).arrayBuffer())
@@ -434,10 +436,35 @@ export class View extends HTMLElement {
     #handleLinks(doc, index) {
         const { book } = this
         const section = book.sections[index]
-        doc.addEventListener('click', e => {
-            const a = e.target.closest('a[href]')
+        for (const anchor of doc.querySelectorAll('a.duokan-footnote')) {
+            const text = getDuokanInlineNote(anchor)
+            const image = anchor.querySelector('img')
+            if (text) {
+                anchor.setAttribute('data-bd-inline-footnote', '')
+                anchor.setAttribute('role', 'button')
+                if (!anchor.hasAttribute('tabindex')) anchor.setAttribute('tabindex', '0')
+            }
+            if ((text || anchor.hasAttribute('href')) && image && !anchor.textContent.trim()
+                && (image.hasAttribute('data-bd-clean-hidden') || text && !image.hasAttribute('src'))) {
+                anchor.setAttribute('data-bd-footnote-marker', '')
+                if (!anchor.hasAttribute('aria-label')) anchor.setAttribute('aria-label', image.getAttribute('alt')?.trim() || '※')
+            }
+        }
+        doc.addEventListener('keydown', e => {
+            if (e.defaultPrevented || e.repeat || !(e.key === 'Enter' || e.key === ' ')) return
+            const a = e.target?.closest?.(INLINE_DUOKAN_NOTE)
             if (!a) return
             e.preventDefault()
+            this.#emit('link', { a, href: '', index }, true)
+        })
+        doc.addEventListener('click', e => {
+            const a = e.target?.closest?.(`a[href], ${INLINE_DUOKAN_NOTE}`)
+            if (!a) return
+            e.preventDefault()
+            if (a.matches(INLINE_DUOKAN_NOTE)) {
+                this.#emit('link', { a, href: '', index }, true)
+                return
+            }
             const href_ = a.getAttribute('href')
             const href = section?.resolveHref?.(href_) ?? href_
             if (book?.isExternal?.(href))
@@ -453,7 +480,7 @@ export class View extends HTMLElement {
                         internalHref = section?.resolveHref?.(hash) ?? href
                     }
                 }
-                Promise.resolve(this.#emit('link', { a, href: internalHref }, true))
+                Promise.resolve(this.#emit('link', { a, href: internalHref, index }, true))
                     .then(x => x ? this.goTo(internalHref) : null)
                     .catch(e => console.error(e))
             }
@@ -511,7 +538,7 @@ export class View extends HTMLElement {
                 if (svg) image = svg.querySelector('image, img')
             }
             if (!image) return null
-            if (image.closest('a[href], button, input, select, textarea')) return null
+        if (image.closest(`a[href], ${INLINE_DUOKAN_NOTE}, button, input, select, textarea`)) return null
             return image
         }
         const coordinates = (clientX, clientY) => {
@@ -589,7 +616,7 @@ export class View extends HTMLElement {
                     this.#suppressedImageClicks.delete(image)
                     return
                 }
-                const control = image.closest('a[href], button, input, select, textarea')
+                const control = image.closest(`a[href], ${INLINE_DUOKAN_NOTE}, button, input, select, textarea`)
                 if (control) return
                 this.#emit('open-media', this.#getImageDetail(index, image))
                 return

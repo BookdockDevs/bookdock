@@ -5,19 +5,48 @@
     <img src="./apps/web/public/favicon.svg" alt="Bookdock" width="72" height="72" />
   </picture>
   <h1>Bookdock</h1>
-  <p>A self-hosted e-book library for reading in your browser.</p>
+  <p>A self-hosted online e-book library</p>
   <p><a href="./README.md">中文</a> · English</p>
   <p>
     <a href="https://github.com/BookdockDevs/bookdock/releases"><img src="https://img.shields.io/github/v/release/BookdockDevs/bookdock?style=flat-square&amp;label=release" alt="Latest release"></a>
     <a href="https://hub.docker.com/r/loofffff/bookdock"><img src="https://img.shields.io/badge/Docker-loofffff%2Fbookdock-2496ED?style=flat-square&amp;logo=docker&amp;logoColor=white" alt="Docker image"></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/github/license/BookdockDevs/bookdock?style=flat-square&amp;label=license" alt="License"></a>
   </p>
 </div>
 
 Organize EPUB and TXT books, read them online, and keep your highlights, notes, and reading progress. Maintain a personal library or create shared libraries to share books and discuss what you read with others.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/screenshots/library-dark.jpg" />
+  <img src="./docs/assets/screenshots/library-light.jpg" alt="Bookdock library home with shelves and categories on the left and book covers on the right" />
+</picture>
+
+## Highlights
+
+- **Dual-library offline reading**: Read local device books directly without uploading, or cache server books in the browser to keep reading and taking notes offline with automatic sync on reconnect.
+- **Deep reader customization**: Build shareable day/night themes with custom fonts, wallpapers, and book CSS, paired with MDict dictionaries, AI selection translation, and an AI reading assistant.
+- **Built-in e-book editor**: Organize and update TXT chapters with rule previews, and edit EPUB navigation or XHTML side by side, complete with diff review and local draft recovery.
+- **Multi-device ecosystem**: Includes a lightweight e-ink interface, Legado book sources, a drag-and-drop browser extension, WeChat Read / Legado archive imports, and WebDAV / S3 external storage.
+
+## Reader Preview
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/screenshots/reader-layout-dark.jpg" />
+  <img src="./docs/assets/screenshots/reader-layout-light.jpg" alt="Dream of the Red Chamber in the Bookdock reader, flanked by the table of contents and typography settings" />
+</picture>
+
+<details>
+  <summary>Two-column reading and text selection</summary>
+
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/screenshots/reader-selection-dark.jpg" />
+    <img src="./docs/assets/screenshots/reader-selection-light.jpg" alt="Two-column reading view with the selection toolbar above a highlighted passage" />
+  </picture>
+</details>
+
 ## Platforms
 
-![Web](https://img.shields.io/badge/Web-4285F4?style=flat-square&logo=googlechrome&logoColor=white) ![Android](https://img.shields.io/badge/Android-3DDC84?style=flat-square&logo=android&logoColor=white) ![iOS](https://img.shields.io/badge/iOS-555555?style=flat-square&logo=apple&logoColor=white) ![Kindle](https://img.shields.io/badge/Kindle-555555?style=flat-square)
+![Web](https://img.shields.io/badge/Web-4285F4?style=flat-square&logo=googlechrome&logoColor=white) ![Browser Extension](https://img.shields.io/badge/Extension-Chrome%20%7C%20Edge%20%7C%20Firefox-FF7139?style=flat-square&logo=firefox&logoColor=white) ![Android](https://img.shields.io/badge/Android-3DDC84?style=flat-square&logo=android&logoColor=white) ![iOS](https://img.shields.io/badge/iOS-000000?style=flat-square&logo=apple&logoColor=white) ![Kindle](https://img.shields.io/badge/Kindle-555555?style=flat-square)
 
 - **Web**: Use Bookdock in a browser on a computer, phone, or tablet, with offline device books and removable full-book caches of server books for offline reading and writing.
 - **Browser extension**: Install the standalone Chrome, Edge, or Firefox extension to drag and drop or pick EPUB/TXT files from any web page straight into your self-hosted library (see [the extension guide](./apps/extension/README.md)).
@@ -27,6 +56,8 @@ Organize EPUB and TXT books, read them online, and keep your highlights, notes, 
 
 ## Features
 
+### Library & Devices
+
 | Feature | Description |
 | :--- | :--- |
 | **Library management** | Upload EPUB and TXT books, organize them with shelves, categories, and tags, filter by source, search your collection, and manage books in batches. |
@@ -34,18 +65,33 @@ Organize EPUB and TXT books, read them online, and keep your highlights, notes, 
 | **Offline full-book cache** | Cache a readable server book in the browser to keep reading and recording progress, annotations and reading time offline; queued writes sync on reconnect, with explicit cache update and clear actions. |
 | **Browser extension** | Deliver EPUB and TXT files from any ordinary web page or upload tab via standalone Chrome/Edge and Firefox release packages. |
 | **Book metadata** | Search built-in or personally installed sources to update book information and covers. |
+| **Legado book source** | Generate a book source to browse, search, and read your library in readers that support it. |
+
+### Reading & Tools
+
+| Feature | Description |
+| :--- | :--- |
 | **Reading** | Customize fonts, layout, and page turns. Build day and night themes with palettes, wallpapers, book CSS, and automatic highlights. Apply them per book, share them as packages, or publish them on your instance. Use reading presets, the table of contents, bookmarks, full-book search, and Simplified/Traditional Chinese conversion. |
 | **Fonts and media** | Use built-in fonts or upload your own, and play audio and video embedded in EPUB books. |
 | **E-ink reading** | Use a lightweight bookshelf and paginated reader, adjust display and tap zones, apply text replacements, and synchronize reading progress. |
-| **Content editing** | Organize TXT chapters and preview chapter rules. Edit EPUB navigation and XHTML with a side-by-side source preview. Review changes before saving and recover local drafts. |
-| **Text and table-of-contents rules** | Apply global or per-book text replacements, make individual corrections, and use TXT table-of-contents rules; import and export rules. |
+| **Reading tools** | Look up words with custom MDict dictionaries, translate selections with AI, and use text-to-speech, automatic reading, and an AI reading assistant; configure services and customize the selection toolbar. |
 | **Reading records** | Save progress, highlights, bookmarks, thoughts, and reviews; track reading time with customizable modules, multi-mode visualization charts, and an archive overview dashboard; clear a book's archive by All / Time / Notes scope. |
 | **Excerpt sharing** | Create share cards for excerpts or ideas, customize templates and fonts, and copy or save the images. |
-| **Sharing and discussion** | Create shared libraries, manage membership and access, share managed server books with download links, write reviews, and join discussions. |
+
+### Editing & Data
+
+| Feature | Description |
+| :--- | :--- |
+| **Content editing** | Organize and update TXT chapters and preview chapter rules. Edit EPUB navigation and XHTML with a side-by-side source preview. Review changes before saving and recover local drafts. |
+| **Text and table-of-contents rules** | Apply global or per-book text replacements, make individual corrections, and use TXT table-of-contents rules; import and export rules. |
 | **External storage** | Connect WebDAV or S3-compatible storage to browse and import books; store book files remotely with a local cache. |
 | **Import and export** | Import books from external storage, download books individually or in batches; import reading history from WeChat Read and Legado, and export reading archives to structured JSON, Markdown, and CSV. |
-| **Reading tools** | Look up words with custom MDict dictionaries, translate selections with AI, and use text-to-speech, automatic reading, and an AI reading assistant; configure services and customize the selection toolbar. |
-| **Legado book source** | Generate a book source to browse, search, and read your library in readers that support it. |
+
+### Sharing & Administration
+
+| Feature | Description |
+| :--- | :--- |
+| **Sharing and discussion** | Create shared libraries, manage membership and access, share managed server books with download links, write reviews, and join discussions. |
 | **External API** | Use scoped access tokens to query and update libraries and read personal reading archives. |
 | **Deployment and administration** | Self-host with Docker, manage accounts, registration, and guest access, and update from within the app. |
 
@@ -77,3 +123,24 @@ docker compose up -d
 **3. Open your library**
 
 Open [http://localhost:18423](http://localhost:18423) and follow the setup screen to create the owner account. For a remote deployment, replace `localhost` with your server address. The owner can enable registration or guest access in Settings.
+
+### Updating & Backup
+
+- **Updating**: Update from within the app, or run `docker compose pull && docker compose up -d` in the directory containing `docker-compose.yml`.
+- **Backups**: Books, database files, and instance data live under `./data`. Back up this directory before upgrading or migrating.
+- **Configuration**: See [docker-compose.yml](./docker-compose.yml) and [the architecture guide](./docs/architecture.md) for optional environment variables.
+
+## Documentation & Development
+
+- [Docs index](./docs/README.md) · [Architecture](./docs/architecture.md) · [Changelog](./CHANGELOG.md) · [Browser extension guide](./apps/extension/README.md)
+
+Local development requires Node.js 22+ and pnpm:
+
+```bash
+pnpm install
+pnpm dev # server on :18423, web dev server on :5173
+```
+
+## License
+
+Licensed under the [MIT License](./LICENSE).
