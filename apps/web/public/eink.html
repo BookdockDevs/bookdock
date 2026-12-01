@@ -6,6 +6,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>书坞</title>
+<script>
+  (function () {
+    try {
+      var saved = localStorage.getItem('bd-eink-theme');
+      var theme = (saved === 'dark' || saved === 'light')
+        ? saved
+        : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      document.documentElement.setAttribute('data-theme', theme);
+      document.documentElement.style.colorScheme = theme;
+    } catch (e) {}
+  })();
+</script>
 <style>
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
@@ -15,6 +27,8 @@
     --border: #000000;
     --muted-bg: #eeeeee;
     --muted-border: #aaaaaa;
+    --pressed-bg: #d8d8d8;
+    --pressed-fg: #000000;
     color-scheme: light dark;
   }
   [data-theme="dark"] {
@@ -23,6 +37,8 @@
     --border: #ffffff;
     --muted-bg: #1c1c1c;
     --muted-border: #555555;
+    --pressed-bg: #333333;
+    --pressed-fg: #ffffff;
     color-scheme: dark;
   }
   @media (prefers-color-scheme: dark) {
@@ -32,6 +48,8 @@
       --border: #ffffff;
       --muted-bg: #1c1c1c;
       --muted-border: #555555;
+      --pressed-bg: #333333;
+      --pressed-fg: #ffffff;
       color-scheme: dark;
     }
   }
@@ -154,8 +172,8 @@
     border: 0 !important;
   }
   .controls button:active, .controls button.pressed {
-    background: var(--fg) !important;
-    color: var(--bg) !important;
+    background: var(--pressed-bg) !important;
+    color: var(--pressed-fg) !important;
   }
   .backdrop { position: fixed; z-index: 1; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0, 0, 0, 0.4); }
   .panel {
@@ -536,6 +554,6 @@
 </head>
 <body>
 <div id="app"></div>
-<script src="/eink/eink.js?v=350f880f9fbc"></script>
+<script src="/eink/eink.js?v=b7bc8a45492f"></script>
 </body>
 </html>

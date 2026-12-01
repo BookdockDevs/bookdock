@@ -1143,6 +1143,7 @@ export function useLibraryCatalog(libraryId: string | null, params: CatalogListP
     queryKey,
     queryFn: ({ signal }) => apiGet<{ data: CatalogListRes }>(path, signal),
     enabled: !!libraryId && (options?.enabled ?? true),
+    staleTime: 60_000,
     // Keep the previous page while the same library reloads, but never show
     // another library's cards under the new library's actions: the key carries
     // the library id, yet the data belongs to the query that fetched it.

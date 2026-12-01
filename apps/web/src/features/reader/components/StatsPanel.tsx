@@ -1,8 +1,8 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useQueryClient } from '@tanstack/react-query'
 
-import type { ReadingLedgerSession } from '@bookdock/shared'
+import type { ReadingLedgerOverview, ReadingLedgerSession, ReadingLedgerStatsRes } from '@bookdock/shared'
 
 import { readingRecordBookKey, useBookReadingLedgerStats, useBookReadingSessions, useDeleteSession, useReadingLedger, useReadingLedgerRecovery } from '@/api/hooks/reading-records'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
@@ -17,6 +17,13 @@ import { getAuthSessionRevision } from '@/stores/auth.store'
 import AddRecordDialog from './AddRecordDialog'
 
 interface StatsPanelProps { bookId: string }
+
+interface SettledStatsSnapshot {
+  scope: string
+  ledger: ReadingLedgerOverview
+  stats: ReadingLedgerStatsRes
+  sessions: ReadingLedgerSession[]
+}
 
 export default function StatsPanel({ bookId }: StatsPanelProps) {
   const _ = useTranslation()
@@ -33,6 +40,7 @@ export default function StatsPanel({ bookId }: StatsPanelProps) {
   const [editingSession, setEditingSession] = useState<ReadingLedgerSession | null>(null)
   const [deletingSession, setDeletingSession] = useState<ReadingLedgerSession | null>(null)
   const [deletingBusy, setDeletingBusy] = useState(false)
+  const settledRef = useRef<SettledStatsSnapshot | null>(null)
   const sourceScope = local?.namespace ?? JSON.stringify(['remote', bookId, getAuthSessionRevision()])
   const scope = `${sourceScope}:${bookId}`
   const activeScopeRef = useRef(scope)
@@ -40,6 +48,7 @@ export default function StatsPanel({ bookId }: StatsPanelProps) {
   const [previousScope, setPreviousScope] = useState(scope)
   if (scope !== previousScope) {
     setPreviousScope(scope)
+    settledRef.current = null
     setAddOpen(false)
     setEditingSession(null)
     setDeletingSession(null)
@@ -50,7 +59,6 @@ export default function StatsPanel({ bookId }: StatsPanelProps) {
   const ledger = ledgerQuery.data?.data
   const statsVersionMismatch = Boolean(ledger?.dataVersion !== undefined && statsQuery.data?.data && statsQuery.data.data.dataVersion !== ledger.dataVersion)
   const book = bookQuery.data?.data
-  const round = ledger?.rounds.find((item) => item.id === ledger.currentRoundId) ?? ledger?.rounds[0]
   const sessionsVersionStable = useMemo(() => {
     const pages = sessionsQuery.data?.pages ?? []
     const pageVersion = pages[0]?.data.dataVersion
@@ -73,13 +81,27 @@ export default function StatsPanel({ bookId }: StatsPanelProps) {
     const pages = sessionsQuery.data?.pages ?? []
     return sessionsVersionStable ? pages.flatMap((page) => page.data.items) : pages[0]?.data.items ?? []
   }, [sessionsQuery.data, sessionsVersionStable])
-  const sortedSessions = sessions
+  const isConsistentReady = Boolean(!hasVersionMismatch && !ledgerQuery.isPending && !statsQuery.isPending && !sessionsQuery.isPending && ledger && stats)
+  useEffect(() => {
+    if (isConsistentReady && ledger && stats) {
+      settledRef.current = { scope, ledger, stats, sessions }
+    }
+  }, [isConsistentReady, scope, ledger, stats, sessions])
+
+  // Keep the last consistent version for this book visible while a newer
+  // dataVersion's stats/sessions queries finish loading in the background.
+  const fallback = settledRef.current?.scope === scope ? settledRef.current : null
+  const displayLedger = isConsistentReady ? ledger : fallback?.ledger
+  const displayStats = isConsistentReady ? stats : fallback?.stats
+  const displaySessions = isConsistentReady ? sessions : (fallback?.sessions ?? [])
+  const round = displayLedger?.rounds.find((item) => item.id === displayLedger.currentRoundId) ?? displayLedger?.rounds[0]
+  const sortedSessions = displaySessions
   const visibleSessions = sortedSessions
-  const days = stats?.readingDays ?? 0
-  const coverage = ledger?.coverage ?? 0
+  const days = displayStats?.readingDays ?? 0
+  const coverage = displayLedger?.coverage ?? 0
   const initialFraction = coverage
-  const ringIntervals = ledger?.coverageIntervals ?? []
-  const earliestDate = ledger?.earliestDate ?? null
+  const ringIntervals = displayLedger?.coverageIntervals ?? []
+  const earliestDate = displayLedger?.earliestDate ?? null
 
   function formatPercent(value: number): string {
     const rounded = Number(value.toFixed(2))
@@ -139,7 +161,7 @@ export default function StatsPanel({ bookId }: StatsPanelProps) {
   if (hasVersionMismatch && recovery.failed) {
     return <><QueryErrorState className="text-[var(--bd-read-sub)]" isRetrying={ledgerQuery.isFetching || statsQuery.isFetching || sessionsQuery.isFetching} onRetry={handleRetry} />{dialogs}</>
   }
-  if (hasVersionMismatch || ledgerQuery.isPending || statsQuery.isPending || sessionsQuery.isPending) {
+  if (!fallback && (hasVersionMismatch || ledgerQuery.isPending || statsQuery.isPending || sessionsQuery.isPending)) {
     return (
       <>
         <div role="status" aria-busy="true" data-testid="stats-loading-skeleton" className="space-y-4 px-1 pt-3 pb-6">
@@ -182,8 +204,8 @@ export default function StatsPanel({ bookId }: StatsPanelProps) {
     )
   }
 
-  const totalSeconds = ledger?.totalSeconds ?? 0
-  const isEmpty = totalSeconds === 0 && (stats?.totalSeconds ?? 0) === 0 && sortedSessions.length === 0 && days === 0
+  const totalSeconds = displayLedger?.totalSeconds ?? 0
+  const isEmpty = totalSeconds === 0 && (displayStats?.totalSeconds ?? 0) === 0 && sortedSessions.length === 0 && days === 0
   if (isEmpty) {
     return (
       <>
@@ -217,7 +239,7 @@ export default function StatsPanel({ bookId }: StatsPanelProps) {
     )
   }
 
-  const totalWords = stats?.totalWordsRead
+  const totalWords = displayStats?.totalWordsRead
   const totalWordsDisplay = totalWords !== null && totalWords !== undefined && totalWords > 0
     ? totalWords >= 10000
       ? `${(totalWords / 10000).toFixed(2)} 万`
@@ -327,14 +349,14 @@ export default function StatsPanel({ bookId }: StatsPanelProps) {
               <ReadingSessionCard
                 key={session.id}
                 session={session}
-                totalWordCount={round?.wordCount ?? ledger?.legacyWordCount ?? undefined}
+                totalWordCount={round?.wordCount ?? displayLedger?.legacyWordCount ?? undefined}
                 onEdit={(s) => setEditingSession(s)}
                 onDelete={(s) => setDeletingSession(s)}
                 variant="reader"
               />
             ))}
           </div>
-          {sessionsVersionStable && sessionsQuery.hasNextPage && (
+          {isConsistentReady && sessionsVersionStable && sessionsQuery.hasNextPage && (
             <button
               type="button"
               onClick={() => void sessionsQuery.fetchNextPage()}

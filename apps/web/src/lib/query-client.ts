@@ -32,6 +32,24 @@ queryClient.setQueryDefaults(['settings'], {
   staleTime: 0,
 })
 
+// Reading sessions routinely exceed TanStack Query's 5-minute default gcTime.
+// Keep lightweight library shell and list caches alive across sessions so
+// returning from the reader renders immediately while refreshing in the background.
+export const LIBRARY_CACHE_GC_TIME_MS = 4 * 60 * 60 * 1000
+const LIBRARY_CACHE_KEYS = [
+  ['books'],
+  ['libraries'],
+  ['shelves'],
+  ['tags'],
+  ['reading-records'],
+  ['archive'],
+  ['client-catalog'],
+] as const
+
+for (const key of LIBRARY_CACHE_KEYS) {
+  queryClient.setQueryDefaults(key, { gcTime: LIBRARY_CACHE_GC_TIME_MS })
+}
+
 const initialUser = useAuthStore.getState().user
 if (initialUser?.id) {
   seedSettingsQuery(queryClient, initialUser.id)

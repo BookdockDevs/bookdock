@@ -35,3 +35,21 @@ it('starts the built Kindle bundle and shows the translated login page', async (
     document.body.innerHTML = ''
   }
 })
+
+it('applies the saved dark theme in eink.html head before eink.js loads', () => {
+  const html = readFileSync(path.join(process.cwd(), 'public/eink.html'), 'utf8')
+  const head = html.slice(0, html.indexOf('</head>'))
+  const match = head.match(/<script>([\s\S]*?)<\/script>/)
+  expect(match?.[1]).toBeTruthy()
+  localStorage.setItem('bd-eink-theme', 'dark')
+  document.documentElement.removeAttribute('data-theme')
+  try {
+    window.eval(match![1])
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
+    expect(document.documentElement.style.colorScheme).toBe('dark')
+  } finally {
+    localStorage.removeItem('bd-eink-theme')
+    document.documentElement.removeAttribute('data-theme')
+    document.documentElement.style.colorScheme = ''
+  }
+})

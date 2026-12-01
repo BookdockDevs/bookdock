@@ -8,21 +8,36 @@ import type { ReadingLedgerRes } from '@bookdock/shared'
 
 import StatsPanel from '@/features/reader/components/StatsPanel'
 
-const state = vi.hoisted(() => ({ ledger: null as ReadingLedgerRes | null, bookProgress: null as number | null, error: false, pending: false, retry: vi.fn() }))
+const state = vi.hoisted(() => ({
+  ledger: null as ReadingLedgerRes | null,
+  bookProgress: null as number | null,
+  error: false,
+  pending: false,
+  statsPending: false,
+  sessionsPending: false,
+  statsVersion: 1,
+  sessionsVersion: 1,
+  retry: vi.fn(),
+}))
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
-function renderPanel() {
-  return render(<QueryClientProvider client={queryClient}><StatsPanel bookId="b1" /></QueryClientProvider>)
+function renderPanel(bookId = 'b1') {
+  return render(<QueryClientProvider client={queryClient}><StatsPanel bookId={bookId} /></QueryClientProvider>)
 }
 vi.mock('@/api/hooks/reading-records', async (original) => ({
   ...await original<typeof import('@/api/hooks/reading-records')>(),
   useReadingLedger: () => ({ data: { data: state.ledger }, isPending: state.pending, isError: state.error, isFetching: false, refetch: state.retry }),
   useDeleteSession: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useBookReadingLedgerStats: () => ({
-    data: { data: { dataVersion: 1, totalSeconds: state.ledger?.totalSeconds ?? 0, totalWordsRead: 0, wordState: 'known', readingDays: state.ledger?.totalSeconds ? 2 : 0, daily: [], hourly: [], legacyDaily: [] } },
+    data: state.statsPending ? undefined : { data: { dataVersion: state.statsVersion, totalSeconds: state.ledger?.totalSeconds ?? 0, totalWordsRead: 0, wordState: 'known', readingDays: state.ledger?.totalSeconds ? 2 : 0, daily: [], hourly: [], legacyDaily: [] } },
+    isPending: state.statsPending,
     refetch: state.retry, isFetching: false,
   }),
-  useBookReadingSessions: () => ({ data: { pages: [{ data: { dataVersion: 1, items: state.ledger?.sessions ?? [], nextCursor: null, hasMore: false } }] }, hasNextPage: false, fetchNextPage: vi.fn(), isFetchingNextPage: false, refetch: state.retry, isFetching: false }),
+  useBookReadingSessions: () => ({
+    data: state.sessionsPending ? undefined : { pages: [{ data: { dataVersion: state.sessionsVersion, items: state.ledger?.sessions ?? [], nextCursor: null, hasMore: false } }] },
+    isPending: state.sessionsPending,
+    hasNextPage: false, fetchNextPage: vi.fn(), isFetchingNextPage: false, refetch: state.retry, isFetching: false,
+  }),
 }))
 vi.mock('@tanstack/react-router', () => ({ Link: ({ children, search, to, ...props }: { children: React.ReactNode; to: string; search: unknown }) => <a href={to} data-search={JSON.stringify(search)} {...props}>{children}</a> }))
 vi.mock('@/features/library/hooks', () => ({
@@ -36,8 +51,12 @@ beforeEach(() => {
   state.bookProgress = null
   state.error = false
   state.pending = false
+  state.statsPending = false
+  state.sessionsPending = false
+  state.statsVersion = 1
+  state.sessionsVersion = 1
   state.ledger = {
-    bookId: 'b1', title: 'A book', author: 'An author', sourceAvailable: true, currentRoundId: 'r2', coverage: 0.25, totalSeconds: 9000,
+    bookId: 'b1', dataVersion: 1, title: 'A book', author: 'An author', sourceAvailable: true, currentRoundId: 'r2', coverage: 0.25, totalSeconds: 9000,
     legacyCoverage: true, legacyDaily: [{ date: '2026-10-16', durationSeconds: 3600 }], legacyIntervals: [[0, 0.1]], legacyWordCount: 10000,
     rounds: [
       { id: 'r2', ordinal: 2, status: 'reading', startedAt: Date.parse('2026-10-18T10:00:00Z'), endedAt: null, coverage: 0.25, totalSeconds: 120, wordCount: 10000, legacyCoverage: false },
@@ -96,6 +115,33 @@ describe('reader statistics overview', () => {
     renderPanel()
     expect(screen.getByTestId('stats-loading-skeleton')).toBeInTheDocument()
     expect(screen.queryByText('reader.statsProgress')).not.toBeInTheDocument()
+  })
+
+  it('keeps the previous consistent snapshot visible while a newer dataVersion loads, and resets on book switch', () => {
+    const { rerender } = renderPanel('b1')
+    expect(within(screen.getByText('reader.statsProgress').parentElement!).getByText('25%')).toBeInTheDocument()
+
+    // Ledger advances to dataVersion 2 while stats/sessions for version 2 are still pending
+    state.ledger = { ...state.ledger!, dataVersion: 2, coverage: 0.5, totalSeconds: 10800 }
+    state.statsPending = true
+    state.sessionsPending = true
+    rerender(<QueryClientProvider client={queryClient}><StatsPanel bookId="b1" /></QueryClientProvider>)
+
+    expect(screen.queryByTestId('stats-loading-skeleton')).not.toBeInTheDocument()
+    expect(within(screen.getByText('reader.statsProgress').parentElement!).getByText('25%')).toBeInTheDocument()
+
+    // Version 2 finishes loading
+    state.statsPending = false
+    state.sessionsPending = false
+    state.statsVersion = 2
+    state.sessionsVersion = 2
+    rerender(<QueryClientProvider client={queryClient}><StatsPanel bookId="b1" /></QueryClientProvider>)
+    expect(within(screen.getByText('reader.statsProgress').parentElement!).getByText('50%')).toBeInTheDocument()
+
+    // Switching to another book clears the previous book's snapshot
+    state.pending = true
+    rerender(<QueryClientProvider client={queryClient}><StatsPanel bookId="b2" /></QueryClientProvider>)
+    expect(screen.getByTestId('stats-loading-skeleton')).toBeInTheDocument()
   })
 })
 
