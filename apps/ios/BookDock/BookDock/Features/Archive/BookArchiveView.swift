@@ -999,14 +999,13 @@ struct BookArchiveView: View {
                 badge()
             }
             value()
-            if let subtitle {
-                Text(subtitle)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-            }
+            Text(subtitle ?? " ")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+                .opacity(subtitle == nil ? 0 : 1)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(14)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
@@ -1075,6 +1074,22 @@ struct BookArchiveView: View {
                 .cornerRadius(3.5)
             }
             .chartXSelection(value: $selectedTrendDate)
+            .chartOverlay { proxy in
+                GeometryReader { geometry in
+                    Rectangle()
+                        .fill(.clear)
+                        .contentShape(Rectangle())
+                        .onTapGesture { location in
+                            guard let plotFrame = proxy.plotFrame else { return }
+                            let xInPlot = location.x - geometry[plotFrame].origin.x
+                            if let date = proxy.value(atX: xInPlot, as: String.self) {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    selectedTrendDate = selectedTrendDate == date ? nil : date
+                                }
+                            }
+                        }
+                }
+            }
             .chartYScale(domain: 0...yUpper)
             .chartXAxis {
                 AxisMarks(values: bookTrendAxisDates(items)) { value in

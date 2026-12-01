@@ -163,6 +163,7 @@ struct TocRulesSettingsView: View {
             TocRuleEditorSheet(
                 initialName: "",
                 initialPatterns: [DeviceTocPattern(level: 1, regex: "", replacement: nil, enabled: true)],
+                onDismiss: { creatingNew = false },
                 onSave: { name, patterns in
                     try await saveRule(id: nil, name: name, patterns: patterns, account: model.server?.account)
                 }
@@ -172,6 +173,7 @@ struct TocRulesSettingsView: View {
             TocRuleEditorSheet(
                 initialName: rule.name,
                 initialPatterns: rule.patterns,
+                onDismiss: { editingRule = nil },
                 onSave: { name, patterns in
                     try await saveRule(id: rule.id, name: name, patterns: patterns, account: rule.account)
                 }
@@ -220,7 +222,7 @@ struct TocRulesSettingsView: View {
         } message: {
             if let target = pendingDelete { Text(target.name) }
         }
-        .alert("BookDock", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+        .alert(bookDockText("书坞"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button(bookDockText("好"), role: .cancel) { errorMessage = nil }
         } message: {
             Text(errorMessage ?? "")
@@ -408,10 +410,10 @@ struct TocRuleEditorSheet: View {
     let initialName: String
     let initialPatterns: [DeviceTocPattern]
     let allowBookCustomOnly: Bool
+    let onDismiss: (() -> Void)?
     let onTestPatterns: (([DeviceTocPattern]) async throws -> [TocRulePreviewChapter])?
     let onSaveRule: (String?, [DeviceTocPattern], Bool) async throws -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var drafts: [TocPatternDraft]
     @State private var saveAsGlobal: Bool
@@ -423,12 +425,14 @@ struct TocRuleEditorSheet: View {
     init(
         initialName: String,
         initialPatterns: [DeviceTocPattern],
+        onDismiss: (() -> Void)? = nil,
         onSave: @escaping (String, [DeviceTocPattern]) async throws -> Void
     ) {
         self.init(
             initialName: initialName,
             initialPatterns: initialPatterns,
             allowBookCustomOnly: false,
+            onDismiss: onDismiss,
             onTestPatterns: nil,
             onSaveRule: { name, patterns, _ in
                 try await onSave(name ?? "", patterns)
@@ -440,12 +444,14 @@ struct TocRuleEditorSheet: View {
         initialName: String = "",
         initialPatterns: [DeviceTocPattern],
         allowBookCustomOnly: Bool,
+        onDismiss: (() -> Void)? = nil,
         onTestPatterns: (([DeviceTocPattern]) async throws -> [TocRulePreviewChapter])?,
         onSaveRule: @escaping (String?, [DeviceTocPattern], Bool) async throws -> Void
     ) {
         self.initialName = initialName
         self.initialPatterns = initialPatterns
         self.allowBookCustomOnly = allowBookCustomOnly
+        self.onDismiss = onDismiss
         self.onTestPatterns = onTestPatterns
         self.onSaveRule = onSaveRule
         _name = State(initialValue: initialName)
@@ -584,7 +590,7 @@ struct TocRuleEditorSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(bookDockText("取消")) { dismiss() }
+                    Button(bookDockText("取消")) { onDismiss?() }
                         .disabled(saving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -644,7 +650,7 @@ struct TocRuleEditorSheet: View {
             defer { saving = false }
             do {
                 try await onSaveRule(needsName ? trimmedName : nil, patterns, saveAsGlobal)
-                dismiss()
+                onDismiss?()
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -790,6 +796,7 @@ struct ReplacementsSettingsView: View {
             ReplacementRuleEditorSheet(
                 initial: nil,
                 bookID: nil,
+                onDismiss: { creatingNew = false },
                 onSave: { draft in try await saveRule(draft, isNew: true, account: model.server?.account) }
             )
         }
@@ -797,6 +804,7 @@ struct ReplacementsSettingsView: View {
             ReplacementRuleEditorSheet(
                 initial: rule.rule,
                 bookID: nil,
+                onDismiss: { editingRule = nil },
                 onSave: { draft in try await saveRule(draft, isNew: false, account: rule.account) }
             )
         }
@@ -843,7 +851,7 @@ struct ReplacementsSettingsView: View {
         } message: {
             if let target = pendingDelete { Text(displayTitle(for: target.rule)) }
         }
-        .alert("BookDock", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+        .alert(bookDockText("书坞"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button(bookDockText("好"), role: .cancel) { errorMessage = nil }
         } message: {
             Text(errorMessage ?? "")
@@ -1022,9 +1030,9 @@ struct ReplacementsSettingsView: View {
 struct ReplacementRuleEditorSheet: View {
     let initial: ReaderReplacementRule?
     let bookID: String?
+    let onDismiss: (() -> Void)?
     let onSave: (ReaderReplacementRule) async throws -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var group: String
     @State private var pattern: String
@@ -1038,10 +1046,12 @@ struct ReplacementRuleEditorSheet: View {
     init(
         initial: ReaderReplacementRule?,
         bookID: String?,
+        onDismiss: (() -> Void)? = nil,
         onSave: @escaping (ReaderReplacementRule) async throws -> Void
     ) {
         self.initial = initial
         self.bookID = bookID
+        self.onDismiss = onDismiss
         self.onSave = onSave
         _name = State(initialValue: initial?.name ?? "")
         _group = State(initialValue: initial?.group ?? "")
@@ -1098,7 +1108,7 @@ struct ReplacementRuleEditorSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(bookDockText("取消")) { dismiss() }
+                    Button(bookDockText("取消")) { onDismiss?() }
                         .disabled(saving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -1150,7 +1160,7 @@ struct ReplacementRuleEditorSheet: View {
             defer { saving = false }
             do {
                 try await onSave(rule)
-                dismiss()
+                onDismiss?()
             } catch {
                 errorMessage = error.localizedDescription
             }

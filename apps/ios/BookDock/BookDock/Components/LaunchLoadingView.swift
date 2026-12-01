@@ -25,7 +25,7 @@ struct LaunchLoadingView: View {
                 }
 
                 VStack(spacing: 4) {
-                    Text("BookDock")
+                    Text(bookDockText("书坞"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                     Text(bookDockText("正在同步书库…"))

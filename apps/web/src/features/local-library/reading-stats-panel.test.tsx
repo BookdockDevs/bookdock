@@ -2,7 +2,7 @@ import { Blob as NativeBlob } from 'node:buffer'
 import { webcrypto } from 'node:crypto'
 
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -47,13 +47,14 @@ describe('existing Reader statistics panel with actual local source adapters', (
     fireEvent.change(screen.getByLabelText('reader.addRecordMinutes'), { target: { value: '2' } })
     fireEvent.submit(dialog.querySelector('form')!)
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    await waitFor(async () => expect((await local.getReadingSessions()).data.items[0].durationSeconds).toBe(120))
-    await waitFor(() => expect(document.querySelector('article')).not.toBeNull())
+    await within(screen.getByRole('article')).findByText('readingData.compactMinutes')
+    expect((await local.getReadingSessions()).data.items[0].durationSeconds).toBe(120)
     menu(); fireEvent.click(await screen.findByText('reader.sessionDelete'))
-    fireEvent.click(screen.getByRole('button', { name: 'reader.sessionDelete' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    await waitFor(async () => expect((await local.getReadingSessions()).data.items).toEqual([]))
+    const confirmation = screen.getByRole('alertdialog')
+    fireEvent.click(within(confirmation).getByRole('button', { name: 'reader.sessionDelete' }))
+    await waitFor(() => expect(confirmation).not.toBeInTheDocument())
     await screen.findByText('reader.statsEmptyTitle')
+    expect((await local.getReadingSessions()).data.items).toEqual([])
   })
   it('closes the old draft when switching to another actual local book', async () => {
     const first = await openLocalReaderSession(ref)

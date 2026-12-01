@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct LibraryView: View {
@@ -88,15 +89,19 @@ struct LibraryView: View {
             .navigationDestination(item: $detailBook) { book in
                 BookDetailView(model: model, initialBook: book)
             }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.epub, .plainText]) { result in
-                let shouldUpload = uploadToServer
-                uploadToServer = false
-                do {
-                    let file = try result.get()
+            .sheet(isPresented: $importing) {
+                BookDocumentPicker { file in
+                    let shouldUpload = uploadToServer
+                    uploadToServer = false
+                    importing = false
+                    guard let file else { return }
+                    guard ["epub", "txt"].contains(file.pathExtension.lowercased()) else {
+                        model.alertMessage = bookDockText("仅支持导入 EPUB 或 TXT 文件。")
+                        return
+                    }
                     model.importBook(file, to: shouldUpload ? .server : .device)
-                } catch {
-                    model.alertMessage = error.localizedDescription
                 }
+                .ignoresSafeArea()
             }
             .overlay {
                 if model.busy {
@@ -216,7 +221,7 @@ struct LibraryView: View {
             prompt: bookDockText("搜索书名或作者")
         )
         .searchSuggestions {
-            if model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if !model.searchHistory.isEmpty && model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 searchSuggestionsContent
             }
         }
@@ -335,49 +340,33 @@ struct LibraryView: View {
                     }
                     LazyVGrid(columns: gridColumns, spacing: model.viewMode == .grid3 ? 16 : 20) {
                         ForEach(model.visibleBooks) { book in
-                            Button {
-                                if selectingBooks {
-                                    toggleBookSelection(book.id)
-                                } else {
-                                    if !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                        model.recordSearch(model.searchText)
-                                    }
-                                    if model.viewingRecentlyDeleted {
-                                        selectedTrashBook = book
+                            BookGridCard(
+                                book: book,
+                                model: model,
+                                dense: model.viewMode == .grid3,
+                                isSelecting: selectingBooks,
+                                isSelected: selectedBookIDs.contains(book.id),
+                                onShowDetail: { detailBook = $0 },
+                                onMoveToShelf: {
+                                    newShelfName = ""
+                                    createShelfForBook = $0
+                                },
+                                onUploadToServer: { uploadToServerBook = $0 },
+                                onTap: {
+                                    if selectingBooks {
+                                        toggleBookSelection(book.id)
                                     } else {
-                                        model.openBook(book)
+                                        if !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                            model.recordSearch(model.searchText)
+                                        }
+                                        if model.viewingRecentlyDeleted {
+                                            selectedTrashBook = book
+                                        } else {
+                                            model.openBook(book)
+                                        }
                                     }
                                 }
-                            } label: {
-                                BookGridCard(
-                                    book: book,
-                                    model: model,
-                                    dense: model.viewMode == .grid3,
-                                    isSelecting: selectingBooks,
-                                    isSelected: selectedBookIDs.contains(book.id),
-                                    onShowDetail: { detailBook = $0 },
-                                    onMoveToShelf: {
-                                        newShelfName = ""
-                                        createShelfForBook = $0
-                                    },
-                                    onUploadToServer: { uploadToServerBook = $0 }
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                if !selectingBooks {
-                                    BookContextMenuContent(
-                                        book: book,
-                                        model: model,
-                                        onShowDetail: { detailBook = $0 },
-                                        onMoveToShelf: {
-                                            newShelfName = ""
-                                            createShelfForBook = $0
-                                        },
-                                        onUploadToServer: { uploadToServerBook = $0 }
-                                    )
-                                }
-                            }
+                            )
                         }
                     }
                     .padding(.horizontal, 16)
@@ -406,49 +395,33 @@ struct LibraryView: View {
                         }
 
                         ForEach(model.visibleBooks) { book in
-                            Button {
-                                if selectingBooks {
-                                    toggleBookSelection(book.id)
-                                } else {
-                                    if !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                        model.recordSearch(model.searchText)
-                                    }
-                                    if model.viewingRecentlyDeleted {
-                                        selectedTrashBook = book
+                            BookListRow(
+                                book: book,
+                                model: model,
+                                isSelecting: selectingBooks,
+                                isSelected: selectedBookIDs.contains(book.id),
+                                onShowDetail: { detailBook = $0 },
+                                onMoveToShelf: {
+                                    newShelfName = ""
+                                    createShelfForBook = $0
+                                },
+                                onUploadToServer: { uploadToServerBook = $0 },
+                                onTap: {
+                                    if selectingBooks {
+                                        toggleBookSelection(book.id)
                                     } else {
-                                        model.openBook(book)
+                                        if !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                            model.recordSearch(model.searchText)
+                                        }
+                                        if model.viewingRecentlyDeleted {
+                                            selectedTrashBook = book
+                                        } else {
+                                            model.openBook(book)
+                                        }
                                     }
                                 }
-                            } label: {
-                                BookListRow(
-                                    book: book,
-                                    model: model,
-                                    isSelecting: selectingBooks,
-                                    isSelected: selectedBookIDs.contains(book.id),
-                                    onShowDetail: { detailBook = $0 },
-                                    onMoveToShelf: {
-                                        newShelfName = ""
-                                        createShelfForBook = $0
-                                    },
-                                    onUploadToServer: { uploadToServerBook = $0 }
-                                )
-                                    .padding(.horizontal, 16)
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                if !selectingBooks {
-                                    BookContextMenuContent(
-                                        book: book,
-                                        model: model,
-                                        onShowDetail: { detailBook = $0 },
-                                        onMoveToShelf: {
-                                            newShelfName = ""
-                                            createShelfForBook = $0
-                                        },
-                                        onUploadToServer: { uploadToServerBook = $0 }
-                                    )
-                                }
-                            }
+                            )
+                            .padding(.horizontal, 16)
 
                             Divider()
                                 .padding(.leading, 84)
@@ -532,39 +505,39 @@ struct LibraryView: View {
                     }
                 }
                 if let library = model.activeLibrary {
-                    filterChip(title: bookDockText("书库: \(library.name)"), systemImage: "person.2") {
+                    filterChip(title: library.name, systemImage: "person.2") {
                         model.switchLibrary(nil)
                     }
                 }
                 if let shelf = model.selectedShelf {
-                    filterChip(title: bookDockText("书架: \(shelf.name)"), systemImage: "tray") {
+                    filterChip(title: shelf.name, systemImage: "tray") {
                         model.selectedShelf = nil
                         model.applyFilters()
                     }
                 }
                 if let category = model.selectedCategory {
                     let title = category.path.isEmpty
-                        ? bookDockText("分类: 未分类")
-                        : bookDockText("分类: \(category.path.joined(separator: " / "))")
+                        ? bookDockText("未分类")
+                        : category.path.joined(separator: " / ")
                     filterChip(title: title, systemImage: "folder") {
                         model.selectedCategory = nil
                         model.applyFilters()
                     }
                 }
                 if let tag = model.selectedTag {
-                    filterChip(title: bookDockText("标签: \(tag.name)"), systemImage: "tag") {
+                    filterChip(title: tag.name, systemImage: "tag") {
                         model.selectedTag = nil
                         model.applyFilters()
                     }
                 }
                 if let author = model.authorFilter {
-                    filterChip(title: bookDockText("作者: \(author)"), systemImage: "person") {
+                    filterChip(title: author, systemImage: "person") {
                         model.authorFilter = nil
                         model.applyFilters()
                     }
                 }
                 if let series = model.seriesFilter {
-                    filterChip(title: bookDockText("丛书: \(series)"), systemImage: "books.vertical") {
+                    filterChip(title: series, systemImage: "books.vertical") {
                         model.seriesFilter = nil
                         model.applyFilters()
                     }
@@ -717,7 +690,12 @@ struct LibraryView: View {
                         }
                     }
                 } label: {
-                    Label(bookDockText("显示隐藏内容"), systemImage: model.showsHiddenBooks ? "eye" : "eye.slash")
+                    HStack {
+                        Label(bookDockText("显示隐藏内容"), systemImage: model.showsHiddenBooks ? "eye" : "eye.slash")
+                        if model.showsHiddenBooks {
+                            Image(systemName: "checkmark")
+                        }
+                    }
                 }
             }
 
@@ -767,7 +745,7 @@ struct LibraryView: View {
                         importing = true
                     } label: {
                         if destination == .server {
-                            Label(bookDockText("上传到 \(model.server?.baseURL.host ?? "")"), systemImage: "icloud.and.arrow.up")
+                            Label(bookDockText("上传到服务器"), systemImage: "icloud.and.arrow.up")
                         } else {
                             Label(bookDockText("导入到本机"), systemImage: "iphone.and.arrow.forward")
                         }
@@ -935,7 +913,7 @@ private struct BatchOrganizeBooksSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section(bookDockText("书架")) {
+                Section {
                     Picker(bookDockText("书架"), selection: $shelfOption) {
                         Text(bookDockText("保持不变")).tag(ShelfOption.unchanged)
                         Text(bookDockText("移出书架")).tag(ShelfOption.clear)
@@ -943,9 +921,7 @@ private struct BatchOrganizeBooksSheet: View {
                             Text(shelf.name).tag(ShelfOption.id(shelf.id))
                         }
                     }
-                }
 
-                Section(bookDockText("分类")) {
                     Picker(bookDockText("分类"), selection: $categoryOption) {
                         Text(bookDockText("保持不变")).tag(CategoryOption.unchanged)
                         Text(bookDockText("清除分类")).tag(CategoryOption.clear)
@@ -1024,65 +1000,61 @@ private struct BatchOrganizeBooksSheet: View {
 
     @ViewBuilder
     private func tagChipsRow(tags: [String], selected: Bool, onTap: @escaping (String) -> Void) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(tags, id: \.self) { tag in
-                    Button {
-                        onTap(tag)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(tag)
-                            if selected {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.caption2)
-                            }
+        DetailFlowLayout(spacing: 8, alignment: .leading) {
+            ForEach(tags, id: \.self) { tag in
+                Button {
+                    onTap(tag)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(tag)
+                        if selected {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption2)
                         }
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(
-                            selected ? Color.primary : Color(.tertiarySystemFill),
-                            in: Capsule()
-                        )
-                        .foregroundStyle(selected ? Color(.systemBackground) : Color.primary)
                     }
-                    .buttonStyle(.plain)
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        selected ? Color.primary : Color(.tertiarySystemFill),
+                        in: Capsule()
+                    )
+                    .foregroundStyle(selected ? Color(.systemBackground) : Color.primary)
                 }
+                .buttonStyle(.plain)
             }
-            .padding(.vertical, 2)
         }
+        .padding(.vertical, 2)
     }
 
     @ViewBuilder
     private func tagChipsRow(tags: [String], selectedSet: Set<String>, onTap: @escaping (String) -> Void) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(tags, id: \.self) { tag in
-                    let isSelected = selectedSet.contains(tag)
-                    Button {
-                        onTap(tag)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(tag)
-                            if isSelected {
-                                Image(systemName: "checkmark")
-                                    .font(.caption2)
-                            }
+        DetailFlowLayout(spacing: 8, alignment: .leading) {
+            ForEach(tags, id: \.self) { tag in
+                let isSelected = selectedSet.contains(tag)
+                Button {
+                    onTap(tag)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(tag)
+                        if isSelected {
+                            Image(systemName: "checkmark")
+                                .font(.caption2)
                         }
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(
-                            isSelected ? Color.red.opacity(0.14) : Color(.tertiarySystemFill),
-                            in: Capsule()
-                        )
-                        .foregroundStyle(isSelected ? Color.red : Color.primary)
                     }
-                    .buttonStyle(.plain)
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        isSelected ? Color.red.opacity(0.14) : Color(.tertiarySystemFill),
+                        in: Capsule()
+                    )
+                    .foregroundStyle(isSelected ? Color.red : Color.primary)
                 }
+                .buttonStyle(.plain)
             }
-            .padding(.vertical, 2)
         }
+        .padding(.vertical, 2)
     }
 
     private func appendNewTag() {
@@ -1129,6 +1101,35 @@ private struct BatchOrganizeBooksSheet: View {
         }
         onApplied()
         dismiss()
+    }
+}
+
+private struct BookDocumentPicker: UIViewControllerRepresentable {
+    let onPick: (URL?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let controller = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        controller.delegate = context.coordinator
+        controller.allowsMultipleSelection = false
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: (URL?) -> Void
+
+        init(onPick: @escaping (URL?) -> Void) { self.onPick = onPick }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onPick(urls.first)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onPick(nil)
+        }
     }
 }
 

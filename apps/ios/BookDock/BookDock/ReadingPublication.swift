@@ -117,6 +117,7 @@ nonisolated struct ReadingPublication: Identifiable {
     var usingDownload = false
     var normalizeTitle = true
     var format = "epub"
+    var coverKey: String? = nil
     var manifest: ServerPublicationManifest? = nil
     var tocRule: DeviceTocSelection? = nil
     var replacements: [ReaderReplacementRule] = []

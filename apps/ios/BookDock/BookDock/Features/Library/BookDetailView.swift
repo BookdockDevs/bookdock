@@ -240,6 +240,10 @@ struct BookDetailView: View {
     }
 
     var body: some View {
+        attachAlerts(to: attachSheets(to: mainScrollContent))
+    }
+
+    private var mainScrollContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 heroSection
@@ -298,111 +302,7 @@ struct BookDetailView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if hasToolbarMenu {
-                    Menu {
-                        if isEditable {
-                            Button {
-                                if book.isDevice || serverDetail != nil {
-                                    showEditSheet = true
-                                } else {
-                                    Task {
-                                        do {
-                                            try await loadServerDetail()
-                                            showEditSheet = true
-                                        } catch {
-                                            model.alertMessage = error.localizedDescription
-                                        }
-                                    }
-                                }
-                            } label: {
-                                Label(bookDockText("编辑信息"), systemImage: "pencil")
-                            }
-                            .disabled(loadingDetail)
-
-                            if !isSharedReadOnly {
-                                BookShelfMenu(model: model, book: book, onRequestCreateShelf: {
-                                    newShelfName = ""
-                                    showCreateShelfAlert = true
-                                }) {
-                                    Task { await loadServerDetailIfNeeded() }
-                                }
-                            }
-
-                            if book.format.lowercased() == "txt" {
-                                Button {
-                                    showTocRebuildSheet = true
-                                } label: {
-                                    Label(bookDockText("重新分章"), systemImage: "list.bullet.indent")
-                                }
-                            }
-                        }
-
-                        if !isSharedReadOnly || alreadyCollected {
-                            if isEditable {
-                                Divider()
-                            }
-
-                            Button {
-                                showArchive = true
-                            } label: {
-                                Label(bookDockText("阅读档案"), systemImage: "clock.arrow.circlepath")
-                            }
-                        }
-
-                        let hasTransferActions = (book.isDevice || (book.serverBook?.readable == true && model.isConnected))
-                            || (book.isDevice && model.isConnected && model.allowsServerUpload)
-                            || (book.serverBook != nil)
-
-                        if hasTransferActions && (isEditable || !isSharedReadOnly || alreadyCollected) {
-                            Divider()
-                        }
-
-                        if let serverBook = book.serverBook {
-                            if book.isDownloaded {
-                                Button {
-                                    model.removeDownload(serverBook)
-                                } label: {
-                                    Label(bookDockText("移除离线缓存"), systemImage: "icloud.slash")
-                                }
-                            } else {
-                                Button {
-                                    model.downloadBook(serverBook)
-                                } label: {
-                                    Label(bookDockText("离线下载"), systemImage: "arrow.down.circle")
-                                }
-                            }
-                        }
-
-                        if book.isDevice && model.isConnected && model.allowsServerUpload {
-                            Button {
-                                confirmingMigrate = true
-                            } label: {
-                                Label(bookDockText("上传到服务器"), systemImage: "icloud.and.arrow.up")
-                            }
-                            .disabled(migrating)
-                        }
-
-                        if book.isDevice || (book.serverBook?.readable == true && model.isConnected) {
-                            Button {
-                                exportOriginalFile()
-                            } label: {
-                                Label(bookDockText("导出原文件"), systemImage: "square.and.arrow.up")
-                            }
-                            .disabled(exportingOriginal)
-                        }
-
-                        if isEditable {
-                            Divider()
-
-                            Button(role: .destructive) {
-                                confirmingDelete = true
-                            } label: {
-                                Label(bookDockText("移至回收站"), systemImage: "trash")
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                    }
-                    .accessibilityLabel(bookDockText("更多操作"))
+                    toolbarMenu
                 }
             }
         }
@@ -412,6 +312,11 @@ struct BookDetailView: View {
             sharedDetailMetadata = nil
             await loadServerDetailIfNeeded()
         }
+    }
+
+    @ViewBuilder
+    private func attachSheets<Content: View>(to content: Content) -> some View {
+        content
         .navigationDestination(isPresented: $showArchive) {
             BookArchiveView(
                 model: model,
@@ -433,6 +338,21 @@ struct BookDetailView: View {
                 Task { await loadServerDetailIfNeeded() }
             }
         }
+        .sheet(item: $exportedOriginalFile) { item in
+            BookDetailShareSheet(url: item.file.url) {
+                try? FileManager.default.removeItem(at: item.file.url)
+            }
+        }
+        .sheet(isPresented: $showTocRebuildSheet) {
+            BookTocRebuildSheet(model: model, book: book) {
+                Task { await loadServerDetailIfNeeded() }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func attachAlerts<Content: View>(to content: Content) -> some View {
+        content
         .alert(bookDockText("新建书架"), isPresented: $showCreateShelfAlert) {
             TextField(bookDockText("书架名称"), text: $newShelfName)
             Button(bookDockText("创建")) {
@@ -449,16 +369,6 @@ struct BookDetailView: View {
                 }
             }
             Button(bookDockText("取消"), role: .cancel) {}
-        }
-        .sheet(item: $exportedOriginalFile) { item in
-            BookDetailShareSheet(url: item.file.url) {
-                try? FileManager.default.removeItem(at: item.file.url)
-            }
-        }
-        .sheet(isPresented: $showTocRebuildSheet) {
-            BookTocRebuildSheet(model: model, book: book) {
-                Task { await loadServerDetailIfNeeded() }
-            }
         }
         .alert(
             bookDockText("上传《\(book.title)》到服务器？"),
@@ -499,6 +409,127 @@ struct BookDetailView: View {
             Button(bookDockText("取消"), role: .cancel) {}
         } message: {
             Text(bookDockText("可在“最近删除”中恢复。"))
+        }
+    }
+
+    private var toolbarMenu: some View {
+        Menu {
+            toolbarEditItems
+            toolbarArchiveAndTransferItems
+            toolbarDeleteItem
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .accessibilityLabel(bookDockText("更多操作"))
+    }
+
+    @ViewBuilder
+    private var toolbarEditItems: some View {
+        if isEditable {
+            Button {
+                if book.isDevice || serverDetail != nil {
+                    showEditSheet = true
+                } else {
+                    Task {
+                        do {
+                            try await loadServerDetail()
+                            showEditSheet = true
+                        } catch {
+                            model.alertMessage = error.localizedDescription
+                        }
+                    }
+                }
+            } label: {
+                Label(bookDockText("编辑信息"), systemImage: "pencil")
+            }
+            .disabled(loadingDetail)
+
+            if !isSharedReadOnly {
+                BookShelfMenu(model: model, book: book, onRequestCreateShelf: {
+                    newShelfName = ""
+                    showCreateShelfAlert = true
+                }) {
+                    Task { await loadServerDetailIfNeeded() }
+                }
+            }
+
+            if book.format.lowercased() == "txt" {
+                Button {
+                    showTocRebuildSheet = true
+                } label: {
+                    Label(bookDockText("重新分章"), systemImage: "list.bullet.indent")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var toolbarArchiveAndTransferItems: some View {
+        if !isSharedReadOnly || alreadyCollected {
+            if isEditable {
+                Divider()
+            }
+
+            Button {
+                showArchive = true
+            } label: {
+                Label(bookDockText("阅读档案"), systemImage: "clock.arrow.circlepath")
+            }
+        }
+
+        let hasTransferActions = (book.isDevice || (book.serverBook?.readable == true && model.isConnected))
+            || (book.isDevice && model.isConnected && model.allowsServerUpload)
+            || (book.serverBook != nil)
+
+        if hasTransferActions && (isEditable || !isSharedReadOnly || alreadyCollected) {
+            Divider()
+        }
+
+        if let serverBook = book.serverBook {
+            if book.isDownloaded {
+                Button {
+                    model.removeDownload(serverBook)
+                } label: {
+                    Label(bookDockText("移除离线缓存"), systemImage: "icloud.slash")
+                }
+            } else {
+                Button {
+                    model.downloadBook(serverBook)
+                } label: {
+                    Label(bookDockText("离线下载"), systemImage: "arrow.down.circle")
+                }
+            }
+        }
+
+        if book.isDevice && model.isConnected && model.allowsServerUpload {
+            Button {
+                confirmingMigrate = true
+            } label: {
+                Label(bookDockText("上传到服务器"), systemImage: "icloud.and.arrow.up")
+            }
+            .disabled(migrating)
+        }
+
+        if book.isDevice || (book.serverBook?.readable == true && model.isConnected) {
+            Button {
+                exportOriginalFile()
+            } label: {
+                Label(bookDockText("导出原文件"), systemImage: "square.and.arrow.up")
+            }
+            .disabled(exportingOriginal)
+        }
+    }
+
+    @ViewBuilder
+    private var toolbarDeleteItem: some View {
+        if isEditable {
+            Divider()
+
+            Button(role: .destructive) {
+                confirmingDelete = true
+            } label: {
+                Label(bookDockText("删除"), systemImage: "trash")
+            }
         }
     }
 
@@ -569,93 +600,7 @@ struct BookDetailView: View {
                 .padding(.top, 18)
                 .padding(.horizontal, 12)
 
-                HStack(spacing: 10) {
-                    Button {
-                        model.openBook(book)
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "book.fill")
-                                .font(.footnote.weight(.semibold))
-                            if let percent = book.progressPercent {
-                                Text(bookDockText("继续阅读"))
-                                Rectangle()
-                                    .fill(Color(.systemBackground).opacity(0.3))
-                                    .frame(width: 1, height: 12)
-                                Text("\(percent)%")
-                                    .monospacedDigit()
-                            } else {
-                                Text(bookDockText("开始阅读"))
-                            }
-                        }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color(.systemBackground))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 46)
-                        .background(Color.primary, in: Capsule())
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(DetailPressButtonStyle())
-
-                    if isEditable {
-                        Menu {
-                            ForEach(ReaderReadStatus.allCases, id: \.self) { status in
-                                Button {
-                                    updateStatus(status)
-                                } label: {
-                                    Label(status.label, systemImage: book.readStatus == status ? "checkmark" : statusIcon(for: status))
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(statusTint)
-                                    .frame(width: 6.5, height: 6.5)
-                                Text(book.readStatus?.label ?? ReaderReadStatus.idle.label)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 16)
-                            .frame(height: 46)
-                            .background(Color(.systemBackground).opacity(0.85), in: Capsule())
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1)
-                            )
-                            .contentShape(Capsule())
-                        }
-                        .disabled(updatingStatus)
-                    } else if isSharedReadOnly, let serverBook = book.serverBook {
-                        Button {
-                            collectBook(serverBook)
-                        } label: {
-                            HStack(spacing: 6) {
-                                if collecting {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                } else {
-                                    Image(systemName: alreadyCollected ? "checkmark" : "plus")
-                                        .font(.caption.weight(.semibold))
-                                }
-                                Text(alreadyCollected ? bookDockText("已加入") : bookDockText("加入书库"))
-                                    .font(.subheadline.weight(.medium))
-                            }
-                            .foregroundStyle(alreadyCollected ? .secondary : .primary)
-                            .padding(.horizontal, 16)
-                            .frame(height: 46)
-                            .background(Color(.systemBackground).opacity(0.85), in: Capsule())
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(Color.primary.opacity(alreadyCollected ? 0.1 : 0.16), lineWidth: 1)
-                            )
-                            .contentShape(Capsule())
-                        }
-                        .buttonStyle(DetailPressButtonStyle())
-                        .disabled(alreadyCollected || collecting || serverBook.sharedVersionLinkId == nil)
-                    }
-                }
+                heroActionRow
                 .padding(.top, 20)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 16)
@@ -665,6 +610,103 @@ struct BookDetailView: View {
                 Divider()
                     .padding(.horizontal, 20)
             }
+    }
+
+    private var heroActionRow: some View {
+        HStack(spacing: 10) {
+            Button {
+                model.openBook(book)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "book.fill")
+                        .font(.footnote.weight(.semibold))
+                    if let percent = book.progressPercent {
+                        Text(bookDockText("继续阅读"))
+                        Rectangle()
+                            .fill(Color(.systemBackground).opacity(0.3))
+                            .frame(width: 1, height: 12)
+                        Text("\(percent)%")
+                            .monospacedDigit()
+                    } else {
+                        Text(bookDockText("开始阅读"))
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color(.systemBackground))
+                .frame(maxWidth: .infinity)
+                .frame(height: 46)
+                .background(Color.primary, in: Capsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(DetailPressButtonStyle())
+
+            if isEditable {
+                readStatusMenu
+            } else if isSharedReadOnly, let serverBook = book.serverBook {
+                Button {
+                    collectBook(serverBook)
+                } label: {
+                    HStack(spacing: 6) {
+                        if collecting {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: alreadyCollected ? "checkmark" : "plus")
+                                .font(.caption.weight(.semibold))
+                        }
+                        Text(alreadyCollected ? bookDockText("已加入") : bookDockText("加入书库"))
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .foregroundStyle(alreadyCollected ? .secondary : .primary)
+                    .padding(.horizontal, 16)
+                    .frame(height: 46)
+                    .background(Color(.systemBackground).opacity(0.85), in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.primary.opacity(alreadyCollected ? 0.1 : 0.16), lineWidth: 1)
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(DetailPressButtonStyle())
+                .disabled(alreadyCollected || collecting || serverBook.sharedVersionLinkId == nil)
+            }
+        }
+    }
+
+    private var readStatusMenu: some View {
+        Menu {
+            ForEach(ReaderReadStatus.allCases, id: \.self) { status in
+                Button {
+                    updateStatus(status)
+                } label: {
+                    Label(status.label, systemImage: book.readStatus == status ? "checkmark" : statusIcon(for: status))
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(statusTint)
+                    .frame(width: 6.5, height: 6.5)
+                Text(book.readStatus?.label ?? ReaderReadStatus.idle.label)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 16)
+            .frame(height: 46)
+            .background(Color(.systemBackground).opacity(0.85), in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1)
+            )
+            .contentShape(Capsule())
+        }
+        .disabled(updatingStatus)
     }
 
     private var contentOverviewSection: some View {
@@ -1090,7 +1132,7 @@ private struct HeroTitleMinYKey: PreferenceKey {
     }
 }
 
-private struct DetailFlowLayout: Layout {
+struct DetailFlowLayout: Layout {
     var spacing: CGFloat = 8
     var alignment: HorizontalAlignment = .leading
 

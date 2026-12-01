@@ -80,6 +80,9 @@ struct LibraryDirectorySheet: View {
                                 Label(bookDockText("最近删除"), systemImage: "trash")
                                     .foregroundStyle(.primary)
                                 Spacer()
+                                Text("\(model.recentlyDeletedCount)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                 if model.viewingRecentlyDeleted {
                                     Image(systemName: "checkmark")
                                         .foregroundStyle(.tint)
@@ -155,13 +158,16 @@ struct LibraryDirectorySheet: View {
             } message: { _ in
                 Text(bookDockText("不会删除其中的书籍。"))
             }
-            .alert("BookDock", isPresented: Binding(get: { shelfError != nil }, set: { if !$0 { shelfError = nil } })) {
+            .alert(bookDockText("书坞"), isPresented: Binding(get: { shelfError != nil }, set: { if !$0 { shelfError = nil } })) {
                 Button(bookDockText("好"), role: .cancel) {}
             } message: {
                 Text(shelfError ?? "")
             }
         }
         .tint(.primary)
+        .task {
+            try? await model.refreshRecentlyDeleted()
+        }
     }
 
     private var librariesSection: some View {
@@ -174,6 +180,9 @@ struct LibraryDirectorySheet: View {
                     Label(bookDockText("个人书库"), systemImage: "books.vertical")
                         .foregroundStyle(.primary)
                     Spacer()
+                    Text("\(model.personalLibraryCount)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     if model.activeLibrary == nil && !model.viewingRecentlyDeleted {
                         Image(systemName: "checkmark")
                             .foregroundStyle(.tint)
@@ -339,6 +348,9 @@ struct LibraryDirectorySheet: View {
                         Label(bookDockText("未分类"), systemImage: "folder.badge.questionmark")
                             .foregroundStyle(.primary)
                         Spacer()
+                        Text("\(model.uncategorizedCount)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         if model.selectedCategory?.path == [] {
                             Image(systemName: "checkmark")
                                 .foregroundStyle(.tint)

@@ -94,6 +94,7 @@ struct ReaderBookReplacementsSheet: View {
             ReplacementRuleEditorSheet(
                 initial: nil,
                 bookID: bookID,
+                onDismiss: { creatingNew = false },
                 onSave: { draft in
                     try await onSaveBookRule(draft, true)
                 }
@@ -103,6 +104,7 @@ struct ReaderBookReplacementsSheet: View {
             ReplacementRuleEditorSheet(
                 initial: rule,
                 bookID: bookID,
+                onDismiss: { editingRule = nil },
                 onSave: { draft in
                     try await onSaveBookRule(draft, false)
                 }
@@ -127,7 +129,7 @@ struct ReaderBookReplacementsSheet: View {
                 Text(displayTitle(for: target))
             }
         }
-        .alert("BookDock", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+        .alert(bookDockText("书坞"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button(bookDockText("好"), role: .cancel) {
                 errorMessage = nil
             }

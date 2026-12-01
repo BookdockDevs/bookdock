@@ -404,7 +404,7 @@ export const READER_GLYPH_FALLBACK = '"Microsoft YaHei UI", "Microsoft YaHei", "
 export const FONT_OPTIONS: { id: FontFamily; name: string; value: string; latin?: boolean }[] = [
   { id: 'sans-serif', name: '黑体', value: `"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", "Noto Sans SC", "Source Han Sans SC", ${READER_GLYPH_FALLBACK}, sans-serif` },
   { id: 'serif', name: '宋体', value: `"Songti SC", "SimSun", "宋体", "STSong", "Noto Serif SC", "Source Han Serif SC", "Source Han Serif", ${READER_GLYPH_FALLBACK}, serif` },
-  { id: 'kaiti', name: '楷体', value: `"KaiTi", "楷体", "STKaiti", "KaiTi_GB2312", "BiauKai", ${READER_GLYPH_FALLBACK}, serif` },
+  { id: 'kaiti', name: '楷体', value: `"Kaiti SC", "KaiTi", "楷体", "STKaiti", "KaiTi_GB2312", "BiauKai", ${READER_GLYPH_FALLBACK}, serif` },
   { id: 'fangsong', name: '仿宋', value: `"FangSong", "仿宋", "STFangsong", "FangSong_GB2312", ${READER_GLYPH_FALLBACK}, serif` },
   { id: 'serif-en', name: '西文衬线', latin: true, value: `"Georgia", "Times New Roman", "Songti SC", "SimSun", "宋体", ${READER_GLYPH_FALLBACK}, serif` },
   { id: 'sans-en', name: '西文无衬线', latin: true, value: `"Inter", "Helvetica Neue", "Helvetica", "Arial", "PingFang SC", "Microsoft YaHei", "微软雅黑", ${READER_GLYPH_FALLBACK}, sans-serif` },

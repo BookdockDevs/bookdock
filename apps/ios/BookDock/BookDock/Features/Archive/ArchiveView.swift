@@ -688,7 +688,7 @@ struct ArchiveDataExportSheet: View {
                     dismiss()
                 }
             }
-            .alert("BookDock", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            .alert(bookDockText("书坞"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
                 Button(bookDockText("好"), role: .cancel) {}
             } message: {
                 Text(errorMessage ?? "")
@@ -844,7 +844,7 @@ struct ArchiveImportSheet: View {
                     dismiss()
                 }
             }
-            .alert("BookDock", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            .alert(bookDockText("书坞"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
                 Button(bookDockText("好"), role: .cancel) {}
             } message: {
                 Text(errorMessage ?? "")
@@ -1480,7 +1480,7 @@ private struct ArchiveImportPreviewView: View {
         .sheet(isPresented: $showConflicts) {
             ArchiveImportConflictsSheet(conflicts: conflictsToShow)
         }
-        .alert("BookDock", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+        .alert(bookDockText("书坞"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button(bookDockText("好"), role: .cancel) {}
         } message: {
             Text(errorMessage ?? "")

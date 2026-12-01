@@ -81,13 +81,8 @@ export class ResponseError extends Error {}
 export class NotFoundError extends Error {}
 export class UnsupportedTypeError extends Error {}
 
-// Annotation hits are handled by the overlay click listener. They must not
-// also become generic reader-area clicks, otherwise one click opens the
-// annotation UI and toggles the reading chrome at the same time.
-export function isInteractiveAnnotationHit(overlayer, point) {
-    const [value] = overlayer?.hitTest?.(point) ?? []
-    return typeof value === 'string' && !value.startsWith(SEARCH_PREFIX) && !value.startsWith(SEARCH_ACTIVE_PREFIX)
-}
+const isInteractiveAnnotation = value =>
+    typeof value === 'string' && !value.startsWith(SEARCH_PREFIX) && !value.startsWith(SEARCH_ACTIVE_PREFIX)
 
 const fetchFile = async url => {
     const res = await fetch(url)
@@ -589,7 +584,7 @@ export class View extends HTMLElement {
         doc.addEventListener('pointerup', endLongPress)
         doc.addEventListener('pointercancel', endLongPress)
         doc.addEventListener('contextmenu', e => {
-            if (e.defaultPrevented || doc.getSelection()?.type === 'Range') return
+            if (e.defaultPrevented) return
             const image = eligibleImage(e.target)
             if (!image) return
             e.preventDefault()
@@ -611,7 +606,7 @@ export class View extends HTMLElement {
                 const svg = e.target?.closest?.('svg')
                 if (svg) image = svg.querySelector('image, img')
             }
-            if (image) {
+            if (image && doc.getSelection()?.type !== 'Range') {
                 if (this.#suppressedImageClicks.has(image)) {
                     this.#suppressedImageClicks.delete(image)
                     return
@@ -625,7 +620,15 @@ export class View extends HTMLElement {
             if (target) return
             let { clientX, clientY } = e
             const overlay = this.#getOverlayer(index)?.overlayer
-            if (isInteractiveAnnotationHit(overlay, { x: clientX, y: clientY })) return
+            const tolerance = this.hasAttribute('touch-annotation-hit-area') ? 12 : 5
+            const [value, range, rect] = overlay?.hitTest({ x: clientX, y: clientY }, {
+                tolerance, filter: isInteractiveAnnotation,
+            }) ?? []
+            if (value) {
+                this.#emit('show-annotation', { value, index, range, rect })
+                return
+            }
+            if (doc.getSelection()?.type === 'Range') return
             const position = doc.position
             const scale = doc.scale ?? 1
             if (position) {
@@ -726,14 +729,8 @@ export class View extends HTMLElement {
         return this.renderer.getContents()
             .find(x => x.index === index && x.overlayer)
     }
-    #createOverlayer({ doc, index }) {
+    #createOverlayer({ doc }) {
         const overlayer = new Overlayer(doc)
-        doc.addEventListener('click', e => {
-            const [value, range, rect] = overlayer.hitTest(e)
-            if (value && !value.startsWith(SEARCH_PREFIX) && !value.startsWith(SEARCH_ACTIVE_PREFIX)) {
-                this.#emit('show-annotation', { value, index, range, rect })
-            }
-        }, false)
 
         let lastHitTestTime = 0
         const THROTTLE_MS = 200
@@ -744,12 +741,8 @@ export class View extends HTMLElement {
             const now = performance.now()
             if (now - lastHitTestTime < THROTTLE_MS) return
             lastHitTestTime = now
-            const [value] = overlayer.hitTest(e)
-            if (value && !value.startsWith(SEARCH_PREFIX) && !value.startsWith(SEARCH_ACTIVE_PREFIX)) {
-                doc.body.style.cursor = 'pointer'
-            } else {
-                doc.body.style.cursor = ''
-            }
+            const [value] = overlayer.hitTest(e, { filter: isInteractiveAnnotation })
+            doc.body.style.cursor = value ? 'pointer' : ''
         })
 
         return overlayer

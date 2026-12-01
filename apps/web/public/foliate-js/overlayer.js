@@ -237,24 +237,25 @@ export class Overlayer {
             obj.rects = rects
         }
     }
-    hitTest({ x, y }) {
+    hitTest({ x, y }, { tolerance = 5, filter } = {}) {
         const arr = Array.from(this.#map.entries())
-        // loop in reverse to hit more recently added items first
+        let closest = []
+        let closestDistance = tolerance * tolerance
         for (let i = arr.length - 1; i >= 0; i--) {
-            const tolerance = 5
-            const [key, obj] = arr[i]
-            for (const { left, top, right, bottom } of obj.rects) {
-                if (
-                    top <= y + tolerance &&
-                    left <= x + tolerance &&
-                    bottom > y - tolerance &&
-                    right > x - tolerance
-                ) {
-                    return [key, obj.range, { left, top, right, bottom }]
-                }
+            const [key, { range, rects }] = arr[i]
+            if (filter && !filter(key)) continue
+            for (const rect of rects) {
+                if (rect.width <= 0 || rect.height <= 0) continue
+                const dx = Math.max(rect.left - x, 0, x - rect.right)
+                const dy = Math.max(rect.top - y, 0, y - rect.bottom)
+                const distance = dx * dx + dy * dy
+                if (distance === 0) return [key, range, rect]
+                if (distance >= closestDistance) continue
+                closest = [key, range, rect]
+                closestDistance = distance
             }
         }
-        return []
+        return closest
     }
     static underline(rects, options = {}) {
         const { color = 'red', width: strokeWidth = 2, padding = 0, writingMode } = options

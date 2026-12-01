@@ -143,6 +143,18 @@ describe('foliate paginator renderer contract', () => {
     expect(renderer.containerPosition).toBe(35)
   })
 
+  it('keeps the logical scroll position at the start during leading-edge bounce', () => {
+    const renderer = document.createElement('foliate-paginator') as InstanceType<typeof Paginator>
+    renderer.setAttribute('flow', 'scrolled')
+    renderer.setAttribute('continuous', '')
+
+    renderer.containerPosition = -18
+    expect(renderer.start).toBe(0)
+
+    renderer.containerPosition = 18
+    expect(renderer.start).toBe(18)
+  })
+
   it('uses the document root background when the body is transparent', () => {
     const rootStyle = { background: 'rgb(12, 34, 56)' }
     const bodyStyle = {

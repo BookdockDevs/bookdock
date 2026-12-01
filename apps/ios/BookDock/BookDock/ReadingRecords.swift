@@ -45,8 +45,8 @@ struct ReaderMark: Codable, Identifiable, Equatable {
     var text: String
     var note: String?
     let chapter: String?
-    let style: String
-    let color: String
+    var style: String
+    var color: String
     let revisionId: String?
     let locationAvailable: Bool?
     var createdAt: Int? = nil

@@ -172,7 +172,11 @@ final class RemoteReadingStore: ObservableObject {
         let previous = record.download
         let filename = UUID().uuidString + ".epub"
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try FileManager.default.moveItem(at: input, to: fileURL(filename))
+        var destination = fileURL(filename)
+        try FileManager.default.moveItem(at: input, to: destination)
+        var flags = URLResourceValues()
+        flags.isExcludedFromBackup = true
+        try? destination.setResourceValues(flags)
         record.download = Download(book: current, file: filename)
         record.snapshot = Snapshot(progress: remote.0, records: ReaderDeviceRecords(
             marks: remote.1, sessions: remote.2, status: current.readStatus ?? .reading))
@@ -666,7 +670,7 @@ final class RemoteReadingStore: ObservableObject {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         return ReadingPublication(title: download.book.title, input: url,
             content: .server(instance: account.instance, accountID: account.id, bookVersionID: download.book.id, revisionID: revision),
-            readStatus: download.book.readStatus, usingDownload: offline, format: download.book.format)
+            readStatus: download.book.readStatus, usingDownload: offline, format: download.book.format, coverKey: download.book.coverKey)
     }
 
     private func fileURL(_ name: String) -> URL { directory.appendingPathComponent(name) }

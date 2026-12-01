@@ -169,9 +169,7 @@ extension BookDockServer {
                                      mime: font.mime, filename: font.filename)
         let uploaded: UploadedFont = try await uploadCatalogForm(["fonts"], files: [part])
         guard self.account == account else { throw ServerError.status(403) }
-        let key = readerThemeCacheKey(account)
-        var catalog = UserDefaults.standard.data(forKey: key)
-            .flatMap { try? JSONDecoder().decode(ReaderTheme.self, from: $0) } ?? ReaderTheme()
+        var catalog = cachedReaderTheme(account: account) ?? ReaderTheme()
         if catalog.availableFontNames?[uploaded.id] == nil, !catalog.availableFonts.contains(uploaded.id) {
             catalog.availableFonts.append(uploaded.id)
         }
@@ -180,7 +178,7 @@ extension BookDockServer {
         if uploaded.scope == "instance" {
             catalog.instanceFontIDs = (catalog.instanceFontIDs ?? []).union([uploaded.id])
         }
-        UserDefaults.standard.set(try JSONEncoder().encode(catalog), forKey: key)
+        try saveCachedReaderTheme(catalog, account: account)
         try ReadingResources.rememberFontUpload(id, reference: AccountReadingResource(account: account, id: uploaded.id))
         ReaderTheme.replaceFontInOrder(id, with: uploaded.id)
     }
@@ -198,14 +196,12 @@ extension BookDockServer {
         for font in (try? ReadingResources.fontEntries()) ?? [] where font.accountResource == reference {
             try? FileManager.default.removeItem(at: ReadingResources.directory.appending(component: font.id))
         }
-        let key = readerThemeCacheKey(account)
-        if let data = UserDefaults.standard.data(forKey: key),
-           var catalog = try? JSONDecoder().decode(ReaderTheme.self, from: data) {
+        if var catalog = cachedReaderTheme(account: account) {
             catalog.availableFonts.removeAll { $0 == id }
             catalog.availableFontNames?.removeValue(forKey: id)
             catalog.ownedAccountFontIDs?.remove(id)
             catalog.instanceFontIDs?.remove(id)
-            if let updated = try? JSONEncoder().encode(catalog) { UserDefaults.standard.set(updated, forKey: key) }
+            try? saveCachedReaderTheme(catalog, account: account)
         }
     }
 
@@ -268,11 +264,9 @@ extension BookDockServer {
                 ])
                 guard self.account == account else { throw ServerError.status(403) }
                 let updated = result.customThemes ?? next
-                let key = readerThemeCacheKey(account)
-                var cached = UserDefaults.standard.data(forKey: key)
-                    .flatMap { try? JSONDecoder().decode(ReaderTheme.self, from: $0) } ?? ReaderTheme()
+                var cached = cachedReaderTheme(account: account) ?? ReaderTheme()
                 cached.customThemes = updated
-                UserDefaults.standard.set(try JSONEncoder().encode(cached), forKey: key)
+                try saveCachedReaderTheme(cached, account: account)
                 return updated
             } catch let error as ServerError where error.httpStatus == 409 && attempt < 2 {
                 continue

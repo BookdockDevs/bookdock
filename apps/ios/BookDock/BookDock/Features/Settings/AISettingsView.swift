@@ -113,7 +113,8 @@ struct AISettingsView: View {
                 preset: preset,
                 presets: providerPresets,
                 canSaveToServer: isLoggedIn,
-                server: server
+                server: server,
+                onDismiss: { creatingPreset = nil }
             ) {
                 await reload()
             }
@@ -122,7 +123,8 @@ struct AISettingsView: View {
             AICommandEditorSheet(
                 initial: nil,
                 saveToServer: usingServerCommands,
-                server: server
+                server: server,
+                onDismiss: { creatingCommand = false }
             ) {
                 await reload()
             }
@@ -134,17 +136,18 @@ struct AISettingsView: View {
             AICommandEditorSheet(
                 initial: item.command,
                 saveToServer: item.isServer,
-                server: server
+                server: server,
+                onDismiss: { editingCommand = nil }
             ) {
                 await reload()
             }
         }
-        .alert("BookDock", isPresented: Binding(get: { statusMessage != nil }, set: { if !$0 { statusMessage = nil } })) {
+        .alert(bookDockText("书坞"), isPresented: Binding(get: { statusMessage != nil }, set: { if !$0 { statusMessage = nil } })) {
             Button(bookDockText("好"), role: .cancel) { statusMessage = nil }
         } message: {
             Text(statusMessage ?? "")
         }
-        .alert("BookDock", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+        .alert(bookDockText("书坞"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button(bookDockText("好"), role: .cancel) { errorMessage = nil }
         } message: {
             Text(errorMessage ?? "")
@@ -480,9 +483,9 @@ struct AIConnectionCreateSheet: View {
     let presets: [AIProviderPreset]
     let canSaveToServer: Bool
     let server: BookDockServer?
+    let onDismiss: (() -> Void)?
     let onSaved: () async -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @State private var selectedPresetID: String
     @State private var saveToServer: Bool
     @State private var name: String
@@ -496,12 +499,14 @@ struct AIConnectionCreateSheet: View {
         presets: [AIProviderPreset],
         canSaveToServer: Bool,
         server: BookDockServer?,
+        onDismiss: (() -> Void)? = nil,
         onSaved: @escaping () async -> Void
     ) {
         self.preset = preset
         self.presets = presets
         self.canSaveToServer = canSaveToServer
         self.server = server
+        self.onDismiss = onDismiss
         self.onSaved = onSaved
         _selectedPresetID = State(initialValue: preset.id)
         _saveToServer = State(initialValue: canSaveToServer)
@@ -564,7 +569,7 @@ struct AIConnectionCreateSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(bookDockText("取消")) { dismiss() }
+                    Button(bookDockText("取消")) { onDismiss?() }
                         .disabled(saving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -616,7 +621,7 @@ struct AIConnectionCreateSheet: View {
                     }
                 }
                 await onSaved()
-                dismiss()
+                onDismiss?()
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -712,17 +717,17 @@ struct AIConnectionDetailView: View {
             }
         }
         .sheet(isPresented: $addingManualModel) {
-            AIManualModelSheet(target: target, server: server) {
+            AIManualModelSheet(target: target, server: server, onDismiss: { addingManualModel = false }) {
                 await refreshLocalState()
                 await onChanged()
             }
         }
-        .alert("BookDock", isPresented: Binding(get: { statusMessage != nil }, set: { if !$0 { statusMessage = nil } })) {
+        .alert(bookDockText("书坞"), isPresented: Binding(get: { statusMessage != nil }, set: { if !$0 { statusMessage = nil } })) {
             Button(bookDockText("好"), role: .cancel) { statusMessage = nil }
         } message: {
             Text(statusMessage ?? "")
         }
-        .alert("BookDock", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+        .alert(bookDockText("书坞"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button(bookDockText("好"), role: .cancel) { errorMessage = nil }
         } message: {
             Text(errorMessage ?? "")
@@ -1100,9 +1105,9 @@ struct AIConnectionDetailView: View {
 struct AIManualModelSheet: View {
     let target: AIConnectionDetailView.Target
     let server: BookDockServer?
+    var onDismiss: (() -> Void)? = nil
     let onSaved: () async -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @State private var upstreamID = ""
     @State private var displayName = ""
     @State private var saving = false
@@ -1130,7 +1135,7 @@ struct AIManualModelSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(bookDockText("取消")) { dismiss() }
+                    Button(bookDockText("取消")) { onDismiss?() }
                         .disabled(saving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -1173,7 +1178,7 @@ struct AIManualModelSheet: View {
                     )
                 }
                 await onSaved()
-                dismiss()
+                onDismiss?()
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -1185,11 +1190,11 @@ struct AICommandEditorSheet: View {
     let initial: ReaderAICommand?
     let saveToServer: Bool
     let server: BookDockServer?
+    let onDismiss: (() -> Void)?
     let onSaved: () async -> Void
 
     private let variables = ["{SELTEXT}", "{SELPARA}", "{CHAPTER}"]
 
-    @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var prompt: String
     @State private var scope: ReaderAICommand.Scope
@@ -1201,11 +1206,13 @@ struct AICommandEditorSheet: View {
         initial: ReaderAICommand?,
         saveToServer: Bool,
         server: BookDockServer?,
+        onDismiss: (() -> Void)? = nil,
         onSaved: @escaping () async -> Void
     ) {
         self.initial = initial
         self.saveToServer = saveToServer
         self.server = server
+        self.onDismiss = onDismiss
         self.onSaved = onSaved
         _name = State(initialValue: initial?.name ?? "")
         _prompt = State(initialValue: initial?.prompt ?? "")
@@ -1269,7 +1276,7 @@ struct AICommandEditorSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(bookDockText("取消")) { dismiss() }
+                    Button(bookDockText("取消")) { onDismiss?() }
                         .disabled(saving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -1322,7 +1329,7 @@ struct AICommandEditorSheet: View {
                     try ReaderAI.shared.saveCommand(command)
                 }
                 await onSaved()
-                dismiss()
+                onDismiss?()
             } catch {
                 errorMessage = error.localizedDescription
             }

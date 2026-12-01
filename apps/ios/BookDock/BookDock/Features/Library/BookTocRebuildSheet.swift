@@ -233,6 +233,7 @@ struct BookTocRebuildSheet: View {
             TocRuleEditorSheet(
                 initialPatterns: customPatterns,
                 allowBookCustomOnly: true,
+                onDismiss: { showingCustomEditor = false },
                 onTestPatterns: { patterns in
                     try await previewPatterns(patterns)
                 },

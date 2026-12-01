@@ -145,16 +145,49 @@ describe('foliate view renderer search contract', () => {
     view.remove()
   })
 
-  it('classifies annotation hits as handled by the overlay, not generic content clicks', async () => {
-    const { isInteractiveAnnotationHit } = await import('../../public/foliate-js/view.js')
-    const overlayer = { hitTest: vi.fn().mockReturnValue(['foliate-note:epubcfi(/6/2)']) }
-    const searchOverlayer = { hitTest: vi.fn().mockReturnValue(['foliate-search:epubcfi(/6/2)']) }
-    const activeSearchOverlayer = { hitTest: vi.fn().mockReturnValue(['foliate-search-active:epubcfi(/6/2)']) }
+  it('dispatches only the annotation event for touching near a mark under a search hit', async () => {
+    const { Overlayer } = await import('../../public/foliate-js/overlayer.js')
+    const doc = document.implementation.createHTMLDocument('annotation-click')
+    doc.body.textContent = 'Annotated text'
+    const range = doc.createRange()
+    range.selectNodeContents(doc.body.firstChild!)
+    const rect = { left: 10, right: 100, top: 20, bottom: 40, width: 90, height: 20 }
+    Object.defineProperty(range, 'getClientRects', { value: () => [rect] })
+    const overlayer = new Overlayer(doc)
+    const mark = 'epubcfi(/6/2!/4/2)|mark-1'
+    overlayer.add(mark, range, Overlayer.underline)
+    overlayer.add('foliate-search-active:epubcfi(/6/2!/4/2)', range, Overlayer.highlight)
+    const view = new View()
+    const annotation = vi.fn()
+    const content = vi.fn()
+    view.addEventListener('show-annotation', annotation)
+    view.addEventListener('click-view', content)
+    await view.open({
+      metadata: { language: 'en' },
+      rendition: { layout: 'reflowable' },
+      sections: [{ createDocument: async () => doc }],
+      dir: 'ltr',
+    } as never)
+    ;(view.renderer as any).getContents = () => [{ index: 0, doc, overlayer }]
+    view.renderer.dispatchEvent(new CustomEvent('load', { detail: { doc, index: 0 } }))
+    const click = (clientY: number) => doc.body.dispatchEvent(new MouseEvent('click', {
+      bubbles: true, clientX: 35, clientY,
+    }))
 
-    expect(isInteractiveAnnotationHit(overlayer, { x: 10, y: 20 })).toBe(true)
-    expect(isInteractiveAnnotationHit(searchOverlayer, { x: 10, y: 20 })).toBe(false)
-    expect(isInteractiveAnnotationHit(activeSearchOverlayer, { x: 10, y: 20 })).toBe(false)
-    expect(isInteractiveAnnotationHit(null, { x: 10, y: 20 })).toBe(false)
+    click(49)
+    expect(content).toHaveBeenCalledTimes(1)
+    expect(annotation).not.toHaveBeenCalled()
+
+    view.setAttribute('touch-annotation-hit-area', '')
+    click(49)
+    expect(content).toHaveBeenCalledTimes(1)
+    expect(annotation).toHaveBeenCalledTimes(1)
+    expect(annotation.mock.calls[0][0].detail).toMatchObject({ value: mark, rect })
+
+    click(65)
+    expect(content).toHaveBeenCalledTimes(2)
+    expect(annotation).toHaveBeenCalledTimes(1)
+    view.close()
   })
 
   it('keeps the renderer chapter location in relocate details', async () => {

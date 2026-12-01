@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import MediaPlayer
 
 @MainActor
 final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
@@ -39,6 +40,8 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     private var utterance: AVSpeechUtterance?
     private var generation = 0
     private var failedPosition: (segment: Segment, anchor: ReaderAnchor?)?
+    private var bookTitle: String?
+    private var remoteTargets: [Any] = []
 
     init(controls: ReaderControls) {
         self.controls = controls
@@ -48,16 +51,19 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
 
     static func systemVoices() -> [AVSpeechSynthesisVoice] { AVSpeechSynthesisVoice.speechVoices() }
 
-    func start(engine: Engine = .system(voiceID: nil), rate: Double = 1) {
+    func start(engine: Engine = .system(voiceID: nil), rate: Double = 1, title: String? = nil) {
         guard let controls, controls.ready, rate.isFinite, (0.5...2).contains(rate) else {
             fail(PlaybackError.unavailable)
             return
         }
         let retrySegment = failedPosition?.anchor == controls.position ? failedPosition?.segment : nil
         stop()
+        bookTitle = title
         let current = generation
         error = nil
         state = .preparing
+        registerRemoteCommands()
+        updateNowPlaying(playing: true)
         task = Task { [weak self, weak controls] in
             guard let self, let controls else { return }
             let audioSession = AVAudioSession.sharedInstance()
@@ -70,6 +76,7 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
                 while let currentSegment = candidate {
                     try Task.checkCancellation()
                     segment = currentSegment
+                    updateNowPlaying(playing: true)
                     _ = try await controls.speechCommand("reveal", segment: currentSegment)
                     try Task.checkCancellation()
                     switch engine {
@@ -102,6 +109,7 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         if player != nil { player?.pause() }
         else if synthesizer.isSpeaking && !synthesizer.pauseSpeaking(at: .immediate) { return }
         state = .paused
+        updateNowPlaying(playing: false)
     }
 
     func resume() {
@@ -114,6 +122,7 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         }
         else if synthesizer.isPaused { guard synthesizer.continueSpeaking() else { return } }
         state = .playing
+        updateNowPlaying(playing: true)
     }
 
     func fail(_ error: Error) {
@@ -135,8 +144,58 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         segment = nil
         error = nil
         failedPosition = nil
+        bookTitle = nil
         state = .idle
+        clearRemoteCommands()
         if wasActive { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+    }
+
+    private func registerRemoteCommands() {
+        clearRemoteCommands()
+        let center = MPRemoteCommandCenter.shared()
+        let playToken = center.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.resume() }
+            return .success
+        }
+        let pauseToken = center.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.pause() }
+            return .success
+        }
+        let toggleToken = center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.state == .paused { self.resume() }
+                else if self.state == .playing { self.pause() }
+            }
+            return .success
+        }
+        remoteTargets = [playToken, pauseToken, toggleToken]
+    }
+
+    private func clearRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        for token in remoteTargets {
+            center.playCommand.removeTarget(token)
+            center.pauseCommand.removeTarget(token)
+            center.togglePlayPauseCommand.removeTarget(token)
+        }
+        remoteTargets.removeAll()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        MPNowPlayingInfoCenter.default().playbackState = .stopped
+    }
+
+    private func updateNowPlaying(playing: Bool) {
+        let center = MPNowPlayingInfoCenter.default()
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: bookTitle ?? bookDockText("正在朗读"),
+            MPMediaItemPropertyArtist: "BookDock",
+            MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0
+        ]
+        if let text = segment?.text.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            info[MPMediaItemPropertyAlbumTitle] = String(text.prefix(80))
+        }
+        center.nowPlayingInfo = info
+        center.playbackState = playing ? .playing : .paused
     }
 
     private func playSystem(_ segment: Segment, voiceID: String?, rate: Double) async throws {

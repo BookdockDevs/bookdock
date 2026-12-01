@@ -26,6 +26,7 @@ struct SettingsView: View {
                 storageSection
                 aboutSection
                 developerSection
+                logoutSection
             }
             .listStyle(.insetGrouped)
             .navigationTitle(bookDockText("设置"))
@@ -43,25 +44,36 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var accountSection: some View {
-        Section(bookDockText("账号")) {
+        Section {
             if let server = model.server {
                 NavigationLink {
                     AccountProfileView(model: model)
                 } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "person.crop.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 14) {
+                        AccountAvatarView(
+                            avatarKey: model.activeAccount?.avatarKey,
+                            server: server,
+                            size: 56
+                        )
+                        VStack(alignment: .leading, spacing: 3) {
                             Text(model.activeAccount?.username ?? server.account?.id ?? bookDockText("账号资料"))
-                                .font(.body.weight(.medium))
+                                .font(.title3.weight(.semibold))
                                 .foregroundStyle(.primary)
+                                .lineLimit(1)
                             Text(server.baseURL.host ?? server.baseURL.absoluteString)
-                                .font(.caption)
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            if let bio = model.activeAccount?.bio?.trimmingCharacters(in: .whitespacesAndNewlines),
+                               !bio.isEmpty {
+                                Text(bio)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                         }
                     }
-                    .padding(.vertical, 2)
+                    .padding(.vertical, 6)
                 }
 
                 NavigationLink {
@@ -81,43 +93,65 @@ struct SettingsView: View {
                     }
                 }
 
-                if let status = syncStatus {
-                    LabeledContent(bookDockText("同步状态")) {
-                        if status.rejected > 0 {
-                            Text(bookDockText("有 \(status.rejected) 条记录需要处理"))
-                                .foregroundStyle(.orange)
-                        } else if status.pending > 0 {
-                            Text(bookDockText("有 \(status.pending) 条记录待同步"))
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text(bookDockText("已同步"))
-                                .foregroundStyle(.secondary)
+                if let status = syncStatus, status.rejected > 0 || status.pending > 0 {
+                    Button {
+                        Task { await runSynchronize() }
+                    } label: {
+                        HStack {
+                            Label {
+                                Text(status.rejected > 0
+                                     ? bookDockText("有 \(status.rejected) 条记录需要处理")
+                                     : bookDockText("有 \(status.pending) 条记录待同步"))
+                                    .foregroundStyle(status.rejected > 0 ? .orange : .primary)
+                            } icon: {
+                                Image(systemName: status.rejected > 0 ? "exclamationmark.triangle" : "arrow.triangle.2.circlepath")
+                                    .foregroundStyle(status.rejected > 0 ? .orange : .secondary)
+                            }
+                            Spacer()
+                            if syncing {
+                                ProgressView()
+                            } else {
+                                Text(bookDockText("重试"))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
-                }
-
-                Button {
-                    Task { await runSynchronize() }
-                } label: {
-                    HStack {
-                        Text(bookDockText("立即同步"))
-                        Spacer()
-                        if syncing {
-                            ProgressView()
-                        }
-                    }
-                }
-                .disabled(syncing)
-
-                Button(bookDockText("退出登录"), role: .destructive) {
-                    confirmingLogout = true
+                    .disabled(syncing)
                 }
             } else {
                 Button {
                     showConnectSheet = true
                 } label: {
-                    Label(bookDockText("登录服务器"), systemImage: "person.crop.circle")
+                    HStack(spacing: 14) {
+                        Image(systemName: "person.crop.circle.fill")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 48, height: 48)
+                            .foregroundStyle(.secondary.opacity(0.6))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(bookDockText("登录服务器"))
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                            Text(bookDockText("同步书库、进度与笔记"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var logoutSection: some View {
+        if model.server != nil {
+            Section {
+                Button(bookDockText("退出登录"), role: .destructive) {
+                    confirmingLogout = true
+                }
+                .frame(maxWidth: .infinity, alignment: .center)
             }
         }
     }
@@ -140,6 +174,12 @@ struct SettingsView: View {
 
     private var librarySection: some View {
         Section(bookDockText("书库")) {
+            Picker(bookDockText("封面显示"), selection: $model.appPreferences.coverDisplayMode) {
+                ForEach(CoverDisplayMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+
             if model.allowsServerUpload {
                 Picker(bookDockText("默认添加位置"), selection: $model.appPreferences.defaultImportDestination) {
                     Text(bookDockText("本机")).tag(BookImportDestination.device)
@@ -451,7 +491,7 @@ struct ThirdPartyServicesSettingsView: View {
         } message: { _ in
             Text(bookDockText("移除后将无法继续使用该个人刮削源。"))
         }
-        .alert("BookDock", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+        .alert(bookDockText("书坞"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button(bookDockText("好"), role: .cancel) {}
         } message: {
             Text(errorMessage ?? "")
@@ -778,7 +818,7 @@ private struct ServiceAPIKeySheet: View {
                     .disabled(saving || testing || apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            .alert("BookDock", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            .alert(bookDockText("书坞"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
                 Button(bookDockText("好"), role: .cancel) {}
             } message: {
                 Text(errorMessage ?? "")

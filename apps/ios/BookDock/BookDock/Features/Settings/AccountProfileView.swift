@@ -4,6 +4,105 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+@MainActor
+final class AccountAvatarCache {
+    static let shared = AccountAvatarCache()
+    private let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 50
+        cache.totalCostLimit = 16 * 1024 * 1024
+        return cache
+    }()
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+
+    func cacheKey(for key: String, account: ServerAccount) -> String {
+        "avatar:" + ReadingContent.hash([account.instance.absoluteString, account.id, key])
+    }
+
+    func image(for key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func store(_ image: UIImage, for key: String) {
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        cache.setObject(image, forKey: key as NSString, cost: max(cost, 1))
+    }
+
+    func remove(for key: String) {
+        cache.removeObject(forKey: key as NSString)
+        DiskImageCache.shared.remove(for: key)
+    }
+
+    func load(key: String, server: BookDockServer) async -> UIImage? {
+        guard let account = server.account else { return nil }
+        let scopedKey = cacheKey(for: key, account: account)
+        if let cached = image(for: scopedKey) { return cached }
+        if let existing = inFlight[scopedKey] { return await existing.value }
+
+        let task = Task<UIImage?, Never> { [weak self] in
+            if let diskImage = await DiskImageCache.shared.loadImage(for: scopedKey) {
+                self?.store(diskImage, for: scopedKey)
+                return diskImage
+            }
+            guard server.account == account, let data = try? await server.avatarData(key: key),
+                  server.account == account, let decoded = UIImage(data: data) else {
+                return nil
+            }
+            DiskImageCache.shared.store(data, for: scopedKey)
+            self?.store(decoded, for: scopedKey)
+            return decoded
+        }
+        inFlight[scopedKey] = task
+        let result = await task.value
+        inFlight[scopedKey] = nil
+        return result
+    }
+}
+
+struct AccountAvatarView: View {
+    let avatarKey: String?
+    let server: BookDockServer?
+    var size: CGFloat = 56
+    var overrideImage: UIImage? = nil
+
+    @State private var loadedAvatar: (key: String, image: UIImage)?
+
+    private var cacheKey: String? {
+        guard let avatarKey, let account = server?.account else { return nil }
+        return AccountAvatarCache.shared.cacheKey(for: avatarKey, account: account)
+    }
+
+    private var displayedImage: UIImage? {
+        if let overrideImage { return overrideImage }
+        guard let cacheKey else { return nil }
+        if let loadedAvatar, loadedAvatar.key == cacheKey { return loadedAvatar.image }
+        return AccountAvatarCache.shared.image(for: cacheKey)
+    }
+
+    var body: some View {
+        Group {
+            if let displayedImage {
+                Image(uiImage: displayedImage)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: "person.crop.circle.fill")
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(.secondary.opacity(0.6))
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .task(id: cacheKey) {
+            guard overrideImage == nil, let avatarKey, let server, let cacheKey,
+                  let image = await AccountAvatarCache.shared.load(key: avatarKey, server: server),
+                  !Task.isCancelled, self.cacheKey == cacheKey else { return }
+            loadedAvatar = (cacheKey, image)
+        }
+    }
+}
+
 struct AccountProfileView: View {
     @Bindable var model: AppModel
     private let previewProfile: AccountProfile.Author?
@@ -26,11 +125,12 @@ struct AccountProfileView: View {
         self.previewProfile = previewProfile
         let initialName = previewProfile?.name ?? model.activeAccount?.username ?? ""
         let initialBio = previewProfile?.bio ?? model.activeAccount?.bio ?? ""
+        let initialAvatarKey = previewProfile?.avatarKey ?? model.activeAccount?.avatarKey
         _username = State(initialValue: initialName)
         _bio = State(initialValue: initialBio)
         _savedUsername = State(initialValue: initialName)
         _savedBio = State(initialValue: initialBio)
-        _avatarKey = State(initialValue: previewProfile?.avatarKey ?? model.activeAccount?.avatarKey)
+        _avatarKey = State(initialValue: initialAvatarKey)
     }
 
     private var hasProfileChanges: Bool {
@@ -93,20 +193,7 @@ struct AccountProfileView: View {
         Section {
             VStack(spacing: 12) {
                 ZStack {
-                    Group {
-                        if let avatarImage {
-                            Image(uiImage: avatarImage)
-                                .resizable()
-                                .scaledToFill()
-                        } else {
-                            Image(systemName: "person.crop.circle.fill")
-                                .resizable()
-                                .scaledToFit()
-                                .foregroundStyle(.secondary.opacity(0.6))
-                        }
-                    }
-                    .frame(width: 88, height: 88)
-                    .clipShape(Circle())
+                    AccountAvatarView(avatarKey: avatarKey, server: model.server, size: 88, overrideImage: avatarImage)
 
                     if updatingAvatar {
                         Circle()
@@ -176,16 +263,14 @@ struct AccountProfileView: View {
     }
 
     private func loadProfile() async {
-        guard let server = model.server else { return }
+        guard let server = model.server, let account = server.account else { return }
         if let profile = try? await server.accountProfile() {
+            guard !Task.isCancelled, model.server === server, server.account == account else { return }
             username = profile.name
             bio = profile.bio ?? ""
             savedUsername = profile.name
             savedBio = profile.bio ?? ""
             avatarKey = profile.avatarKey
-        }
-        if let avatarKey, let data = try? await server.avatarData(key: avatarKey), let image = UIImage(data: data) {
-            avatarImage = image
         }
     }
 
@@ -241,7 +326,12 @@ struct AccountProfileView: View {
 
             let updated = try await model.uploadAccountAvatar(tempURL)
             avatarKey = updated.avatarKey
-            avatarImage = UIImage(data: outputData)
+            let decoded = UIImage(data: outputData)
+            avatarImage = decoded
+            if let key = updated.avatarKey, let decoded, let account = model.server?.account {
+                let cacheKey = AccountAvatarCache.shared.cacheKey(for: key, account: account)
+                AccountAvatarCache.shared.store(decoded, for: cacheKey)
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -253,7 +343,12 @@ struct AccountProfileView: View {
         Task { @MainActor in
             defer { updatingAvatar = false }
             do {
+                let previousKey = avatarKey
                 let updated = try await model.deleteAccountAvatar()
+                if let previousKey, let account = model.server?.account {
+                    let cacheKey = AccountAvatarCache.shared.cacheKey(for: previousKey, account: account)
+                    AccountAvatarCache.shared.remove(for: cacheKey)
+                }
                 avatarKey = updated.avatarKey
                 avatarImage = nil
             } catch {
@@ -346,6 +441,7 @@ private struct ChangePasswordSheet: View {
     }
 }
 
+#if DEBUG
 #Preview("Account Profile") {
     NavigationStack {
         AccountProfileView(
@@ -359,3 +455,4 @@ private struct ChangePasswordSheet: View {
         )
     }
 }
+#endif

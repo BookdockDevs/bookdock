@@ -209,6 +209,44 @@ final class BookDockServer {
         var undatedDurationSeconds: Int? = nil
         var referenceDurationSeconds: Int? = nil
         var wordState: String? = nil
+
+        init(
+            totalSeconds: Int,
+            totalBooks: Int,
+            totalDays: Int,
+            longestStreak: Int,
+            finishedBooks: Int? = nil,
+            finishedRounds: Int? = nil,
+            totalWordsRead: Int? = nil,
+            undatedDurationSeconds: Int? = nil,
+            referenceDurationSeconds: Int? = nil,
+            wordState: String? = nil
+        ) {
+            self.totalSeconds = totalSeconds
+            self.totalBooks = totalBooks
+            self.totalDays = totalDays
+            self.longestStreak = longestStreak
+            self.finishedBooks = finishedBooks
+            self.finishedRounds = finishedRounds
+            self.totalWordsRead = totalWordsRead
+            self.undatedDurationSeconds = undatedDurationSeconds
+            self.referenceDurationSeconds = referenceDurationSeconds
+            self.wordState = wordState
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            totalSeconds = try c.decodeRoundedInt(forKey: .totalSeconds)
+            totalBooks = try c.decodeRoundedInt(forKey: .totalBooks)
+            totalDays = try c.decodeRoundedInt(forKey: .totalDays)
+            longestStreak = try c.decodeRoundedInt(forKey: .longestStreak)
+            finishedBooks = try c.decodeRoundedIntIfPresent(forKey: .finishedBooks)
+            finishedRounds = try c.decodeRoundedIntIfPresent(forKey: .finishedRounds)
+            totalWordsRead = try c.decodeRoundedIntIfPresent(forKey: .totalWordsRead)
+            undatedDurationSeconds = try c.decodeRoundedIntIfPresent(forKey: .undatedDurationSeconds)
+            referenceDurationSeconds = try c.decodeRoundedIntIfPresent(forKey: .referenceDurationSeconds)
+            wordState = try c.decodeIfPresent(String.self, forKey: .wordState)
+        }
     }
     struct ReadingSummary: Codable {
         let totalSeconds: Int
@@ -225,17 +263,91 @@ final class BookDockServer {
         var wordState: String? = nil
         var undatedDurationSeconds: Int? = nil
         var referenceDurationSeconds: Int? = nil
+
+        init(
+            totalSeconds: Int,
+            todaySeconds: Int,
+            totalBooks: Int,
+            totalDays: Int? = nil,
+            currentStreak: Int? = nil,
+            longestStreak: Int? = nil,
+            weekSeconds: Int? = nil,
+            prevWeekSeconds: Int? = nil,
+            totalWordsRead: Int? = nil,
+            firstRecordedDate: String? = nil,
+            scope: ReadingSummaryScope? = nil,
+            wordState: String? = nil,
+            undatedDurationSeconds: Int? = nil,
+            referenceDurationSeconds: Int? = nil
+        ) {
+            self.totalSeconds = totalSeconds
+            self.todaySeconds = todaySeconds
+            self.totalBooks = totalBooks
+            self.totalDays = totalDays
+            self.currentStreak = currentStreak
+            self.longestStreak = longestStreak
+            self.weekSeconds = weekSeconds
+            self.prevWeekSeconds = prevWeekSeconds
+            self.totalWordsRead = totalWordsRead
+            self.firstRecordedDate = firstRecordedDate
+            self.scope = scope
+            self.wordState = wordState
+            self.undatedDurationSeconds = undatedDurationSeconds
+            self.referenceDurationSeconds = referenceDurationSeconds
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            totalSeconds = try c.decodeRoundedInt(forKey: .totalSeconds)
+            todaySeconds = try c.decodeRoundedInt(forKey: .todaySeconds)
+            totalBooks = try c.decodeRoundedInt(forKey: .totalBooks)
+            totalDays = try c.decodeRoundedIntIfPresent(forKey: .totalDays)
+            currentStreak = try c.decodeRoundedIntIfPresent(forKey: .currentStreak)
+            longestStreak = try c.decodeRoundedIntIfPresent(forKey: .longestStreak)
+            weekSeconds = try c.decodeRoundedIntIfPresent(forKey: .weekSeconds)
+            prevWeekSeconds = try c.decodeRoundedIntIfPresent(forKey: .prevWeekSeconds)
+            totalWordsRead = try c.decodeRoundedIntIfPresent(forKey: .totalWordsRead)
+            firstRecordedDate = try c.decodeIfPresent(String.self, forKey: .firstRecordedDate)
+            scope = try c.decodeIfPresent(ReadingSummaryScope.self, forKey: .scope)
+            wordState = try c.decodeIfPresent(String.self, forKey: .wordState)
+            undatedDurationSeconds = try c.decodeRoundedIntIfPresent(forKey: .undatedDurationSeconds)
+            referenceDurationSeconds = try c.decodeRoundedIntIfPresent(forKey: .referenceDurationSeconds)
+        }
     }
     struct ReadingDailyItem: Codable, Identifiable, Hashable {
         let date: String
         let durationSeconds: Int
         var id: String { date }
+
+        init(date: String, durationSeconds: Int) {
+            self.date = date
+            self.durationSeconds = durationSeconds
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            date = try c.decode(String.self, forKey: .date)
+            durationSeconds = try c.decodeRoundedInt(forKey: .durationSeconds)
+        }
     }
     struct ReadingHourlyItem: Codable, Identifiable, Hashable {
         let hour: Int
         let durationSeconds: Int
         let days: Int?
         var id: Int { hour }
+
+        init(hour: Int, durationSeconds: Int, days: Int? = nil) {
+            self.hour = hour
+            self.durationSeconds = durationSeconds
+            self.days = days
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            hour = try c.decodeRoundedInt(forKey: .hour)
+            durationSeconds = try c.decodeRoundedInt(forKey: .durationSeconds)
+            days = try c.decodeRoundedIntIfPresent(forKey: .days)
+        }
     }
     struct ReadingBookStatItem: Codable, Identifiable, Hashable {
         let bookId: String
@@ -249,6 +361,44 @@ final class BookDockServer {
         let days: Int?
         let readStatus: ReaderReadStatus?
         var id: String { bookId }
+
+        init(
+            bookId: String,
+            title: String,
+            author: String? = nil,
+            coverKey: String? = nil,
+            coverPaletteId: String? = nil,
+            coverPaletteKey: String? = nil,
+            progress: Double? = nil,
+            durationSeconds: Int,
+            days: Int? = nil,
+            readStatus: ReaderReadStatus? = nil
+        ) {
+            self.bookId = bookId
+            self.title = title
+            self.author = author
+            self.coverKey = coverKey
+            self.coverPaletteId = coverPaletteId
+            self.coverPaletteKey = coverPaletteKey
+            self.progress = progress
+            self.durationSeconds = durationSeconds
+            self.days = days
+            self.readStatus = readStatus
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            bookId = try c.decode(String.self, forKey: .bookId)
+            title = try c.decode(String.self, forKey: .title)
+            author = try c.decodeIfPresent(String.self, forKey: .author)
+            coverKey = try c.decodeIfPresent(String.self, forKey: .coverKey)
+            coverPaletteId = try c.decodeIfPresent(String.self, forKey: .coverPaletteId)
+            coverPaletteKey = try c.decodeIfPresent(String.self, forKey: .coverPaletteKey)
+            progress = try c.decodeIfPresent(Double.self, forKey: .progress)
+            durationSeconds = try c.decodeRoundedInt(forKey: .durationSeconds)
+            days = try c.decodeRoundedIntIfPresent(forKey: .days)
+            readStatus = try c.decodeIfPresent(ReaderReadStatus.self, forKey: .readStatus)
+        }
     }
     struct ReadingCategoryStatItem: Codable, Identifiable, Hashable {
         let categoryPath: [String]?
@@ -257,12 +407,42 @@ final class BookDockServer {
         let durationSeconds: Int
         let bookCount: Int
         var id: String { categoryPath?.joined(separator: "/") ?? "__uncategorized__" }
+
+        init(categoryPath: [String]?, name: String?, parentName: String?, durationSeconds: Int, bookCount: Int) {
+            self.categoryPath = categoryPath
+            self.name = name
+            self.parentName = parentName
+            self.durationSeconds = durationSeconds
+            self.bookCount = bookCount
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            categoryPath = try c.decodeIfPresent([String].self, forKey: .categoryPath)
+            name = try c.decodeIfPresent(String.self, forKey: .name)
+            parentName = try c.decodeIfPresent(String.self, forKey: .parentName)
+            durationSeconds = try c.decodeRoundedInt(forKey: .durationSeconds)
+            bookCount = try c.decodeRoundedInt(forKey: .bookCount)
+        }
     }
     struct ReadingTagStatItem: Codable, Identifiable, Hashable {
         let name: String
         let durationSeconds: Int
         let bookCount: Int?
         var id: String { name }
+
+        init(name: String, durationSeconds: Int, bookCount: Int? = nil) {
+            self.name = name
+            self.durationSeconds = durationSeconds
+            self.bookCount = bookCount
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            name = try c.decode(String.self, forKey: .name)
+            durationSeconds = try c.decodeRoundedInt(forKey: .durationSeconds)
+            bookCount = try c.decodeRoundedIntIfPresent(forKey: .bookCount)
+        }
     }
     struct ReadingBookOverview: Decodable {
         struct Round: Decodable, Identifiable {
@@ -272,6 +452,29 @@ final class BookDockServer {
             let startedAt: Int?
             let endedAt: Int?
             let totalSeconds: Int
+
+            private enum CodingKeys: String, CodingKey {
+                case id, ordinal, status, startedAt, endedAt, totalSeconds
+            }
+
+            init(id: String, ordinal: Int, status: String, startedAt: Int?, endedAt: Int?, totalSeconds: Int) {
+                self.id = id
+                self.ordinal = ordinal
+                self.status = status
+                self.startedAt = startedAt
+                self.endedAt = endedAt
+                self.totalSeconds = totalSeconds
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                id = try c.decode(String.self, forKey: .id)
+                ordinal = try c.decode(Int.self, forKey: .ordinal)
+                status = try c.decode(String.self, forKey: .status)
+                startedAt = try c.decodeIfPresent(Int.self, forKey: .startedAt)
+                endedAt = try c.decodeIfPresent(Int.self, forKey: .endedAt)
+                totalSeconds = try c.decodeRoundedInt(forKey: .totalSeconds)
+            }
         }
         struct Ledger: Decodable {
             let sourceAvailable: Bool?
@@ -283,12 +486,54 @@ final class BookDockServer {
             let readingDays: Int
             let totalWordsRead: Int?
             let earliestDate: String?
+
+            private enum CodingKeys: String, CodingKey {
+                case sourceAvailable, currentRoundId, rounds, coverage, coverageIntervals, totalSeconds, readingDays, totalWordsRead, earliestDate
+            }
+
+            init(sourceAvailable: Bool?, currentRoundId: String?, rounds: [Round], coverage: Double,
+                 coverageIntervals: [[Double]]?, totalSeconds: Int, readingDays: Int, totalWordsRead: Int?, earliestDate: String?) {
+                self.sourceAvailable = sourceAvailable
+                self.currentRoundId = currentRoundId
+                self.rounds = rounds
+                self.coverage = coverage
+                self.coverageIntervals = coverageIntervals
+                self.totalSeconds = totalSeconds
+                self.readingDays = readingDays
+                self.totalWordsRead = totalWordsRead
+                self.earliestDate = earliestDate
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                sourceAvailable = try c.decodeIfPresent(Bool.self, forKey: .sourceAvailable)
+                currentRoundId = try c.decodeIfPresent(String.self, forKey: .currentRoundId)
+                rounds = try c.decode([Round].self, forKey: .rounds)
+                coverage = try c.decode(Double.self, forKey: .coverage)
+                coverageIntervals = try c.decodeIfPresent([[Double]].self, forKey: .coverageIntervals)
+                totalSeconds = try c.decodeRoundedInt(forKey: .totalSeconds)
+                readingDays = try c.decode(Int.self, forKey: .readingDays)
+                totalWordsRead = try c.decodeIfPresent(Int.self, forKey: .totalWordsRead)
+                earliestDate = try c.decodeIfPresent(String.self, forKey: .earliestDate)
+            }
         }
         struct Stats: Decodable {
             let totalSeconds: Int
             let readingDays: Int
             let daily: [ReadingDailyItem]
             let remainingSeconds: Double?
+
+            private enum CodingKeys: String, CodingKey {
+                case totalSeconds, readingDays, daily, remainingSeconds
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                totalSeconds = try c.decodeRoundedInt(forKey: .totalSeconds)
+                readingDays = try c.decode(Int.self, forKey: .readingDays)
+                daily = try c.decode([ReadingDailyItem].self, forKey: .daily)
+                remainingSeconds = try c.decodeIfPresent(Double.self, forKey: .remainingSeconds)
+            }
         }
         struct SessionsPage: Decodable {
             let items: [ReaderTime]
@@ -319,6 +564,57 @@ final class BookDockServer {
         let lastRecordAt: Int?
 
         var id: String { bookVersionId }
+
+        private enum CodingKeys: String, CodingKey {
+            case bookVersionId, title, author, coverKey, coverPaletteId, coverPaletteKey, imported, format,
+                 readStatus, highlights, bookmarks, ideas, reviews, total, durationSeconds, readingDays, progress, lastRecordAt
+        }
+
+        init(bookVersionId: String, title: String?, author: String?, coverKey: String?, coverPaletteId: String?,
+             coverPaletteKey: String?, imported: Bool?, format: String?, readStatus: ReaderReadStatus?,
+             highlights: Int, bookmarks: Int, ideas: Int, reviews: Int, total: Int,
+             durationSeconds: Int?, readingDays: Int?, progress: Double?, lastRecordAt: Int?) {
+            self.bookVersionId = bookVersionId
+            self.title = title
+            self.author = author
+            self.coverKey = coverKey
+            self.coverPaletteId = coverPaletteId
+            self.coverPaletteKey = coverPaletteKey
+            self.imported = imported
+            self.format = format
+            self.readStatus = readStatus
+            self.highlights = highlights
+            self.bookmarks = bookmarks
+            self.ideas = ideas
+            self.reviews = reviews
+            self.total = total
+            self.durationSeconds = durationSeconds
+            self.readingDays = readingDays
+            self.progress = progress
+            self.lastRecordAt = lastRecordAt
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            bookVersionId = try c.decode(String.self, forKey: .bookVersionId)
+            title = try c.decodeIfPresent(String.self, forKey: .title)
+            author = try c.decodeIfPresent(String.self, forKey: .author)
+            coverKey = try c.decodeIfPresent(String.self, forKey: .coverKey)
+            coverPaletteId = try c.decodeIfPresent(String.self, forKey: .coverPaletteId)
+            coverPaletteKey = try c.decodeIfPresent(String.self, forKey: .coverPaletteKey)
+            imported = try c.decodeIfPresent(Bool.self, forKey: .imported)
+            format = try c.decodeIfPresent(String.self, forKey: .format)
+            readStatus = try c.decodeIfPresent(ReaderReadStatus.self, forKey: .readStatus)
+            highlights = try c.decode(Int.self, forKey: .highlights)
+            bookmarks = try c.decode(Int.self, forKey: .bookmarks)
+            ideas = try c.decode(Int.self, forKey: .ideas)
+            reviews = try c.decode(Int.self, forKey: .reviews)
+            total = try c.decode(Int.self, forKey: .total)
+            durationSeconds = try c.decodeRoundedIntIfPresent(forKey: .durationSeconds)
+            readingDays = try c.decodeIfPresent(Int.self, forKey: .readingDays)
+            progress = try c.decodeIfPresent(Double.self, forKey: .progress)
+            lastRecordAt = try c.decodeIfPresent(Int.self, forKey: .lastRecordAt)
+        }
     }
     struct ServerArchiveAnnotation: Decodable, Identifiable, Hashable {
         let id: String
@@ -879,7 +1175,7 @@ final class BookDockServer {
         if manifest.formatVersion != 1 || manifest.entries.contains(where: { $0.size > ServerPublicationManifest.Entry.entryLimit && !$0.isMedia }) {
             return try await downloadPublication(for: book, content: content)
         }
-        return ReadingPublication(title: book.title, content: content, readStatus: book.readStatus, format: book.format,
+        return ReadingPublication(title: book.title, content: content, readStatus: book.readStatus, format: book.format, coverKey: book.coverKey,
                                   manifest: ServerPublicationManifest(data: data, entries: manifest.entries))
     }
 
@@ -933,7 +1229,7 @@ final class BookDockServer {
             throw error
         }
         return ReadingPublication(title: book.title, input: input, content: content,
-            temporaryDirectory: directory, readStatus: book.readStatus, format: book.format)
+            temporaryDirectory: directory, readStatus: book.readStatus, format: book.format, coverKey: book.coverKey)
     }
 
     private struct ReaderAccountSettings: Decodable {
@@ -950,8 +1246,7 @@ final class BookDockServer {
     func cachedReaderTheme(for content: ReadingContent) -> ReaderTheme? {
         guard let account else { return nil }
         if case .server = content, (try? readingScope(content)) == nil { return nil }
-        let cached = UserDefaults.standard.data(forKey: readerThemeCacheKey(account))
-            .flatMap { try? JSONDecoder().decode(ReaderTheme.self, from: $0) }
+        let cached = cachedReaderTheme(account: account)
         return (cached ?? ReaderTheme()).withDeviceSettings(for: content, account: account)
     }
 
@@ -959,8 +1254,7 @@ final class BookDockServer {
         if offline { return cachedReaderTheme(for: content) }
         guard let account else { return nil }
         if case .server = content, (try? readingScope(content)) == nil { return nil }
-        let key = readerThemeCacheKey(account)
-        let cached = UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(ReaderTheme.self, from: $0) }
+        let cached = cachedReaderTheme(account: account)
         var theme = cached ?? ReaderTheme()
         var connected = true
         var fontOrder: [String] = []
@@ -1009,10 +1303,10 @@ final class BookDockServer {
             }
 
             guard self.account == account else { return nil }
-            let current = UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(ReaderTheme.self, from: $0) }
+            let current = cachedReaderTheme(account: account)
             if current?.customThemes != cached?.customThemes { theme.customThemes = current?.customThemes }
             if current?.readingConfig != cached?.readingConfig { theme.readingConfig = current?.readingConfig }
-            if let data = try? JSONEncoder().encode(theme) { UserDefaults.standard.set(data, forKey: key) }
+            try? saveCachedReaderTheme(theme, account: account)
         }
         guard self.account == account else { return nil }
         return theme.withDeviceSettings(for: content, account: account)
@@ -1026,9 +1320,7 @@ final class BookDockServer {
             var config = try ReaderTheme.configObject(settings.readingConfig)
             try edit(&config)
             guard self.account == account else { throw ServerError.status(403) }
-            let key = readerThemeCacheKey(account)
-            let previousTheme = UserDefaults.standard.data(forKey: key)
-                .flatMap { try? JSONDecoder().decode(ReaderTheme.self, from: $0) }
+            let previousTheme = cachedReaderTheme(account: account)
             let payload: [String: Any] = [
                 "readingConfig": try ReaderTheme.serialize(config),
                 "expectedReadingConfig": settings.readingConfig.map { $0 as Any } ?? NSNull(),
@@ -1036,11 +1328,11 @@ final class BookDockServer {
             do {
                 let settings: ReaderAccountSettings = try await readingMutation("PUT", ["settings"], payload)
                 guard self.account == account, let updated = settings.readingConfig else { throw ServerError.invalidResponse }
-                let cached = UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(ReaderTheme.self, from: $0) }
+                let cached = cachedReaderTheme(account: account)
                 var theme = cached ?? ReaderTheme()
                 theme.readingConfig = updated
                 if cached?.customThemes == previousTheme?.customThemes { theme.customThemes = settings.customThemes }
-                if let data = try? JSONEncoder().encode(theme) { UserDefaults.standard.set(data, forKey: key) }
+                try? saveCachedReaderTheme(theme, account: account)
                 return updated
             } catch let error as ServerError where error.httpStatus == 409 && attempt < 2 {
                 continue
@@ -1051,6 +1343,35 @@ final class BookDockServer {
 
     func readerThemeCacheKey(_ account: ServerAccount) -> String {
         "bookdock.reader.account." + ReadingContent.hash([account.instance.absoluteString, account.id])
+    }
+
+    private func readerThemeCacheURL(for account: ServerAccount) -> URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let scope = ReadingContent.hash([account.instance.absoluteString, account.id])
+        return caches.appendingPathComponent("ReaderThemes", isDirectory: true)
+            .appendingPathComponent(scope + ".json")
+    }
+
+    func cachedReaderTheme(account: ServerAccount) -> ReaderTheme? {
+        let url = readerThemeCacheURL(for: account)
+        if let data = try? Data(contentsOf: url),
+           let theme = try? JSONDecoder().decode(ReaderTheme.self, from: data) {
+            return theme
+        }
+        let legacyKey = readerThemeCacheKey(account)
+        if let legacy = UserDefaults.standard.data(forKey: legacyKey),
+           let theme = try? JSONDecoder().decode(ReaderTheme.self, from: legacy) {
+            try? saveCachedReaderTheme(theme, account: account)
+            return theme
+        }
+        return nil
+    }
+
+    func saveCachedReaderTheme(_ theme: ReaderTheme, account: ServerAccount) throws {
+        let url = readerThemeCacheURL(for: account)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(theme).write(to: url, options: .atomic)
+        UserDefaults.standard.removeObject(forKey: readerThemeCacheKey(account))
     }
 
     func readerThemeResource(kind: String, id: String, offline: Bool = false) async throws -> ReaderThemeResource {
@@ -1118,8 +1439,7 @@ final class BookDockServer {
     }
 
     private func requireAvailableFont(_ id: String, account: ServerAccount) throws {
-        let catalog = UserDefaults.standard.data(forKey: readerThemeCacheKey(account))
-            .flatMap { try? JSONDecoder().decode(ReaderTheme.self, from: $0) }
+        let catalog = cachedReaderTheme(account: account)
         guard self.account == account, catalog?.availableFonts.contains(id) == true else {
             throw ServerError.status(403)
         }
@@ -1200,6 +1520,10 @@ final class BookDockServer {
     func editMark(_ mark: ReaderMark, content: ReadingContent, images: IdeaImageAssociation? = nil) async throws -> ReaderMark {
         _ = try readingScope(content)
         var fields: [String: Any] = mark.type == .note ? ["note": mark.note ?? ""] : ["text": mark.text]
+        if mark.type == .highlight {
+            fields["style"] = mark.style
+            fields["color"] = mark.color
+        }
         if mark.type == .note { fields["visibility"] = mark.visibility?.rawValue }
         fields["imageIds"] = images?.files.map(\.id)
         fields["draftId"] = images?.draftID
@@ -1719,4 +2043,23 @@ extension BookDockServer {
     }
 
     private struct SpeechTest: Decodable { let ok: Bool }
+}
+
+private extension KeyedDecodingContainer {
+    func decodeRoundedInt(forKey key: Key) throws -> Int {
+        if let value = try? decode(Int.self, forKey: key) {
+            return value
+        }
+        let value = try decode(Double.self, forKey: key)
+        guard let rounded = Int(exactly: value.rounded()) else {
+            throw DecodingError.dataCorruptedError(forKey: key, in: self, debugDescription: "Number exceeds the integer range.")
+        }
+        return rounded
+    }
+
+    func decodeRoundedIntIfPresent(forKey key: Key) throws -> Int? {
+        guard contains(key) else { return nil }
+        if try decodeNil(forKey: key) { return nil }
+        return try decodeRoundedInt(forKey: key)
+    }
 }

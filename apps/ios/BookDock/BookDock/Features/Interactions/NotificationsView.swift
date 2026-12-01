@@ -304,6 +304,7 @@ struct NotificationsView: View {
     }
 }
 
+#if DEBUG
 #Preview("Notifications") {
     let entries = [
         ReaderNotification(
@@ -333,3 +334,4 @@ struct NotificationsView: View {
         NotificationsView(model: .preview(), previewEntries: entries)
     }
 }
+#endif

@@ -193,16 +193,16 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     const nextMarginals = { header, footer, fontSize: 0 }
     const gutter = scrolling ? 0 : Math.min(inset, window.innerWidth * 0.2)
     const pageMargin = scrolling ? 0 : Math.min(vertical, window.innerHeight * 0.25)
-    const nextGeometry = JSON.stringify([gutter, pageMargin, cap, showHeader, showFooter, nextMarginals, layout.pageAnimation, options.reduceMotion])
+    const nextGeometry = JSON.stringify([gutter, pageMargin, cap, showHeader, showFooter, nextMarginals, layout.pageAnimation, options.reduceMotion, outside])
     let currentThemeState = { bg, fg, fontSize, lineHeight, fontWeight: layout.fontWeight, fontFamily, forceFont, letterSpacing: layout.letterSpacing, fontFacesCss: fontFaces.join('\n') }
     lastFootnoteAppearance = currentThemeState
     const styles = `${fontFaces.join('\n')}
-      html { background-color: ${background} !important; ${wallpaperCss} --bd-font-size: ${fontSize}px; --bd-min-font-size: 8px; }
+      html { background-color: ${background} !important; ${wallpaperCss} font-size: ${fontSize}px !important; --bd-font-size: ${fontSize}px; --bd-min-font-size: 8px; }
       body { background: transparent !important; color: ${fg} !important; font-size: ${fontSize}px !important; font-weight: ${layout.fontWeight};
         -webkit-text-size-adjust: none; text-size-adjust: none; }
       body, p, li, blockquote { line-height: ${lineHeight} !important;
         ${fontFamily ? `font-family: ${fontFamily};` : ''} }
-      ${isText ? `p, li, div, pre, dd { font-size: max(1rem, var(--bd-min-font-size, 8px)) !important; }` : ''}
+      ${isText ? `p, li, div, pre, dd { font-size: max(var(--bd-font-size, ${fontSize}px), var(--bd-min-font-size, 8px)) !important; }` : ''}
       font[size="1"] { font-size: 8px; }
       font[size="2"] { font-size: 12px; }
       font[size="3"] { font-size: ${fontSize}px; }
@@ -235,9 +235,11 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       renderer.toggleAttribute('continuous', scrolling)
       renderer.toggleAttribute('animated', layout.pageAnimation && !options.reduceMotion)
       renderer.setAttribute('max-inline-size', String(cap))
+      renderer.setAttribute('gap', '0%')
       renderer.setAttribute('gutter', `${gutter}px`)
       renderer.setAttribute('top-margin', `${pageMargin}px`)
       renderer.setAttribute('bottom-margin', `${pageMargin}px`)
+      renderer.setAttribute('background-color', outside)
       renderer.toggleAttribute('show-header', showHeader)
       renderer.toggleAttribute('show-footer', showFooter)
       marginalLayout = nextMarginals

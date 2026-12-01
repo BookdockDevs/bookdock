@@ -55,10 +55,11 @@ final class ReaderControls: ObservableObject {
         let fontSize: Int
         let lineHeight: Double
         let scrolling: Bool
+        let backgroundHex: String?
         let background: Color?
         let values: [String: Any]
 
-        private static func color(_ raw: Any?) -> Color? {
+        static func color(_ raw: Any?) -> Color? {
             guard let raw = raw as? String, raw.count == 7, raw.first == "#",
                   let value = UInt32(raw.dropFirst(), radix: 16) else { return nil }
             return Color(red: Double((value >> 16) & 255) / 255, green: Double((value >> 8) & 255) / 255,
@@ -72,7 +73,8 @@ final class ReaderControls: ObservableObject {
             fontSize = Int(size.rounded())
             self.lineHeight = lineHeight
             self.scrolling = scrolling
-            background = Self.color(fields["background"])
+            backgroundHex = fields["background"] as? String
+            background = Self.color(backgroundHex)
             values = fields
         }
     }
@@ -84,6 +86,7 @@ final class ReaderControls: ObservableObject {
     let readingActivity = PassthroughSubject<(ReaderAnchor, AutomaticReadingTimer.Activity), Never>()
     @Published var selection: ReaderAnchor?
     @Published var selectionRect: CGRect?
+    @Published var selectedMarkID: String?
     lazy var speech = ReaderSpeech(controls: self)
     @Published var matches: [SearchMatch] = []
     @Published var searching = false
@@ -163,6 +166,11 @@ final class ReaderControls: ObservableObject {
     func clearSelection() {
         selection = nil
         selectionRect = nil
+        selectedMarkID = nil
+        deselectNativeSelection()
+    }
+
+    func deselectNativeSelection() {
         command("clearSelection", "")
     }
 
@@ -289,6 +297,25 @@ final class ReaderControls: ObservableObject {
 
 }
 
+private final class ReaderWKWebView: WKWebView {
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        false
+    }
+
+    override func buildMenu(with builder: any UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        guard builder.system == .context else { return }
+        builder.remove(menu: .standardEdit)
+        builder.remove(menu: .lookup)
+        builder.remove(menu: .share)
+        builder.remove(menu: .replace)
+        builder.remove(menu: .textStyle)
+        builder.remove(menu: .spelling)
+        builder.remove(menu: .speech)
+        builder.remove(menu: .format)
+    }
+}
+
 struct PublicationReader: UIViewRepresentable {
     enum TapZone: String {
         case left, center, right
@@ -348,6 +375,43 @@ struct PublicationReader: UIViewRepresentable {
                           chineseConversion: coordinator.importDirectory == nil ? controls.chineseConversion : .off, active: active,
                           tocRule: publication.tocRule, replacements: replacementRules ?? publication.replacements,
                           conversionOnly: publication.conversionOnly)
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: """
+            if (typeof Object.groupBy !== 'function') {
+              Object.groupBy = function (items, callbackFn) {
+                const obj = Object.create(null);
+                let i = 0;
+                for (const item of items) {
+                  const key = callbackFn(item, i++);
+                  if (!(key in obj)) obj[key] = [];
+                  obj[key].push(item);
+                }
+                return obj;
+              };
+            }
+            if (typeof Map.groupBy !== 'function') {
+              Map.groupBy = function (items, callbackFn) {
+                const map = new Map();
+                let i = 0;
+                for (const item of items) {
+                  const key = callbackFn(item, i++);
+                  const list = map.get(key);
+                  if (list) list.push(item);
+                  else map.set(key, [item]);
+                }
+                return map;
+              };
+            }
+            if (typeof Promise.withResolvers !== 'function') {
+              Promise.withResolvers = function () {
+                let resolve, reject;
+                const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+                return { promise, resolve, reject };
+              };
+            }
+            """,
+            injectionTime: .atDocumentStart, forMainFrameOnly: true
+        ))
         if let data = try? JSONEncoder().encode(input), let json = String(data: data, encoding: .utf8) {
             configuration.userContentController.addUserScript(WKUserScript(
                 source: "window.publicationInput = \(json)",
@@ -356,7 +420,10 @@ struct PublicationReader: UIViewRepresentable {
         }
 
         let frame = coordinator.importDirectory == nil ? .zero : CGRect(x: 0, y: 0, width: 390, height: 844)
-        let view = WKWebView(frame: frame, configuration: configuration)
+        let view = ReaderWKWebView(frame: frame, configuration: configuration)
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
         view.navigationDelegate = coordinator
         controls.view = view
         WKContentRuleListStore.default().compileContentRuleList(
@@ -449,11 +516,14 @@ struct PublicationReader: UIViewRepresentable {
                 finishValidation(.failure(PublicationError.invalid))
             } else if !closed {
                 reader.controls.ready = false
-                reader.onFailure(PublicationError.invalid.localizedDescription)
+                let detail = message?.trimmingCharacters(in: .whitespacesAndNewlines)
+                reader.onFailure(detail?.isEmpty == false ? detail! : PublicationError.invalid.localizedDescription)
             }
         }
 
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { fail() }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            fail("WebContent process terminated")
+        }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             fail(error.localizedDescription)
@@ -662,6 +732,8 @@ struct PublicationReader: UIViewRepresentable {
                         let spineHref = (body["spineHref"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                         let rawOffset = (body["textOffset"] as? Int) ?? (body["textOffset"] as? NSNumber)?.intValue
                         let textOffset = rawOffset.flatMap { $0 >= 0 ? $0 : nil }
+                        let annotationId = (body["annotationId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                        reader.controls.selectedMarkID = annotationId
                         reader.controls.selection = ReaderAnchor(
                             cfi: cfi,
                             text: text,
@@ -679,6 +751,7 @@ struct PublicationReader: UIViewRepresentable {
                     } else {
                         reader.controls.selection = nil
                         reader.controls.selectionRect = nil
+                        reader.controls.selectedMarkID = nil
                     }
                 case "search":
                     guard body["generation"] as? Int == reader.controls.searchGeneration else { break }

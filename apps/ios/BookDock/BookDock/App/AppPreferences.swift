@@ -3,6 +3,31 @@ import SwiftUI
 
 enum BookImportDestination: String, Codable, CaseIterable { case device, server }
 
+enum CoverDisplayMode: String, Codable, CaseIterable, Identifiable {
+    case fullBottom, crop2x3, crop3x4
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .fullBottom: return bookDockText("完整显示")
+        case .crop2x3: return bookDockText("2:3 裁剪")
+        case .crop3x4: return bookDockText("3:4 裁剪")
+        }
+    }
+
+    var aspectRatio: CGFloat {
+        switch self {
+        case .fullBottom, .crop2x3: return 2.0 / 3.0
+        case .crop3x4: return 3.0 / 4.0
+        }
+    }
+
+    var cropsToFill: Bool {
+        self != .fullBottom
+    }
+}
+
 struct DirectorySortPreference: Codable, Equatable {
     enum Mode: String, Codable, CaseIterable { case manual, name, bookCount, recentlyAdded, recentlyUpdated }
     enum Direction: String, Codable, CaseIterable { case asc, desc }
@@ -65,6 +90,7 @@ struct AppPreferences: Codable {
     var directoryModules: Set<DirectoryKind> = Set(DirectoryKind.allCases)
     var hiddenArchiveModules: Set<ArchiveModule> = []
     var automaticReadingTimer = true
+    var coverDisplayMode: CoverDisplayMode = .fullBottom
 
     init() {}
 
@@ -79,6 +105,7 @@ struct AppPreferences: Codable {
         directoryModules = try container.decodeIfPresent(Set<DirectoryKind>.self, forKey: .directoryModules) ?? Set(DirectoryKind.allCases)
         hiddenArchiveModules = try container.decodeIfPresent(Set<ArchiveModule>.self, forKey: .hiddenArchiveModules) ?? []
         automaticReadingTimer = try container.decodeIfPresent(Bool.self, forKey: .automaticReadingTimer) ?? true
+        coverDisplayMode = try container.decodeIfPresent(CoverDisplayMode.self, forKey: .coverDisplayMode) ?? .fullBottom
     }
 
     var visibleArchiveModules: [ArchiveModule] {

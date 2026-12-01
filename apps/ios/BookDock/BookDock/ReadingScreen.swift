@@ -107,6 +107,26 @@ struct ReadingScreen: View {
         return false
     }
 
+    private var contentsCoverBook: LibraryBookItem? {
+        switch publication.content {
+        case .server(let instance, let accountID, let bookVersionID, let revisionID):
+            guard server?.account == ServerAccount(instance: instance, id: accountID) else { return nil }
+            return .server(
+                ServerBook(
+                    id: bookVersionID,
+                    title: publication.title,
+                    format: publication.format,
+                    revisionId: revisionID,
+                    size: nil,
+                    coverKey: publication.coverKey
+                ),
+                downloaded: publication.usingDownload
+            )
+        case .device:
+            return publication.conversion.map { .device($0, readStatus: publication.readStatus ?? .idle) }
+        }
+    }
+
     private var deviceRecords: DeviceReadingRecords { DeviceReadingRecords(content: publication.content) }
     var annotationCommands: AnnotationCommands { AnnotationCommands(content: publication.content, remote: remoteStore) }
 
@@ -131,9 +151,23 @@ struct ReadingScreen: View {
         (systemColorScheme ?? colorScheme) == .dark
     }
 
+    private var backgroundCacheKey: String {
+        "bookdock.reader.lastBg.\(publication.content.bookKey).\(effectiveSystemDark ? "dark" : "light")"
+    }
+
+    private var fallbackBackgroundColor: Color {
+        if let hex = UserDefaults.standard.string(forKey: backgroundCacheKey),
+           let cached = ReaderControls.Layout.color(hex) {
+            return cached
+        }
+        return effectiveSystemDark
+            ? ReaderAppearance.Palette.night.swatchColor
+            : appearance.palette.swatchColor
+    }
+
     private var readingContent: some View {
         ZStack {
-            (controls.layout?.background ?? appearance.palette.swatchColor)
+            (controls.layout?.background ?? fallbackBackgroundColor)
                 .ignoresSafeArea()
 
             if initialized {
@@ -174,15 +208,34 @@ struct ReadingScreen: View {
             }
 
             if let selection = controls.selection {
+                let existingMark = controls.selectedMarkID.flatMap { id in
+                    records.marks.first { $0.id == id }
+                }
                 ReaderSelectionBubble(
                     rect: controls.selectionRect,
                     busy: busy,
+                    existingMark: existingMark,
                     onHighlight: { style, color in
-                        addMark(.highlight, at: selection, style: style.rawValue, color: color.rawValue)
-                        controls.clearSelection()
+                        if let existingMark {
+                            restyleMark(existingMark, style: style.rawValue, color: color.rawValue)
+                        } else {
+                            let newID = addMark(.highlight, at: selection, style: style.rawValue, color: color.rawValue)
+                            controls.selectedMarkID = newID
+                            controls.deselectNativeSelection()
+                        }
+                    },
+                    onDelete: existingMark.map { mark in
+                        {
+                            requestDelete(mark)
+                            controls.clearSelection()
+                        }
                     },
                     onNote: {
-                        draft = MarkDraft(anchor: selection, existing: nil, text: "")
+                        if let existingMark, existingMark.type == .note {
+                            draft = MarkDraft(anchor: selection, existing: existingMark, text: existingMark.note ?? "")
+                        } else {
+                            draft = MarkDraft(anchor: selection, existing: nil, text: "")
+                        }
                     },
                     onCopy: {
                         UIPasteboard.general.string = selection.text
@@ -355,11 +408,15 @@ struct ReadingScreen: View {
             }
         }
         .onChange(of: controls.position) { _, value in
-            guard isRemote, let value, value.fraction != nil else { return }
+            guard let value, value.fraction != nil else { return }
             defer { lastRecordedAnchor = value }
             guard let previous = lastRecordedAnchor, previous.cfi != value.cfi, controls.ready else { return }
             do {
-                try remoteStore?.enqueue(.progress(value, expectedUpdatedAt: nil), for: publication.content)
+                if isRemote {
+                    try remoteStore?.enqueue(.progress(value, expectedUpdatedAt: nil), for: publication.content)
+                } else {
+                    records = try deviceRecords.apply(.position(value.fraction))
+                }
             } catch { notice = error.localizedDescription }
         }
         .onReceive(remoteStore?.$changeCount.dropFirst().eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { _ in
@@ -372,6 +429,19 @@ struct ReadingScreen: View {
             syncChineseConversionFromTheme(value)
             controls.applyAppearance(appearance, theme: value)
         }
+        .onChange(of: controls.layout?.backgroundHex) { _, hex in
+            if let hex {
+                UserDefaults.standard.set(hex, forKey: backgroundCacheKey)
+            }
+        }
+        .onChange(of: controls.selectedMarkID) { _, markID in
+            guard let markID,
+                  let mark = records.marks.first(where: { $0.id == markID }),
+                  mark.type == .note else { return }
+            let anchor = controls.selection
+            controls.clearSelection()
+            draft = MarkDraft(anchor: anchor, existing: mark, text: mark.note ?? "")
+        }
         .onChange(of: controls.atBookEnd) { _, atEnd in
             if atEnd {
                 dismissedEndOfBook = false
@@ -381,10 +451,18 @@ struct ReadingScreen: View {
             appearance.reduceMotion = value
         }
         .onChange(of: colorScheme) { _, newScheme in
+            guard scenePhase == .active else { return }
             appearance.systemDark = (systemColorScheme ?? newScheme) == .dark
+        }
+        .onChange(of: systemColorScheme) { _, newScheme in
+            guard scenePhase == .active else { return }
+            appearance.systemDark = (newScheme ?? colorScheme) == .dark
         }
         .onChange(of: scenePhase) { _, phase in
             controls.command("setPrefetchActive", phase == .active)
+            if phase == .active {
+                appearance.systemDark = effectiveSystemDark
+            }
             if phase != .active { pendingReadingJump = nil }
             if phase != .active, timerStart != nil { stopTimer() }
         }
@@ -497,7 +575,7 @@ struct ReadingScreen: View {
                 )
             }
         }
-        .alert("BookDock", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+        .alert(bookDockText("书坞"), isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button(String(localized: "好"), role: .cancel) { notice = nil }
         } message: { Text(notice ?? "") }
     }
@@ -581,6 +659,8 @@ struct ReadingScreen: View {
             ReaderContentsSheet(
                 bookTitle: publication.title,
                 bookFormat: publication.format,
+                coverBook: contentsCoverBook,
+                server: server,
                 progressFraction: controls.position?.fraction,
                 chapters: controls.chapters,
                 currentChapter: controls.position?.chapter,
@@ -754,6 +834,10 @@ struct ReadingScreen: View {
 
     private func handleTapZone(_ zone: PublicationReader.TapZone) {
         if controls.footnoteOpen { return }
+        if controls.selection != nil {
+            controls.clearSelection()
+            return
+        }
         if resolvedScrolling || chromeVisible {
             chromeVisible.toggle()
             return
@@ -1051,7 +1135,7 @@ struct ReadingScreen: View {
         initialized = true
         if let server {
             async let refreshTheme = server.readerTheme(for: publication.content)
-            if !publication.usingDownload {
+            if isRemote && !publication.usingDownload {
                 do {
                     try await remoteStore?.refreshRecords(publication.content, from: server)
                 } catch where BookDockServer.isTransportFailure(error) || error is CancellationError {
@@ -1104,18 +1188,31 @@ struct ReadingScreen: View {
         controls.showMarks(records.marks, revision: publication.content.revisionID)
     }
 
+    @discardableResult
     func addMark(_ type: ReaderMarkType, at anchor: ReaderAnchor, note: String? = nil, style: String? = nil,
                  color: String? = nil, images: [ReaderContentImage]? = nil,
-                 visibility: ReaderVisibility? = nil) {
+                 visibility: ReaderVisibility? = nil) -> String {
+        let markID = UUID().uuidString
         run {
             let resolvedStyle = style ?? (type == .highlight ? "highlight" : "underline")
             let resolvedColor = color ?? "yellow"
-            let initial = ReaderMark(id: UUID().uuidString, type: type, cfiRange: anchor.cfi,
+            let initial = ReaderMark(id: markID, type: type, cfiRange: anchor.cfi,
                 cfiAnchor: type == .bookmark ? anchor.cfi : nil, text: anchor.text ?? "", note: note,
                 chapter: anchor.chapter, style: resolvedStyle,
                 color: resolvedColor, revisionId: publication.content.revisionID, locationAvailable: true,
                 visibility: isRemote && type == .note ? visibility : nil)
             try annotationCommands.saveMark(initial, creating: true, images: images)
+            try refreshAnnotations()
+        }
+        return markID
+    }
+
+    func restyleMark(_ mark: ReaderMark, style: String, color: String) {
+        run {
+            var edited = mark
+            edited.style = style
+            edited.color = color
+            try annotationCommands.saveMark(edited, creating: false)
             try refreshAnnotations()
         }
     }
@@ -1428,7 +1525,7 @@ struct ReadingScreen: View {
             engine = .instance(server: server, account: account, serviceID: serviceID, voice: speechPrefs.voiceID)
         }
         controls.stopAutoReading()
-        controls.speech.start(engine: engine, rate: speechPrefs.rate)
+        controls.speech.start(engine: engine, rate: speechPrefs.rate, title: publication.title)
         return controls.speech.state == .preparing
     }
 

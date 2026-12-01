@@ -5,6 +5,7 @@ import { ttsBoundaryRange } from './reader-core.js'
 import { applyReplacementsWithWorker, applyTitleReplacementsWithWorker } from './reader-core.js'
 
 const reader = document.querySelector('foliate-view')
+reader.setAttribute('touch-annotation-hit-area', '')
 const send = (type, fields = {}) => window.webkit.messageHandlers.reader.postMessage({ type, ...fields })
 const { EPUB, configure, ZipReader, BlobReader, BlobWriter, TextWriter, FootnoteHandler } = globalThis.FoliateReader
 
@@ -448,22 +449,36 @@ async function loadPublication() {
   const worker = () => new Worker(workerURL)
   const rewrite = async (markup, type, href) => {
     const safe = securePublicationMarkup(markup, type)
-    const replaced = replacements.length ? await applyReplacementsWithWorker(worker, safe, type, href) : safe
+    const replaced = replacements.length ? await applyReplacementsWithWorker(worker, safe, replacements, type, href) : safe
     if (!convert) return replaced
     const doc = new DOMParser().parseFromString(replaced, type)
     return doc.querySelector('parsererror') ? replaced : new XMLSerializer().serializeToString(convertPublicationText(doc, convert))
   }
   if (convert || replacements.length) {
     const titleRules = replacements.filter(rule => (rule.effectiveEnabled ?? rule.enabled) && rule.matchType === 'pattern' && rule.applyTo !== 'content')
-    const replaceContents = items => items && Promise.all(items.map(async item => {
-      let label = item.label
-      if (typeof label === 'string') {
-        if (titleRules.length) [label] = await applyTitleReplacementsWithWorker([label], titleRules, worker)
-        if (convert) label = convert(label)
+    if (book.toc?.length) {
+      const labels = []
+      const collect = items => {
+        for (const item of items ?? []) {
+          if (typeof item.label === 'string') labels.push(item.label)
+          collect(item.subitems)
+        }
       }
-      return { ...item, label, subitems: await replaceContents(item.subitems) }
-    }))
-    book.toc = await replaceContents(book.toc)
+      if (titleRules.length) collect(book.toc)
+      const replaced = titleRules.length && labels.length
+        ? await applyTitleReplacementsWithWorker(labels, titleRules, worker)
+        : null
+      let index = 0
+      const apply = items => items?.map(item => {
+        let label = item.label
+        if (typeof label === 'string') {
+          if (replaced) label = replaced[index++]
+          if (convert) label = convert(label)
+        }
+        return { ...item, label, subitems: apply(item.subitems) }
+      })
+      book.toc = apply(book.toc)
+    }
     for (const section of book.sections) {
       const createDocument = section.createDocument
       if (createDocument) section.createDocument = async () => {
@@ -575,13 +590,17 @@ async function loadPublication() {
     }
     return null
   }
+  let nativeSelectionDocument
   const selection = (doc, index) => {
     const value = doc.getSelection()
     const text = value?.toString().trim()
     if (!value?.rangeCount || value.isCollapsed || !text) {
+      if (doc !== nativeSelectionDocument) return
+      nativeSelectionDocument = null
       void send('selection').catch(() => {})
       return
     }
+    nativeSelectionDocument = doc
     const range = value.getRangeAt(0)
     publishAutoEvent('textSelectionStart')
     const cfi = reader.getCFI(index, range)
@@ -628,18 +647,11 @@ async function loadPublication() {
     for (const name of ['touchmove', 'touchend', 'wheel']) {
       doc?.addEventListener(name, observeGesture, { passive: true, capture: true })
     }
-    doc?.addEventListener('click', event => {
-      if (event.defaultPrevented) return
-      if (event.target?.closest?.('a, button, input, textarea, select, audio, video')) return
-      const current = doc.getSelection()
-      if (current && !current.isCollapsed && current.toString().trim()) return
-      const width = window.innerWidth || doc.documentElement.clientWidth || 1
-      const rect = doc.defaultView?.frameElement?.getBoundingClientRect?.()
-      const clientX = rect ? (rect.left + event.clientX) : event.clientX
-      const ratio = clientX / width
-      const zone = ratio < 0.28 ? 'left' : ratio > 0.72 ? 'right' : 'center'
-      void send('tap', { zone }).catch(() => {})
-    })
+  })
+  reader.addEventListener('click-view', ({ detail: { x } }) => {
+    const ratio = x / (window.innerWidth || 1)
+    const zone = ratio < 0.28 ? 'left' : ratio > 0.72 ? 'right' : 'center'
+    void send('tap', { zone }).catch(() => {})
   })
   reader.addEventListener('draw-annotation', ({ detail: { draw, annotation, doc, range } }) => {
     const colors = { yellow: '#eab308', red: '#ef4444', purple: '#a855f7', blue: '#3b82f6', green: '#22c55e' }
@@ -649,6 +661,38 @@ async function loadPublication() {
     const writingMode = element && doc?.defaultView?.getComputedStyle(element).writingMode
     if (annotation.style === 'highlight') draw(Overlayer.highlight, manualHighlightOptions(color, darkAnnotationTheme, writingMode))
     else draw(Overlayer.ink, { color, style: annotation.style, writingMode })
+  })
+  reader.addEventListener('show-annotation', ({ detail: { value, range, index, rect: hitRect } }) => {
+    if (!range || !paintedMarks.some(mark => mark.value === value)) return
+    const separator = value.lastIndexOf('|')
+    if (separator <= 0) return
+    const cfi = value.slice(0, separator)
+    const annotationId = value.slice(separator + 1)
+    const document = range.startContainer.ownerDocument
+    const box = hitRect ?? range.getBoundingClientRect()
+    const frame = document?.defaultView?.frameElement?.getBoundingClientRect?.()
+    const rect = box ? {
+      x: (frame ? frame.left : 0) + box.left,
+      y: (frame ? frame.top : 0) + box.top,
+      width: box.right - box.left,
+      height: box.bottom - box.top,
+    } : null
+    const text = range.toString().trim()
+    const spineHref = typeof index === 'number' && typeof book.sections?.[index]?.id === 'string'
+      ? book.sections[index].id
+      : null
+    const textOffset = selectionTextOffset(document, range)
+    nativeSelectionDocument = null
+    document.getSelection()?.removeAllRanges()
+    void send('selection', {
+      cfi,
+      text: text || ' ',
+      chapter: position?.chapter,
+      rect,
+      spineHref,
+      textOffset,
+      annotationId,
+    }).catch(() => {})
   })
   reader.addEventListener('create-overlay', () => {
     for (const mark of paintedMarks) void reader.addAnnotation(mark).catch(() => {})
@@ -684,6 +728,7 @@ async function loadPublication() {
   reader.renderer.style.setProperty('--bd-tts-highlight', '#86b7ee')
   reader.renderer.style.setProperty('--bd-tts-word-highlight', '#4282cf')
   const layout = await appearance.apply(window.publicationInput.appearance, false)
+  if (layout) await send('appearance-layout', { layout })
   const progress = getProgressRestoreTarget(window.publicationInput.progress)
   const lastLocation = progress.contentCfi || (progress.fraction === undefined ? window.publicationInput.position : '')
   await reader.init({ lastLocation, showTextStart: true })
@@ -853,6 +898,7 @@ async function loadPublication() {
       }
     },
     clearSelection: () => {
+      nativeSelectionDocument = null
       for (const view of reader.renderer?.getContents?.() ?? []) {
         view.doc?.getSelection?.()?.removeAllRanges?.()
       }
@@ -899,7 +945,7 @@ document.addEventListener('visibilitychange', () => {
 try {
   await loadPublication()
 } catch (error) {
-  await send('failed', { reason: error.message }).catch(() => {})
+  await send('failed', { reason: error?.message || String(error) }).catch(() => {})
 }
 window.addEventListener('pagehide', () => {
   historyAutoHide?.dispose()

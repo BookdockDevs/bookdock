@@ -300,11 +300,20 @@ struct ReaderBottomBar: View {
     }
 }
 
+private struct SelectionBubbleSizeKey: PreferenceKey {
+    static var defaultValue: CGSize = .zero
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        value = nextValue()
+    }
+}
+
 struct ReaderSelectionBubble: View {
     let rect: CGRect?
     let busy: Bool
+    var existingMark: ReaderMark? = nil
     var initialShowStyleBar = false
     let onHighlight: (ReaderHighlightStyle, ReaderHighlightColor) -> Void
+    let onDelete: (() -> Void)?
     let onNote: () -> Void
     let onCopy: () -> Void
     let onTranslate: (() -> Void)?
@@ -314,14 +323,27 @@ struct ReaderSelectionBubble: View {
 
     @State private var showStyleBar: Bool
     @State private var memory: ReaderHighlightMemory
-    @State private var selectedStyle: ReaderHighlightStyle
-    @State private var selectedColor: ReaderHighlightColor
+    @State private var draftStyle: ReaderHighlightStyle
+    @State private var draftColor: ReaderHighlightColor
+    @State private var bubbleSize: CGSize = .zero
+
+    private var showsStyleBar: Bool { showStyleBar || existingMark != nil }
+
+    private var selectedStyle: ReaderHighlightStyle {
+        existingMark.flatMap { ReaderHighlightStyle(rawValue: $0.style) } ?? draftStyle
+    }
+
+    private var selectedColor: ReaderHighlightColor {
+        existingMark.flatMap { ReaderHighlightColor(rawValue: $0.color) } ?? draftColor
+    }
 
     init(
         rect: CGRect?,
         busy: Bool,
+        existingMark: ReaderMark? = nil,
         initialShowStyleBar: Bool = false,
         onHighlight: @escaping (ReaderHighlightStyle, ReaderHighlightColor) -> Void,
+        onDelete: (() -> Void)? = nil,
         onNote: @escaping () -> Void,
         onCopy: @escaping () -> Void,
         onTranslate: (() -> Void)? = nil,
@@ -331,8 +353,10 @@ struct ReaderSelectionBubble: View {
     ) {
         self.rect = rect
         self.busy = busy
+        self.existingMark = existingMark
         self.initialShowStyleBar = initialShowStyleBar
         self.onHighlight = onHighlight
+        self.onDelete = onDelete
         self.onNote = onNote
         self.onCopy = onCopy
         self.onTranslate = onTranslate
@@ -340,39 +364,60 @@ struct ReaderSelectionBubble: View {
         self.onReplace = onReplace
         self.onShare = onShare
         let loaded = ReaderPreferencesStore.loadHighlightMemory()
-        _showStyleBar = State(initialValue: initialShowStyleBar)
+        _showStyleBar = State(initialValue: initialShowStyleBar || existingMark != nil)
         _memory = State(initialValue: loaded)
-        _selectedStyle = State(initialValue: loaded.style)
-        _selectedColor = State(initialValue: loaded.color(for: loaded.style))
+        _draftStyle = State(initialValue: loaded.style)
+        _draftColor = State(initialValue: loaded.color(for: loaded.style))
     }
 
     var body: some View {
         GeometryReader { geo in
             let target = resolvedPosition(in: geo.size)
             VStack(spacing: 8) {
-                if showStyleBar {
+                if showsStyleBar {
                     styleBarContent
                         .transition(.scale(scale: 0.92).combined(with: .opacity))
                 }
+                fittedBubbleContent(maxWidth: max(0, geo.size.width - 24))
+            }
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: SelectionBubbleSizeKey.self, value: proxy.size)
+                }
+            }
+            .onPreferenceChange(SelectionBubbleSizeKey.self) { newSize in
+                if newSize != .zero {
+                    bubbleSize = newSize
+                }
+            }
+            .animation(.snappy(duration: 0.18), value: showsStyleBar)
+            .position(x: target.x, y: target.y)
+        }
+    }
+
+    @ViewBuilder
+    private func fittedBubbleContent(maxWidth: CGFloat) -> some View {
+        ViewThatFits(in: .horizontal) {
+            bubbleContent
+            ScrollView(.horizontal, showsIndicators: false) {
                 bubbleContent
             }
-            .animation(.snappy(duration: 0.18), value: showStyleBar)
-            .position(x: target.x, y: target.y)
+            .frame(maxWidth: maxWidth)
+            .clipShape(Capsule())
         }
     }
 
     private var bubbleContent: some View {
         HStack(spacing: 0) {
             Button {
-                if showStyleBar {
-                    commitHighlight(style: selectedStyle, color: selectedColor)
-                } else {
+                if existingMark == nil {
                     showStyleBar = true
                 }
+                commitHighlight(style: selectedStyle, color: selectedColor)
             } label: {
                 Text(bookDockText("划线"))
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(showStyleBar ? Color.accentColor : Color.primary)
+                    .foregroundStyle(showsStyleBar ? Color.accentColor : Color.primary)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
             }
@@ -451,6 +496,21 @@ struct ReaderSelectionBubble: View {
                 }
                 .disabled(busy)
             }
+
+            if existingMark != nil, let onDelete {
+                Divider()
+                    .frame(height: 16)
+
+                Button(role: .destructive, action: onDelete) {
+                    Image(systemName: "trash")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 10)
+                }
+                .disabled(busy)
+                .accessibilityLabel(bookDockText("删除"))
+            }
         }
         .foregroundStyle(.primary)
         .readerGlass(in: Capsule())
@@ -462,8 +522,13 @@ struct ReaderSelectionBubble: View {
                 ForEach(ReaderHighlightStyle.allCases) { style in
                     let active = selectedStyle == style
                     Button {
-                        selectedStyle = style
-                        selectedColor = memory.color(for: style)
+                        let color = memory.color(for: style)
+                        if existingMark != nil {
+                            commitHighlight(style: style, color: color)
+                        } else {
+                            draftStyle = style
+                            draftColor = color
+                        }
                     } label: {
                         HighlightStyleGlyph(style: style, color: selectedColor.color)
                             .frame(width: 30, height: 30)
@@ -474,6 +539,8 @@ struct ReaderSelectionBubble: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(style.label)
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                    .disabled(busy)
                 }
             }
 
@@ -497,6 +564,7 @@ struct ReaderSelectionBubble: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(item.label)
+                    .accessibilityAddTraits(active ? .isSelected : [])
                     .disabled(busy)
                 }
             }
@@ -507,6 +575,10 @@ struct ReaderSelectionBubble: View {
     }
 
     private func commitHighlight(style: ReaderHighlightStyle, color: ReaderHighlightColor) {
+        if existingMark == nil {
+            draftStyle = style
+            draftColor = color
+        }
         var next = memory
         next.remember(style: style, color: color)
         memory = next
@@ -515,20 +587,23 @@ struct ReaderSelectionBubble: View {
     }
 
     private func resolvedPosition(in size: CGSize) -> CGPoint {
-        let halfWidth: CGFloat = showStyleBar ? 148 : 112
+        let measuredHalfWidth = bubbleSize.width > 0 ? bubbleSize.width / 2 : (showsStyleBar ? 160 : 150)
+        let halfWidth = min(measuredHalfWidth, max(0, (size.width - 24) / 2))
         let safeMinX = halfWidth + 12
         let safeMaxX = max(safeMinX, size.width - halfWidth - 12)
-        let extraHeight: CGFloat = showStyleBar ? 24 : 0
+        let measuredHalfHeight = bubbleSize.height > 0 ? bubbleSize.height / 2 : (showsStyleBar ? 48 : 22)
+        let extraHeight: CGFloat = showsStyleBar ? 24 : 0
 
         guard let rect, rect.width > 0 || rect.height > 0 else {
             return CGPoint(x: size.width / 2, y: max(110, size.height * 0.42))
         }
 
         let clampedX = min(max(rect.midX, safeMinX), safeMaxX)
-        let aboveY = rect.minY - 34 - extraHeight
-        let belowY = rect.maxY + 34 + extraHeight
-        let minTopY: CGFloat = 72 + extraHeight
-        let y = aboveY >= minTopY ? aboveY : min(size.height - 140, belowY)
+        let aboveY = rect.minY - 12 - measuredHalfHeight
+        let belowY = rect.maxY + 12 + measuredHalfHeight
+        let minTopY: CGFloat = 60 + measuredHalfHeight
+        let maxBottomY = max(minTopY, size.height - 80 - measuredHalfHeight - extraHeight)
+        let y = aboveY >= minTopY ? aboveY : min(maxBottomY, belowY)
         return CGPoint(x: clampedX, y: y)
     }
 }

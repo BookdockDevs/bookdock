@@ -1,1 +1,3 @@
+"CFBundleDisplayName" = "BookDock";
 "NSLocalNetworkUsageDescription" = "Connect to your BookDock server on the local network.";
+"NSPhotoLibraryAddUsageDescription" = "Save shared reading card images to your photo library.";

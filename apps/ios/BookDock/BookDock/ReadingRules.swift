@@ -299,21 +299,48 @@ extension BookDockServer {
 
     private func accountRuleCatalog<Rule: Codable>(_ resource: RuleResource) async throws -> [Rule] {
         guard let account else { throw ServerError.status(401) }
-        let key = accountRuleCatalogKey(resource, account: account)
         do {
             let fetched: [Rule] = try await get([resource.rawValue])
             guard self.account == account else { throw ServerError.status(403) }
-            if let data = try? JSONEncoder().encode(fetched) { UserDefaults.standard.set(data, forKey: key) }
+            try? saveRuleCatalog(fetched, resource: resource, account: account)
             return fetched
         } catch where Self.isTransportFailure(error) {
-            guard self.account == account, let data = UserDefaults.standard.data(forKey: key),
-                  let cached = try? JSONDecoder().decode([Rule].self, from: data) else { throw error }
+            guard self.account == account, let cached: [Rule] = cachedRuleCatalog(resource, account: account) else { throw error }
             return cached
         }
     }
 
     private func accountRuleCatalogKey(_ resource: RuleResource, account: ServerAccount) -> String {
         "bookdock.reader.rules." + ReadingContent.hash([account.instance.absoluteString, account.id, resource.rawValue])
+    }
+
+    private func ruleCatalogCacheURL(_ resource: RuleResource, account: ServerAccount) -> URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let scope = ReadingContent.hash([account.instance.absoluteString, account.id, resource.rawValue])
+        return caches.appendingPathComponent("RuleCatalogs", isDirectory: true)
+            .appendingPathComponent(scope + ".json")
+    }
+
+    private func cachedRuleCatalog<Rule: Codable>(_ resource: RuleResource, account: ServerAccount) -> [Rule]? {
+        let url = ruleCatalogCacheURL(resource, account: account)
+        if let data = try? Data(contentsOf: url),
+           let rules = try? JSONDecoder().decode([Rule].self, from: data) {
+            return rules
+        }
+        let legacyKey = accountRuleCatalogKey(resource, account: account)
+        if let legacy = UserDefaults.standard.data(forKey: legacyKey),
+           let rules = try? JSONDecoder().decode([Rule].self, from: legacy) {
+            try? saveRuleCatalog(rules, resource: resource, account: account)
+            return rules
+        }
+        return nil
+    }
+
+    private func saveRuleCatalog<Rule: Codable>(_ rules: [Rule], resource: RuleResource, account: ServerAccount) throws {
+        let url = ruleCatalogCacheURL(resource, account: account)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(rules).write(to: url, options: .atomic)
+        UserDefaults.standard.removeObject(forKey: accountRuleCatalogKey(resource, account: account))
     }
 
     func uploadDeviceRule<Rule: Codable & Identifiable>(_ resource: RuleResource, id: String, fields: [String: Any],
@@ -323,11 +350,10 @@ extension BookDockServer {
         payload["deviceRuleId"] = id
         let receipt: Rule = try await readingMutation("POST", [resource.rawValue], payload)
         guard self.account == account else { throw ServerError.status(403) }
-        let key = accountRuleCatalogKey(resource, account: account)
-        var cached = UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode([Rule].self, from: $0) } ?? []
+        var cached: [Rule] = cachedRuleCatalog(resource, account: account) ?? []
         if let existing = cached.firstIndex(where: { $0.id == receipt.id }) { cached[existing] = receipt }
         else { cached.append(receipt) }
-        UserDefaults.standard.set(try JSONEncoder().encode(cached), forKey: key)
+        try saveRuleCatalog(cached, resource: resource, account: account)
         try ReadingRules.rememberUpload(id, reference: AccountReadingResource(account: account, id: receipt.id), resource: resource)
     }
 

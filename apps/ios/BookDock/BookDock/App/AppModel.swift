@@ -323,6 +323,10 @@ final class AppModel {
     }
 
     private static let viewModeKey = "bookdock.library.viewMode"
+    private static let sortByKey = "bookdock.library.sortBy"
+    private static let sortOrderKey = "bookdock.library.sortOrder"
+    private static let sourceFilterKey = "bookdock.library.sourceFilter"
+    private static let showsHiddenBooksKey = "bookdock.library.showsHiddenBooks"
     private static let searchHistoryKey = "bookdock.library.searchHistory"
 
     private(set) var server: BookDockServer?
@@ -372,14 +376,22 @@ final class AppModel {
     var selectedShelf: ServerShelf?
     var selectedCategory: ServerCategory?
     var selectedTag: ServerTag?
-    var sourceFilter: LibrarySourceFilter = .all
+    var sourceFilter: LibrarySourceFilter {
+        didSet { UserDefaults.standard.set(sourceFilter.rawValue, forKey: Self.sourceFilterKey) }
+    }
     var formatFilter: String? = nil
     var authorFilter: String? = nil
     var seriesFilter: String? = nil
-    var showsHiddenBooks = false
+    var showsHiddenBooks: Bool {
+        didSet { UserDefaults.standard.set(showsHiddenBooks, forKey: Self.showsHiddenBooksKey) }
+    }
     var readStatusFilter: ReaderReadStatus? = nil
-    var sortBy: BookSortField = .lastReadAt
-    var sortOrder: BookSortOrder = .desc
+    var sortBy: BookSortField {
+        didSet { UserDefaults.standard.set(sortBy.rawValue, forKey: Self.sortByKey) }
+    }
+    var sortOrder: BookSortOrder {
+        didSet { UserDefaults.standard.set(sortOrder.rawValue, forKey: Self.sortOrderKey) }
+    }
     var searchText: String = ""
 
     var viewMode: LibraryViewMode {
@@ -414,6 +426,10 @@ final class AppModel {
         } else {
             self.viewMode = LibraryViewMode(rawValue: raw ?? "") ?? .grid2
         }
+        self.sourceFilter = LibrarySourceFilter(rawValue: UserDefaults.standard.string(forKey: Self.sourceFilterKey) ?? "") ?? .all
+        self.showsHiddenBooks = UserDefaults.standard.bool(forKey: Self.showsHiddenBooksKey)
+        self.sortBy = BookSortField(rawValue: UserDefaults.standard.string(forKey: Self.sortByKey) ?? "") ?? .lastReadAt
+        self.sortOrder = BookSortOrder(rawValue: UserDefaults.standard.string(forKey: Self.sortOrderKey) ?? "") ?? .desc
         self.searchHistory = UserDefaults.standard.stringArray(forKey: Self.searchHistoryKey) ?? []
     }
 
@@ -484,14 +500,21 @@ final class AppModel {
             .map { LibraryBookItem.device($0, readStatus: deviceReadStatuses[$0.id] ?? .idle) }
         let cached = Dictionary(downloadedBooks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let online = Set(serverRecentBooks.map(\.id))
-        let onlineRows = serverRecentBooks.map { book in
-            if let offline = cached[book.id], (offline.lastReadAt ?? 0) > (book.lastReadAt ?? 0) { return offline }
-            return book
-        }
+        let onlineRows = serverRecentBooks.map { mergingDownloadProgress(into: $0, from: cached[$0.id]) }
         let remote = (onlineRows + downloadedBooks.filter { !online.contains($0.id) })
             .map { LibraryBookItem.server($0, downloaded: cached[$0.id] != nil) }
         return Array((device + remote).filter { $0.progress != nil && $0.readStatus == .reading }
             .sorted { ($0.lastReadAt ?? 0, $0.id) > ($1.lastReadAt ?? 0, $1.id) }.prefix(8))
+    }
+
+    private func mergingDownloadProgress(into book: ServerBook, from offline: ServerBook?) -> ServerBook {
+        guard let offline, offline.revisionId == book.revisionId,
+              (offline.lastReadAt ?? 0) > (book.lastReadAt ?? 0) else { return book }
+        var updated = book
+        updated.lastReadAt = offline.lastReadAt
+        updated.progress = offline.progress ?? book.progress
+        updated.readStatus = offline.readStatus ?? book.readStatus
+        return updated
     }
 
     func setNormalizeTitle(_ enabled: Bool) async throws {
@@ -519,7 +542,7 @@ final class AppModel {
     var directoryShelves: [ServerShelf] {
         let local = deviceTaxonomy.shelves.filter { $0.id.hasPrefix("device:") }
         let deviceCounts = Dictionary(uniqueKeysWithValues: deviceTaxonomy.shelves.map { ($0.id, $0.bookCount) })
-        let accountShelves = shelves.map { shelf in
+        let accountShelves = shelves.filter { showsHiddenBooks || !$0.hidden }.map { shelf in
             var combined = shelf
             let count = accountShelfKey(shelf.id).flatMap { deviceCounts[$0] } ?? 0
             combined.bookCount = (usesServerDirectory ? shelf.bookCount : 0) + (usesDeviceDirectory ? count : 0)
@@ -544,7 +567,7 @@ final class AppModel {
     var deviceMembershipShelves: [ServerShelf] { deviceTaxonomy.shelves }
 
     var directoryCategories: [ServerCategory] {
-        let remote = usesServerDirectory ? categories : []
+        let remote = usesServerDirectory ? categories.filter { showsHiddenBooks || !$0.hidden } : []
         guard usesDeviceDirectory else { return sortedDirectory(remote, kind: .category) }
         let local = Dictionary(uniqueKeysWithValues: deviceTaxonomy.categories.map { ($0.path.map { Data($0.utf8) }, $0) })
         let remotePaths = Set(remote.map { $0.path.map { Data($0.utf8) } })
@@ -561,7 +584,7 @@ final class AppModel {
     }
 
     var directoryTags: [ServerTag] {
-        let remote = usesServerDirectory ? tags : []
+        let remote = usesServerDirectory ? tags.filter { showsHiddenBooks || !$0.hidden } : []
         guard usesDeviceDirectory else { return sortedDirectory(remote, kind: .tag) }
         let local = Dictionary(uniqueKeysWithValues: deviceTaxonomy.tags.map { (Data($0.name.utf8), $0) })
         let remoteNames = Set(remote.map { Data($0.name.utf8) })
@@ -572,6 +595,52 @@ final class AppModel {
             return combined
         } + deviceTaxonomy.tags.filter { !remoteNames.contains(Data($0.name.utf8)) }
         return sortedDirectory(merged, kind: .tag)
+    }
+
+    var personalLibraryCount: Int {
+        let deviceCount = deviceBooks.filter { deviceTaxonomy.visibleIDs.contains($0.id.uuidString) }.count
+        if activeLibrary == nil {
+            let serverCount = serverBooks.filter { showsHiddenBooks || !isServerBookHidden($0) }.count
+            return deviceCount + serverCount
+        }
+        return deviceCount + (privateLibrary?.workCount ?? 0)
+    }
+
+    var uncategorizedCount: Int {
+        let serverUncategorized = serverBooks.filter {
+            (showsHiddenBooks || !isServerBookHidden($0)) && ($0.categoryPath?.isEmpty != false)
+        }.count
+        if activeLibrary == nil {
+            let deviceUncategorized = deviceBooks.filter {
+                deviceTaxonomy.visibleIDs.contains($0.id.uuidString)
+                    && (deviceCatalogSnapshot.membership[$0.id.uuidString]?.categoryPath?.isEmpty != false)
+            }.count
+            return deviceUncategorized + serverUncategorized
+        }
+        return serverUncategorized
+    }
+
+    var recentlyDeletedCount: Int {
+        recentlyDeleted.count
+    }
+
+    func isServerBookHidden(_ book: ServerBook) -> Bool {
+        if book.hidden == true { return true }
+        if book.sharedLibraryId == nil, let shelfID = book.shelfId,
+           shelves.contains(where: { $0.hidden && $0.id == shelfID }) {
+            return true
+        }
+        if let bookPath = book.categoryPath, !bookPath.isEmpty,
+           categories.contains(where: { $0.hidden && !$0.path.isEmpty && bookPath.starts(with: $0.path) }) {
+            return true
+        }
+        if let bookTags = book.tags, !bookTags.isEmpty {
+            let hiddenTags = Set(tags.filter(\.hidden).map(\.name))
+            if bookTags.contains(where: { hiddenTags.contains($0) }) {
+                return true
+            }
+        }
+        return false
     }
 
     func directorySort(_ kind: DirectoryKind) -> DirectorySortPreference {
@@ -725,7 +794,9 @@ final class AppModel {
         if showServer {
             let filter = currentQueryFilter
             let membership = DeviceCatalogStore.Filter(shelfId: filter.shelfId, categoryPath: filter.categoryPath, tag: filter.tag)
-            let listed = sourceFilter == .downloaded ? serverBooks.filter { downloadedIDs.contains($0.id) } : serverBooks
+            let offlineByID = Dictionary(downloadedBooks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let rawListed = sourceFilter == .downloaded ? serverBooks.filter { downloadedIDs.contains($0.id) } : serverBooks
+            let listed = rawListed.map { mergingDownloadProgress(into: $0, from: offlineByID[$0.id]) }
             let listedIDs = Set(listed.map(\.id))
             let fallback = downloadedBooks.filter { !listedIDs.contains($0.id) }
             let serverFiltered = serverBookListing == .paginated(filter)
@@ -745,8 +816,10 @@ final class AppModel {
     private func applyLocalSearchAndFormat(to items: [LibraryBookItem], serverFiltered: Bool = false) -> [LibraryBookItem] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return items.filter { item in
-            if !viewingRecentlyDeleted && !showsHiddenBooks &&
-                (item.deviceBook?.hidden == true || item.serverBook?.hidden == true) { return false }
+            if !viewingRecentlyDeleted && !showsHiddenBooks {
+                if item.deviceBook?.hidden == true { return false }
+                if let serverBook = item.serverBook, isServerBookHidden(serverBook) { return false }
+            }
             if let authorFilter, !serverFiltered {
                 let authors = item.deviceBook?.authors ?? item.serverBook?.authors ?? item.author.map { [$0] } ?? []
                 if !authors.contains(where: { $0.localizedCaseInsensitiveCompare(authorFilter) == .orderedSame }) { return false }
@@ -1707,7 +1780,7 @@ final class AppModel {
     private func refreshServerTaxonomySilently() async {
         guard let server else { return }
         let privateLibraryID = privateLibrary?.id
-        async let fetchedShelves = try? server.shelves()
+        async let fetchedShelves = try? server.shelves(showHidden: true)
         async let fetchedTags = try? server.tags()
         async let fetchedCategories: [ServerCategory]? = {
             guard let libID = privateLibraryID else { return nil }
@@ -1720,8 +1793,8 @@ final class AppModel {
             try? reloadDeviceCatalog()
         }
         if activeLibrary == nil {
-            if let newTags { tags = newTags.filter { !$0.hidden } }
-            if let newCategories { categories = newCategories.filter { !$0.hidden } }
+            if let newTags { tags = newTags }
+            if let newCategories { categories = newCategories }
         }
     }
 
@@ -1844,7 +1917,7 @@ final class AppModel {
     func refreshAll() async throws {
         guard let server else { return }
         async let libsTask = server.allLibraries()
-        async let shelvesTask = server.shelves()
+        async let shelvesTask = server.shelves(showHidden: true)
         let libs = try await libsTask
         let fetchedShelves = (try? await shelvesTask) ?? []
         guard self.server === server, !Task.isCancelled else { return }
@@ -1894,7 +1967,7 @@ final class AppModel {
                 return try await CatalogSync.shared.refresh(libraryID: targetLibraryID, server: server)
             } catch {
                 if case ReaderServiceError.busy = error, let account {
-                    return try? CatalogSync.shared.entries(for: targetLibraryID, account: account)
+                    return try? await CatalogSync.shared.entries(for: targetLibraryID, account: account)
                 }
                 if await BookDockServer.isTransportFailure(error) { throw error }
                 // Older instances and catalogs over the sync limit use pagination.
@@ -1939,8 +2012,8 @@ final class AppModel {
                 }
             }
             if loadDirectory {
-                categories = fetchedCategories.filter { !$0.hidden }
-                tags = fetchedTags.filter { !$0.hidden }
+                categories = fetchedCategories
+                tags = fetchedTags
                 loadedDirectoryID = targetLibraryID
             }
         } catch {
@@ -2559,7 +2632,7 @@ extension AppModel {
         try reloadDeviceCatalog()
         applyFilters()
         if let server {
-            let updated = try await server.shelves(showHidden: visible)
+            let updated = try await server.shelves(showHidden: true)
             guard self.server === server, showsHiddenBooks == visible else { return }
             shelves = updated
             try reloadDeviceCatalog()
@@ -2587,7 +2660,7 @@ extension AppModel {
             guard let server else { throw ServerError.status(401) }
             let updated = try await server.updateShelfVisibility(shelf.id, pinned: pinned, hidden: hidden)
             guard self.server === server else { return }
-            let reloaded = try await server.shelves(showHidden: showsHiddenBooks)
+            let reloaded = try await server.shelves(showHidden: true)
             guard self.server === server else { return }
             shelves = reloaded
             if selectedShelf?.id == shelf.id { selectedShelf = updated }

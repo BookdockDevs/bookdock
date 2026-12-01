@@ -168,7 +168,7 @@ struct BookMetadataEditSheet: View {
             } message: {
                 Text(bookDockText("将清除手动修改和刮削信息，恢复书籍原始元数据。"))
             }
-            .alert("BookDock", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            .alert(bookDockText("书坞"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
                 Button(bookDockText("好"), role: .cancel) {}
             } message: {
                 Text(errorMessage ?? "")
@@ -731,7 +731,7 @@ struct BookMetadataLookupSheet: View {
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
-            .alert("BookDock", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            .alert(bookDockText("书坞"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
                 Button(bookDockText("好"), role: .cancel) {}
             } message: {
                 Text(errorMessage ?? "")
@@ -1043,7 +1043,7 @@ private struct MetadataLookupDetailView: View {
         }
         .navigationTitle(bookDockText("刮削结果详情"))
         .navigationBarTitleDisplayMode(.inline)
-        .alert("BookDock", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+        .alert(bookDockText("书坞"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button(bookDockText("好"), role: .cancel) {}
         } message: {
             Text(errorMessage ?? "")

@@ -1,1 +1,3 @@
+"CFBundleDisplayName" = "书坞";
 "NSLocalNetworkUsageDescription" = "连接局域网中的 BookDock 实例。";
+"NSPhotoLibraryAddUsageDescription" = "将分享生成的阅读卡片图片保存到您的相册。";

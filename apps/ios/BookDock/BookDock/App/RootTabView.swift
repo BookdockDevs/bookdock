@@ -99,7 +99,7 @@ struct RootTabView: View {
                 presenting: model.pendingImport
             ) { incoming in
                 ForEach(model.availableImportDestinations, id: \.self) { destination in
-                    Button(destination == .server ? bookDockText("上传到 \(model.server?.baseURL.host ?? "")") : bookDockText("导入到本机")) {
+                    Button(destination == .server ? bookDockText("上传到服务器") : bookDockText("导入到本机")) {
                         model.importIncomingBook(incoming, to: destination)
                     }
                 }
@@ -110,7 +110,7 @@ struct RootTabView: View {
                 Text(incoming.file.lastPathComponent)
             }
             .alert(
-                "BookDock",
+                bookDockText("书坞"),
                 isPresented: Binding(
                     get: { model.alertMessage != nil },
                     set: { if !$0 { model.alertMessage = nil } }

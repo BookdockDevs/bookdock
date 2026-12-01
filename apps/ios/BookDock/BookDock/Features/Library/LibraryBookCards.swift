@@ -9,6 +9,7 @@ struct BookGridCard: View {
     var onShowDetail: ((LibraryBookItem) -> Void)? = nil
     var onMoveToShelf: ((LibraryBookItem) -> Void)? = nil
     var onUploadToServer: ((LibraryBookItem) -> Void)? = nil
+    var onTap: (() -> Void)? = nil
 
     private var progressText: String? {
         guard let percent = book.progressPercent else { return nil }
@@ -17,21 +18,42 @@ struct BookGridCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            BookCoverView(book: book, server: model.server, dense: dense)
-                .opacity(book.isHidden ? 0.65 : 1)
-                .shadow(color: .black.opacity(0.08), radius: 6, y: 3)
-                .overlay(alignment: .topTrailing) {
-                    if isSelecting {
-                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                            .font(.title3)
-                            .symbolRenderingMode(.palette)
-                            .foregroundStyle(
-                                isSelected ? Color(.systemBackground) : Color.white.opacity(0.9),
-                                isSelected ? Color.primary : Color.black.opacity(0.35)
-                            )
-                            .padding(6)
+            Button {
+                onTap?()
+            } label: {
+                BookCoverView(
+                    book: book,
+                    server: model.server,
+                    dense: dense,
+                    displayMode: model.appPreferences.coverDisplayMode
+                )
+                    .opacity(book.isHidden ? 0.65 : 1)
+                    .shadow(color: .black.opacity(0.08), radius: 6, y: 3)
+                    .overlay(alignment: .topTrailing) {
+                        if isSelecting {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(
+                                    isSelected ? Color(.systemBackground) : Color.white.opacity(0.9),
+                                    isSelected ? Color.primary : Color.black.opacity(0.35)
+                                )
+                                .padding(6)
+                        }
                     }
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                if !isSelecting {
+                    BookContextMenuContent(
+                        book: book,
+                        model: model,
+                        onShowDetail: onShowDetail,
+                        onMoveToShelf: onMoveToShelf,
+                        onUploadToServer: onUploadToServer
+                    )
                 }
+            }
 
             HStack(spacing: 6) {
                 if let progressText {
@@ -101,6 +123,7 @@ struct BookListRow: View {
     var onShowDetail: ((LibraryBookItem) -> Void)? = nil
     var onMoveToShelf: ((LibraryBookItem) -> Void)? = nil
     var onUploadToServer: ((LibraryBookItem) -> Void)? = nil
+    var onTap: (() -> Void)? = nil
 
     private var progressText: String? {
         guard let percent = book.progressPercent else { return nil }
@@ -108,88 +131,106 @@ struct BookListRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 14) {
-            if isSelecting {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
-                    .foregroundStyle(isSelected ? Color.primary : Color.secondary.opacity(0.6))
-            }
-
-            BookCoverView(book: book, server: model.server, compact: true)
-                .frame(width: 54)
-                .opacity(book.isHidden ? 0.65 : 1)
-                .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(book.title)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-
-                Text(book.author ?? book.format.uppercased())
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-
-                HStack(spacing: 8) {
-                    if let progressText {
-                        Text(progressText)
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+        HStack(spacing: 12) {
+            Button {
+                onTap?()
+            } label: {
+                HStack(spacing: 14) {
+                    if isSelecting {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .foregroundStyle(isSelected ? Color.primary : Color.secondary.opacity(0.6))
                     }
 
-                    if book.isPinned {
-                        Image(systemName: "pin.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.orange)
-                            .accessibilityLabel(bookDockText("置顶"))
-                    }
+                    BookCoverView(book: book, server: model.server, compact: true)
+                        .frame(width: 54)
+                        .opacity(book.isHidden ? 0.65 : 1)
+                        .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
 
-                    if book.isHidden {
-                        Image(systemName: "eye.slash")
-                            .font(.caption2)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(book.title)
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+
+                        Text(book.author ?? book.format.uppercased())
+                            .font(.subheadline)
                             .foregroundStyle(.secondary)
-                            .accessibilityLabel(bookDockText("隐藏"))
-                    }
+                            .lineLimit(1)
 
-                    Spacer(minLength: 4)
+                        HStack(spacing: 8) {
+                            if let progressText {
+                                Text(progressText)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
 
-                    if book.isDevice {
-                        Image(systemName: "iphone")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel(bookDockText("本机"))
-                    } else if !book.isDownloaded && model.isConnected {
-                        Image(systemName: "icloud")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel(bookDockText("云端"))
-                    }
+                            if book.isPinned {
+                                Image(systemName: "pin.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                                    .accessibilityLabel(bookDockText("置顶"))
+                            }
 
-                    if !isSelecting {
-                        Menu {
-                            BookContextMenuContent(
-                                book: book,
-                                model: model,
-                                onShowDetail: onShowDetail,
-                                onMoveToShelf: onMoveToShelf,
-                                onUploadToServer: onUploadToServer
-                            )
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .frame(width: 24, height: 20, alignment: .trailing)
-                                .contentShape(Rectangle())
+                            if book.isHidden {
+                                Image(systemName: "eye.slash")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityLabel(bookDockText("隐藏"))
+                            }
+
+                            Spacer(minLength: 4)
+
+                            if book.isDevice {
+                                Image(systemName: "iphone")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityLabel(bookDockText("本机"))
+                            } else if !book.isDownloaded && model.isConnected {
+                                Image(systemName: "icloud")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityLabel(bookDockText("云端"))
+                            }
                         }
-                        .accessibilityLabel(bookDockText("更多操作"))
+                        .padding(.top, 2)
                     }
                 }
-                .padding(.top, 2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                if !isSelecting {
+                    BookContextMenuContent(
+                        book: book,
+                        model: model,
+                        onShowDetail: onShowDetail,
+                        onMoveToShelf: onMoveToShelf,
+                        onUploadToServer: onUploadToServer
+                    )
+                }
+            }
+
+            if !isSelecting {
+                Menu {
+                    BookContextMenuContent(
+                        book: book,
+                        model: model,
+                        onShowDetail: onShowDetail,
+                        onMoveToShelf: onMoveToShelf,
+                        onUploadToServer: onUploadToServer
+                    )
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28, alignment: .center)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(bookDockText("更多操作"))
             }
         }
         .padding(.vertical, 6)
-        .contentShape(Rectangle())
     }
 }
 

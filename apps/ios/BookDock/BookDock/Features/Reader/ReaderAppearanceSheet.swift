@@ -158,9 +158,6 @@ struct ReaderFontOption: Identifiable, Equatable {
 
     static let systemFonts: [ReaderFontOption] = [
         ReaderFontOption(id: "sans-serif", name: bookDockText("黑体"), isLatin: false, isServer: false),
-        ReaderFontOption(id: "serif", name: bookDockText("宋体"), isLatin: false, isServer: false),
-        ReaderFontOption(id: "kaiti", name: bookDockText("楷体"), isLatin: false, isServer: false),
-        ReaderFontOption(id: "fangsong", name: bookDockText("仿宋"), isLatin: false, isServer: false),
         ReaderFontOption(id: "serif-en", name: bookDockText("西文衬线"), isLatin: true, isServer: false),
         ReaderFontOption(id: "sans-en", name: bookDockText("西文无衬线"), isLatin: true, isServer: false),
     ]
@@ -1241,7 +1238,7 @@ private struct ReaderFontSettingsView: View {
         .sheet(item: $sharedFile) { item in
             ReaderShareFileSheet(url: item.url)
         }
-        .alert("BookDock", isPresented: Binding(
+        .alert(bookDockText("书坞"), isPresented: Binding(
             get: { errorMessage != nil },
             set: { if !$0 { errorMessage = nil } }
         )) {
@@ -1972,7 +1969,7 @@ private struct ReaderThemeSettingsView: View {
                 Text(target.name)
             }
         }
-        .alert("BookDock", isPresented: Binding(
+        .alert(bookDockText("书坞"), isPresented: Binding(
             get: { errorMessage != nil },
             set: { if !$0 { errorMessage = nil } }
         )) {

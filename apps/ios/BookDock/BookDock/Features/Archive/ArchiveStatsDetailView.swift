@@ -415,6 +415,22 @@ struct ArchiveStatsDetailView: View {
                     .cornerRadius(4)
                 }
                 .chartXSelection(value: $selectedTrendKey)
+                .chartOverlay { proxy in
+                    GeometryReader { geometry in
+                        Rectangle()
+                            .fill(.clear)
+                            .contentShape(Rectangle())
+                            .onTapGesture { location in
+                                guard let plotFrame = proxy.plotFrame else { return }
+                                let xInPlot = location.x - geometry[plotFrame].origin.x
+                                if let key = proxy.value(atX: xInPlot, as: String.self) {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        selectedTrendKey = selectedTrendKey == key ? nil : key
+                                    }
+                                }
+                            }
+                    }
+                }
                 .chartYScale(domain: 0...yAxisUpper)
                 .chartXAxis {
                     AxisMarks(values: xAxisTickKeys) { value in
@@ -673,6 +689,25 @@ struct ArchiveStatsDetailView: View {
                     .cornerRadius(2.5)
                 }
                 .chartXSelection(value: $selectedHour)
+                .chartOverlay { proxy in
+                    GeometryReader { geometry in
+                        Rectangle()
+                            .fill(.clear)
+                            .contentShape(Rectangle())
+                            .onTapGesture { location in
+                                guard let plotFrame = proxy.plotFrame else { return }
+                                let xInPlot = location.x - geometry[plotFrame].origin.x
+                                if let rawHour = proxy.value(atX: xInPlot, as: Double.self) {
+                                    let hour = Int(rawHour.rounded())
+                                    if (0...23).contains(hour) {
+                                        withAnimation(.easeInOut(duration: 0.16)) {
+                                            selectedHour = selectedHour == hour ? nil : hour
+                                        }
+                                    }
+                                }
+                            }
+                    }
+                }
                 .chartXScale(domain: -0.5...23.5)
                 .chartXAxis {
                     AxisMarks(values: [0, 6, 12, 18]) { value in
@@ -777,6 +812,41 @@ struct ArchiveStatsDetailView: View {
                     .foregroundStyle(segmentPalette[index % segmentPalette.count].opacity(isDimmed ? 0.28 : 0.92))
                 }
                 .chartAngleSelection(value: $selectedDonutAngle)
+                .chartOverlay { _ in
+                    GeometryReader { geometry in
+                        Rectangle()
+                            .fill(.clear)
+                            .contentShape(Rectangle())
+                            .onTapGesture { location in
+                                let size = geometry.size
+                                let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                                let dx = location.x - center.x
+                                let dy = location.y - center.y
+                                let radius = min(size.width, size.height) / 2
+                                let distance = hypot(dx, dy)
+                                guard radius > 0, distance <= radius else { return }
+                                if distance < radius * 0.62 {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        selectedTaxonomyID = nil
+                                    }
+                                    return
+                                }
+                                var radians = atan2(dx, -dy)
+                                if radians < 0 { radians += 2 * .pi }
+                                let target = (radians / (2 * .pi)) * Double(totalRowSeconds)
+                                var cumulative = 0.0
+                                for row in rows {
+                                    cumulative += Double(row.seconds)
+                                    if target <= cumulative {
+                                        withAnimation(.easeInOut(duration: 0.16)) {
+                                            selectedTaxonomyID = selectedTaxonomyID == row.id ? nil : row.id
+                                        }
+                                        break
+                                    }
+                                }
+                            }
+                    }
+                }
                 .onChange(of: selectedDonutAngle) { _, newValue in
                     guard let angle = newValue else { return }
                     var cumulative = 0.0
@@ -1043,8 +1113,23 @@ struct ArchiveStatsDetailView: View {
             if !loaded.yearlyDaily.isEmpty {
                 cachedYearlyDaily = loaded.yearlyDaily
             }
+        } catch let error as DecodingError {
+            errorMessage = "\(error.localizedDescription) [\(Self.decodingErrorSummary(error))]"
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private static func decodingErrorSummary(_ error: DecodingError) -> String {
+        switch error {
+        case .keyNotFound(let key, let context):
+            let path = (context.codingPath + [key]).map(\.stringValue).joined(separator: ".")
+            return path.isEmpty ? key.stringValue : path
+        case .valueNotFound(_, let context), .typeMismatch(_, let context), .dataCorrupted(let context):
+            let path = context.codingPath.map(\.stringValue).joined(separator: ".")
+            return path.isEmpty ? context.debugDescription : path
+        @unknown default:
+            return "unknown"
         }
     }
 

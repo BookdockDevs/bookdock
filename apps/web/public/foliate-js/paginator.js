@@ -2576,7 +2576,9 @@ export class Paginator extends HTMLElement {
         return total
     }
     get #renderedStart() {
-        return Math.abs(this.#container[this.scrollProp])
+        const position = this.containerPosition
+        if (this.scrolled) return Math.max(0, this.#vertical ? -position : position)
+        return Math.abs(position)
     }
     get #renderedEnd() {
         return this.#renderedStart + this.size
@@ -2766,6 +2768,24 @@ export class Paginator extends HTMLElement {
         if (state.blocked) return
         if (state.pinched) return
         state.pinched = globalThis.visualViewport.scale > 1
+        if (this.scrolled && !state.pinched && this.#continuous && !this.noPreload
+            && !this.noContinuousScroll && e.touches.length === 1) {
+            const touch = e.changedTouches[0]
+            if (touch && state.x != null && state.y != null) {
+                const backward = this.#vertical ? state.x - touch.screenX : touch.screenY - state.y
+                state.x = touch.screenX
+                state.y = touch.screenY
+                const previous = state.backwardDrag ?? 0
+                state.backwardDrag = this.#renderedStart <= 0 && !this.#primaryView?.document?.getSelection()?.toString()
+                    ? Math.max(0, previous + backward)
+                    : 0
+                if (previous <= 8 && state.backwardDrag > 8) {
+                    this.#lastScrollDirection = -1
+                    this.#scheduleBackwardBuffer()
+                }
+            }
+            return
+        }
         if (this.scrolled || state.pinched) return
         // When the host opts out of swipe-to-paginate, let touch events reach
         // native behavior (text selection, etc.) without us tracking or

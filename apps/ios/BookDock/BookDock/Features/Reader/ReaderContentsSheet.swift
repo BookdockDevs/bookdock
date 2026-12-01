@@ -3,6 +3,8 @@ import SwiftUI
 struct ReaderContentsSheet: View {
     let bookTitle: String
     let bookFormat: String
+    var coverBook: LibraryBookItem? = nil
+    var server: BookDockServer? = nil
     let progressFraction: Double?
     let chapters: [ReaderControls.Chapter]
     let currentChapter: String?
@@ -82,32 +84,38 @@ struct ReaderContentsSheet: View {
         let coverBg = palette.background(for: colorScheme)
         let coverFg = palette.foreground(for: colorScheme)
 
-        return HStack(alignment: .top, spacing: 14) {
-            ZStack(alignment: .leading) {
-                coverBg
-                Rectangle()
-                    .fill(coverFg.opacity(0.12))
-                    .frame(width: 5)
-                VStack(alignment: .leading, spacing: 2) {
-                    Spacer()
-                    Text(bookFormat.uppercased())
-                        .font(.system(size: 8, weight: .bold, design: .rounded))
-                        .foregroundStyle(coverFg.opacity(0.75))
-                        .padding(.horizontal, 7)
-                        .padding(.bottom, 6)
+        return HStack(alignment: .center, spacing: 14) {
+            Group {
+                if let coverBook {
+                    BookCoverView(book: coverBook, server: server, compact: true)
+                } else {
+                    ZStack(alignment: .leading) {
+                        coverBg
+                        Rectangle()
+                            .fill(coverFg.opacity(0.12))
+                            .frame(width: 5)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Spacer()
+                            Text(bookFormat.uppercased())
+                                .font(.system(size: 8, weight: .bold, design: .rounded))
+                                .foregroundStyle(coverFg.opacity(0.75))
+                                .padding(.horizontal, 7)
+                                .padding(.bottom, 6)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                    )
                 }
             }
             .frame(width: 46, height: 64)
-            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
-            )
             .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
 
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(bookTitle)
-                    .font(.title3.weight(.bold))
+                    .font(.headline)
                     .foregroundStyle(.primary)
                     .lineLimit(2)
 
@@ -118,7 +126,6 @@ struct ReaderContentsSheet: View {
                         .monospacedDigit()
                 }
             }
-            .padding(.top, 2)
 
             Spacer(minLength: 8)
 

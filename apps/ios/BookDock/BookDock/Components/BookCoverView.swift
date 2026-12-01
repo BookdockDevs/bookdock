@@ -1,17 +1,95 @@
+import CryptoKit
 import SwiftUI
 import UIKit
+
+final class DiskImageCache: @unchecked Sendable {
+    static let shared = DiskImageCache()
+
+    private let directory: URL
+    private let queue = DispatchQueue(label: "local.bookdock.DiskImageCache", qos: .utility)
+
+    private init() {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        directory = caches.appendingPathComponent("BookDockImages", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    private func fileURL(for key: String) -> URL {
+        let digest = SHA256.hash(data: Data(key.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent(hex, isDirectory: false)
+    }
+
+    func loadImage(for key: String) async -> UIImage? {
+        let url = fileURL(for: key)
+        return await withCheckedContinuation { continuation in
+            queue.async {
+                guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                continuation.resume(returning: image)
+            }
+        }
+    }
+
+    func store(_ data: Data, for key: String) {
+        let url = fileURL(for: key)
+        queue.async {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    func remove(for key: String) {
+        let url = fileURL(for: key)
+        queue.async {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+}
 
 @MainActor
 private final class CoverImageCache {
     static let shared = CoverImageCache()
-    private let cache = NSCache<NSString, UIImage>()
+    private let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 300
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
 
     func image(for key: String) -> UIImage? {
         cache.object(forKey: key as NSString)
     }
 
     func store(_ image: UIImage, for key: String) {
-        cache.setObject(image, forKey: key as NSString)
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        cache.setObject(image, forKey: key as NSString, cost: max(cost, 1))
+    }
+
+    func load(cacheKey: String, bookID: String, server: BookDockServer, account: ServerAccount) async -> UIImage? {
+        if let cached = image(for: cacheKey) { return cached }
+        if let existing = inFlight[cacheKey] { return await existing.value }
+
+        let task = Task<UIImage?, Never> { [weak self] in
+            if let diskImage = await DiskImageCache.shared.loadImage(for: cacheKey) {
+                self?.store(diskImage, for: cacheKey)
+                return diskImage
+            }
+            guard server.account == account, let data = await server.coverData(for: bookID),
+                  server.account == account, let decoded = UIImage(data: data) else {
+                return nil
+            }
+            DiskImageCache.shared.store(data, for: cacheKey)
+            self?.store(decoded, for: cacheKey)
+            return decoded
+        }
+        inFlight[cacheKey] = task
+        let result = await task.value
+        inFlight[cacheKey] = nil
+        return result
     }
 }
 
@@ -20,40 +98,70 @@ struct BookCoverView: View {
     let server: BookDockServer?
     var compact = false
     var dense = false
+    var displayMode: CoverDisplayMode = .fullBottom
     var paletteOverride: String? = nil
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var image: UIImage?
+    @State private var loadedCover: (key: String, image: UIImage)?
 
     private var palette: MorandiPalette {
         MorandiPalette.palette(for: book.paletteSeed, customID: paletteOverride ?? book.customPaletteId)
     }
 
+    private var coverCacheKey: String? {
+        guard let bookID = book.coverBookID, let account = server?.account else { return nil }
+        let coverKey = book.serverBook?.coverKey ?? ""
+        return "cover:" + ReadingContent.hash([account.instance.absoluteString, account.id, bookID, coverKey])
+    }
+
+    private var displayedImage: UIImage? {
+        guard let coverCacheKey else { return nil }
+        if let loadedCover, loadedCover.key == coverCacheKey { return loadedCover.image }
+        return CoverImageCache.shared.image(for: coverCacheKey)
+    }
+
     var body: some View {
         let radius: CGFloat = compact ? 6 : 10
-        ZStack(alignment: .bottom) {
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: radius, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                    )
-            } else {
-                placeholderCover
-                    .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: radius, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                    )
+        let ratio: CGFloat = compact ? (2.0 / 3.0) : displayMode.aspectRatio
+        Color.clear
+            .aspectRatio(ratio, contentMode: .fit)
+            .overlay(alignment: .bottom) {
+                if let displayedImage {
+                    if !compact && displayMode.cropsToFill {
+                        GeometryReader { geo in
+                            Image(uiImage: displayedImage)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .clipped()
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                        )
+                    } else {
+                        Image(uiImage: displayedImage)
+                            .resizable()
+                            .scaledToFit()
+                            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                            )
+                    }
+                } else {
+                    placeholderCover
+                        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                        )
+                }
             }
-        }
-        .aspectRatio(2.0 / 3.0, contentMode: .fit)
-        .task(id: book.coverBookID) {
-            await loadCoverIfNeeded()
-        }
+            .task(id: coverCacheKey) {
+                await loadCoverIfNeeded()
+            }
     }
 
     private var placeholderCover: some View {
@@ -103,19 +211,10 @@ struct BookCoverView: View {
     }
 
     private func loadCoverIfNeeded() async {
-        guard let bookID = book.coverBookID else {
-            image = nil
-            return
-        }
-        if let cached = CoverImageCache.shared.image(for: bookID) {
-            image = cached
-            return
-        }
-        guard let server, let data = await server.coverData(for: bookID), let decoded = UIImage(data: data) else {
-            return
-        }
-        CoverImageCache.shared.store(decoded, for: bookID)
-        image = decoded
+        guard let bookID = book.coverBookID, let coverCacheKey, let server, let account = server.account else { return }
+        guard let image = await CoverImageCache.shared.load(cacheKey: coverCacheKey, bookID: bookID, server: server, account: account),
+              !Task.isCancelled, server.account == account else { return }
+        loadedCover = (coverCacheKey, image)
     }
 }
 
