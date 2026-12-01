@@ -12,14 +12,6 @@ struct DirectorySortPreference: Codable, Equatable {
 
 enum DirectoryKind: String, Codable, CaseIterable {
     case shelf, category, tag
-
-    var sidebarModuleKey: String {
-        switch self {
-        case .shelf: return "shelves"
-        case .category: return "categories"
-        case .tag: return "tags"
-        }
-    }
 }
 
 enum ArchiveModule: String, Codable, CaseIterable, Identifiable {
@@ -68,6 +60,7 @@ struct AppPreferences: Codable {
     var appearance: Appearance = .automatic
     var defaultImportDestination: BookImportDestination = .device
     var normalizeTitle = true
+    var trashAutoCleanDays = 30
     var directorySort: [DirectoryKind: DirectorySortPreference] = [:]
     var directoryModules: Set<DirectoryKind> = Set(DirectoryKind.allCases)
     var hiddenArchiveModules: Set<ArchiveModule> = []
@@ -81,6 +74,7 @@ struct AppPreferences: Codable {
         appearance = try container.decodeIfPresent(Appearance.self, forKey: .appearance) ?? .automatic
         defaultImportDestination = try container.decodeIfPresent(BookImportDestination.self, forKey: .defaultImportDestination) ?? .device
         normalizeTitle = try container.decodeIfPresent(Bool.self, forKey: .normalizeTitle) ?? true
+        trashAutoCleanDays = try container.decodeIfPresent(Int.self, forKey: .trashAutoCleanDays) ?? 30
         directorySort = try container.decodeIfPresent([DirectoryKind: DirectorySortPreference].self, forKey: .directorySort) ?? [:]
         directoryModules = try container.decodeIfPresent(Set<DirectoryKind>.self, forKey: .directoryModules) ?? Set(DirectoryKind.allCases)
         hiddenArchiveModules = try container.decodeIfPresent(Set<ArchiveModule>.self, forKey: .hiddenArchiveModules) ?? []

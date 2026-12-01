@@ -7,14 +7,25 @@ struct CatalogSyncEntry: Codable, Identifiable {
     let defaultVersionLinkId: String?
     let revisionId: String
     let coverVersion: String?
+    let coverPaletteId: String?
+    let coverPaletteKey: String?
     let title: String
     let author: String
     let authors: [String]
     let sourceFormat: String
     let size: Int
+    let wordCount: Int?
     let categoryPath: [String]?
     let shelfId: String?
     let pinnedAt: Int?
+    let kind: String?
+    let readStatus: ReaderReadStatus?
+    let progress: Double?
+    let lastReadAt: Int?
+    let collected: Bool?
+    let ownsSource: Bool?
+    let series: String?
+    let seriesIndex: Double?
     let tags: [String]
     let hidden: Bool
     let createdAt: Int?
@@ -22,13 +33,56 @@ struct CatalogSyncEntry: Codable, Identifiable {
 
     var id: String { libraryVersionLinkId }
 
-    func personalBook(previous: ServerBook?) -> ServerBook {
-        ServerBook(id: bookVersionId, title: title, format: sourceFormat, revisionId: revisionId, size: size,
-            readStatus: previous?.readStatus, author: author, coverKey: coverVersion,
-            coverPaletteId: previous?.coverPaletteId, coverPaletteKey: previous?.coverPaletteKey,
-            progress: previous?.progress, lastReadAt: previous?.lastReadAt, createdAt: createdAt ?? previous?.createdAt,
-            shelfId: shelfId, categoryPath: categoryPath, tags: tags, kind: previous?.kind, pinnedAt: pinnedAt,
-            hidden: hidden, authors: authors, meta: previous?.meta)
+    func serverBook(libraryID: String, isPersonal: Bool, previous: ServerBook?) -> ServerBook {
+        let resolvedMeta: ServerBook.CatalogMetadata? = {
+            if let series {
+                var meta = previous?.meta?.bookmeta ?? DeviceBookMetadata()
+                meta.series = series
+                meta.seriesIndex = seriesIndex
+                return ServerBook.CatalogMetadata(bookmeta: meta)
+            }
+            return previous?.meta
+        }()
+        let resolvedSharedMeta: DeviceBookMetadata? = {
+            guard !isPersonal else { return nil }
+            var meta = previous?.sharedMetadata ?? DeviceBookMetadata()
+            if let series {
+                meta.series = series
+                meta.seriesIndex = seriesIndex
+            }
+            meta.authors = authors
+            return meta
+        }()
+        return ServerBook(
+            id: bookVersionId,
+            title: title,
+            format: sourceFormat,
+            revisionId: revisionId,
+            size: size,
+            readStatus: isPersonal ? (readStatus ?? previous?.readStatus) : nil,
+            author: author,
+            coverKey: coverVersion,
+            coverPaletteId: coverPaletteId ?? previous?.coverPaletteId,
+            coverPaletteKey: coverPaletteKey ?? previous?.coverPaletteKey,
+            progress: isPersonal ? (progress ?? previous?.progress) : nil,
+            lastReadAt: isPersonal ? (lastReadAt ?? previous?.lastReadAt) : nil,
+            createdAt: createdAt ?? previous?.createdAt,
+            shelfId: shelfId,
+            categoryPath: categoryPath,
+            tags: tags,
+            sharedLibraryId: isPersonal ? nil : libraryID,
+            sharedLibraryBookId: isPersonal ? nil : libraryBookId,
+            sharedVersionLinkId: isPersonal ? nil : libraryVersionLinkId,
+            collected: isPersonal ? nil : (collected ?? previous?.collected),
+            ownsSource: isPersonal ? nil : (ownsSource ?? previous?.ownsSource),
+            sharedMetadata: resolvedSharedMeta,
+            sharedWordCount: isPersonal ? nil : (wordCount ?? previous?.sharedWordCount),
+            kind: kind ?? previous?.kind,
+            pinnedAt: pinnedAt,
+            hidden: hidden,
+            authors: authors,
+            meta: resolvedMeta
+        )
     }
 }
 
@@ -62,8 +116,8 @@ final class CatalogSync {
         ReadingContent.hash([account.instance.absoluteString, account.id, libraryID])
     }
 
-    func entries(for libraryID: String, account: ServerAccount) throws -> [CatalogSyncEntry] {
-        try snapshot(key(account, libraryID))?.entries.values.sorted { $0.id < $1.id } ?? []
+    func entries(for libraryID: String, account: ServerAccount) throws -> [CatalogSyncEntry]? {
+        try snapshot(key(account, libraryID))?.entries.values.sorted { $0.id < $1.id }
     }
 
     func refresh(libraryID: String, server: BookDockServer) async throws -> [CatalogSyncEntry] {

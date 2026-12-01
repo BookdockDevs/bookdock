@@ -13,6 +13,7 @@ struct BookDetailView: View {
     @Environment(\.undoManager) private var undoManager
 
     @State private var serverDetail: ServerBookDetail?
+    @State private var sharedDetailMetadata: DeviceBookMetadata?
     @State private var loadingDetail = false
     @State private var descriptionExpanded = false
     @State private var moreInfoExpanded = false
@@ -69,7 +70,7 @@ struct BookDetailView: View {
         if let device = book.deviceBook {
             return device.authors ?? device.effectiveMetadata.authors ?? []
         }
-        if let authors = isSharedReadOnly ? book.serverBook?.sharedMetadata?.authors : serverDetail?.authors,
+        if let authors = isSharedReadOnly ? sharedDetailMetadata?.authors ?? book.serverBook?.sharedMetadata?.authors : serverDetail?.authors,
            !authors.isEmpty {
             return authors
         }
@@ -83,7 +84,7 @@ struct BookDetailView: View {
         if let device = book.deviceBook {
             return device.effectiveMetadata
         }
-        let metadata = isSharedReadOnly ? book.serverBook?.sharedMetadata : serverDetail?.metadata
+        let metadata = isSharedReadOnly ? sharedDetailMetadata ?? book.serverBook?.sharedMetadata : serverDetail?.metadata
         return metadata ?? DeviceBookMetadata(title: book.title, authors: effectiveAuthors)
     }
 
@@ -177,7 +178,7 @@ struct BookDetailView: View {
             items.append(MetricItem(
                 id: "published",
                 label: bookDockText("出版日期"),
-                value: published.trimmingCharacters(in: .whitespacesAndNewlines)
+                value: formatPublishedDate(published)
             ))
         }
 
@@ -208,10 +209,10 @@ struct BookDetailView: View {
             rows.append(InfoRow(id: "publisher", label: bookDockText("出版社"), value: publisher, copyable: false))
         }
         if !metricIDs.contains("published"), let published = meta.published, !published.isEmpty {
-            rows.append(InfoRow(id: "published", label: bookDockText("出版日期"), value: published, copyable: false))
+            rows.append(InfoRow(id: "published", label: bookDockText("出版日期"), value: formatPublishedDate(published), copyable: false))
         }
         if let language = meta.language, !language.isEmpty {
-            rows.append(InfoRow(id: "language", label: bookDockText("语言"), value: language, copyable: false))
+            rows.append(InfoRow(id: "language", label: bookDockText("语言"), value: formatLanguage(language), copyable: false))
         }
         if let isbn = meta.isbn, !isbn.isEmpty {
             rows.append(InfoRow(id: "isbn", label: "ISBN", value: isbn, copyable: true))
@@ -406,7 +407,9 @@ struct BookDetailView: View {
             }
         }
         .tint(.primary)
-        .task(id: book.id) {
+        .task(id: [book.id, book.serverBook?.sharedLibraryId, book.serverBook?.sharedLibraryBookId,
+                   book.serverBook?.sharedVersionLinkId, isSharedReadOnly ? book.serverBook?.revisionId : nil]) {
+            sharedDetailMetadata = nil
             await loadServerDetailIfNeeded()
         }
         .navigationDestination(isPresented: $showArchive) {
@@ -439,7 +442,6 @@ struct BookDetailView: View {
                     do {
                         let created = try await model.createShelf(name: name, forceDevice: !model.isConnected)
                         try await model.updateBookOrganization(for: book, shelfID: .set(created.id))
-                        model.showToast(.success, bookDockText("已移至「\(created.name)」"))
                         await loadServerDetailIfNeeded()
                     } catch {
                         model.alertMessage = error.localizedDescription
@@ -488,7 +490,6 @@ struct BookDetailView: View {
                 Task {
                     do {
                         try await model.moveToTrash(book, undoManager: undoManager)
-                        model.showToast(.info, bookDockText("已删除《\(book.title)》"))
                         dismiss()
                     } catch {
                         model.alertMessage = error.localizedDescription
@@ -974,8 +975,17 @@ struct BookDetailView: View {
     }
 
     private func loadServerDetailIfNeeded() async {
-        guard book.serverBook != nil, !isSharedReadOnly, model.isConnected else { return }
-        try? await loadServerDetail()
+        guard let serverBook = book.serverBook, let server = model.server else { return }
+        if isSharedReadOnly {
+            guard serverBook.sharedLibraryBookId != nil else { return }
+            let account = server.account
+            if let metadata = try? await server.sharedBookMetadata(for: serverBook),
+               !Task.isCancelled, model.server === server, server.account == account {
+                sharedDetailMetadata = metadata
+            }
+        } else {
+            try? await loadServerDetail()
+        }
     }
 
     private func loadServerDetail() async throws {
@@ -1020,6 +1030,31 @@ struct BookDetailView: View {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
         return formatter.string(from: date)
+    }
+
+    private func formatPublishedDate(_ value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pattern = #"^(\d{4}-\d{2}-\d{2})[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$"#
+        if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let range = Range(match.range(at: 1), in: trimmed) {
+            return String(trimmed[range])
+        }
+        return trimmed
+    }
+
+    private func formatLanguage(_ lang: String) -> String {
+        let normalized = lang.replacingOccurrences(of: "_", with: "-").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return lang }
+        let lower = normalized.lowercased()
+        if lower == "zh-cn" || lower.hasPrefix("zh-hans") { return "简体中文" }
+        if lower == "zh-tw" || lower == "zh-hk" || lower.hasPrefix("zh-hant") { return "繁體中文" }
+        if lower.hasPrefix("en") { return "English" }
+        if lower.hasPrefix("ja") { return "日本語" }
+        if let localized = Locale.current.localizedString(forIdentifier: normalized), !localized.isEmpty {
+            return localized
+        }
+        return lang
     }
 
 }

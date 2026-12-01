@@ -106,6 +106,19 @@ describe('toc-rules service', () => {
     expect(third.sortOrder).toBe(2)
   })
 
+  it('replays an uploaded rule per account without resetting its state or order', () => {
+    const payload = tocRuleCreateSchema.parse({
+      ...sampleRule('device rule'), deviceRuleId: '5aeedf73-39ba-4af5-a409-53a33dfa8ec0', enabled: false,
+    })
+    expect(tocRuleCreateSchema.safeParse({ ...payload, availability: 'instance' }).success).toBe(false)
+    const uploaded = createTocRule(ownerId, payload)
+    expect(uploaded.enabled).toBe(false)
+    const edited = updateTocRule(ownerId, uploaded.id, { name: 'edited', enabled: true })
+    expect(createTocRule(ownerId, payload)).toEqual(edited)
+    expect(listTocRules(ownerId).filter((rule) => rule.id === uploaded.id)).toHaveLength(1)
+    expect(createTocRule(otherId, payload).id).not.toBe(uploaded.id)
+  })
+
   it('lists only the owner\'s rules and does not leak other users\'', async () => {
     createTocRule(ownerId, sampleRule('mine'))
     createTocRule(otherId, sampleRule('theirs'))

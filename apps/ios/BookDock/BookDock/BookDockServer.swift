@@ -23,6 +23,7 @@ struct ServerBook: Codable, Identifiable, Hashable {
     var tags: [String]? = nil
     var deletedAt: Int? = nil
     var sharedLibraryId: String? = nil
+    var sharedLibraryBookId: String? = nil
     var sharedVersionLinkId: String? = nil
     var collected: Bool? = nil
     var ownsSource: Bool? = nil
@@ -47,7 +48,7 @@ struct ServerBookDetail {
     let descriptionOverride: String?
 }
 
-struct ServerLibrary: Decodable, Identifiable, Hashable {
+struct ServerLibrary: Codable, Identifiable, Hashable {
     let id: String
     let name: String
     let type: String
@@ -173,18 +174,6 @@ final class BookDockServer {
 
     struct LibraryPreferences: Codable {
         var normalizeTitle: Bool?
-        var shelfSort: DirectorySortPreference?
-        var categorySort: DirectorySortPreference?
-        var tagSort: DirectorySortPreference?
-        var sidebarModules: [String]?
-
-        subscript(kind: DirectoryKind) -> DirectorySortPreference? {
-            switch kind {
-            case .shelf: shelfSort
-            case .category: categorySort
-            case .tag: tagSort
-            }
-        }
     }
 
     struct Preferences: Codable {
@@ -392,6 +381,13 @@ final class BookDockServer {
             let ownsSource: Bool?
             let wordCount: Int?
             let effective: Effective?
+
+            var metadata: DeviceBookMetadata {
+                var metadata = effective?.bookmeta ?? DeviceBookMetadata()
+                metadata.authors = effective?.authors
+                metadata.description = effective?.description ?? metadata.description
+                return metadata
+            }
         }
     }
 
@@ -512,16 +508,6 @@ final class BookDockServer {
 
     func setTrashAutoCleanDays(_ days: Int) async throws -> Preferences {
         try await readingMutation("PUT", ["settings"], ["trash": ["autoCleanDays": days]])
-    }
-
-    func setDirectorySort(_ choice: DirectorySortPreference, kind: DirectoryKind) async throws -> Preferences {
-        var value = ["mode": choice.mode.rawValue]
-        if let direction = choice.dir { value["dir"] = direction.rawValue }
-        return try await readingMutation("PUT", ["settings"], ["library": [kind.rawValue + "Sort": value]])
-    }
-
-    func setSidebarModules(_ modules: [String]) async throws -> Preferences {
-        try await readingMutation("PUT", ["settings"], ["library": ["sidebarModules": modules]])
     }
 
     func readingSummary(today: String, from: String? = nil, to: String? = nil) async throws -> ReadingSummary {
@@ -751,9 +737,6 @@ final class BookDockServer {
                 let versions = work.versions.filter { ["epub", "txt"].contains($0.format) }
                 if let version = versions.first(where: { $0.id == work.defaultVersionLinkId }) ?? versions.first {
                     let effective = version.effective
-                    var metadata = effective?.bookmeta ?? DeviceBookMetadata()
-                    metadata.authors = effective?.authors
-                    metadata.description = effective?.description ?? metadata.description
                     result.append(ServerBook(id: version.bookVersionId, title: effective?.title ?? work.title, format: version.format,
                                              revisionId: nil, size: version.size, author: effective?.author ?? work.author,
                                              coverKey: effective == nil ? work.coverKey : effective?.coverKey,
@@ -761,12 +744,22 @@ final class BookDockServer {
                                              categoryPath: work.categoryPath, tags: work.tags,
                                              sharedLibraryId: library.id, sharedVersionLinkId: version.id,
                                              collected: version.collected, ownsSource: version.ownsSource,
-                                             sharedMetadata: metadata, sharedWordCount: version.wordCount, authors: effective?.authors))
+                                             sharedMetadata: version.metadata, sharedWordCount: version.wordCount, authors: effective?.authors))
                 }
             }
             if response.items.isEmpty || page * response.pageSize >= response.total { return result }
             page += 1
         }
+    }
+
+    func sharedBookMetadata(for book: ServerBook) async throws -> DeviceBookMetadata {
+        guard let libraryID = book.sharedLibraryId, let workID = book.sharedLibraryBookId,
+              let versionLinkID = book.sharedVersionLinkId else { throw ServerError.invalidResponse }
+        let work: CatalogPage.Work = try await get(["libraries", libraryID, "books", workID])
+        guard let version = work.versions.first(where: { $0.id == versionLinkID && $0.bookVersionId == book.id }) else {
+            throw ServerError.invalidResponse
+        }
+        return version.metadata
     }
 
     func coverData(for bookID: String) async -> Data? {
@@ -944,9 +937,14 @@ final class BookDockServer {
     }
 
     private struct ReaderAccountSettings: Decodable {
+        struct FontPreference: Decodable {
+            let enabled: Bool?
+        }
+
         let readingConfig: String?
         let customThemes: String?
         let fontOrder: [String]?
+        let fontPreferences: [String: FontPreference]?
     }
 
     func cachedReaderTheme(for content: ReadingContent) -> ReaderTheme? {
@@ -966,12 +964,14 @@ final class BookDockServer {
         var theme = cached ?? ReaderTheme()
         var connected = true
         var fontOrder: [String] = []
+        var disabledFonts: Set<String> = []
         if connected {
             do {
                 let settings: ReaderAccountSettings = try await get(["settings"])
                 theme.readingConfig = settings.readingConfig
                 theme.customThemes = settings.customThemes
                 fontOrder = settings.fontOrder ?? []
+                disabledFonts = Set((settings.fontPreferences ?? [:]).filter { $0.value.enabled == false }.keys)
             } catch where Self.isTransportFailure(error) {
                 connected = false
             } catch { return nil }
@@ -992,11 +992,15 @@ final class BookDockServer {
             }
             do {
                 let fonts: [Font] = try await get(["fonts"])
-                theme.availableFonts = ReaderTheme.orderedFontIDs(fonts.map(\.id), using: fontOrder)
+                guard self.account == account else { return nil }
+                ReadingResources.discardUnavailableFonts(for: account, available: Set(fonts.map(\.id)))
+                let enabledFontIDs = fonts.map(\.id).filter { !disabledFonts.contains($0) }
+                theme.availableFonts = ReaderTheme.orderedFontIDs(enabledFontIDs, using: fontOrder)
                 theme.availableFontNames = Dictionary(uniqueKeysWithValues: fonts.map { ($0.id, $0.family ?? $0.name ?? $0.id) })
                 theme.ownedAccountFontIDs = Set(fonts.filter { $0.mine == true }.map(\.id))
                 theme.instanceFontIDs = Set(fonts.filter { $0.scope == "instance" }.map(\.id))
             } catch where Self.isTransportFailure(error) {
+                theme.availableFonts.removeAll { disabledFonts.contains($0) }
             } catch {
                 theme.availableFonts = []
                 theme.availableFontNames = nil
@@ -1055,18 +1059,24 @@ final class BookDockServer {
         }
         let route: [String]
         let mimeTypes: Set<String>
+        let destination: URL
+        let isFont = kind == "font"
         switch kind {
         case "image":
             route = ["reading-themes", "assets", id]
             mimeTypes = ["image/png", "image/jpeg", "image/webp"]
+            destination = URL.cachesDirectory.appendingPathComponent("ReaderAppearance", isDirectory: true)
+                .appendingPathComponent(ReadingContent.hash([account.instance.absoluteString, account.id, kind, id]))
         case "font":
+            try requireAvailableFont(id, account: account)
             route = ["fonts", id, "file"]
             mimeTypes = ["font/ttf", "font/otf", "font/woff", "font/woff2"]
+            destination = ReadingResources.downloadedFontsDirectory(for: account).appending(component: id + ".plist")
         default: throw ServerError.invalidResponse
         }
 
-        let destination = URL.cachesDirectory.appendingPathComponent("ReaderAppearance", isDirectory: true)
-            .appendingPathComponent(ReadingContent.hash([account.instance.absoluteString, account.id, kind, id]))
+        if isFont, let cached = try? readThemeResource(at: destination) { return cached }
+        if isFont, let uploaded = try? ReadingResources.uploadedFont(id, account: account) { return uploaded }
         if !offline {
             do {
                 let (file, response) = try await session.download(for: request(route))
@@ -1075,15 +1085,26 @@ final class BookDockServer {
                 guard self.account == account, let mime = response.mimeType, mimeTypes.contains(mime) else {
                     throw ServerError.invalidResponse
                 }
+                if isFont { try requireAvailableFont(id, account: account) }
                 let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
                 guard size > 0, size <= (kind == "image" ? 20 * 1024 * 1024 : 100 * 1024 * 1024) else {
                     throw PublicationError.size
                 }
                 let asset = ReaderThemeResource(mime: mime, data: try Data(contentsOf: file, options: .mappedIfSafe))
-                try? FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-                let encoder = PropertyListEncoder()
-                encoder.outputFormat = .binary
-                if let cached = try? encoder.encode(asset) { try? cached.write(to: destination, options: .atomic) }
+                do {
+                    var folder = destination.deletingLastPathComponent()
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    if isFont {
+                        var flags = URLResourceValues()
+                        flags.isExcludedFromBackup = true
+                        try folder.setResourceValues(flags)
+                    }
+                    let encoder = PropertyListEncoder()
+                    encoder.outputFormat = .binary
+                    try encoder.encode(asset).write(to: destination, options: .atomic)
+                } catch {
+                    if isFont { throw error }
+                }
                 return asset
             } catch where Self.isTransportFailure(error) {
                 // Previously authorized resources stay available with the offline theme.
@@ -1093,7 +1114,19 @@ final class BookDockServer {
             }
         }
         guard self.account == account else { throw ServerError.status(403) }
-        return try PropertyListDecoder().decode(ReaderThemeResource.self, from: Data(contentsOf: destination))
+        return try readThemeResource(at: destination)
+    }
+
+    private func requireAvailableFont(_ id: String, account: ServerAccount) throws {
+        let catalog = UserDefaults.standard.data(forKey: readerThemeCacheKey(account))
+            .flatMap { try? JSONDecoder().decode(ReaderTheme.self, from: $0) }
+        guard self.account == account, catalog?.availableFonts.contains(id) == true else {
+            throw ServerError.status(403)
+        }
+    }
+
+    private func readThemeResource(at url: URL) throws -> ReaderThemeResource {
+        try PropertyListDecoder().decode(ReaderThemeResource.self, from: Data(contentsOf: url, options: .mappedIfSafe))
     }
 
     private func routeJSON(_ route: [String], field: String? = nil) async throws -> String? {

@@ -1,12 +1,12 @@
 import './foliate-js/reader-entry.js'
-import { AutoReadingController, buildTxtFileMetadataSource, convertPublicationText, getChineseConverter, getProgressRestoreTarget, indexEpubEntries, isLightCssColor, manualHighlightOptions, markEpubChapterTitle, openNativeReaderContent, prepareLocalTxt, publicationMetadata, resolveNativeAppearancePatch, resolveNativeReadingTheme, securePublicationMarkup } from './reader-core.js'
+import { AutoReadingController, buildTxtFileMetadataSource, convertPublicationText, createHistoryAutoHide, createJumpHistory, getChineseConverter, getProgressRestoreTarget, indexEpubEntries, isLightCssColor, manualHighlightOptions, markEpubChapterTitle, openNativeReaderContent, prepareLocalTxt, publicationMetadata, resolveNativeAppearancePatch, resolveNativeReadingTheme, securePublicationMarkup } from './reader-core.js'
 import { createReaderAppearance } from './reader-appearance.js'
 import { ttsBoundaryRange } from './reader-core.js'
 import { applyReplacementsWithWorker, applyTitleReplacementsWithWorker } from './reader-core.js'
 
 const reader = document.querySelector('foliate-view')
 const send = (type, fields = {}) => window.webkit.messageHandlers.reader.postMessage({ type, ...fields })
-const { EPUB, configure, ZipReader, BlobReader, BlobWriter, TextWriter } = globalThis.FoliateReader
+const { EPUB, configure, ZipReader, BlobReader, BlobWriter, TextWriter, FootnoteHandler } = globalThis.FoliateReader
 
 async function persist(kind, blob) {
   for (let offset = 0; offset < blob.size; offset += 256 * 1024) {
@@ -129,6 +129,264 @@ let book
 let nextSection
 let prefetchActive = true
 let autoReading
+const footnoteHandler = FootnoteHandler ? new FootnoteHandler() : null
+const jumpHistory = createJumpHistory()
+let historyAutoHide
+
+function createFootnoteOverlay(onJumpToHref) {
+  const backdrop = document.createElement('div')
+  backdrop.style.cssText = 'position:fixed;inset:0;z-index:9999;display:none;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,0.28);backdrop-filter:blur(2px);box-sizing:border-box;'
+
+  const card = document.createElement('div')
+  card.style.cssText = 'width:100%;max-width:460px;max-height:68vh;display:flex;flex-direction:column;border-radius:14px;overflow:hidden;box-shadow:0 12px 32px rgba(0,0,0,0.24);border:1px solid rgba(128,128,128,0.22);'
+
+  const header = document.createElement('div')
+  header.style.cssText = 'height:42px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 10px;border-bottom:1px solid rgba(128,128,128,0.18);font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:14px;font-weight:600;'
+
+  const leftGroup = document.createElement('div')
+  leftGroup.style.cssText = 'display:flex;align-items:center;gap:4px;'
+  const backBtn = document.createElement('button')
+  backBtn.type = 'button'
+  backBtn.textContent = '‹'
+  backBtn.setAttribute('aria-label', 'Back')
+  backBtn.style.cssText = 'display:none;border:0;background:transparent;color:inherit;font-size:20px;line-height:1;padding:4px 8px;cursor:pointer;'
+  const titleEl = document.createElement('span')
+  titleEl.textContent = '注释'
+  leftGroup.append(backBtn, titleEl)
+
+  const rightGroup = document.createElement('div')
+  rightGroup.style.cssText = 'display:flex;align-items:center;gap:4px;'
+  const btnStyle = 'border:0;background:transparent;color:inherit;font-size:13px;padding:5px 8px;border-radius:6px;cursor:pointer;'
+  const copyBtn = document.createElement('button')
+  copyBtn.type = 'button'
+  copyBtn.textContent = '复制'
+  copyBtn.style.cssText = btnStyle
+  const jumpBtn = document.createElement('button')
+  jumpBtn.type = 'button'
+  jumpBtn.textContent = '跳转'
+  jumpBtn.style.cssText = btnStyle
+  const closeBtn = document.createElement('button')
+  closeBtn.type = 'button'
+  closeBtn.textContent = '✕'
+  closeBtn.setAttribute('aria-label', 'Close')
+  closeBtn.style.cssText = btnStyle + 'font-size:15px;'
+  rightGroup.append(copyBtn, jumpBtn, closeBtn)
+
+  header.append(leftGroup, rightGroup)
+
+  const body = document.createElement('div')
+  body.style.cssText = 'flex:1;min-height:64px;max-height:calc(68vh - 42px);overflow:auto;position:relative;'
+
+  card.append(header, body)
+  backdrop.append(card)
+  document.body.append(backdrop)
+
+  const entries = []
+  const pendingRequests = new Set()
+  let generation = 0
+
+  function applyTheme() {
+    const t = appearance.getFootnoteTheme()
+    card.style.background = t?.bg || '#ffffff'
+    card.style.color = t?.fg || '#1f2937'
+  }
+
+  function extractText(view) {
+    if (!view) return ''
+    if (view.tagName?.toLowerCase() === 'foliate-view' || view.renderer) {
+      const doc = view.renderer?.getContents?.()?.[0]?.doc
+      return (doc?.body?.innerText ?? doc?.body?.textContent ?? '').trim()
+    }
+    return (view.innerText ?? view.textContent ?? '').trim()
+  }
+
+  function syncChrome() {
+    const top = entries[entries.length - 1]
+    if (!top) {
+      backdrop.style.display = 'none'
+      void send('footnote-state', { open: false }).catch(() => {})
+      return
+    }
+    applyTheme()
+    backdrop.style.display = 'flex'
+    backBtn.style.display = entries.length > 1 ? 'inline-block' : 'none'
+    const labelMap = { footnote: '脚注', endnote: '尾注', biblioentry: '参考文献', definition: '释义', note: '注释' }
+    titleEl.textContent = labelMap[top.type] || '注释'
+    jumpBtn.style.display = top.href ? 'inline-block' : 'none'
+    for (let i = 0; i < entries.length; i++) {
+      entries[i].container.style.display = i === entries.length - 1 ? 'block' : 'none'
+    }
+    void send('footnote-state', { open: true }).catch(() => {})
+  }
+
+  function cancelPending() {
+    generation++
+    for (const id of pendingRequests) footnoteHandler?.cancel(id)
+    pendingRequests.clear()
+  }
+
+  function disposeEntry(entry) {
+    entry.view.removeEventListener?.('link', onLink)
+    if (entry.view.tagName?.toLowerCase() === 'foliate-view' || entry.view.renderer) {
+      footnoteHandler?.dispose(entry.view)
+    } else {
+      entry.view.remove()
+    }
+    entry.container.remove()
+  }
+
+  function closeAll() {
+    cancelPending()
+    while (entries.length) disposeEntry(entries.pop())
+    syncChrome()
+  }
+
+  function back() {
+    cancelPending()
+    if (entries.length <= 1) {
+      closeAll()
+      return
+    }
+    disposeEntry(entries.pop())
+    syncChrome()
+  }
+
+  backBtn.addEventListener('click', back)
+  closeBtn.addEventListener('click', closeAll)
+  backdrop.addEventListener('click', event => {
+    if (event.target === backdrop) closeAll()
+  })
+  copyBtn.addEventListener('click', async () => {
+    const top = entries[entries.length - 1]
+    const text = extractText(top?.view)
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      // Fallback via native pasteboard if clipboard API is restricted
+      void send('copy-text', { text }).catch(() => {})
+    }
+    copyBtn.textContent = '已复制'
+    setTimeout(() => { copyBtn.textContent = '复制' }, 1200)
+  })
+  jumpBtn.addEventListener('click', () => {
+    const top = entries[entries.length - 1]
+    const href = top?.href
+    closeAll()
+    if (href) void onJumpToHref(href)
+  })
+
+  function onLink(event) {
+    const detail = event.detail ?? {}
+    const href = typeof detail.href === 'string' ? detail.href : ''
+    const sourceView = event.currentTarget
+    const isMainView = sourceView === reader
+    if (!footnoteHandler || !book) return
+
+    const activeEntry = entries.find(item => item.view === sourceView)
+    const ref = activeEntry?.reference
+    if (href && ref && footnoteHandler.isReturnLink(book, href, ref.index, ref.anchor)) {
+      event.preventDefault()
+      if (entries.length > 1) back()
+      else closeAll()
+      return
+    }
+
+    const mount = view => new Promise(resolve => {
+      if (currentGen !== generation) {
+        resolve()
+        return
+      }
+      appearance.applyFootnoteStyles(view)
+      const container = document.createElement('div')
+      container.style.cssText = 'width:100%;min-height:64px;'
+      view.style.cssText = 'display:block;width:100%;'
+      container.append(view)
+      body.append(container)
+      const entry = {
+        href,
+        type: null,
+        view,
+        container,
+        reference: Number.isInteger(detail.index) && detail.a ? { index: detail.index, anchor: detail.a } : null,
+      }
+      view.addEventListener('link', onLink)
+      entries.push(entry)
+      syncChrome()
+      resolve()
+    })
+
+    const request = footnoteHandler.handle(book, event, mount)
+    if (!request) {
+      if (href) {
+        event.preventDefault()
+        closeAll()
+        void onJumpToHref(href)
+      }
+      return
+    }
+
+    if (isMainView && entries.length > 0) closeAll()
+    else cancelPending()
+
+    const currentGen = generation
+    const requestId = request.requestId
+    if (requestId !== undefined) pendingRequests.add(requestId)
+    void Promise.resolve(request).then(result => {
+      if (requestId !== undefined) pendingRequests.delete(requestId)
+      if (!result || result.kind === 'cancelled') return
+      if (currentGen !== generation) {
+        if (result.view) footnoteHandler.dispose(result.view)
+        return
+      }
+      if (result.kind === 'fallback') {
+        closeAll()
+        if (href) void onJumpToHref(href)
+        return
+      }
+      if (result.kind === 'inline') {
+        const t = appearance.getFootnoteTheme()
+        const noteFontSize = Math.max(13, Math.min(20, Math.round((t?.fontSize ?? 18) * 0.92)))
+        const noteLineHeight = Math.max(1.5, Math.min(1.85, t?.lineHeight ?? 1.6))
+        const view = document.createElement('div')
+        view.textContent = result.text
+        view.style.cssText = `box-sizing:border-box;padding:12px 16px;overflow-wrap:anywhere;white-space:pre-wrap;font-size:${noteFontSize}px;line-height:${noteLineHeight};`
+        if (t?.fontFamily) view.style.fontFamily = t.fontFamily
+        const container = document.createElement('div')
+        container.style.cssText = 'width:100%;'
+        container.append(view)
+        body.append(container)
+        entries.push({ href: '', type: result.type ?? 'footnote', view, container, reference: null })
+        syncChrome()
+        return
+      }
+      const matched = entries.find(item => item.view === result.view)
+      if (matched) {
+        matched.type = result.type ?? null
+        const doc = result.view?.renderer?.getContents?.()?.[0]?.doc
+        if (doc?.body) {
+          const measured = Math.ceil(Math.max(
+            doc.documentElement?.getBoundingClientRect?.().height ?? 0,
+            doc.body.getBoundingClientRect?.().height ?? 0,
+            doc.body.scrollHeight ?? 0,
+          ))
+          if (measured > 0) result.view.style.height = `${Math.min(measured + 4, Math.round(window.innerHeight * 0.68) - 44)}px`
+        }
+        syncChrome()
+      }
+    }).catch(() => {
+      if (currentGen !== generation) return
+      closeAll()
+      if (href) void onJumpToHref(href)
+    })
+  }
+
+  return {
+    onLink,
+    closeAll,
+    isOpen: () => entries.length > 0,
+  }
+}
 
 async function openArchive() {
   const response = await fetch('publication')
@@ -248,8 +506,26 @@ async function loadPublication() {
     publishAutoEvent('userInteraction')
   }
   const jumpThreshold = Math.min(0.02, 2 / Math.max(1, book.sections.length))
+  let lastRelocatePos
   reader.addEventListener('relocate', ({ detail }) => {
     appearance.updateMarginals()
+    const chapterIndex = detail.section?.current
+    const r = reader.renderer
+    const scrolled = r?.getAttribute?.('flow') === 'scrolled'
+    const start = scrolled && Number.isFinite(r?.start) ? r.start : undefined
+    const page = !scrolled && Number.isFinite(detail.chapterLocation?.current) ? detail.chapterLocation.current : undefined
+    let movedScreens = 0
+    if (lastRelocatePos) {
+      if (chapterIndex !== undefined && lastRelocatePos.chapterIndex !== undefined && chapterIndex !== lastRelocatePos.chapterIndex) {
+        movedScreens = 1
+      } else if (start !== undefined && lastRelocatePos.start !== undefined && r?.size > 0) {
+        movedScreens = Math.abs(start - lastRelocatePos.start) / r.size
+      } else if (page !== undefined && lastRelocatePos.page !== undefined) {
+        movedScreens = Math.abs(page - lastRelocatePos.page)
+      }
+    }
+    lastRelocatePos = { chapterIndex, start, page }
+    if (loaded) historyAutoHide?.trackRelocate(movedScreens, chapterIndex)
     const interactive = performance.now() - gestureAt < 1800
       && ['scroll', 'container-scroll', 'snap', 'page'].includes(detail.reason)
     const jump = detail.reason === 'navigation' || (interactive && Math.abs(detail.fraction - position?.fraction) > jumpThreshold)
@@ -333,6 +609,21 @@ async function loadPublication() {
       }
     }
     doc?.addEventListener('selectionchange', () => selection(doc, index))
+    for (const anchor of doc?.querySelectorAll('a.duokan-footnote:not([href])') ?? []) {
+      const alt = anchor.querySelector('img[alt]')?.getAttribute('alt')?.trim()
+      if (!alt) continue
+      anchor.setAttribute('data-bd-inline-footnote', '')
+      anchor.setAttribute('data-bd-footnote-marker', '')
+      anchor.addEventListener('click', event => {
+        event.preventDefault()
+        event.stopPropagation()
+        footnoteOverlay?.onLink({
+          currentTarget: reader,
+          detail: { a: anchor, href: '', index },
+          preventDefault: () => event.preventDefault(),
+        })
+      })
+    }
     prepareInlineMedia(doc, book.sections[index])
     for (const name of ['touchmove', 'touchend', 'wheel']) {
       doc?.addEventListener(name, observeGesture, { passive: true, capture: true })
@@ -364,6 +655,27 @@ async function loadPublication() {
     void appearance.refresh()
   })
   reader.addEventListener('external-link', event => event.preventDefault())
+  let footnoteOverlay
+  const sendHistory = () => void send('navigation-history', {
+    canGoBack: jumpHistory.canBack(),
+    canGoForward: jumpHistory.canForward(),
+  }).catch(() => {})
+  historyAutoHide = createHistoryAutoHide(() => {
+    jumpHistory.clear()
+    sendHistory()
+  })
+  async function jumpToBookLink(href) {
+    const departure = reader.lastLocation?.cfi
+    const result = await navigate('jump', () => reader.goTo(href))
+    const arrived = reader.lastLocation?.cfi
+    if (result && departure && arrived && arrived !== departure) {
+      jumpHistory.push(departure)
+      historyAutoHide.reset()
+      sendHistory()
+    }
+  }
+  footnoteOverlay = createFootnoteOverlay(jumpToBookLink)
+  reader.addEventListener('link', footnoteOverlay.onLink)
   await reader.open(book)
   for (const name of ['touchmove', 'touchend', 'wheel']) {
     reader.renderer.addEventListener(name, observeGesture, { passive: true, capture: true })
@@ -417,8 +729,23 @@ async function loadPublication() {
   window.bookdockReader = {
     previous: () => navigate('continuous', () => reader.prev()),
     next: () => navigate('continuous', () => reader.next()),
-    chapter: href => navigate('jump', () => reader.goTo(href)),
+    chapter: href => jumpToBookLink(href),
     fraction: value => navigate('jump', () => reader.goToFraction(value)),
+    goBack: async () => {
+      const target = jumpHistory.back(reader.lastLocation?.cfi ?? '')
+      if (!target) { historyAutoHide?.reset(); sendHistory(); return }
+      await navigate('jump', () => reader.goTo(target))
+      historyAutoHide?.reset()
+      sendHistory()
+    },
+    goForward: async () => {
+      const target = jumpHistory.forward(reader.lastLocation?.cfi ?? '')
+      if (!target) { historyAutoHide?.reset(); sendHistory(); return }
+      await navigate('jump', () => reader.goTo(target))
+      historyAutoHide?.reset()
+      sendHistory()
+    },
+    closeFootnote: () => footnoteOverlay?.closeAll(),
     speech: async ({ action, segment, start, length }) => {
       if (action === 'stop') return stopSpeech(false)
       if (action === 'start') {
@@ -575,6 +902,8 @@ try {
   await send('failed', { reason: error.message }).catch(() => {})
 }
 window.addEventListener('pagehide', () => {
+  historyAutoHide?.dispose()
+  footnoteHandler?.disposeAll()
   autoReading?.dispose()
   pauseInlineMedia()
   nextSection?.dispose()

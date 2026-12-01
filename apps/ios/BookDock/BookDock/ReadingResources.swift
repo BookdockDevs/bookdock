@@ -2,11 +2,17 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
+struct AccountReadingResource: Codable, Equatable {
+    let account: ServerAccount
+    let id: String
+}
+
 struct DeviceReadingFont: Codable, Identifiable {
     let id: String
     let name: String
     let filename: String
     let mime: String
+    var accountResource: AccountReadingResource? = nil
 }
 
 enum ReadingResources {
@@ -14,9 +20,31 @@ enum ReadingResources {
     private static var fontsFile: URL { directory.appending(component: "fonts.json") }
     private static var themesFile: URL { directory.appending(component: "themes.json") }
 
-    static func deviceFonts() throws -> [DeviceReadingFont] {
+    static func downloadedFontsDirectory(for account: ServerAccount) -> URL {
+        directory.appending(component: "DownloadedFonts")
+            .appending(component: ReadingContent.hash([account.instance.absoluteString, account.id]))
+    }
+
+    static func discardUnavailableFonts(for account: ServerAccount, available: Set<String>) {
+        let folder = downloadedFontsDirectory(for: account)
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.pathExtension == "plist" && !available.contains(file.deletingPathExtension().lastPathComponent) {
+            try? FileManager.default.removeItem(at: file)
+        }
+        for font in (try? fontEntries()) ?? [] {
+            guard let reference = font.accountResource, reference.account == account,
+                  !available.contains(reference.id) else { continue }
+            try? FileManager.default.removeItem(at: directory.appending(component: font.id))
+        }
+    }
+
+    static func fontEntries() throws -> [DeviceReadingFont] {
         do { return try JSONDecoder().decode([DeviceReadingFont].self, from: Data(contentsOf: fontsFile)) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return [] }
+    }
+
+    static func deviceFonts() throws -> [DeviceReadingFont] {
+        try fontEntries().filter { $0.accountResource == nil }
     }
 
     static func addDeviceFont(_ url: URL) throws -> DeviceReadingFont {
@@ -38,7 +66,7 @@ enum ReadingResources {
         let id = "device-" + UUID().uuidString.lowercased()
         let entry = DeviceReadingFont(id: id, name: url.deletingPathExtension().lastPathComponent,
                                       filename: url.lastPathComponent, mime: mime)
-        var fonts = try deviceFonts()
+        var fonts = try fontEntries()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let destination = directory.appending(component: id)
         try FileManager.default.copyItem(at: url, to: destination)
@@ -49,18 +77,29 @@ enum ReadingResources {
     }
 
     static func removeDeviceFont(_ id: String) throws {
-        var fonts = try deviceFonts()
-        guard fonts.contains(where: { $0.id == id }) else { return }
+        var fonts = try fontEntries()
+        guard fonts.contains(where: { $0.id == id && $0.accountResource == nil }) else { return }
         fonts.removeAll { $0.id == id }
         try JSONEncoder().encode(fonts).write(to: fontsFile, options: .atomic)
         try? FileManager.default.removeItem(at: directory.appending(component: id))
     }
 
-    static func reorderDeviceFonts(_ ids: [String]) throws {
-        let fonts = try deviceFonts()
-        guard ids.count == fonts.count, Set(ids) == Set(fonts.map(\.id)) else { throw ReaderServiceError.invalidInput }
-        let index = Dictionary(uniqueKeysWithValues: fonts.map { ($0.id, $0) })
-        try JSONEncoder().encode(ids.compactMap { index[$0] }).write(to: fontsFile, options: .atomic)
+    static func rememberFontUpload(_ id: String, reference: AccountReadingResource) throws {
+        var fonts = try fontEntries()
+        guard let index = fonts.firstIndex(where: { $0.id == id && $0.accountResource == nil }) else {
+            throw ReaderServiceError.unavailable
+        }
+        fonts[index].accountResource = reference
+        try JSONEncoder().encode(fonts).write(to: fontsFile, options: .atomic)
+    }
+
+    static func uploadedFont(_ id: String, account: ServerAccount) throws -> ReaderThemeResource? {
+        let reference = AccountReadingResource(account: account, id: id)
+        guard let font = try fontEntries().first(where: { $0.accountResource == reference }),
+              let data = try? Data(contentsOf: directory.appending(component: font.id), options: .mappedIfSafe) else {
+            return nil
+        }
+        return ReaderThemeResource(mime: font.mime, data: data)
     }
 
     static func exportDeviceFont(_ id: String) throws -> CatalogFile {
@@ -116,19 +155,58 @@ enum ReadingResources {
 extension BookDockServer {
     func accountFonts() async throws -> [ServiceJSON] { try await get(["fonts"]) }
 
-    func uploadFont(_ url: URL) async throws -> ServiceJSON {
-        try await uploadCatalogForm(["fonts"], files: [CatalogUploadPart(name: "file", file: url, mime: "application/octet-stream")])
+    func uploadDeviceFont(_ id: String) async throws {
+        struct UploadedFont: Decodable {
+            let id: String
+            let family: String
+            let scope: String
+        }
+        guard let account else { throw ServerError.status(401) }
+        guard let font = try ReadingResources.deviceFonts().first(where: { $0.id == id }) else {
+            throw ReaderServiceError.unavailable
+        }
+        let part = CatalogUploadPart(name: "file", file: ReadingResources.directory.appending(component: font.id),
+                                     mime: font.mime, filename: font.filename)
+        let uploaded: UploadedFont = try await uploadCatalogForm(["fonts"], files: [part])
+        guard self.account == account else { throw ServerError.status(403) }
+        let key = readerThemeCacheKey(account)
+        var catalog = UserDefaults.standard.data(forKey: key)
+            .flatMap { try? JSONDecoder().decode(ReaderTheme.self, from: $0) } ?? ReaderTheme()
+        if catalog.availableFontNames?[uploaded.id] == nil, !catalog.availableFonts.contains(uploaded.id) {
+            catalog.availableFonts.append(uploaded.id)
+        }
+        catalog.availableFontNames = (catalog.availableFontNames ?? [:]).merging([uploaded.id: uploaded.family]) { _, new in new }
+        catalog.ownedAccountFontIDs = (catalog.ownedAccountFontIDs ?? []).union([uploaded.id])
+        if uploaded.scope == "instance" {
+            catalog.instanceFontIDs = (catalog.instanceFontIDs ?? []).union([uploaded.id])
+        }
+        UserDefaults.standard.set(try JSONEncoder().encode(catalog), forKey: key)
+        try ReadingResources.rememberFontUpload(id, reference: AccountReadingResource(account: account, id: uploaded.id))
+        ReaderTheme.replaceFontInOrder(id, with: uploaded.id)
     }
 
-    func deleteFont(_ id: String) async throws { try await bookLifecycle("DELETE", ["fonts", id]) }
-
-    func reorderAccountFonts(_ ids: [String]) async throws {
-        struct FontSettings: Decodable { let fontOrder: [String]? }
+    func deleteFont(_ id: String) async throws {
         guard let account else { throw ServerError.status(401) }
-        let settings: FontSettings = try await get(["settings"])
-        guard self.account == account else { throw ServerError.status(403) }
-        let order = ReaderTheme.replacingAccountFontOrder(settings.fontOrder ?? [], with: ids)
-        let _: ServiceJSON = try await readingMutation("PUT", ["settings"], ["fontOrder": order])
+        guard id.range(of: "^[A-Za-z0-9_-]{1,100}$", options: .regularExpression) != nil else {
+            throw ServerError.invalidResponse
+        }
+        try await bookLifecycle("DELETE", ["fonts", id])
+        guard self.account == account else { return }
+        let file = ReadingResources.downloadedFontsDirectory(for: account).appending(component: id + ".plist")
+        try? FileManager.default.removeItem(at: file)
+        let reference = AccountReadingResource(account: account, id: id)
+        for font in (try? ReadingResources.fontEntries()) ?? [] where font.accountResource == reference {
+            try? FileManager.default.removeItem(at: ReadingResources.directory.appending(component: font.id))
+        }
+        let key = readerThemeCacheKey(account)
+        if let data = UserDefaults.standard.data(forKey: key),
+           var catalog = try? JSONDecoder().decode(ReaderTheme.self, from: data) {
+            catalog.availableFonts.removeAll { $0 == id }
+            catalog.availableFontNames?.removeValue(forKey: id)
+            catalog.ownedAccountFontIDs?.remove(id)
+            catalog.instanceFontIDs?.remove(id)
+            if let updated = try? JSONEncoder().encode(catalog) { UserDefaults.standard.set(updated, forKey: key) }
+        }
     }
 
     func exportAccountFont(_ id: String) async throws -> CatalogFile {

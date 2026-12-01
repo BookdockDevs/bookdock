@@ -209,7 +209,6 @@ struct AccountProfileView: View {
                 bio = finalBio
                 savedUsername = finalName
                 savedBio = finalBio
-                model.showToast(.success, bookDockText("个人资料已更新"))
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -243,7 +242,6 @@ struct AccountProfileView: View {
             let updated = try await model.uploadAccountAvatar(tempURL)
             avatarKey = updated.avatarKey
             avatarImage = UIImage(data: outputData)
-            model.showToast(.success, bookDockText("头像已更新"))
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -258,7 +256,6 @@ struct AccountProfileView: View {
                 let updated = try await model.deleteAccountAvatar()
                 avatarKey = updated.avatarKey
                 avatarImage = nil
-                model.showToast(.info, bookDockText("已移除头像"))
             } catch {
                 errorMessage = error.localizedDescription
             }

@@ -5,6 +5,7 @@ import { describeTransferIssues, normalizeTransferName, tocTransferFileSchema } 
 
 import { getDb } from '../../db/client'
 import { tocRules } from '../../db/schema'
+import { sha256 } from '../../lib/hash'
 import { createId } from '../../lib/id'
 import { effectiveEnabled, isCompleteIdSet, orderResourceItems, patchResourcePreference, readResourcePreferences } from '../../lib/resource-preferences'
 import { AppError } from '../../middleware/error'
@@ -83,12 +84,19 @@ export function getTocRuleForExecution(userId: string, ruleId: string): TocRuleR
 
 export function createTocRule(userId: string, data: TocRuleCreateReq) {
   const db = getDb()
+  const id = data.deviceRuleId
+    ? `tocr_device_${sha256(Buffer.from(JSON.stringify([userId, data.deviceRuleId.toLowerCase()])))}`
+    : createId('tocr')
+  if (data.deviceRuleId) {
+    const existing = db.select().from(tocRules).where(and(eq(tocRules.id, id), eq(tocRules.userId, userId))).get()
+    if (existing) return toRes(existing, userId)
+  }
   const now = Date.now()
   const maxOrder = db.select({ max: sql<number>`max(${tocRules.sortOrder})` }).from(tocRules)
     .where(eq(tocRules.userId, userId)).get()?.max ?? -1
 
   const row: TocRuleRow = {
-    id: createId('tocr'),
+    id,
     userId,
     seedKey: null,
     name: data.name,

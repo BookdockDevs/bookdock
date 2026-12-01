@@ -237,6 +237,8 @@ struct ReaderAppearanceSnapshot {
         fallbackShowHeaderFooter: Bool,
         availableFonts: [String],
         availableFontNames: [String: String],
+        fontAliases: [String: String] = [:],
+        fontOrder: [String] = [],
         instanceFontIDs: Set<String> = [],
         deletableAccountFontIDs: Set<String> = [],
         isTXT: Bool,
@@ -246,9 +248,11 @@ struct ReaderAppearanceSnapshot {
         isFixedLayout = fixed
         isReflowableEPUB = !isTXT && !fixed
 
-        fontFamily = values["fontFamily"] as? String ?? "sans-serif"
-        cjkFontFamily = values["cjkFontFamily"] as? String ?? "sans-serif"
-        unavailableFontIDs = Set(values["unavailableFontIds"] as? [String] ?? [])
+        let primary = values["fontFamily"] as? String ?? "sans-serif"
+        let cjk = values["cjkFontFamily"] as? String ?? "sans-serif"
+        fontFamily = fontAliases[primary] ?? primary
+        cjkFontFamily = fontAliases[cjk] ?? cjk
+        unavailableFontIDs = Set((values["unavailableFontIds"] as? [String] ?? []).map { fontAliases[$0] ?? $0 })
         fontSize = Self.int(values["fontSize"]) ?? fallbackAppearance.fontSize
         fontWeight = Self.int(values["fontWeight"]) ?? 400
         overrideBookFont = values["overrideBookFont"] as? Bool ?? false
@@ -300,12 +304,13 @@ struct ReaderAppearanceSnapshot {
 
         var fonts = ReaderFontOption.systemFonts
         let existingIDs = Set(fonts.map(\.id))
-        for id in availableFonts where !existingIDs.contains(id) {
+        for id in availableFonts where !existingIDs.contains(id) && fontAliases[id] == nil {
             let name = availableFontNames[id] ?? id
             fonts.append(ReaderFontOption(id: id, name: name, isLatin: false, isServer: true,
                                          isInstance: instanceFontIDs.contains(id), canDelete: deletableAccountFontIDs.contains(id)))
         }
-        fontOptions = fonts
+        let byID = Dictionary(fonts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        fontOptions = ReaderTheme.orderedFontIDs(fonts.map(\.id), using: fontOrder).compactMap { byID[$0] }
     }
 
     private static func double(_ raw: Any?) -> Double? {
@@ -371,11 +376,10 @@ struct ReaderAppearanceSheet: View {
     var deviceThemesRaw: String? = nil
     var accountThemesRaw: String? = nil
     var onImportDeviceFont: (URL) async throws -> Void = { _ in }
-    var onUploadServerFont: (URL) async throws -> Void = { _ in }
+    var onUploadDeviceFont: (String) async throws -> Void = { _ in }
     var onRetryFont: () -> Void = {}
     var onDeleteFont: (String, Bool) async throws -> Void = { _, _ in }
-    var onReorderDeviceFonts: ([String]) async throws -> Void = { _ in }
-    var onReorderAccountFonts: ([String]) async throws -> Void = { _ in }
+    var onReorderFonts: ([String]) async throws -> Void = { _ in }
     var onExportFont: (String, Bool) async throws -> CatalogFile = { _, _ in throw ReaderServiceError.unavailable }
     var onImportThemePackage: (URL) async throws -> Void = { _ in }
     var onExportThemePackage: () async throws -> CatalogFile = { throw ReaderServiceError.unavailable }
@@ -532,11 +536,10 @@ struct ReaderAppearanceSheet: View {
                         onUpdateFields: { onUpdateFields($0, .font) },
                         onToggleBookOverride: { onToggleBookOverrideGroup(.font, $0) },
                         onImportDeviceFont: onImportDeviceFont,
-                        onUploadServerFont: onUploadServerFont,
+                        onUploadDeviceFont: onUploadDeviceFont,
                         onRetryFont: onRetryFont,
                         onDeleteFont: onDeleteFont,
-                        onReorderDeviceFonts: onReorderDeviceFonts,
-                        onReorderAccountFonts: onReorderAccountFonts,
+                        onReorderFonts: onReorderFonts,
                         onExportFont: onExportFont
                     )
                 case .layout:
@@ -1097,10 +1100,6 @@ struct ReaderAppearanceSheet: View {
 }
 
 private struct ReaderFontSettingsView: View {
-    private enum ImportTarget {
-        case device, server
-    }
-
     private struct SharedExportFile: Identifiable {
         let id = UUID()
         let url: URL
@@ -1112,14 +1111,13 @@ private struct ReaderFontSettingsView: View {
     let onUpdateFields: ([String: Any]) -> Void
     let onToggleBookOverride: (Bool) -> Void
     let onImportDeviceFont: (URL) async throws -> Void
-    let onUploadServerFont: (URL) async throws -> Void
+    let onUploadDeviceFont: (String) async throws -> Void
     let onRetryFont: () -> Void
     let onDeleteFont: (String, Bool) async throws -> Void
-    let onReorderDeviceFonts: ([String]) async throws -> Void
-    let onReorderAccountFonts: ([String]) async throws -> Void
+    let onReorderFonts: ([String]) async throws -> Void
     let onExportFont: (String, Bool) async throws -> CatalogFile
 
-    @State private var importTarget: ImportTarget?
+    @State private var importing = false
     @State private var editMode: EditMode = .inactive
     @State private var busy = false
     @State private var pendingDelete: (font: ReaderFontOption, isDevice: Bool)?
@@ -1131,18 +1129,6 @@ private struct ReaderFontSettingsView: View {
         if let woff = UTType(filenameExtension: "woff") { types.append(woff) }
         if let woff2 = UTType(filenameExtension: "woff2") { types.append(woff2) }
         return types
-    }
-
-    private var systemFonts: [ReaderFontOption] {
-        snapshot.fontOptions.filter { !$0.isServer }
-    }
-
-    private var deviceFonts: [ReaderFontOption] {
-        snapshot.fontOptions.filter(\.isDevice)
-    }
-
-    private var serverFonts: [ReaderFontOption] {
-        snapshot.fontOptions.filter { $0.isServer && !$0.isDevice }
     }
 
     private var cjkFonts: [ReaderFontOption] {
@@ -1157,14 +1143,15 @@ private struct ReaderFontSettingsView: View {
 
     var body: some View {
         List {
-            if isReordering {
-                reorderSection(bookDockText("本机"), fonts: deviceFonts, onReorder: onReorderDeviceFonts)
-                reorderSection(bookDockText("服务器"), fonts: serverFonts, onReorder: onReorderAccountFonts)
-            } else {
-                Section {
-                    ForEach(systemFonts + deviceFonts + serverFonts) { option in
-                        primaryFontRow(option)
-                    }
+            Section {
+                ForEach(snapshot.fontOptions) { option in
+                    primaryFontRow(option)
+                        .moveDisabled(busy)
+                }
+                .onMove { source, destination in
+                    var ids = snapshot.fontOptions.map(\.id)
+                    ids.move(fromOffsets: source, toOffset: destination)
+                    runAction { try await onReorderFonts(ids) }
                 }
             }
 
@@ -1209,62 +1196,25 @@ private struct ReaderFontSettingsView: View {
                 if busy {
                     ProgressView()
                 }
-                if isReordering || snapshot.fontOptions.contains(where: \.isServer) {
+                if snapshot.fontOptions.count > 1 {
                     EditButton()
                 }
-                if canManageServerResources {
-                    Menu {
-                        Button {
-                            importTarget = .device
-                        } label: {
-                            Label(bookDockText("导入到本机"), systemImage: "iphone")
-                        }
-                        Button {
-                            importTarget = .server
-                        } label: {
-                            Label(bookDockText("上传到服务器"), systemImage: "icloud.and.arrow.up")
-                        }
-                    } label: {
-                        Image(systemName: "plus")
-                    }
-                    .disabled(busy)
-                    .accessibilityLabel(bookDockText("导入字体"))
-                } else {
-                    Button {
-                        importTarget = .device
-                    } label: {
-                        Image(systemName: "plus")
-                    }
-                    .disabled(busy)
-                    .accessibilityLabel(bookDockText("导入字体"))
+                Button {
+                    importing = true
+                } label: {
+                    Image(systemName: "plus")
                 }
+                .disabled(busy)
+                .accessibilityLabel(bookDockText("导入字体"))
             }
         }
         .environment(\.editMode, $editMode)
-        .fileImporter(
-            isPresented: Binding(
-                get: { importTarget != nil },
-                set: { if !$0 { importTarget = nil } }
-            ),
-            allowedContentTypes: Self.fontContentTypes,
-            allowsMultipleSelection: false
-        ) { result in
-            let target = importTarget ?? .device
-            importTarget = nil
+        .fileImporter(isPresented: $importing, allowedContentTypes: Self.fontContentTypes, allowsMultipleSelection: false) { result in
             guard case .success(let urls) = result, let url = urls.first else {
-                if case .failure(let error) = result {
-                    errorMessage = error.localizedDescription
-                }
+                if case .failure(let error) = result { errorMessage = error.localizedDescription }
                 return
             }
-            runAction {
-                switch target {
-                case .device:
-                    try await onImportDeviceFont(url)
-                case .server:
-                    try await onUploadServerFont(url)
-                }
-            }
+            runAction { try await onImportDeviceFont(url) }
         }
         .confirmationDialog(
             bookDockText("删除字体？"),
@@ -1323,27 +1273,18 @@ private struct ReaderFontSettingsView: View {
         }
     }
 
-    @ViewBuilder
-    private func reorderSection(_ title: String, fonts: [ReaderFontOption],
-                                onReorder: @escaping ([String]) async throws -> Void) -> some View {
-        if !fonts.isEmpty {
-            Section(title) {
-                ForEach(fonts) { option in
-                    primaryFontRow(option)
-                        .moveDisabled(busy || fonts.count < 2)
-                }
-                .onMove { source, destination in
-                    var ids = fonts.map(\.id)
-                    ids.move(fromOffsets: source, toOffset: destination)
-                    runAction { try await onReorder(ids) }
-                }
-            }
-        }
-    }
-
     private func primaryFontRow(_ option: ReaderFontOption) -> some View {
         fontRow(option, selected: snapshot.fontFamily == option.id) {
             onUpdateFields(["fontFamily": option.id])
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            if option.isDevice && canManageServerResources {
+                Button {
+                    runAction { try await onUploadDeviceFont(option.id) }
+                } label: {
+                    Label(bookDockText("上传到服务器"), systemImage: "icloud.and.arrow.up")
+                }
+            }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if option.isDevice || option.canDelete {
@@ -1375,11 +1316,6 @@ private struct ReaderFontSettingsView: View {
                         }
                     }
                     Spacer()
-                    if isReordering && option.isServer && !option.isDevice {
-                        Text(bookDockText(option.isInstance ? "实例" : "账号"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
                     if selected {
                         Image(systemName: "checkmark")
                             .font(.subheadline.weight(.semibold))
@@ -2345,9 +2281,9 @@ private struct ReaderAppearancePreviewHost: View {
             ),
             isBookOverride: true, canManageServerResources: true,
             onUpdateFields: { values.merge($0) { _, updated in updated } }, onToggleBookOverride: { _ in },
-            onImportDeviceFont: { _ in }, onUploadServerFont: { _ in },
+            onImportDeviceFont: { _ in }, onUploadDeviceFont: { _ in },
             onRetryFont: { values["unavailableFontIds"] = [String]() }, onDeleteFont: { _, _ in },
-            onReorderDeviceFonts: { _ in }, onReorderAccountFonts: { _ in },
+            onReorderFonts: { _ in },
             onExportFont: { _, _ in throw ReaderServiceError.unavailable }
         )
     }

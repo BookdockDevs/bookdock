@@ -9,7 +9,8 @@ nonisolated struct IncomingBookImport: Identifiable {
             .appendingPathComponent("IncomingBooks", isDirectory: true)
     }
 
-    static func receive(_ file: URL) throws {
+    @discardableResult
+    static func receive(_ file: URL) throws -> URL {
         try BookDockShareInbox.stage(file, in: directory)
     }
 

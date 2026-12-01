@@ -80,11 +80,12 @@ enum DeviceLibrary {
     }
 
     @discardableResult
-    static func trash(_ id: UUID, now: Date = .now) throws -> Int {
+    static func trash(_ id: UUID, retentionDays: Int = 30, now: Date = .now) throws -> Int {
         var current = try book(id)
         guard current.catalogRemoved != true, current.deletedAt == nil else { throw CocoaError(.fileNoSuchFile) }
         let timestamp = Int(now.timeIntervalSince1970 * 1_000)
         current.deletedAt = timestamp
+        current.trashExpiresAt = retentionDays > 0 ? timestamp + retentionDays * 86_400_000 : nil
         try save(current)
         return timestamp
     }
@@ -94,6 +95,7 @@ enum DeviceLibrary {
         guard current.catalogRemoved != true, current.deletedAt != nil else { throw CocoaError(.fileNoSuchFile) }
         if let expectedDeletedAt, current.deletedAt != expectedDeletedAt { throw ReaderServiceError.unavailable }
         current.deletedAt = nil
+        current.trashExpiresAt = nil
         try save(current)
     }
 
@@ -102,6 +104,7 @@ enum DeviceLibrary {
         guard current.deletedAt != nil || current.catalogRemoved == true else { throw CocoaError(.fileWriteNoPermission) }
         current.catalogRemoved = true
         current.deletedAt = nil
+        current.trashExpiresAt = nil
         current.removeReadingData = current.removeReadingData == true || deleteReadingData
         current.purgePending = true
         try save(current)
@@ -109,22 +112,12 @@ enum DeviceLibrary {
     }
 
     static func maintainTrash(now: Date = .now) throws -> [DeviceBook] {
-        let days = trashRetentionDays
-        let cutoff = days > 0 ? Int(now.timeIntervalSince1970 * 1_000) - days * 86_400_000 : nil
+        let timestamp = Int(now.timeIntervalSince1970 * 1_000)
         for entry in try DeviceBook.list(deleted: true, includeRemoved: true) {
             if entry.purgePending == true { try finishPurge(entry) }
-            else if let cutoff, let deletedAt = entry.deletedAt, deletedAt <= cutoff { try purge(entry.id) }
+            else if let expiresAt = entry.trashExpiresAt, expiresAt <= timestamp { try purge(entry.id) }
         }
         return try DeviceBook.list(deleted: true)
-    }
-
-    static var trashRetentionDays: Int {
-        UserDefaults.standard.object(forKey: "bookdock.device.trashRetentionDays") as? Int ?? 30
-    }
-
-    static func setTrashRetentionDays(_ days: Int) throws {
-        guard [0, 7, 30].contains(days) else { throw ReaderServiceError.invalidInput }
-        UserDefaults.standard.set(days, forKey: "bookdock.device.trashRetentionDays")
     }
 
     static func updateVisibility(_ id: UUID, pinned: Bool?, hidden: Bool?) throws {

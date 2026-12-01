@@ -2,6 +2,7 @@
 "%lld 秒" = "%lld seconds";
 "三列网格" = "Three-column grid";
 "上传到服务器" = "Upload to server";
+"上传到 %@" = "Upload to %@";
 "下载供离线阅读" = "Download for offline reading";
 "两列网格" = "Two-column grid";
 "个人书库" = "Personal library";

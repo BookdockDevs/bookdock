@@ -20,7 +20,7 @@ struct DeviceTocRule: Codable, Identifiable {
     var patterns: [DeviceTocPattern]
 }
 
-struct InstanceTocRule: Decodable, Identifiable {
+struct InstanceTocRule: Codable, Identifiable {
     let id: String
     let name: String
     let enabled: Bool
@@ -67,6 +67,11 @@ enum ReadingRules {
         var toc: [DeviceTocRule] = []
         var replacements: [ReaderReplacementRule] = []
         var overrides: [String: [String: Bool]] = [:]
+        var uploadedToc: [String: AccountReadingResource]? = nil
+        var uploadedReplacements: [String: AccountReadingResource]? = nil
+
+        var localToc: [DeviceTocRule] { toc.filter { uploadedToc?[$0.id] == nil } }
+        var localReplacements: [ReaderReplacementRule] { replacements.filter { uploadedReplacements?[$0.id] == nil } }
     }
 
     static var file: URL { URL.applicationSupportDirectory.appending(component: "BookDock/reading-rules.json") }
@@ -120,13 +125,13 @@ enum ReadingRules {
         let payload: [String: Any]
         switch resource {
         case .toc:
-            let entries = try rules.toc.map { rule -> [String: Any] in
+            let entries = try rules.localToc.map { rule -> [String: Any] in
                 ["name": rule.name, "enabled": rule.enabled,
                  "patterns": try JSONSerialization.jsonObject(with: JSONEncoder().encode(rule.patterns))]
             }
             payload = ["kind": "bookdock.toc-rules", "formatVersion": 1, "rules": entries]
         case .replacements:
-            let entries = rules.replacements.compactMap { rule -> [String: Any]? in
+            let entries = rules.localReplacements.compactMap { rule -> [String: Any]? in
                 guard rule.matchType == "pattern", rule.bookId == nil, let pattern = rule.pattern else { return nil }
                 return ["pattern": pattern, "replacement": rule.replacement.map { $0 as Any } ?? NSNull(),
                         "isRegex": rule.isRegex, "applyTo": rule.applyTo, "enabled": rule.enabled,
@@ -160,7 +165,9 @@ enum ReadingRules {
     static func replacements(for content: ReadingContent, server: BookDockServer?) async -> [ReaderReplacementRule] {
         let account = server?.account
         let accountRules: [ReaderReplacementRule]
-        if let server, let account {
+        if case .device = content, let server {
+            accountRules = (try? await server.globalReplacementRules()) ?? []
+        } else if let server, let account {
             let key = ReadingContent.hash([account.instance.absoluteString, account.id, content.positionKey, "replacements"])
             let cache = URL.applicationSupportDirectory.appending(component: "BookDock/RuleCache").appending(component: key + ".json")
             do {
@@ -178,14 +185,74 @@ enum ReadingRules {
         }
         let device = (try? deviceRules()) ?? DeviceRules()
         let overrides = device.overrides[content.bookKey] ?? [:]
-        return (accountRules.filter { $0.matchType == "pattern" } + device.replacements.filter { rule in
-            if rule.matchType == "pattern" && rule.bookId == nil { return true }
+        let local = device.replacements.filter { rule in
+            if rule.matchType == "pattern" && rule.bookId == nil {
+                return true
+            }
             return rule.bookId?.lowercased() == id.uuidString.lowercased()
                 && (rule.matchType != "point" || rule.revisionId == content.revisionID)
-        }).map { rule in
+        }
+        let merged = mergedRules(device: local, accountRules: accountRules.filter { $0.matchType == "pattern" },
+                                 uploads: device.uploadedReplacements, account: account, id: \.id)
+        return orderedRules(merged, resource: .replacements, account: account, id: \.id).map { rule in
             var result = rule
             if let enabled = overrides[rule.id] { result.effectiveEnabled = enabled }
             return result
+        }
+    }
+
+    static func mergedRules<Rule>(device: [Rule], accountRules: [Rule], uploads: [String: AccountReadingResource]?,
+                                  account: ServerAccount?, id: KeyPath<Rule, String>) -> [Rule] {
+        let localIDs = Set(device.map { $0[keyPath: id] })
+        let mounted = (uploads ?? [:]).filter { $0.value.account == account && localIDs.contains($0.key) }.mapValues(\.id)
+        let mountedIDs = Set(mounted.values)
+        var remote = Dictionary(accountRules.map { ($0[keyPath: id], $0) }, uniquingKeysWith: { first, _ in first })
+        let remaining = accountRules.filter { !mountedIDs.contains($0[keyPath: id]) }
+        return remaining + device.compactMap { rule in
+            let localID = rule[keyPath: id]
+            if let accountID = mounted[localID] { return remote.removeValue(forKey: accountID) }
+            return uploads?[localID] == nil ? rule : nil
+        }
+    }
+
+    private static func orderKey(_ resource: BookDockServer.RuleResource, account: ServerAccount) -> String {
+        "bookdock.reader.ruleOrder." + ReadingContent.hash([account.instance.absoluteString, account.id, resource.rawValue])
+    }
+
+    static func orderedRules<Rule>(_ rules: [Rule], resource: BookDockServer.RuleResource,
+                                   account: ServerAccount?, id: KeyPath<Rule, String>) -> [Rule] {
+        guard let account, let order = UserDefaults.standard.stringArray(forKey: orderKey(resource, account: account)) else {
+            return rules
+        }
+        let indexed = Dictionary(rules.map { ($0[keyPath: id], $0) }, uniquingKeysWith: { first, _ in first })
+        var remaining = Set(indexed.keys)
+        var arranged = order.compactMap { remaining.remove($0) == nil ? nil : indexed[$0] }.makeIterator()
+        return rules.map { remaining.contains($0[keyPath: id]) ? $0 : arranged.next() ?? $0 }
+    }
+
+    static func saveOrder(_ ids: [String]?, resource: BookDockServer.RuleResource, account: ServerAccount) {
+        UserDefaults.standard.set(ids, forKey: orderKey(resource, account: account))
+    }
+
+    fileprivate static func rememberUpload(_ localID: String, reference: AccountReadingResource,
+                                          resource: BookDockServer.RuleResource) throws {
+        try editDeviceRules { rules in
+            switch resource {
+            case .toc:
+                rules.uploadedToc = (rules.uploadedToc ?? [:]).merging([localID: reference]) { _, new in new }
+            case .replacements:
+                rules.uploadedReplacements = (rules.uploadedReplacements ?? [:]).merging([localID: reference]) { _, new in new }
+                for key in Array(rules.overrides.keys) {
+                    guard var overrides = rules.overrides[key], let enabled = overrides.removeValue(forKey: localID) else { continue }
+                    overrides[reference.id] = enabled
+                    rules.overrides[key] = overrides
+                }
+            }
+        }
+        let key = orderKey(resource, account: reference.account)
+        if let order = UserDefaults.standard.stringArray(forKey: key), order.contains(localID) {
+            let updated = order.filter { $0 != reference.id }.map { $0 == localID ? reference.id : $0 }
+            UserDefaults.standard.set(updated, forKey: key)
         }
     }
 
@@ -227,7 +294,41 @@ extension BookDockServer {
     enum RuleResource: String { case toc = "toc-rules", replacements }
 
     func tocRules() async throws -> [InstanceTocRule] {
-        try await get(["toc-rules"])
+        try await accountRuleCatalog(.toc)
+    }
+
+    private func accountRuleCatalog<Rule: Codable>(_ resource: RuleResource) async throws -> [Rule] {
+        guard let account else { throw ServerError.status(401) }
+        let key = accountRuleCatalogKey(resource, account: account)
+        do {
+            let fetched: [Rule] = try await get([resource.rawValue])
+            guard self.account == account else { throw ServerError.status(403) }
+            if let data = try? JSONEncoder().encode(fetched) { UserDefaults.standard.set(data, forKey: key) }
+            return fetched
+        } catch where Self.isTransportFailure(error) {
+            guard self.account == account, let data = UserDefaults.standard.data(forKey: key),
+                  let cached = try? JSONDecoder().decode([Rule].self, from: data) else { throw error }
+            return cached
+        }
+    }
+
+    private func accountRuleCatalogKey(_ resource: RuleResource, account: ServerAccount) -> String {
+        "bookdock.reader.rules." + ReadingContent.hash([account.instance.absoluteString, account.id, resource.rawValue])
+    }
+
+    func uploadDeviceRule<Rule: Codable & Identifiable>(_ resource: RuleResource, id: String, fields: [String: Any],
+                                                       as _: Rule.Type) async throws where Rule.ID == String {
+        guard let account else { throw ServerError.status(401) }
+        var payload = fields
+        payload["deviceRuleId"] = id
+        let receipt: Rule = try await readingMutation("POST", [resource.rawValue], payload)
+        guard self.account == account else { throw ServerError.status(403) }
+        let key = accountRuleCatalogKey(resource, account: account)
+        var cached = UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode([Rule].self, from: $0) } ?? []
+        if let existing = cached.firstIndex(where: { $0.id == receipt.id }) { cached[existing] = receipt }
+        else { cached.append(receipt) }
+        UserDefaults.standard.set(try JSONEncoder().encode(cached), forKey: key)
+        try ReadingRules.rememberUpload(id, reference: AccountReadingResource(account: account, id: receipt.id), resource: resource)
     }
 
     func seedTocRules() async throws -> [InstanceTocRule] {
@@ -264,10 +365,7 @@ extension BookDockServer {
     }
 
     func globalReplacementRules() async throws -> [ReaderReplacementRule] {
-        guard let account else { throw ServerError.status(401) }
-        let rules: [ReaderReplacementRule] = try await get(["replacements"])
-        guard self.account == account else { throw ServerError.status(403) }
-        return rules
+        try await accountRuleCatalog(.replacements)
     }
 
     func deleteReplacement(_ id: String) async throws {

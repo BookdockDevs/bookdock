@@ -40,10 +40,12 @@ export function project(organization: ClientOrganization, rows: { id: string; me
 }
 
 export function matchingIDs(rows: { id: string; membership: ClientCatalogAttributes }[], filter: {
-  shelfId?: string; categoryPath?: string[]; tag?: string
+  shelfId?: string; categoryPath?: string[]; tag?: string; directCategory?: boolean
 }) {
+  const category = filter.categoryPath?.length === 0 ? 'none' : filter.categoryPath ?? null
   return rows.filter(({ membership }) => (!filter.shelfId || membership.shelfId === filter.shelfId)
-    && matchesCatalogCategory(membership.categoryPath ?? null, filter.categoryPath ?? null)
+    && matchesCatalogCategory(membership.categoryPath ?? null, category)
+    && (!filter.directCategory || !Array.isArray(category) || membership.categoryPath?.length === category.length)
     && (!filter.tag || membership.tags?.includes(filter.tag))).map(({ id }) => id)
 }
 

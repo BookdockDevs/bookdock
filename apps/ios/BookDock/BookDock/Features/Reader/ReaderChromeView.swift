@@ -193,6 +193,46 @@ struct ReaderTimerPill: View {
     }
 }
 
+struct ReaderHistoryPill: View {
+    let canGoBack: Bool
+    let canGoForward: Bool
+    let busy: Bool
+    let onGoBack: () -> Void
+    let onGoForward: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: onGoBack) {
+                Image(systemName: "chevron.backward")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(canGoBack ? .primary : .tertiary)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canGoBack || busy)
+            .accessibilityLabel(bookDockText("返回"))
+
+            Divider()
+                .frame(height: 16)
+
+            Button(action: onGoForward) {
+                Image(systemName: "chevron.forward")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(canGoForward ? .primary : .tertiary)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canGoForward || busy)
+            .accessibilityLabel(bookDockText("前进"))
+        }
+        .padding(.horizontal, 4)
+        .frame(height: 36)
+        .readerGlass(in: Capsule())
+    }
+}
+
 struct ReaderBottomBar: View {
     let hasChapters: Bool
     let onContents: () -> Void
@@ -591,6 +631,13 @@ private struct SquigglyLineShape: Shape {
             Spacer()
 
             HStack(spacing: 8) {
+                ReaderHistoryPill(
+                    canGoBack: true,
+                    canGoForward: false,
+                    busy: false,
+                    onGoBack: {},
+                    onGoForward: {}
+                )
                 Spacer()
                 ReaderAutoReadingPill(
                     state: ReaderControls.AutoReadingState(

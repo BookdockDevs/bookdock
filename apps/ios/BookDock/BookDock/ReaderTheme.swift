@@ -12,8 +12,11 @@ struct ReaderTheme: Codable, Equatable {
     var ownedAccountFontIDs: Set<String>? = nil
     var instanceFontIDs: Set<String>? = nil
     var activePresetId: String? = nil
+    var fontAliases: [String: String]? = nil
+    var fontOrder: [String]? = nil
 
     private static let deviceConfigKey = "bookdock.reader.deviceConfig"
+    private static let fontOrderKey = "bookdock.reader.deviceFontOrder"
 
     static func orderedFontIDs(_ available: [String], using preference: [String]) -> [String] {
         var remaining = Set(available)
@@ -21,12 +24,23 @@ struct ReaderTheme: Codable, Equatable {
         return ordered + available.filter { remaining.contains($0) }
     }
 
-    static func replacingAccountFontOrder(_ previous: [String], with ids: [String]) -> [String] {
-        let changed = Set(ids)
-        var replacements = ids.makeIterator()
-        var merged = previous.compactMap { changed.contains($0) ? replacements.next() : $0 }
-        while let id = replacements.next() { merged.append(id) }
-        return merged
+    static var deviceFontOrder: [String] {
+        UserDefaults.standard.stringArray(forKey: fontOrderKey) ?? []
+    }
+
+    static func saveFontOrder(_ ids: [String]) {
+        let visible = Set(ids)
+        var reordered = ids.makeIterator()
+        let previous = deviceFontOrder.map { visible.contains($0) ? reordered.next() ?? $0 : $0 }
+        UserDefaults.standard.set(previous + Array(reordered), forKey: fontOrderKey)
+    }
+
+    static func replaceFontInOrder(_ localID: String, with accountID: String) {
+        var order = deviceFontOrder
+        guard order.contains(localID) else { return }
+        order.removeAll { $0 == accountID }
+        if let index = order.firstIndex(of: localID) { order[index] = accountID }
+        UserDefaults.standard.set(order, forKey: fontOrderKey)
     }
 
     static func device(for content: ReadingContent) -> Self {
@@ -39,10 +53,22 @@ struct ReaderTheme: Codable, Equatable {
         theme.bookSettings = Self.deviceBookSettings(for: content)
         theme.activePresetId = Self.activePreset(for: account)
         theme.deviceThemes = ReadingResources.deviceThemes()
-        let fonts = (try? ReadingResources.deviceFonts()) ?? []
-        theme.availableFonts = theme.availableFonts.filter { !$0.hasPrefix("device-") } + fonts.map(\.id)
+        let fonts = (try? ReadingResources.fontEntries()) ?? []
+        let accountFonts = theme.availableFonts.filter { !$0.hasPrefix("device-") }
+        let authorized = Set(accountFonts)
+        var aliases: [String: String] = [:]
+        let slots = fonts.compactMap { font -> String? in
+            guard let reference = font.accountResource else { return font.id }
+            guard reference.account == account, authorized.contains(reference.id) else { return nil }
+            aliases[font.id] = reference.id
+            return reference.id
+        }
+        theme.fontAliases = aliases
+        theme.fontOrder = Self.deviceFontOrder
+        let all = slots + accountFonts + aliases.keys.sorted()
+        theme.availableFonts = Self.orderedFontIDs(all, using: slots)
         var names = (theme.availableFontNames ?? [:]).filter { !$0.key.hasPrefix("device-") }
-        for font in fonts { names[font.id] = font.name }
+        for font in fonts where font.accountResource == nil { names[font.id] = font.name }
         theme.availableFontNames = names
         return theme
     }

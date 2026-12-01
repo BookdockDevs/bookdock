@@ -54,7 +54,6 @@ struct BookShelfMenu: View {
         Task {
             do {
                 try await model.updateBookOrganization(for: book, shelfID: .set(shelf.id))
-                model.showToast(.success, bookDockText("已移至「\(shelf.name)」"))
                 onUpdated?()
             } catch {
                 model.alertMessage = error.localizedDescription
@@ -66,7 +65,6 @@ struct BookShelfMenu: View {
         Task {
             do {
                 try await model.updateBookOrganization(for: book, shelfID: .set(nil))
-                model.showToast(.info, bookDockText("已移出书架"))
                 onUpdated?()
             } catch {
                 model.alertMessage = error.localizedDescription

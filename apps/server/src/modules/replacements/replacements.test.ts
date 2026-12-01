@@ -150,6 +150,19 @@ describe('replacements service', () => {
     expect(items[0].hasOverride).toBe(false)
   })
 
+  it('replays an uploaded replacement per account and preserves subsequent edits', async () => {
+    const payload = replacementCreateSchema.parse({
+      pattern: 'device pattern', deviceRuleId: '5aeedf73-39ba-4af5-a409-53a33dfa8ec0', enabled: false,
+    })
+    expect(replacementCreateSchema.safeParse({ ...payload, bookId }).success).toBe(false)
+    const uploaded = await createReplacement(ownerId, payload)
+    expect(uploaded.enabled).toBe(false)
+    const edited = await updateReplacement(ownerId, uploaded.id, { pattern: 'edited', enabled: true })
+    expect(await createReplacement(ownerId, payload)).toEqual(edited)
+    expect(await listReplacements(ownerId)).toHaveLength(1)
+    expect((await createReplacement(otherId, payload)).id).not.toBe(uploaded.id)
+  })
+
   it('creates a book-scoped pattern rule when a bookId is passed', async () => {
     const created = await createReplacement(ownerId, { bookId, pattern: 'book rule' })
     expect(created.bookId).toBe(bookId)

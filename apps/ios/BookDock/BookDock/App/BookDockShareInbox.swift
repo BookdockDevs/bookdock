@@ -10,7 +10,8 @@ nonisolated enum BookDockShareInbox {
 
     static let maxBytes = 512 * 1024 * 1024
 
-    static func stage(_ file: URL, named originalName: String? = nil, in directory: URL) throws {
+    @discardableResult
+    static func stage(_ file: URL, named originalName: String? = nil, in directory: URL) throws -> URL {
         let name = originalName.map { URL(fileURLWithPath: $0).lastPathComponent } ?? file.lastPathComponent
         let ext = URL(fileURLWithPath: name).pathExtension.lowercased()
         guard file.isFileURL, ["epub", "txt"].contains(ext) else { throw CocoaError(.fileReadUnsupportedScheme) }
@@ -33,6 +34,8 @@ nonisolated enum BookDockShareInbox {
         }
         if let accessError { throw accessError }
         if let copyError { throw copyError }
-        try FileManager.default.moveItem(at: pending, to: directory.appendingPathComponent(id.uuidString, isDirectory: true))
+        let destination = directory.appendingPathComponent(id.uuidString, isDirectory: true)
+        try FileManager.default.moveItem(at: pending, to: destination)
+        return destination.appendingPathComponent(name)
     }
 }

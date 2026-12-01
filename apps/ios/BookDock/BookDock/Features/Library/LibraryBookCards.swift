@@ -207,7 +207,6 @@ struct BookContextMenuContent: View {
                 Task {
                     do {
                         try await model.restoreFromTrash(book)
-                        model.showToast(.success, bookDockText("已恢复《\(book.title)》"))
                     } catch {
                         model.alertMessage = error.localizedDescription
                     }
@@ -220,7 +219,6 @@ struct BookContextMenuContent: View {
                 Task {
                     do {
                         try await model.permanentlyDeleteFromTrash(book)
-                        model.showToast(.info, bookDockText("已彻底删除《\(book.title)》"))
                     } catch {
                         model.alertMessage = error.localizedDescription
                     }
@@ -255,7 +253,6 @@ struct BookContextMenuContent: View {
                     Task {
                         do {
                             try await model.updateBookVisibility(book, pinned: nextPinned)
-                            model.showToast(.success, bookDockText(nextPinned ? "已置顶" : "已取消置顶"))
                         } catch {
                             model.alertMessage = error.localizedDescription
                         }
@@ -269,7 +266,6 @@ struct BookContextMenuContent: View {
                     Task {
                         do {
                             try await model.updateBookVisibility(book, hidden: nextHidden)
-                            model.showToast(.info, bookDockText(nextHidden ? "已隐藏" : "已取消隐藏"))
                         } catch {
                             model.alertMessage = error.localizedDescription
                         }
@@ -310,7 +306,6 @@ struct BookContextMenuContent: View {
                     Task {
                         do {
                             try await model.moveToTrash(book, undoManager: undoManager)
-                            model.showToast(.info, bookDockText("已删除《\(book.title)》"))
                         } catch {
                             model.alertMessage = error.localizedDescription
                         }

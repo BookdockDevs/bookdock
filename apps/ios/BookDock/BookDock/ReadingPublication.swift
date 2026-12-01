@@ -8,6 +8,7 @@ nonisolated struct DeviceBook: Codable, Identifiable {
     let format: String
     var createdAt: Int? = nil
     var deletedAt: Int? = nil
+    var trashExpiresAt: Int? = nil
     var authors: [String]? = nil
     var fileMetadata: DeviceBookMetadata? = nil
     var editedMetadata: DeviceBookMetadata? = nil

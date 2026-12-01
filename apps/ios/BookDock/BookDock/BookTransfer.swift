@@ -70,7 +70,7 @@ final class BookTransfer {
         // Loading device records settles expired drafts before capturing the transfer digest.
         let records = try DeviceReadingRecords(content: book.content).load()
         if previous == nil && records.automaticDraft != nil { throw TransferError.automaticReadingPending }
-        let payload = try transferPayload(book, records: records, requestID: requestID)
+        let payload = try transferPayload(book, records: records, requestID: requestID, account: account)
         let ideaImages = records.marks.filter { $0.type == .note }.map { $0.images ?? [] }
         guard ideaImages.allSatisfy({ $0.count <= 9 }), ideaImages.reduce(0, { $0 + $1.count }) <= 500 else {
             throw TransferError.tooManyIdeaImages
@@ -111,7 +111,7 @@ final class BookTransfer {
         let latestCover = FileManager.default.fileExists(atPath: cover.path) ? try Self.fileHash(cover) : nil
         let latestRecords = try DeviceReadingRecords(content: latest.content).load()
         let unchanged = try latestRecords.automaticDraft == nil &&
-            (Self.digest(transferPayload(latest, records: latestRecords, requestID: requestID),
+            (Self.digest(transferPayload(latest, records: latestRecords, requestID: requestID, account: account),
                              source: Self.fileHash(source), cover: latestCover) == digest)
         var removed = false
         if unchanged && latest.catalogRemoved != true && server.account == account && !Task.isCancelled {
@@ -123,7 +123,8 @@ final class BookTransfer {
         return Result(serverBook: receipt, removedDeviceCopy: removed)
     }
 
-    private func transferPayload(_ book: DeviceBook, records: ReaderDeviceRecords, requestID: String) throws -> [String: Any] {
+    private func transferPayload(_ book: DeviceBook, records: ReaderDeviceRecords, requestID: String,
+                                 account: ServerAccount) throws -> [String: Any] {
         let membership = try DeviceCatalogStore().load().membership[book.id.uuidString]
         let revision = book.content.revisionID
         let created = book.createdAt ?? 0
@@ -160,7 +161,10 @@ final class BookTransfer {
                     "relocation": rule.revisionId == revision ? "ok" : "unresolved", "createdAt": created, "updatedAt": created]
         }
         let deviceRuleIDs = Set(ruleState.replacements.map(\.id))
-        let serverOverrides = (ruleState.overrides[book.content.bookKey] ?? [:]).filter { !deviceRuleIDs.contains($0.key) }
+        let otherAccountRuleIDs = Set((ruleState.uploadedReplacements ?? [:]).values.filter { $0.account != account }.map(\.id))
+        let serverOverrides = (ruleState.overrides[book.content.bookKey] ?? [:]).filter {
+            !deviceRuleIDs.contains($0.key) && !otherAccountRuleIDs.contains($0.key)
+        }
         var payload: [String: Any] = [
             "requestId": requestID, "book": fields, "state": state,
             "notes": records.marks.map { mark -> [String: Any] in

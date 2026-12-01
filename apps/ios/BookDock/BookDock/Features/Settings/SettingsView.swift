@@ -620,7 +620,6 @@ struct ThirdPartyServicesSettingsView: View {
             let installed = try await server.installMetadataSource(githubURL: url)
             personalSources.removeAll { $0.sourceId == installed.sourceId }
             personalSources.append(installed)
-            model.showToast(.success, bookDockText("已安装「\(installed.name)」"))
             if installed.hasIcon, let data = try? await server.metadataSourceIcon(installed.sourceId),
                let image = UIImage(data: data) {
                 sourceIcons[installed.sourceId] = image
@@ -648,7 +647,6 @@ struct ThirdPartyServicesSettingsView: View {
             let installed = try await server.installMetadataSource(zip: fileURL)
             personalSources.removeAll { $0.sourceId == installed.sourceId }
             personalSources.append(installed)
-            model.showToast(.success, bookDockText("已安装「\(installed.name)」"))
             if installed.hasIcon, let data = try? await server.metadataSourceIcon(installed.sourceId),
                let image = UIImage(data: data) {
                 sourceIcons[installed.sourceId] = image
@@ -664,7 +662,6 @@ struct ThirdPartyServicesSettingsView: View {
             try await server.removeMetadataSource(source.sourceId)
             personalSources.removeAll { $0.sourceId == source.sourceId }
             sourceIcons.removeValue(forKey: source.sourceId)
-            model.showToast(.info, bookDockText("已移除「\(source.name)」"))
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -809,7 +806,6 @@ private struct ServiceAPIKeySheet: View {
         do {
             let updated = try await server.updateMetadataConfiguration(provider: service.id, key: key)
             onUpdated(updated)
-            model.showToast(.success, bookDockText(key == nil ? "已清除密钥" : "已保存密钥"))
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

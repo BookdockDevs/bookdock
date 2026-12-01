@@ -1,15 +1,16 @@
 import { createHash } from 'node:crypto'
 
-import { sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 
-import type { ExternalBookChange, ExternalBookChangesQuery, ExternalBookChangesRes, ExternalCatalogBook } from '@bookdock/shared'
+import type { CoverPaletteId, ExternalBookChange, ExternalBookChangesQuery, ExternalBookChangesRes, ExternalCatalogBook, ReadStatus } from '@bookdock/shared'
 
 import { getDb } from '../../db/client'
+import { bookStates, contentRevisions, libraryBooks, libraryBookVersions } from '../../db/schema'
 import { createId } from '../../lib/id'
 import { AppError } from '../../middleware/error'
 import { listBrowsableLibraries } from '../books/legado.service'
 import { listLibraryVersionEntries } from '../libraries/catalog.service'
-import { resolveSourceReadSync } from '../libraries/library-access'
+import { ensurePrivateLibrary, getOwnsSourceVersionIds, resolveSourceReadSync } from '../libraries/library-access'
 import { toExternalBook } from './ext.service'
 
 const CURSOR_TTL_MS = 24 * 60 * 60 * 1000
@@ -68,8 +69,102 @@ async function readSnapshot(userId: string, libraryId: string): Promise<CatalogS
     const rows = new Map<string, CatalogRow>()
     let bytes = 0
     if (library && items) {
+      const db = getDb()
+      const stateByVersion = new Map<string, { readStatus: ReadStatus; progress: number; lastReadAt: number | null }>()
+      const collectedVersionIds = new Set<string>()
+      const ownedSourceIds = new Set<string>()
+      const paletteByRevision = new Map<string, { coverPaletteId: CoverPaletteId | null; coverPaletteKey: string | null; series: string | null; seriesIndex: number | null }>()
+      const seriesByWork = new Map<string, { series: string | null; seriesIndex: number | null }>()
+      const seriesByLink = new Map<string, { series: string | null; seriesIndex: number | null }>()
+
+      if (items.length > 0) {
+        if (library.private) {
+          for (const state of db.select({
+            bookVersionId: bookStates.bookVersionId,
+            readStatus: bookStates.readStatus,
+            percent: bookStates.percent,
+            lastReadAt: bookStates.lastReadAt,
+          }).from(bookStates).where(eq(bookStates.userId, userId)).all()) {
+            stateByVersion.set(state.bookVersionId, {
+              readStatus: (state.readStatus as ReadStatus) ?? 'reading',
+              progress: state.percent ?? 0,
+              lastReadAt: state.lastReadAt ?? null,
+            })
+          }
+        } else {
+          const privateLibId = ensurePrivateLibrary(db, userId)
+          for (const link of db.select({
+            bookVersionId: libraryBookVersions.bookVersionId,
+            sourceLibraryBookVersionId: libraryBookVersions.sourceLibraryBookVersionId,
+          }).from(libraryBookVersions)
+            .innerJoin(libraryBooks, eq(libraryBookVersions.libraryBookId, libraryBooks.id))
+            .where(and(eq(libraryBookVersions.libraryId, privateLibId), isNull(libraryBooks.deletedAt))).all()) {
+            collectedVersionIds.add(link.bookVersionId)
+            if (link.sourceLibraryBookVersionId) collectedVersionIds.add(link.sourceLibraryBookVersionId)
+          }
+          const versionIds = [...new Set(items.map((item) => item.bookVersionId))]
+          for (let i = 0; i < versionIds.length; i += 500) {
+            const chunk = versionIds.slice(i, i + 500)
+            const links = db.select({
+              bookVersionId: libraryBookVersions.bookVersionId,
+              sourceBaseVersionId: libraryBookVersions.sourceBaseVersionId,
+              sourceBaseRevisionId: libraryBookVersions.sourceBaseRevisionId,
+            }).from(libraryBookVersions).where(inArray(libraryBookVersions.bookVersionId, chunk)).all()
+            for (const id of getOwnsSourceVersionIds(userId, links)) ownedSourceIds.add(id)
+          }
+        }
+
+        const revisionIds = [...new Set(items.map((item) => item.revisionId))]
+        for (let i = 0; i < revisionIds.length; i += 500) {
+          const chunk = revisionIds.slice(i, i + 500)
+          for (const rev of db.select({
+            id: contentRevisions.id,
+            coverPaletteId: sql<CoverPaletteId | null>`json_extract(${contentRevisions.meta}, '$.coverPaletteId')`,
+            coverPaletteKey: sql<string | null>`json_extract(${contentRevisions.meta}, '$.coverPaletteKey')`,
+            series: sql<string | null>`json_extract(${contentRevisions.meta}, '$.bookmeta.series')`,
+            seriesIndex: sql<number | null>`json_extract(${contentRevisions.meta}, '$.bookmeta.seriesIndex')`,
+          }).from(contentRevisions).where(inArray(contentRevisions.id, chunk)).all()) {
+            paletteByRevision.set(rev.id, {
+              coverPaletteId: rev.coverPaletteId ?? null,
+              coverPaletteKey: rev.coverPaletteKey ?? null,
+              series: rev.series ?? null,
+              seriesIndex: rev.seriesIndex ?? null,
+            })
+          }
+        }
+        const workIds = [...new Set(items.map((item) => item.libraryBookId))]
+        for (let i = 0; i < workIds.length; i += 500) {
+          const chunk = workIds.slice(i, i + 500)
+          for (const work of db.select({
+            id: libraryBooks.id,
+            series: sql<string | null>`json_extract(${libraryBooks.meta}, '$.bookmeta.series')`,
+            seriesIndex: sql<number | null>`json_extract(${libraryBooks.meta}, '$.bookmeta.seriesIndex')`,
+          }).from(libraryBooks).where(inArray(libraryBooks.id, chunk)).all()) {
+            seriesByWork.set(work.id, { series: work.series ?? null, seriesIndex: work.seriesIndex ?? null })
+          }
+        }
+        const linkIds = [...new Set(items.map((item) => item.libraryVersionLinkId))]
+        for (let i = 0; i < linkIds.length; i += 500) {
+          const chunk = linkIds.slice(i, i + 500)
+          for (const link of db.select({
+            id: libraryBookVersions.id,
+            series: sql<string | null>`json_extract(${libraryBookVersions.meta}, '$.bookmeta.series')`,
+            seriesIndex: sql<number | null>`json_extract(${libraryBookVersions.meta}, '$.bookmeta.seriesIndex')`,
+          }).from(libraryBookVersions).where(inArray(libraryBookVersions.id, chunk)).all()) {
+            seriesByLink.set(link.id, { series: link.series ?? null, seriesIndex: link.seriesIndex ?? null })
+          }
+        }
+      }
+
       for (const item of items) {
         if (library.private && item.kind === 'shared' && !resolveSourceReadSync(item, { userId }).readable) continue
+        const revInfo = paletteByRevision.get(item.revisionId)
+        const workSeries = seriesByWork.get(item.libraryBookId)
+        const linkSeries = seriesByLink.get(item.libraryVersionLinkId)
+        const series = linkSeries?.series ?? workSeries?.series ?? revInfo?.series ?? null
+        const seriesIndex = linkSeries?.seriesIndex ?? workSeries?.seriesIndex ?? revInfo?.seriesIndex ?? null
+        const state = library.private ? stateByVersion.get(item.bookVersionId) : undefined
+        const collected = library.private ? undefined : collectedVersionIds.has(item.bookVersionId)
         const book: ExternalCatalogBook = {
           ...toExternalBook(item, libraryId, library.name),
           libraryBookId: item.libraryBookId,
@@ -77,9 +172,24 @@ async function readSnapshot(userId: string, libraryId: string): Promise<CatalogS
           defaultVersionLinkId: item.defaultVersionLinkId,
           revisionId: item.revisionId,
           coverVersion: item.coverKey ? createHash('sha256').update(item.coverKey).digest('base64url') : null,
+          coverPaletteId: revInfo?.coverPaletteId ?? null,
+          coverPaletteKey: revInfo?.coverPaletteKey ?? null,
           categoryPath: item.categoryPath,
           shelfId: item.shelfId,
           pinnedAt: item.pinnedAt,
+          kind: item.kind,
+          ...(library.private
+            ? {
+              readStatus: state?.readStatus ?? 'reading',
+              progress: state?.progress ?? 0,
+              lastReadAt: state?.lastReadAt ?? null,
+            }
+            : {
+              collected,
+              ownsSource: collected === false && ownedSourceIds.has(item.bookVersionId),
+            }),
+          series,
+          seriesIndex,
           updatedAt: Math.max(item.updatedAt, item.contentUpdatedAt, item.linkUpdatedAt),
         }
         const serialized = JSON.stringify(book)

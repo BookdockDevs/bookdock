@@ -4,6 +4,7 @@ import { compileReplacementRegex, describeTransferIssues, normalizeTransferName,
 
 import { getDb } from '../../db/client'
 import { bookVersions, textReplacementOverrides, textReplacements } from '../../db/schema'
+import { sha256 } from '../../lib/hash'
 import { createId } from '../../lib/id'
 import { loadReplacementOverrides, loadReplacementRows, orderReplacementRows, REPLACEMENT_PREFERENCE_KEY, resolveReplacementEnabled } from '../../lib/replacement-effective'
 import { isCompleteIdSet, patchResourcePreference } from '../../lib/resource-preferences'
@@ -91,6 +92,14 @@ export async function createReplacement(userId: string, data: ReplacementCreateR
   if (bookId) {
     await assertReadableBook(userId, bookId)
   }
+  const id = data.deviceRuleId
+    ? `replacement_device_${sha256(Buffer.from(JSON.stringify([userId, data.deviceRuleId.toLowerCase()])))}`
+    : createId('replacement')
+  if (data.deviceRuleId) {
+    const existing = db.select().from(textReplacements)
+      .where(and(eq(textReplacements.id, id), eq(textReplacements.userId, userId))).get()
+    if (existing) return toRes(userId, existing)
+  }
   const now = Date.now()
   const version = bookId
     ? db.select({ id: bookVersions.id }).from(bookVersions).where(eq(bookVersions.id, bookId)).get()
@@ -101,7 +110,7 @@ export async function createReplacement(userId: string, data: ReplacementCreateR
   // point patches are inherently personal.
   const availability = bookId === null && matchType === 'pattern' ? (data.availability ?? 'user') : 'user'
   const row: ReplacementRow = {
-    id: createId('replacement'),
+    id,
     userId,
     bookId,
     // Scoped rules bind the version when the book already migrated (0.3:

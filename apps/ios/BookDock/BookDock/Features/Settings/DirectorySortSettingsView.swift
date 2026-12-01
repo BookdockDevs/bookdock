@@ -2,7 +2,6 @@ import SwiftUI
 
 struct DirectorySortSettingsView: View {
     @Bindable var model: AppModel
-    @State private var savingModule = false
 
     var body: some View {
         let enabledModules = model.enabledDirectoryModules
@@ -13,10 +12,10 @@ struct DirectorySortSettingsView: View {
                     Toggle(kindTitle(kind), isOn: Binding(
                         get: { isEnabled },
                         set: { enabled in
-                            updateModule(kind, enabled: enabled)
+                            model.setDirectoryModule(kind, enabled: enabled)
                         }
                     ))
-                    .disabled(savingModule || (isEnabled && enabledModules.count <= 1))
+                    .disabled(isEnabled && enabledModules.count <= 1)
                 }
             }
 
@@ -29,7 +28,7 @@ struct DirectorySortSettingsView: View {
                             let direction: DirectorySortPreference.Direction? = mode == .manual
                                 ? nil
                                 : (current.dir ?? defaultDirection(for: mode))
-                            updateSort(DirectorySortPreference(mode: mode, dir: direction), for: kind)
+                            model.setDirectorySort(DirectorySortPreference(mode: mode, dir: direction), kind: kind)
                         }
                     )) {
                         ForEach(DirectorySortPreference.Mode.allCases, id: \.self) { mode in
@@ -42,7 +41,7 @@ struct DirectorySortSettingsView: View {
                         Picker(bookDockText("方向"), selection: Binding(
                             get: { dir },
                             set: { nextDir in
-                                updateSort(DirectorySortPreference(mode: current.mode, dir: nextDir), for: kind)
+                                model.setDirectorySort(DirectorySortPreference(mode: current.mode, dir: nextDir), kind: kind)
                             }
                         )) {
                             Text(bookDockText("升序")).tag(DirectorySortPreference.Direction.asc)
@@ -82,28 +81,6 @@ struct DirectorySortSettingsView: View {
         }
     }
 
-    private func updateSort(_ choice: DirectorySortPreference, for kind: DirectoryKind) {
-        Task {
-            do {
-                try await model.setDirectorySort(choice, kind: kind)
-            } catch {
-                model.alertMessage = error.localizedDescription
-            }
-        }
-    }
-
-    private func updateModule(_ kind: DirectoryKind, enabled: Bool) {
-        guard !savingModule else { return }
-        savingModule = true
-        Task {
-            defer { savingModule = false }
-            do {
-                try await model.setDirectoryModule(kind, enabled: enabled)
-            } catch {
-                model.alertMessage = error.localizedDescription
-            }
-        }
-    }
 }
 
 #if DEBUG

@@ -1,12 +1,12 @@
 # BookDock iOS Development Rules
 
-These rules supplement the repository root [AGENTS.md](../../AGENTS.md) for the iOS app and share extension. Read the [architecture](../../docs/architecture.md) and [iOS development guide](../../docs/local/dev/ios-app.md) before changing library ownership, API contracts, or sync behavior.
+These rules supplement the repository root [AGENTS.md](../../AGENTS.md) for the iOS app and share extension. Read the [architecture](../../docs/architecture.md) and [iOS development guide](../../docs/local/ios/README.md) before changing library ownership, API contracts, or sync behavior.
 
 ## Product and Data Ownership
 
 - Support local import and reading without signing in. Local and instance books share the bookshelf, book details, and reader. Route reads and writes by book identity and permissions. An offline download retains its original instance, account, book version, and content revision.
-- Use one control for a preference that applies to the same task across libraries. Match the existing Web behavior for shared preferences. For example, automatic title cleanup uses the account preference for both local imports and instance uploads when signed in, and the device preference for local imports when signed out.
-- Know where preferences and resources are read and written, including during loading, disconnection, and account changes. Keep device-specific preferences on the device and reuse instance configuration for instance services. Give fonts, themes, and similar resources a shared entry point. Show scope or source when it affects permissions, data transfer, edits, or other devices.
+- Follow the [settings design](../../docs/local/ios/data-and-settings.md) when adding or changing a preference. Device preferences persist across account changes. Shared controls such as title cleanup and trash retention use standalone device values when signed out and the current account's values when signed in. Use one control for a preference that applies to the same task across libraries.
+- Reuse instance configuration for instance services. Keep account caches scoped to the original instance and account. Present settings by task and identify the destination in actions that transfer data. Confirm the current resource design before changing resource storage or sharing.
 - Choose services independently of book ownership. A local book can use instance services, and an instance book can use iOS system speech. Keep existing AI conversations bound to their original connection and model. Make the destination clear when switching where book text or conversation history is sent.
 - For future iCloud work, scope sync to the personal library. A book and its reading records use one sync path. Moving a local book to an instance requires an explicit migration through the existing flow. Treat future LAN sharing as a user-initiated, temporary transfer.
 
@@ -14,7 +14,7 @@ These rules supplement the repository root [AGENTS.md](../../AGENTS.md) for the 
 
 - Before changing a feature, trace the equivalent Web workflow, the shared contract, and the server implementation. Reuse Foliate, `reader-core`, shared domain rules, and existing `/api/v1` endpoints where applicable. SwiftUI handles native interaction. The native host handles files, credentials, lifecycle, and system integrations. Verify any Swift implementation of shared behavior against common fixtures.
 - For API work, trace server validation, shared schemas, Web calls, Swift encoding and decoding, and the resulting UI or persistence. Check filters, sorting, pagination, permissions, revisions, and write receipts as applicable. Preserve distinctions among omitted fields, explicit nulls, empty values, and false.
-- During feature reviews, record Web and iOS differences in the iOS development guide. Mark each reviewed item as a native equivalent, out of iOS scope, deferred, or a gap in a supported workflow. Include the Web and iOS entry points, user impact, the reason for the decision, and the verification status. Record undecided items as pending a decision. Update the same entry when the implementation or verification changes.
+- During feature reviews, record Web and iOS differences in the [iOS verification guide](../../docs/local/ios/verification.md). Mark each reviewed item as a native equivalent, out of iOS scope, deferred, or a gap in a supported workflow. Include the Web and iOS entry points, user impact, the reason for the decision, and the verification status. Record undecided items as pending a decision. Update the same entry when the implementation or verification changes.
 - Scope requests, caches, and offline operations to the relevant instance, account, book, and revision. A late response can update only its original scope. Retry writes with the original operation ID and use the matching receipt to confirm the result.
 
 ## SwiftUI and Feedback
@@ -28,5 +28,5 @@ These rules supplement the repository root [AGENTS.md](../../AGENTS.md) for the 
 ## Previews and Acceptance
 
 - Add or update a named Xcode `#Preview` when adding or substantially changing a user-facing screen. Use isolated sample data and cover the affected states, such as empty, failed, offline, or restricted access. Keep previews independent of personal data, real accounts, and live instances.
-- Record the screen, Swift file, Preview name, and review status in the iOS development guide. Mark user-requested visual changes as implemented when ready for review. Mark user acceptance after the user has reviewed them.
+- Record the screen, Swift file, Preview name, and review status in the iOS verification guide. Mark user-requested visual changes as implemented when ready for review. Mark user acceptance after the user has reviewed them.
 - Run checks proportionate to the change. Report build, Canvas, simulator, instance integration, and signed device results separately. For persistence or sync changes, verify affected upgrade, disconnect, retry, and conflict paths. For API changes, verify the relevant permissions and rejection paths.

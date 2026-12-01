@@ -89,6 +89,9 @@ final class ReaderControls: ObservableObject {
     @Published var searching = false
     @Published var searchFailed = false
     @Published fileprivate(set) var atBookEnd = false
+    @Published fileprivate(set) var canGoBack = false
+    @Published fileprivate(set) var canGoForward = false
+    @Published fileprivate(set) var footnoteOpen = false
     @Published fileprivate(set) var autoReadingState: AutoReadingState?
     @Published private(set) var chineseConversion = ChineseConversion(rawValue:
         UserDefaults.standard.string(forKey: "bookdock.reader.chineseConversion") ?? "") ?? .off
@@ -104,10 +107,21 @@ final class ReaderControls: ObservableObject {
         command("fraction", min(1, max(0, fraction)))
     }
 
+    func goBack() {
+        command("goBack", "")
+    }
+
+    func goForward() {
+        command("goForward", "")
+    }
+
     func preparePublicationReload() {
         if let position { conversionPosition = position.cfi }
         ready = false
         atBookEnd = false
+        canGoBack = false
+        canGoForward = false
+        footnoteOpen = false
         autoReadingState = nil
         selection = nil
         selectionRect = nil
@@ -585,11 +599,20 @@ struct PublicationReader: UIViewRepresentable {
                     do {
                         let cacheOnly = body["cacheOnly"] as? Bool == true
                         let asset: ReaderThemeResource
-                        if id.hasPrefix("device-") {
+                        var accountResourceID = id
+                        if kind == "font", id.hasPrefix("device-"),
+                           let reference = try ReadingResources.fontEntries().first(where: { $0.id == id })?.accountResource {
+                            guard reference.account == appearanceAccount else { throw ReaderServiceError.unavailable }
+                            accountResourceID = reference.id
+                        }
+                        if accountResourceID.hasPrefix("device-") {
                             asset = try ReadingResources.resource(kind: kind, id: id)
                         } else if let server = reader.server, let appearanceAccount, server.account == appearanceAccount {
                             asset = try await server.readerThemeResource(
-                                kind: kind, id: id, offline: cacheOnly)
+                                kind: kind, id: accountResourceID, offline: cacheOnly)
+                            guard !closed, reader.server === server, server.account == appearanceAccount else {
+                                throw ReaderServiceError.unavailable
+                            }
                         } else { throw ReaderServiceError.unavailable }
                         replyHandler(["mime": asset.mime, "base64": asset.data.base64EncodedString()], nil)
                     } catch {
@@ -674,6 +697,15 @@ struct PublicationReader: UIViewRepresentable {
                     if ready { reader.onInlineMediaFailure?() }
                 case "speech-interrupted":
                     if ready { reader.controls.speech.stop(clearReader: false) }
+                case "footnote-state":
+                    reader.controls.footnoteOpen = body["open"] as? Bool == true
+                case "copy-text":
+                    if let text = body["text"] as? String, !text.isEmpty {
+                        UIPasteboard.general.string = text
+                    }
+                case "navigation-history":
+                    reader.controls.canGoBack = body["canGoBack"] as? Bool == true
+                    reader.controls.canGoForward = body["canGoForward"] as? Bool == true
                 case "tap":
                     if let raw = body["zone"] as? String, let zone = TapZone(rawValue: raw) {
                         reader.onTapZone?(zone)

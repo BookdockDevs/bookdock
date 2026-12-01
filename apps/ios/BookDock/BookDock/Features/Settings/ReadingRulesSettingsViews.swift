@@ -13,6 +13,12 @@ private struct TocPatternDraft: Identifiable {
     var enabled: Bool
 }
 
+private func ruleConnection(_ server: BookDockServer?, for account: ServerAccount?) throws -> BookDockServer? {
+    guard let account else { return nil }
+    guard let server, server.account == account else { throw ServerError.status(403) }
+    return server
+}
+
 struct TocRulesSettingsView: View {
     private struct DisplayRule: Identifiable {
         let id: String
@@ -20,6 +26,7 @@ struct TocRulesSettingsView: View {
         var enabled: Bool
         let patterns: [DeviceTocPattern]
         let isMine: Bool
+        let account: ServerAccount?
     }
 
     @Bindable var model: AppModel
@@ -32,8 +39,6 @@ struct TocRulesSettingsView: View {
     @State private var sharedFile: RulesSharedExportFile?
     @State private var pendingDelete: DisplayRule?
     @State private var errorMessage: String?
-
-    private var isServer: Bool { model.server != nil }
 
     var body: some View {
         List {
@@ -80,6 +85,17 @@ struct TocRulesSettingsView: View {
                         ))
                         .labelsHidden()
                     }
+                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                        if rule.account == nil, let server = model.server {
+                            Button {
+                                runBusy {
+                                    try await uploadDeviceRule(rule, to: server)
+                                }
+                            } label: {
+                                Label(bookDockText("上传到服务器"), systemImage: "icloud.and.arrow.up")
+                            }
+                        }
+                    }
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         if rule.isMine {
                             Button(bookDockText("删除"), role: .destructive) {
@@ -122,7 +138,7 @@ struct TocRulesSettingsView: View {
                         Label(bookDockText("导出规则"), systemImage: "square.and.arrow.up")
                     }
                     .disabled(rules.isEmpty)
-                    if isServer {
+                    if model.server != nil {
                         Divider()
                         Button {
                             seedBuiltInRules()
@@ -137,7 +153,10 @@ struct TocRulesSettingsView: View {
                 .accessibilityLabel(bookDockText("更多操作"))
             }
         }
-        .task {
+        .task(id: model.server?.account) {
+            rules = []
+            editingRule = nil
+            pendingDelete = nil
             await loadRules()
         }
         .sheet(isPresented: $creatingNew) {
@@ -145,7 +164,7 @@ struct TocRulesSettingsView: View {
                 initialName: "",
                 initialPatterns: [DeviceTocPattern(level: 1, regex: "", replacement: nil, enabled: true)],
                 onSave: { name, patterns in
-                    try await saveRule(id: nil, name: name, patterns: patterns)
+                    try await saveRule(id: nil, name: name, patterns: patterns, account: model.server?.account)
                 }
             )
         }
@@ -154,7 +173,7 @@ struct TocRulesSettingsView: View {
                 initialName: rule.name,
                 initialPatterns: rule.patterns,
                 onSave: { name, patterns in
-                    try await saveRule(id: rule.id, name: name, patterns: patterns)
+                    try await saveRule(id: rule.id, name: name, patterns: patterns, account: rule.account)
                 }
             )
         }
@@ -188,7 +207,7 @@ struct TocRulesSettingsView: View {
                 Button(bookDockText("删除"), role: .destructive) {
                     pendingDelete = nil
                     runBusy {
-                        if let server = model.server {
+                        if let server = try ruleConnection(model.server, for: target.account) {
                             try await server.batchDeleteReadingRules(.toc, ids: [target.id])
                         } else {
                             try ReadingRules.editDeviceRules { $0.toc.removeAll { $0.id == target.id } }
@@ -213,28 +232,35 @@ struct TocRulesSettingsView: View {
         loading = true
         defer { loading = false }
         do {
-            if let server = model.server {
-                let fetched = try await server.tocRules()
-                rules = fetched.map {
-                    DisplayRule(id: $0.id, name: $0.name, enabled: $0.enabled, patterns: $0.patterns, isMine: $0.mine)
-                }
-            } else {
-                let device = try ReadingRules.deviceRules().toc
-                rules = device.map {
-                    DisplayRule(id: $0.id, name: $0.name, enabled: $0.enabled, patterns: $0.patterns, isMine: true)
-                }
+            let server = model.server
+            let account = server?.account
+            let device = try ReadingRules.deviceRules()
+            let local = device.toc.map {
+                DisplayRule(id: $0.id, name: $0.name, enabled: $0.enabled, patterns: $0.patterns, isMine: true, account: nil)
             }
+            var remote: [DisplayRule] = []
+            do {
+                if let server {
+                    remote = try await server.tocRules().map {
+                        DisplayRule(id: $0.id, name: $0.name, enabled: $0.enabled, patterns: $0.patterns, isMine: $0.mine, account: account)
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled, model.server === server, server?.account == account else { return }
+                errorMessage = error.localizedDescription
+            }
+            guard !Task.isCancelled, model.server === server, server?.account == account else { return }
+            let merged = ReadingRules.mergedRules(device: local, accountRules: remote, uploads: device.uploadedToc,
+                                                  account: account, id: \.id)
+            rules = ReadingRules.orderedRules(merged, resource: .toc, account: account, id: \.id)
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
     private func toggleRule(_ rule: DisplayRule, enabled: Bool) {
-        if let idx = rules.firstIndex(where: { $0.id == rule.id }) {
-            rules[idx].enabled = enabled
-        }
         runBusy {
-            if let server = model.server {
+            if let server = try ruleConnection(model.server, for: rule.account) {
                 _ = try await server.editReadingRule(.toc, method: "PUT", path: [rule.id], fields: ["enabled": .boolean(enabled)])
             } else {
                 try ReadingRules.editDeviceRules { device in
@@ -247,8 +273,8 @@ struct TocRulesSettingsView: View {
         }
     }
 
-    private func saveRule(id: String?, name: String, patterns: [DeviceTocPattern]) async throws {
-        if let server = model.server {
+    private func saveRule(id: String?, name: String, patterns: [DeviceTocPattern], account: ServerAccount?) async throws {
+        if let server = try ruleConnection(model.server, for: account) {
             let patternValues: [ServiceJSON] = patterns.map { item in
                 var fields: [String: ServiceJSON] = [
                     "level": .number(Double(item.level)),
@@ -285,20 +311,28 @@ struct TocRulesSettingsView: View {
     }
 
     private func moveRules(from source: IndexSet, to destination: Int) {
-        rules.move(fromOffsets: source, toOffset: destination)
-        let ids = rules.map(\.id)
+        var reordered = rules
+        reordered.move(fromOffsets: source, toOffset: destination)
+        let ids = reordered.map(\.id)
+        let account = model.server?.account
         runBusy {
-            if let server = model.server {
+            if let account, reordered.contains(where: { $0.account == nil }) {
+                ReadingRules.saveOrder(ids, resource: .toc, account: account)
+            } else if let server = try ruleConnection(model.server, for: account), let account {
                 _ = try await server.editReadingRule(
                     .toc,
                     method: "PUT",
                     path: ["reorder"],
                     fields: ["tocRuleIds": .array(ids.map(ServiceJSON.string))]
                 )
+                ReadingRules.saveOrder(nil, resource: .toc, account: account)
             } else {
                 try ReadingRules.editDeviceRules { device in
-                    let byID = Dictionary(uniqueKeysWithValues: device.toc.map { ($0.id, $0) })
-                    device.toc = ids.compactMap { byID[$0] }
+                    let byID = Dictionary(uniqueKeysWithValues: device.localToc.map { ($0.id, $0) })
+                    var reordered = ids.compactMap { byID[$0] }.makeIterator()
+                    device.toc = device.toc.map { rule in
+                        device.uploadedToc?[rule.id] == nil ? reordered.next() ?? rule : rule
+                    }
                 }
             }
             await loadRules()
@@ -311,6 +345,17 @@ struct TocRulesSettingsView: View {
             _ = try await server.seedTocRules()
             await loadRules()
         }
+    }
+
+    private func uploadDeviceRule(_ rule: DisplayRule, to server: BookDockServer) async throws {
+        guard model.server === server, server.account != nil else { throw ServerError.status(403) }
+        let entry: [String: Any] = [
+            "name": rule.name, "enabled": rule.enabled,
+            "patterns": try JSONSerialization.jsonObject(with: JSONEncoder().encode(rule.patterns)),
+        ]
+        try await server.uploadDeviceRule(.toc, id: rule.id, fields: entry, as: InstanceTocRule.self)
+        await loadRules()
+        model.showToast(.success, bookDockText("已上传到服务器"))
     }
 
     private func exportRules() {
@@ -608,15 +653,22 @@ struct TocRuleEditorSheet: View {
 }
 
 struct ReplacementsSettingsView: View {
+    private struct DisplayRule: Identifiable {
+        let rule: ReaderReplacementRule
+        let account: ServerAccount?
+
+        var id: String { rule.id }
+    }
+
     @Bindable var model: AppModel
-    @State private var rules: [ReaderReplacementRule] = []
+    @State private var rules: [DisplayRule] = []
     @State private var loading = false
     @State private var busy = false
     @State private var creatingNew = false
-    @State private var editingRule: ReaderReplacementRule?
+    @State private var editingRule: DisplayRule?
     @State private var importing = false
     @State private var sharedFile: RulesSharedExportFile?
-    @State private var pendingDelete: ReaderReplacementRule?
+    @State private var pendingDelete: DisplayRule?
     @State private var errorMessage: String?
 
     var body: some View {
@@ -630,12 +682,13 @@ struct ReplacementsSettingsView: View {
                     systemImage: "arrow.left.arrow.right"
                 )
             } else {
-                ForEach(rules) { rule in
+                ForEach(rules) { row in
+                    let rule = row.rule
                     let isMine = rule.mine != false
                     HStack(spacing: 12) {
                         Button {
                             guard isMine else { return }
-                            editingRule = rule
+                            editingRule = row
                         } label: {
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
@@ -663,14 +716,25 @@ struct ReplacementsSettingsView: View {
 
                         Toggle("", isOn: Binding(
                             get: { rule.enabled },
-                            set: { next in toggleRule(rule, enabled: next) }
+                            set: { next in toggleRule(row, enabled: next) }
                         ))
                         .labelsHidden()
+                    }
+                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                        if row.account == nil, let server = model.server {
+                            Button {
+                                runBusy {
+                                    try await uploadDeviceRule(rule, to: server)
+                                }
+                            } label: {
+                                Label(bookDockText("上传到服务器"), systemImage: "icloud.and.arrow.up")
+                            }
+                        }
                     }
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         if isMine {
                             Button(bookDockText("删除"), role: .destructive) {
-                                pendingDelete = rule
+                                pendingDelete = row
                             }
                         }
                     }
@@ -716,21 +780,24 @@ struct ReplacementsSettingsView: View {
                 .accessibilityLabel(bookDockText("更多操作"))
             }
         }
-        .task {
+        .task(id: model.server?.account) {
+            rules = []
+            editingRule = nil
+            pendingDelete = nil
             await loadRules()
         }
         .sheet(isPresented: $creatingNew) {
             ReplacementRuleEditorSheet(
                 initial: nil,
                 bookID: nil,
-                onSave: { draft in try await saveRule(draft, isNew: true) }
+                onSave: { draft in try await saveRule(draft, isNew: true, account: model.server?.account) }
             )
         }
         .sheet(item: $editingRule) { rule in
             ReplacementRuleEditorSheet(
-                initial: rule,
+                initial: rule.rule,
                 bookID: nil,
-                onSave: { draft in try await saveRule(draft, isNew: false) }
+                onSave: { draft in try await saveRule(draft, isNew: false, account: rule.account) }
             )
         }
         .fileImporter(
@@ -763,7 +830,7 @@ struct ReplacementsSettingsView: View {
                 Button(bookDockText("删除"), role: .destructive) {
                     pendingDelete = nil
                     runBusy {
-                        if let server = model.server {
+                        if let server = try ruleConnection(model.server, for: target.account) {
                             try await server.batchDeleteReadingRules(.replacements, ids: [target.id])
                         } else {
                             try ReadingRules.editDeviceRules { $0.replacements.removeAll { $0.id == target.id } }
@@ -774,7 +841,7 @@ struct ReplacementsSettingsView: View {
             }
             Button(bookDockText("取消"), role: .cancel) { pendingDelete = nil }
         } message: {
-            if let target = pendingDelete { Text(displayTitle(for: target)) }
+            if let target = pendingDelete { Text(displayTitle(for: target.rule)) }
         }
         .alert("BookDock", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button(bookDockText("好"), role: .cancel) { errorMessage = nil }
@@ -802,23 +869,34 @@ struct ReplacementsSettingsView: View {
         loading = true
         defer { loading = false }
         do {
-            if let server = model.server {
-                let fetched = try await server.globalReplacementRules()
-                rules = fetched.filter { $0.matchType == "pattern" && $0.bookId == nil }
-            } else {
-                rules = try ReadingRules.deviceRules().replacements.filter { $0.matchType == "pattern" && $0.bookId == nil }
+            let server = model.server
+            let account = server?.account
+            let device = try ReadingRules.deviceRules()
+            let local = device.replacements.filter { $0.matchType == "pattern" && $0.bookId == nil }
+                .map { DisplayRule(rule: $0, account: nil) }
+            var remote: [DisplayRule] = []
+            do {
+                if let server {
+                    remote = try await server.globalReplacementRules()
+                        .filter { $0.matchType == "pattern" && $0.bookId == nil }
+                        .map { DisplayRule(rule: $0, account: account) }
+                }
+            } catch {
+                guard !Task.isCancelled, model.server === server, server?.account == account else { return }
+                errorMessage = error.localizedDescription
             }
+            guard !Task.isCancelled, model.server === server, server?.account == account else { return }
+            let merged = ReadingRules.mergedRules(device: local, accountRules: remote, uploads: device.uploadedReplacements,
+                                                  account: account, id: \.id)
+            rules = ReadingRules.orderedRules(merged, resource: .replacements, account: account, id: \.id)
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    private func toggleRule(_ rule: ReaderReplacementRule, enabled: Bool) {
-        if let idx = rules.firstIndex(where: { $0.id == rule.id }) {
-            rules[idx].enabled = enabled
-        }
+    private func toggleRule(_ rule: DisplayRule, enabled: Bool) {
         runBusy {
-            if let server = model.server {
+            if let server = try ruleConnection(model.server, for: rule.account) {
                 _ = try await server.editReadingRule(.replacements, method: "PUT", path: [rule.id], fields: ["enabled": .boolean(enabled)])
             } else {
                 try ReadingRules.editDeviceRules { device in
@@ -831,8 +909,8 @@ struct ReplacementsSettingsView: View {
         }
     }
 
-    private func saveRule(_ draft: ReaderReplacementRule, isNew: Bool) async throws {
-        if let server = model.server {
+    private func saveRule(_ draft: ReaderReplacementRule, isNew: Bool, account: ServerAccount?) async throws {
+        if let server = try ruleConnection(model.server, for: account) {
             var fields: [String: ServiceJSON] = [
                 "pattern": .string(draft.pattern ?? ""),
                 "replacement": draft.replacement.map(ServiceJSON.string) ?? .null,
@@ -861,25 +939,47 @@ struct ReplacementsSettingsView: View {
     }
 
     private func moveRules(from source: IndexSet, to destination: Int) {
-        rules.move(fromOffsets: source, toOffset: destination)
-        let ids = rules.map(\.id)
+        var reordered = rules
+        reordered.move(fromOffsets: source, toOffset: destination)
+        let ids = reordered.map(\.id)
+        let account = model.server?.account
         runBusy {
-            if let server = model.server {
+            if let account, reordered.contains(where: { $0.account == nil }) {
+                ReadingRules.saveOrder(ids, resource: .replacements, account: account)
+            } else if let server = try ruleConnection(model.server, for: account), let account {
                 _ = try await server.editReadingRule(
                     .replacements,
                     method: "PUT",
                     path: ["reorder"],
                     fields: ["replacementIds": .array(ids.map(ServiceJSON.string))]
                 )
+                ReadingRules.saveOrder(nil, resource: .replacements, account: account)
             } else {
                 try ReadingRules.editDeviceRules { device in
-                    let globalByID = Dictionary(uniqueKeysWithValues: device.replacements.filter { $0.matchType == "pattern" && $0.bookId == nil }.map { ($0.id, $0) })
-                    let nonGlobal = device.replacements.filter { !($0.matchType == "pattern" && $0.bookId == nil) }
-                    device.replacements = ids.compactMap { globalByID[$0] } + nonGlobal
+                    let globalByID = Dictionary(uniqueKeysWithValues: device.localReplacements
+                        .filter { $0.matchType == "pattern" && $0.bookId == nil }.map { ($0.id, $0) })
+                    var reordered = ids.compactMap { globalByID[$0] }.makeIterator()
+                    device.replacements = device.replacements.map { rule in
+                        globalByID[rule.id] != nil ? reordered.next() ?? rule : rule
+                    }
                 }
             }
             await loadRules()
         }
+    }
+
+    private func uploadDeviceRule(_ rule: ReaderReplacementRule, to server: BookDockServer) async throws {
+        guard model.server === server, server.account != nil else { throw ServerError.status(403) }
+        guard let pattern = rule.pattern else { throw ReaderServiceError.invalidInput }
+        var fields: [String: Any] = [
+            "pattern": pattern, "replacement": rule.replacement as Any? ?? NSNull(),
+            "isRegex": rule.isRegex, "applyTo": rule.applyTo, "enabled": rule.enabled,
+        ]
+        if let name = rule.name { fields["name"] = name }
+        if let group = rule.group { fields["group"] = group }
+        try await server.uploadDeviceRule(.replacements, id: rule.id, fields: fields, as: ReaderReplacementRule.self)
+        await loadRules()
+        model.showToast(.success, bookDockText("已上传到服务器"))
     }
 
     private func exportRules() {
@@ -889,7 +989,7 @@ struct ReplacementsSettingsView: View {
                 sharedFile = RulesSharedExportFile(url: file.url)
                 return
             }
-            let entries: [[String: Any]] = rules.compactMap { rule in
+            let entries: [[String: Any]] = rules.map(\.rule).compactMap { rule in
                 guard let pattern = rule.pattern else { return nil }
                 return [
                     "name": rule.name as Any? ?? NSNull(),

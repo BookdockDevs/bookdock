@@ -534,6 +534,16 @@ struct ReadingScreen: View {
             Spacer()
 
             HStack {
+                if controls.canGoBack || controls.canGoForward {
+                    ReaderHistoryPill(
+                        canGoBack: controls.canGoBack,
+                        canGoForward: controls.canGoForward,
+                        busy: busy,
+                        onGoBack: { controls.goBack() },
+                        onGoForward: { controls.goForward() }
+                    )
+                    .padding(.leading, 16)
+                }
                 Spacer()
                 ReaderTimerPill(
                     timerRunning: timerStart != nil,
@@ -595,6 +605,8 @@ struct ReadingScreen: View {
                     fallbackShowHeaderFooter: showHeaderFooter,
                     availableFonts: theme?.availableFonts ?? [],
                     availableFontNames: theme?.availableFontNames ?? [:],
+                    fontAliases: theme?.fontAliases ?? [:],
+                    fontOrder: theme?.fontOrder ?? ReaderTheme.deviceFontOrder,
                     instanceFontIDs: theme?.instanceFontIDs ?? [],
                     deletableAccountFontIDs: server?.accountInfo?.role == "owner"
                         ? Set(theme?.availableFonts ?? [])
@@ -632,11 +644,10 @@ struct ReadingScreen: View {
                 deviceThemesRaw: theme?.deviceThemes,
                 accountThemesRaw: theme?.customThemes,
                 onImportDeviceFont: importDeviceFont,
-                onUploadServerFont: uploadServerFont,
+                onUploadDeviceFont: uploadDeviceFont,
                 onRetryFont: { controls.applyAppearance(appearance, theme: theme) },
                 onDeleteFont: deleteFont,
-                onReorderDeviceFonts: reorderDeviceFonts,
-                onReorderAccountFonts: reorderAccountFonts,
+                onReorderFonts: reorderFonts,
                 onExportFont: exportFont,
                 onImportThemePackage: importThemePackage,
                 onExportThemePackage: exportDeviceThemePackage,
@@ -742,6 +753,7 @@ struct ReadingScreen: View {
     }
 
     private func handleTapZone(_ zone: PublicationReader.TapZone) {
+        if controls.footnoteOpen { return }
         if resolvedScrolling || chromeVisible {
             chromeVisible.toggle()
             return
@@ -930,11 +942,9 @@ struct ReadingScreen: View {
         await refreshReaderTheme(remote: false)
     }
 
-    private func uploadServerFont(_ url: URL) async throws {
+    private func uploadDeviceFont(_ id: String) async throws {
         guard let server else { throw ServerError.status(401) }
-        let access = url.startAccessingSecurityScopedResource()
-        defer { if access { url.stopAccessingSecurityScopedResource() } }
-        _ = try await server.uploadFont(url)
+        try await server.uploadDeviceFont(id)
         await refreshReaderTheme(remote: true)
     }
 
@@ -949,15 +959,9 @@ struct ReadingScreen: View {
         }
     }
 
-    private func reorderDeviceFonts(_ ids: [String]) async throws {
-        try ReadingResources.reorderDeviceFonts(ids)
+    private func reorderFonts(_ ids: [String]) async throws {
+        ReaderTheme.saveFontOrder(ids)
         await refreshReaderTheme(remote: false)
-    }
-
-    private func reorderAccountFonts(_ ids: [String]) async throws {
-        guard let server else { throw ServerError.status(401) }
-        try await server.reorderAccountFonts(ids)
-        await refreshReaderTheme(remote: true)
     }
 
     private func exportFont(_ id: String, isDevice: Bool) async throws -> CatalogFile {

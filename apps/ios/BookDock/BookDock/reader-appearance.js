@@ -20,6 +20,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
   let clock
   let resizeFrame
   let lastOptions
+  let lastFootnoteAppearance
   const wordCounts = new WeakMap()
 
   function updateMarginals() {
@@ -193,12 +194,28 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     const gutter = scrolling ? 0 : Math.min(inset, window.innerWidth * 0.2)
     const pageMargin = scrolling ? 0 : Math.min(vertical, window.innerHeight * 0.25)
     const nextGeometry = JSON.stringify([gutter, pageMargin, cap, showHeader, showFooter, nextMarginals, layout.pageAnimation, options.reduceMotion])
+    let currentThemeState = { bg, fg, fontSize, lineHeight, fontWeight: layout.fontWeight, fontFamily, forceFont, letterSpacing: layout.letterSpacing, fontFacesCss: fontFaces.join('\n') }
+    lastFootnoteAppearance = currentThemeState
     const styles = `${fontFaces.join('\n')}
-      html { background-color: ${background} !important; ${wallpaperCss} }
-      body { background: transparent !important; color: ${fg} !important; }
-      body, p, li, blockquote { font-size: ${fontSize}px !important; font-weight: ${layout.fontWeight};
-        line-height: ${lineHeight} !important;
+      html { background-color: ${background} !important; ${wallpaperCss} --bd-font-size: ${fontSize}px; --bd-min-font-size: 8px; }
+      body { background: transparent !important; color: ${fg} !important; font-size: ${fontSize}px !important; font-weight: ${layout.fontWeight};
+        -webkit-text-size-adjust: none; text-size-adjust: none; }
+      body, p, li, blockquote { line-height: ${lineHeight} !important;
         ${fontFamily ? `font-family: ${fontFamily};` : ''} }
+      ${isText ? `p, li, div, pre, dd { font-size: max(1rem, var(--bd-min-font-size, 8px)) !important; }` : ''}
+      font[size="1"] { font-size: 8px; }
+      font[size="2"] { font-size: 12px; }
+      font[size="3"] { font-size: ${fontSize}px; }
+      font[size="4"] { font-size: ${Number((fontSize * 1.2).toFixed(2))}px; }
+      font[size="5"] { font-size: ${Number((fontSize * 1.5).toFixed(2))}px; }
+      font[size="6"] { font-size: ${Number((fontSize * 2).toFixed(2))}px; }
+      font[size="7"] { font-size: ${Number((fontSize * 3).toFixed(2))}px; }
+      [style*="font-size: 16px"], [style*="font-size:16px"] { font-size: 1rem !important; }
+      a:where(.duokan-footnote, [role~="doc-noteref"], [*|type~="noteref"], [epub\\:type~="noteref"]) { font-size: 0.9em; }
+      :where(p.note, p.footnote, p.endnote, [role~="doc-footnote"], [role~="doc-endnote"], [*|type~="footnote"], [*|type~="endnote"]) { font-size: 0.9rem; }
+      [data-bd-clean-hidden], [data-bd-footnote-marker] img { display: none !important; }
+      [data-bd-footnote-marker]::after { content: '※'; }
+      [data-bd-inline-footnote] { cursor: pointer; }
       ${forceFont && fontFamily ? `body *:not(pre, code, kbd):not(pre *, code *, kbd *) { font-family: ${fontFamily} !important; }` : ''}
       ${forceLayout ? `p, li, blockquote, dd { letter-spacing: ${layout.letterSpacing}px !important;
         text-indent: ${layout.indent}em !important; margin-bottom: ${layout.paragraphSpacing}em !important;
@@ -252,6 +269,69 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     apply,
     refresh: paint,
     updateMarginals,
+    getFootnoteTheme() {
+      return lastFootnoteAppearance ?? null
+    },
+    applyFootnoteStyles(view) {
+      const renderer = view?.renderer
+      const themeState = lastFootnoteAppearance
+      if (!renderer || !themeState) return
+      renderer.setAttribute('flow', 'scrolled')
+      renderer.setAttribute('max-inline-size', '100000px')
+      renderer.setAttribute('gap', '0%')
+      renderer.setAttribute('gutter', '0px')
+      renderer.setAttribute('top-margin', '0px')
+      renderer.setAttribute('bottom-margin', '0px')
+      renderer.setAttribute('margin-top', '0px')
+      renderer.setAttribute('margin-bottom', '0px')
+      renderer.setAttribute('margin-left', '0px')
+      renderer.setAttribute('margin-right', '0px')
+      renderer.removeAttribute('snap-turn')
+      renderer.removeAttribute('continuous')
+      renderer.setAttribute('no-continuous-scroll', '')
+      renderer.removeAttribute('show-header')
+      renderer.removeAttribute('show-footer')
+      renderer.setAttribute('background-color', themeState.bg)
+      const noteFontSize = Math.max(13, Math.min(20, Math.round(themeState.fontSize * 0.92)))
+      const noteLineHeight = Math.max(1.5, Math.min(1.85, themeState.lineHeight))
+      const family = themeState.fontFamily || 'system-ui, -apple-system, sans-serif'
+      renderer.setStyles?.(`
+        ${themeState.fontFacesCss}
+        html, body {
+          height: auto !important;
+          min-height: 0 !important;
+          background: transparent !important;
+          font-family: ${family} !important;
+          font-size: ${noteFontSize}px !important;
+          line-height: ${noteLineHeight} !important;
+          font-weight: ${themeState.fontWeight} !important;
+          letter-spacing: ${themeState.letterSpacing}px !important;
+          color: ${themeState.fg} !important;
+        }
+        body {
+          box-sizing: border-box !important;
+          margin: 0 !important;
+          padding: 12px 16px !important;
+          overflow-wrap: anywhere !important;
+        }
+        a:any-link { text-decoration: none; }
+        ol { margin: 0; padding: 0; }
+        p, li, blockquote, dd { margin: unset !important; text-indent: unset !important; }
+        [data-bd-footnote-body] {
+          font-size: inherit !important;
+          position: static !important;
+          float: none !important;
+          inline-size: auto !important;
+          block-size: auto !important;
+          min-inline-size: 0 !important;
+          max-inline-size: 100% !important;
+        }
+        [data-bd-clean-hidden], [data-bd-footnote-marker] img { display: none !important; }
+        [data-bd-footnote-marker]::after { content: '※'; }
+        [data-bd-inline-footnote] { cursor: pointer; }
+        ${themeState.forceFont && themeState.fontFamily ? `body *:not(pre, code, kbd):not(pre *, code *, kbd *) { font-family: ${themeState.fontFamily} !important; }` : ''}
+      `)
+    },
     setManualMarks(marks) {
       manualMarks = marks
       return paint()

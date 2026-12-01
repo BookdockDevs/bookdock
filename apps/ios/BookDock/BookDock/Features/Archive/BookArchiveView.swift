@@ -1462,7 +1462,6 @@ struct BookArchiveView: View {
                 }
                 undoManager?.setActionName(bookDockText("删除"))
             }
-            model.showToast(.success, bookDockText("已删除"))
             await reloadAfterMutation()
         } catch {
             model.alertMessage = error.localizedDescription
@@ -1475,7 +1474,6 @@ struct BookArchiveView: View {
         defer { mutating = false }
         do {
             try await ArchiveCommands.deleteTime(session.id, content: content, server: model.server)
-            model.showToast(.success, bookDockText("已删除阅读记录"))
             await reloadAfterMutation()
         } catch {
             model.alertMessage = error.localizedDescription
@@ -1488,7 +1486,6 @@ struct BookArchiveView: View {
         defer { mutating = false }
         do {
             try await ArchiveCommands.clear(scope, content: content, server: model.server)
-            model.showToast(.success, bookDockText("已清理阅读档案"))
             await reloadAfterMutation()
         } catch {
             model.alertMessage = error.localizedDescription
@@ -1532,11 +1529,10 @@ struct BookArchiveView: View {
             }
 
             if let failed = receipt.instance?.failed, failed > 0 {
-                model.showToast(.warning, bookDockText("部分笔记删除失败"))
+                model.alertMessage = bookDockText("部分笔记删除失败")
             } else {
                 selectedNoteIDs.removeAll()
                 selectingNotes = false
-                model.showToast(.success, bookDockText("已删除 \(ids.count) 条笔记"))
             }
             await reloadAfterMutation()
         } catch {
@@ -1684,7 +1680,6 @@ private struct ArchiveNoteEditSheet: View {
         )
         do {
             try await ArchiveCommands.editNote(updated, content: content, server: model.server)
-            model.showToast(.success, bookDockText("已保存"))
             dismiss()
             await onSaved()
         } catch {
@@ -2092,7 +2087,6 @@ struct ArchiveTimeFormSheet: View {
             )
             do {
                 try await ArchiveCommands.editTime(input, original: editing, content: content, server: model.server)
-                model.showToast(.success, bookDockText("已更新阅读记录"))
                 dismiss()
                 await onSaved()
             } catch {
@@ -2127,7 +2121,6 @@ struct ArchiveTimeFormSheet: View {
                     submission = (fingerprint, requestID)
                 }
                 _ = try await ArchiveCommands.addTime(input, requestID: requestID, content: content, server: model.server)
-                model.showToast(.success, bookDockText("已补录阅读时长"))
                 dismiss()
                 await onSaved()
             } catch {

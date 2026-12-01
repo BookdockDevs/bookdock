@@ -111,7 +111,6 @@ struct LibraryDirectorySheet: View {
                     Task {
                         do {
                             _ = try await model.createShelf(name: name, forceDevice: !model.isConnected)
-                            model.showToast(.success, bookDockText("已创建书架「\(name)」"))
                         } catch {
                             shelfError = error.localizedDescription
                         }
@@ -131,7 +130,6 @@ struct LibraryDirectorySheet: View {
                     Task {
                         do {
                             try await model.renameShelf(shelf, to: name)
-                            model.showToast(.success, bookDockText("已重命名书架"))
                         } catch {
                             shelfError = error.localizedDescription
                         }
@@ -148,7 +146,6 @@ struct LibraryDirectorySheet: View {
                     Task {
                         do {
                             try await model.deleteShelf(shelf)
-                            model.showToast(.info, bookDockText("已删除书架「\(shelf.name)」"))
                         } catch {
                             shelfError = error.localizedDescription
                         }
@@ -272,7 +269,6 @@ struct LibraryDirectorySheet: View {
                         Task {
                             do {
                                 try await model.updateShelfVisibility(shelf, pinned: nextPinned)
-                                model.showToast(.success, bookDockText(nextPinned ? "已置顶" : "已取消置顶"))
                             } catch {
                                 shelfError = error.localizedDescription
                             }
@@ -285,7 +281,6 @@ struct LibraryDirectorySheet: View {
                         Task {
                             do {
                                 try await model.updateShelfVisibility(shelf, hidden: nextHidden)
-                                model.showToast(.info, bookDockText(nextHidden ? "已隐藏" : "已取消隐藏"))
                             } catch {
                                 shelfError = error.localizedDescription
                             }

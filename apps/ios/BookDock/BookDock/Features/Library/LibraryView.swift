@@ -122,7 +122,6 @@ struct LibraryView: View {
                         do {
                             let created = try await model.createShelf(name: name, forceDevice: !model.isConnected)
                             try await model.updateBookOrganization(for: book, shelfID: .set(created.id))
-                            model.showToast(.success, bookDockText("已移至「\(created.name)」"))
                         } catch {
                             model.alertMessage = error.localizedDescription
                         }
@@ -143,7 +142,6 @@ struct LibraryView: View {
                     Task {
                         do {
                             try await model.restoreFromTrash(book)
-                            model.showToast(.success, bookDockText("已恢复《\(book.title)》"))
                         } catch {
                             model.alertMessage = error.localizedDescription
                         }
@@ -166,7 +164,6 @@ struct LibraryView: View {
                     Task {
                         do {
                             try await model.permanentlyDeleteFromTrash(book)
-                            model.showToast(.info, bookDockText("已彻底删除《\(book.title)》"))
                         } catch {
                             model.alertMessage = error.localizedDescription
                         }
@@ -272,6 +269,10 @@ struct LibraryView: View {
             }
 
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if model.refreshing && !model.visibleBooks.isEmpty {
+                    ProgressView()
+                        .controlSize(.small)
+                }
                 filterMenu
                     .disabled(model.visibleBooks.isEmpty && !model.hasActiveFilters)
                 if !model.viewingRecentlyDeleted {
@@ -513,10 +514,11 @@ struct LibraryView: View {
                 Text(bookDockText("导入 EPUB 或 TXT 即可开始阅读。"))
             } actions: {
                 Button(bookDockText("添加书籍")) {
-                    uploadToServer = model.defaultImportDestination == .server
+                    uploadToServer = (model.libraryImportDestination ?? model.defaultImportDestination) == .server
                     importing = true
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(model.libraryImportDestination == .server && !model.allowsServerUpload)
             }
         }
     }
@@ -749,7 +751,15 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var importMenu: some View {
-        if model.allowsServerUpload {
+        if let destination = model.libraryImportDestination {
+            Button {
+                uploadToServer = destination == .server
+                importing = true
+            } label: {
+                Label(bookDockText("导入"), systemImage: "plus")
+            }
+            .disabled(model.busy || (destination == .server && !model.allowsServerUpload))
+        } else if model.allowsServerUpload {
             Menu {
                 ForEach(model.availableImportDestinations, id: \.self) { destination in
                     Button {
@@ -757,7 +767,7 @@ struct LibraryView: View {
                         importing = true
                     } label: {
                         if destination == .server {
-                            Label(bookDockText("上传到服务器"), systemImage: "icloud.and.arrow.up")
+                            Label(bookDockText("上传到 \(model.server?.baseURL.host ?? "")"), systemImage: "icloud.and.arrow.up")
                         } else {
                             Label(bookDockText("导入到本机"), systemImage: "iphone.and.arrow.forward")
                         }
@@ -825,14 +835,8 @@ struct LibraryView: View {
         if model.activeLibrary == nil {
             model.reloadDeviceBooks()
         }
-        if model.isConnected, let library = model.activeLibrary ?? model.privateLibrary {
-            do {
-                _ = try await model.syncLibraryCatalog(library)
-            } catch is CancellationError {
-                return
-            } catch {
-                try? await model.reloadActiveContext(includeDirectory: false)
-            }
+        if model.isConnected, !model.refreshing {
+            try? await model.reloadActiveContext(includeDirectory: false)
         }
     }
 
@@ -852,10 +856,8 @@ struct LibraryView: View {
 
         let receipt = await model.deleteSelection(targets)
         model.registerBatchDeleteUndo(receipt, undoManager: undoManager)
-        if receipt.issues.isEmpty {
-            model.showToast(.info, bookDockText("已删除 \(receipt.succeeded.count) 本书"))
-        } else {
-            model.showToast(.error, bookDockText("部分书籍删除失败"))
+        if !receipt.issues.isEmpty {
+            model.alertMessage = bookDockText("部分书籍删除失败")
         }
         selectingBooks = false
         selectedBookIDs.removeAll()
@@ -1122,11 +1124,8 @@ private struct BatchOrganizeBooksSheet: View {
             removeTags: removeTags
         )
 
-        if receipt.issues.isEmpty {
-            let count = max(receipt.succeeded.count, receipt.instance?.succeeded ?? 0)
-            model.showToast(.success, bookDockText("已整理 \(count) 本书"))
-        } else {
-            model.showToast(.error, bookDockText("部分书籍整理失败"))
+        if !receipt.issues.isEmpty {
+            model.alertMessage = bookDockText("部分书籍整理失败")
         }
         onApplied()
         dismiss()

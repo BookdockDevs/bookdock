@@ -16,18 +16,20 @@ struct RootTabView: View {
         tabContent
             .environment(\.locale, model.appPreferences.language.locale)
             .environment(\.colorScheme, model.appPreferences.appearance.colorScheme ?? systemColorScheme)
-            .overlay {
-                if model.isRestoringSession {
-                    LaunchLoadingView()
-                        .transition(.opacity)
-                }
-            }
-            .animation(.easeOut(duration: 0.22), value: model.isRestoringSession)
             .overlay(alignment: .top) {
                 if let toast = model.toast {
                     ToastBanner(message: toast)
                         .padding(.top, 8)
+                        .allowsHitTesting(false)
                         .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .sensoryFeedback(trigger: model.toast?.id) { _, _ in
+                switch model.toast?.style {
+                case .success: return .success
+                case .warning: return .warning
+                case .error: return .error
+                case .info, .none: return nil
                 }
             }
             .onAppear {
@@ -97,7 +99,7 @@ struct RootTabView: View {
                 presenting: model.pendingImport
             ) { incoming in
                 ForEach(model.availableImportDestinations, id: \.self) { destination in
-                    Button(destination == .server ? bookDockText("上传到服务器") : bookDockText("导入到本机")) {
+                    Button(destination == .server ? bookDockText("上传到 \(model.server?.baseURL.host ?? "")") : bookDockText("导入到本机")) {
                         model.importIncomingBook(incoming, to: destination)
                     }
                 }

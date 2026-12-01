@@ -587,7 +587,11 @@ function isValidRegex(pattern: string): boolean {
   }
 }
 
-export const replacementCreateSchema = z.object(replacementFields)
+export const replacementCreateSchema = z.object({ ...replacementFields, deviceRuleId: z.string().uuid().optional() })
+  .refine((v) => !v.deviceRuleId || (v.matchType === 'pattern' && !v.bookId && v.availability !== 'instance'), {
+    message: 'device rule transfers require a personal global pattern',
+    path: ['deviceRuleId'],
+  })
   .refine((v) => v.matchType !== 'pattern' || (v.pattern !== undefined && v.pattern.length > 0), {
     message: 'pattern is required for pattern replacements',
     path: ['pattern'],
@@ -661,11 +665,15 @@ export const tocRulePatternsSchema = z.array(tocRulePatternSchema).min(1).superR
 })
 
 export const tocRuleCreateSchema = z.object({
+  deviceRuleId: z.string().uuid().optional(),
   name: z.string().min(1).max(200),
   enabled: z.boolean().optional(),
   sortOrder: z.number().int().optional(),
   patterns: tocRulePatternsSchema,
   availability: resourceAvailabilitySchema.optional(),
+}).refine((v) => !v.deviceRuleId || v.availability !== 'instance', {
+  message: 'device rule transfers require a personal rule',
+  path: ['deviceRuleId'],
 }).refine((v) => v.patterns.every((p) => p.regex === undefined || isValidTocRegex(p.regex)), {
   message: 'pattern is not a valid regular expression',
   path: ['patterns'],

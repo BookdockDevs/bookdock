@@ -485,7 +485,6 @@ struct BookMetadataEditSheet: View {
         do {
             try await model.resetBookMetadata(for: book)
             onSaved()
-            model.showToast(.success, bookDockText("已恢复原文件元数据"))
             dismiss()
         } catch {
             errorMessage = error.localizedDescription
@@ -547,7 +546,6 @@ struct BookMetadataEditSheet: View {
                     coverPaletteId: isCollectedShared || selectedPaletteId == book.customPaletteId ? .unchanged : .set(selectedPaletteId)
                 )
                 onSaved()
-                model.showToast(.success, bookDockText("已保存书籍信息"))
                 dismiss()
             } catch {
                 errorMessage = error.localizedDescription

@@ -1237,7 +1237,6 @@ private struct WeReadWebLoginSection: View {
                         if sessionStatus == nil {
                             await refreshSession()
                         }
-                        model.showToast(.success, bookDockText("扫码成功，登录态已加密保存。"))
                         return
                     case .expired:
                         qrImage = nil
@@ -1748,7 +1747,6 @@ private struct ArchiveImportPreviewView: View {
             )
             locallyImportedKeys.formUnion(bookKeys)
             selectedKeys.subtract(bookKeys)
-            model.showToast(.success, bookDockText("已成功导入阅读档案"))
             await model.refreshArchive()
             if !result.conflicts.isEmpty {
                 conflictsToShow = result.conflicts
@@ -1766,7 +1764,6 @@ private struct ArchiveImportPreviewView: View {
 
         do {
             _ = try model.applyDeviceHistory(devicePreview, selectedIDs: selectedKeys, scope: scope)
-            model.showToast(.success, bookDockText("已成功导入阅读档案"))
             await model.refreshArchive()
             onCompleted()
         } catch {

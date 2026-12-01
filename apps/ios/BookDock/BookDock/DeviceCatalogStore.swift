@@ -61,6 +61,7 @@ struct DeviceCatalogStore {
         var shelfId: String?
         var categoryPath: [String]?
         var tag: String?
+        var directCategory = false
     }
 
     struct BookOrderValue: Encodable {
@@ -104,9 +105,11 @@ struct DeviceCatalogStore {
 
     func matchingServerBooks(_ books: [ServerBook], filter: Filter) throws -> [ServerBook] {
         guard filter.shelfId != nil || filter.categoryPath != nil || filter.tag != nil else { return books }
-        let rows = books.map { Row(id: $0.id, membership: .init(shelfId: $0.shelfId, categoryPath: $0.categoryPath, tags: $0.tags ?? [])) }
+        let rows = books.map {
+            Row(id: $0.sharedVersionLinkId ?? $0.id, membership: .init(shelfId: $0.shelfId, categoryPath: $0.categoryPath, tags: $0.tags ?? []))
+        }
         let ids: Set<String> = try call("matchingIDs", rows, filter)
-        return books.filter { ids.contains($0.id) }
+        return books.filter { ids.contains($0.sharedVersionLinkId ?? $0.id) }
     }
 
     func order(_ rows: [Sortable], preference: DirectorySortPreference?) throws -> [String] {

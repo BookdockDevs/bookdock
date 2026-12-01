@@ -1972,6 +1972,7 @@ export interface ReadingRecordCategoryItem {
 }
 
 export type ReplacementCreateReq = {
+  deviceRuleId?: string
   /**
    * Pattern rules with a bookId are book-scoped ("all matches in this book");
    * without it they are user-global. Point patches are inherently
@@ -2051,6 +2052,7 @@ export type ReplacementOverrideReq = {
 }
 
 export type TocRuleCreateReq = {
+  deviceRuleId?: string
   name: string
   enabled?: boolean
   sortOrder?: number

@@ -1,10 +1,10 @@
 import { z } from 'zod'
 
 import { bookShareRequestSchema } from './book-shares'
-import type { BookFormat } from './constants'
+import type { BookFormat, CoverPaletteId, ReadStatus } from './constants'
 import type { BookMetadata, ReadingRecordCategoryItem, ReadingRecordDailyItem, ReadingRecordHourlyItem, ReadingRecordSummaryRes, ReadingRecordTagItem } from './contract'
 import { categoryPathSchema } from './classification'
-import { catalogBookUpdateSchema } from './library'
+import { catalogBookUpdateSchema, type LibraryVersionKind } from './library'
 import { archiveBooksQuerySchema, type ArchiveBookDetail, type ArchiveBookItem, type ArchiveOverview } from './reader-profile'
 import { isOrderedReadingRange, readingRangeShape } from './reading-range'
 import type { ReadingBookOverviewRes } from './reading-ledger'
@@ -45,9 +45,19 @@ export interface ExternalCatalogBook extends ExternalBook {
   defaultVersionLinkId: string | null
   revisionId: string
   coverVersion: string | null
+  coverPaletteId?: CoverPaletteId | null
+  coverPaletteKey?: string | null
   categoryPath: string[] | null
   shelfId: string | null
   pinnedAt: number | null
+  kind?: LibraryVersionKind
+  readStatus?: ReadStatus | null
+  progress?: number | null
+  lastReadAt?: number | null
+  collected?: boolean
+  ownsSource?: boolean
+  series?: string | null
+  seriesIndex?: number | null
 }
 
 export type ExternalBookChange =
