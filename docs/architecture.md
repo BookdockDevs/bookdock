@@ -4,7 +4,7 @@
 
 The accepted product target is one client experience with independent device-local and remote Server libraries. Source selection changes book/record authority, not the product UI. Existing remote-only users retain their current layout, navigation and features apart from a compact source choice. Local mode is not an offline guarantee: Web can load hosted assets and use configured network services. Data authority, execution location and service availability are independent decisions. No association, transfer, local-library upload or synchronization between libraries is implied. **Update 2026-11-08: the user confirmed the unified-bookshelf direction recorded at the end of this section; it supersedes the source-switch presentation and the "compact source choice" wording above, while the data-authority rules in this section are unchanged.** The status paragraphs in this section describe the transitional source-switch work and are historical; the shipped product (v0.8.0) is defined under "Unified bookshelf direction" below, where all six stages are implemented and the `/local` route family is retired.
 
-Historical implementation status (superseded by the 2026-11-08 unified-bookshelf decision): revision-4 correction was in progress. `/local` now mounts the existing main `Library` through source-owned hooks, using common cards/detail/forms/taxonomy and atomic local edits. Local EPUB metadata and publication structure use actual file bytes without fabricated server fields. This has focused automated evidence, not whole-product acceptance. The separate minimal `LocalLibrary` prototype, remaining blanket service flags and incomplete common settings navigation are not final product behavior. The broad route-driven preference snapshot/reset has been removed. Revision 4 of `docs/local/dev/dual-library-client-foundation.md` tracks current P00-P08 gates; remaining reader/records/settings/services and real-browser acceptance are still open.
+During the earlier source-switch implementation, `/local` mounted the main `Library` through source-owned hooks. This work introduced common cards, detail views, forms and taxonomy, atomic local edits, and EPUB metadata and publication structure derived from the actual file. The [unified bookshelf decision](#unified-bookshelf-direction-2026-11-08-user-decision-presentation-supersedes-the-source-switch) superseded the transitional route and prototype.
 
 Target boundaries: existing catalog/detail/reader/settings presentation, source-bound data operations, content/execution adapters, optional connected-service transport, and explicitly owned preferences/lifecycle. Local book/content/record commands use local authority; remote equivalents preserve current HTTP contracts and server ACLs. Local content search runs against local bytes; remote content search retains server execution without compulsory full-file downloads. A connected service account can remain available while the user reads a local book. Account-global settings or deliberate utility requests are not local-book record uploads; their payload/ownership must be explicit. Selected-text translation and device-local context AI chat (`POST /api/v1/ai/local-chat`) accept bounded client-supplied context distinct from remote-book authorization; server-executed full-book AI tools and server-persisted `ai_threads` remain remote-book capabilities unless a separate client-tool/sync adaptation is added. Never fabricate server book IDs or remove read guards.
 
@@ -760,7 +760,7 @@ Personal metadata sources: each authenticated user manages their own installed s
 
 An optional manifest `variables` array declares per-source inputs. Migration `0073_personal_source_variables` adds storage for these declarations and preserves existing installations. Overrides use the owner's settings under `personal-source-vars:<sourceId>`. `GET` and `PUT /api/v1/integrations/personal-sources/:sourceId/variables` resolve the installation by owner and report only whether each secret is set. Secrets are encrypted at rest and are available to the installed code at execution time. Replacing or removing an installation clears its overrides. Packages without declarations continue to use API version 1.
 
-The six first-party providers are implemented in `packages/shared/src/metadata-sources`. Both kinds of source receive `context.fetch` and `context.variables`. Personal entries also retain the global `fetch` binding for existing packages. The server imports first-party modules directly and retains their HTTP handling, credential storage and cover policy. The native bundle exposes the first-party registry for JavaScriptCore with a host-provided fetch and WHATWG `URL` and `URLSearchParams` globals. Package, installation and execution boundaries are described in `docs/local/dev/personal-metadata-sources.md` and ADR-27.
+The six first-party providers are implemented in `packages/shared/src/metadata-sources`. Both kinds of source receive `context.fetch` and `context.variables`. Personal entries also retain the global `fetch` binding for existing packages. The server imports first-party modules directly and retains their HTTP handling, credential storage and cover policy. The native bundle exposes the first-party registry for JavaScriptCore with a host-provided fetch and WHATWG `URL` and `URLSearchParams` globals. See ADR-27 in the [decision index](#10-architecture-decision-records-adr).
 
 Plain-text descriptions from WeRead, Qidian and Bangumi retain source whitespace; whitespace-only values are omitted. Metadata lookup compares descriptions without trimming meaningful whitespace when replacing a draft. Source responses have a size limit, but descriptions are not silently truncated. HTML-based provider and EPUB parsing retain their existing source-specific behavior.
 
@@ -1386,10 +1386,9 @@ in-flight preparation. This prepares EPUB structure only; it does not prefetch
 full-book text or media, preserve old revisions, change read authorization, or
 replace reference-checked source deletion. Memory preparation and atomic
 derived-index disk persistence are distinct completion points.
-Legado consumes the same raw entries but retains its existing per-user chapter
-projection and resource URL behavior. These boundaries are implemented under
-`docs/local/archive/completed/2026-10-reader-content-delivery.md`; browser, real-client and deployment
-acceptance remain separate from unit/type checks.
+Legado consumes the same raw entries and retains its per-user chapter
+projection and resource URL behavior. Verify browser, real-client, and
+deployment behavior separately from unit tests and type checks.
 
 ### EPUB media delivery
 
@@ -2363,6 +2362,12 @@ Explicit downloads, existing matching offline copies, and classified compatibili
 
 Browser and native WebView hosts share the TXT converter, publication markup policy and ZIP entry checks in the Web package's reader-core. The existing Web worker and local provider keep their scheduling and lifecycle. The native browser bundle exposes the same browser-compatible functions independently of React and IndexedDB.
 
+
+### iOS settings ownership
+
+Device preferences persist through sign-in, sign-out, and account switches. Examples include the default import destination, current reading layout, and automatic timer switch. The timer switch governs capture on the device. Captured time follows book identity.
+
+Preferences that support both standalone and connected use share one control per task. Title cleanup and trash retention use device values when signed out and the current account's values when signed in. Signing out restores the previous standalone value. An edit writes only to the active scope. Reads during a temporary disconnect can use the current account's cache, scoped by instance and account. A failed write preserves the previous value and provides feedback.
 
 ### Native daily reading
 

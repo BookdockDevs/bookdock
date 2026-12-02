@@ -138,8 +138,7 @@ function readBookInfo(value: unknown): WereadBookInfo | null {
  * Failure of an individual book or month is counted and skipped, never fatal
  * for the rest. This channel carries no duration at all: the gateway has no
  * per-book-per-day endpoint and the single-book cumulative total is not a
- * granularity this product stores (see docs/local/dev/reading-data-import.md
- * 0.10), so `time` returns an empty snapshot instead of a fake one. */
+ * granularity this product stores, so `time` returns an empty snapshot. */
 async function fetchSnapshot(scope: ImportScope, onlyIds: Set<string> | undefined, request: WereadRequester, includeEmptyShelfBooks = false): Promise<WereadSnapshot> {
   const budget = new RequestBudget(MAX_REQUESTS)
   const snapshot: WereadSnapshot = { books: [], albums: 0, skippedBooks: 0, skipped: 0, unprocessable: [] }

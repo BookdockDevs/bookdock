@@ -8,7 +8,7 @@
 
 Authoritative architecture document: `docs/architecture.md`. For changes to architecture, domain semantics, data models, or interface boundaries, update the relevant documentation before implementation. Small fixes that preserve the existing design do not require architecture edits.
 
-Implementation map: `docs/local/implementation-map.md` — file/flow/pitfall index. Search for task-relevant entries before diving into source; read linked details only as needed. Update relevant entries when architecture changes or a non-obvious pitfall is discovered. Cross-check historical plans against current architecture and code.
+Use the [developer entry points](docs/README.md#developer-entry-points) to find the relevant source and architecture. Record durable constraints in the architecture or beside the code they protect. Check historical plans against current architecture and code. Follow the [documentation maintenance rules](docs/README.md#documentation-maintenance) when updating guidance.
 
 - Server organized by domain modules, with thin routes and service orchestration. Avoid adding cross-module service dependencies; use established permission helpers and interfaces. Existing cross-module imports are not a reason for unrelated refactoring.
 - Key interfaces first: `StorageDriver` (storage/), `FormatRegistry` (formats/). New storage/format = implement interface + register, no service changes.
@@ -89,7 +89,7 @@ Follow first principles: identify the real problem, required behavior, and small
 - Primary keys: nanoid strings (`apps/server/src/lib/id.ts`), never auto-increment integers.
 - Timestamps: INTEGER unix ms.
 - Unstable/rarely-queried fields go into JSON columns (e.g. `books.meta`). Stable, frequently-queried fields get dedicated columns.
-- Auth: HttpOnly Cookie `bd_token` (SameSite=Strict) carries a random server-side session token whose hash is stored in SQLite; Bearer headers also accept session tokens, and an explicit Bearer token outranks the ambient cookie (v0.8.0). The guard verifies the token then loads the fresh user from DB (short-TTL cache) so role/disabled changes take effect immediately. First run always requires creating the owner via `/setup`; afterwards the owner can toggle open registration and guest access (stored in `instance_settings`, runtime-editable). Guest access injects the default user and is rejected by owner-only endpoints. See `docs/local/dev/accounts.md`.
+- Auth: Follow the [session, setup, and identity rules](docs/architecture.md#5-api-design). Use the existing auth guard and owner middleware for account and instance authorization. Guest access is anonymous and limited to allowed reads.
 - Security: sensitive config (JWT_SECRET etc.) from env only, never committed. Server config validated via zod. Upload size limits enforced.
 
 ### API response shapes (authoritative)

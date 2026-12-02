@@ -377,11 +377,8 @@ export const readingArchives = sqliteTable('reading_archives', {
   author: text('author').notNull().default(''),
   format: text('format').$type<'epub' | 'txt' | null>(),
   coverKey: text('cover_key'),
-  // Legacy discriminator. Only 'book' is ever written now: imported
-  // account-scoped archives are no longer produced (see
-  // docs/local/dev/reading-data-import.md 0.10), and no read path branches on
-  // this column. The enum keeps 'account' because narrowing it would mean
-  // rebuilding the table for no behavioural gain.
+  // Legacy discriminator. Writers always use 'book' and readers ignore this
+  // column. The enum keeps 'account' to avoid rebuilding the table.
   archiveKind: text('archive_kind', { enum: ['book', 'account'] }).notNull().default('book'),
   // Imported reading history (导入阅读历史): archive identity without a
   // library work/version behind it. See architecture.md "Imported reading
@@ -687,10 +684,9 @@ export const readingDurationFacts = sqliteTable('reading_duration_facts', {
   userBookIdx: index('reading_duration_facts_user_book_idx').on(table.userId, table.bookVersionId),
 }))
 
-/** Source book -> target resolution, the only identity source for imports
- * (docs/local/dev/reading-data-import.md 0.11 #2). Before mounting the target
- * is the import archive; after mounting it is the real book version and the
- * archive row is gone, so this row is what keeps a re-import pointed at the
+/** Source book -> target resolution, the only identity source for imports.
+ * Before mounting, the target is the import archive. Mounting deletes the
+ * archive row and points this binding at the book version, so re-imports find the
  * mounted book instead of rebuilding an archive. */
 export const readingImportBindings = sqliteTable('reading_import_bindings', {
   id: text('id').primaryKey(),

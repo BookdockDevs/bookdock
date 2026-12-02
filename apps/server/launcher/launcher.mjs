@@ -3,7 +3,7 @@
 // Runs the server child, and — while an in-panel update is pending — decides
 // whether that update commits or rolls back. Deliberately dependency-free and
 // deliberately not updatable from the panel: it ships only with images.
-// Contract: docs/local/adr/0025-launcher-volume-releases-self-update.md
+// Contract: docs/architecture.md#91-in-app-self-update-adr-25
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
