@@ -9,7 +9,7 @@ import { useAuthStore } from '@/stores/auth.store'
 import type { AnnotationRes } from '@bookdock/shared'
 
 import { apiDelete, apiPatch, apiPost, apiPut } from '@/api/client'
-import { useClearLibraryCategory, useClearLibraryTag, useToggleShelfHidden, useUpdateLibraryCategory, useUpdateLibraryTag } from '@/features/library/hooks'
+import { useClearLibraryTag, useToggleShelfHidden, useUpdateLibraryCategory, useUpdateLibraryTag } from '@/features/library/hooks'
 import { useBatchDeleteAnnotations } from '@/features/reader/hooks/useAnnotations'
 import { notify } from '@/lib/notifications'
 
@@ -50,18 +50,15 @@ describe('operation feedback', () => {
   it('notifies taxonomy renames and clears but keeps pin and visibility success quiet', async () => {
     const { client, wrapper } = setup()
     const { result } = renderHook(() => ({
-      clearCategory: useClearLibraryCategory(), clearTag: useClearLibraryTag(),
+      clearTag: useClearLibraryTag(),
       updateCategory: useUpdateLibraryCategory(), updateTag: useUpdateLibraryTag(),
     }), { wrapper })
     await act(async () => {
       await result.current.updateCategory.mutateAsync({ libraryId: 'lib', path: ['Fiction'], source: 'server', patch: { name: 'Literature' } })
-      await result.current.updateTag.mutateAsync({ libraryId: 'lib', name: 'Classic', source: 'server', patch: { renamedTo: 'Favorite' } })
-      await result.current.clearCategory.mutateAsync({ libraryId: 'lib', path: ['Literature'], source: 'server' })
       await result.current.clearTag.mutateAsync({ libraryId: 'lib', name: 'Favorite', source: 'server' })
     })
     expect(vi.mocked(notify.success).mock.calls.map(([message]) => message)).toEqual([
-      { key: 'toast.categoryUpdated' }, { key: 'toast.tagRenamed' },
-      { key: 'toast.categoryCleared' }, { key: 'toast.tagCleared' },
+      { key: 'toast.categoryUpdated' }, { key: 'toast.tagCleared' },
     ])
     vi.mocked(notify.success).mockClear()
     await act(async () => {

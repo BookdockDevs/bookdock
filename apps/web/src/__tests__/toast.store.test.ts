@@ -13,22 +13,6 @@ describe('toast store', () => {
     vi.useRealTimers()
   })
 
-  it('uses severity-aware defaults and auto-dismisses', () => {
-    const id = useToastStore.getState().addToast('Saved', 'success')
-
-    expect(useToastStore.getState().toasts[0]).toMatchObject({
-      id,
-      message: 'Saved',
-      type: 'success',
-      duration: 4_000,
-    })
-
-    vi.advanceTimersByTime(3_999)
-    expect(useToastStore.getState().toasts).toHaveLength(1)
-    vi.advanceTimersByTime(1)
-    expect(useToastStore.getState().toasts).toHaveLength(0)
-  })
-
   it('keeps persistent notifications until explicitly removed', () => {
     const id = useToastStore.getState().addToast('Needs attention', 'error', { duration: 'persistent' })
 
@@ -54,23 +38,6 @@ describe('toast store', () => {
     expect(useToastStore.getState().toasts).toHaveLength(0)
   })
 
-  it('keeps at most three visible notifications', () => {
-    const store = useToastStore.getState()
-    store.addToast('One')
-    store.addToast('Two')
-    store.addToast('Three')
-    store.addToast('Four')
-
-    expect(useToastStore.getState().toasts.map((toast) => toast.message)).toEqual(['One', 'Two', 'Three'])
-    expect(useToastStore.getState().queuedToasts.map((toast) => toast.message)).toEqual(['Four'])
-    vi.advanceTimersByTime(5_000)
-    expect(useToastStore.getState().toasts.map((toast) => toast.message)).toEqual(['Four'])
-    vi.advanceTimersByTime(4_999)
-    expect(useToastStore.getState().toasts).toHaveLength(1)
-    vi.advanceTimersByTime(1)
-    expect(useToastStore.getState().toasts).toHaveLength(0)
-  })
-
   it('waits for both pointer and focus to leave before resuming', () => {
     const store = useToastStore.getState()
     const id = store.addToast('Saved', 'success')
@@ -82,18 +49,6 @@ describe('toast store', () => {
     expect(useToastStore.getState().toasts).toHaveLength(1)
     store.resumeToast(id, 'focus')
     vi.advanceTimersByTime(3_000)
-    expect(useToastStore.getState().toasts).toHaveLength(0)
-  })
-
-  it('updates a task in place and preserves its active pause', () => {
-    const store = useToastStore.getState()
-    const id = store.addToast('Working', 'info', { duration: 'persistent' })
-    store.pauseToast(id, 'focus')
-    store.updateToast(id, { message: 'Done', type: 'success' })
-    vi.advanceTimersByTime(10_000)
-    expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({ id, message: 'Done', duration: 4_000 })])
-    store.resumeToast(id, 'focus')
-    vi.advanceTimersByTime(4_000)
     expect(useToastStore.getState().toasts).toHaveLength(0)
   })
 

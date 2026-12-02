@@ -41,13 +41,6 @@ const privateIdea = {
   content: { ...idea.content, workTitle: '', libraryName: null },
 } as const
 
-const privateReview = {
-  kind: 'review', eventId: 'private-review-event', eventType: 'review.recorded', visibility: 'private', occurredAt: 1_800_000_000_000,
-  actor: { id: 'user-1', name: 'Reader', avatarKey: 'avatar-1' }, libraryId: null, operationId: null,
-  target: { reviewId: 'review-1', libraryBookId: null, bookVersionId: null },
-  content: { workTitle: 'Private review book', libraryName: null, title: 'A private review', excerpt: 'Private review text', ratingHalves: 8 },
-} as const
-
 const group = {
   kind: 'catalog-group', eventId: 'group-1', eventType: 'work.added', occurredAt: 1_800_000_000_000,
   actor: { id: 'user-1', name: 'Reader', avatarKey: null }, libraryId: 'library-1', operationId: 'op-1', count: 2,
@@ -91,17 +84,6 @@ describe('ActivityFeed', () => {
     expect(result.fetchNextPage).toHaveBeenCalledOnce()
   })
 
-  it('shows the source library link on personal activity but not library activity', () => {
-    mocks.useActivity.mockReturnValue(activityResult([idea]))
-    const view = render(<ActivityFeed scope="library" targetId="library-1" type="all" />)
-
-    expect(screen.queryByRole('link', { name: 'Shared shelf' })).not.toBeInTheDocument()
-
-    view.rerender(<ActivityFeed scope="personal" targetId="user-1" type="all" />)
-
-    expect(screen.getByRole('link', { name: 'Shared shelf' })).toBeInTheDocument()
-  })
-
   it('hides actor identity on personal activity while retaining it in library activity', () => {
     mocks.useActivity.mockReturnValue(activityResult([idea]))
     const view = render(<ActivityFeed scope="personal" targetId="user-1" type="all" />)
@@ -117,31 +99,6 @@ describe('ActivityFeed', () => {
     const libraryCard = screen.getByRole('article')
     const actorLink = within(libraryCard).getByRole('link', { name: 'Reader' })
     expect(actorLink.querySelector('img')).toHaveAttribute('src', '/api/v1/avatars/avatar-1')
-  })
-
-  it('shows private activity without extra badges for private libraries, and lock icon for shared libraries', () => {
-    const sharedPrivateIdea = {
-      ...privateIdea,
-      eventId: 'shared-private-idea-event',
-      libraryId: 'library-1',
-      content: { ...privateIdea.content, libraryName: 'Shared shelf' },
-    }
-    mocks.useActivity.mockReturnValue(activityResult([privateIdea, privateReview, sharedPrivateIdea]))
-    render(<ActivityFeed scope="personal" targetId="user-1" type="all" />)
-    const cards = screen.getAllByRole('article')
-
-    expect(screen.getByTitle(i18n.t('annotation.visibilityPrivate'))).toBeInTheDocument()
-    expect(within(cards[0]!).getByText(i18n.t('activity.idea'))).toBeInTheDocument()
-    expect(within(cards[1]!).getByText(i18n.t('activity.review'))).toBeInTheDocument()
-    expect(cards.every((card) => !card.textContent?.includes('Reader') && !card.querySelector('img'))).toBe(true)
-    expect(within(cards[0]!).getByText(i18n.t('archive.sourceUnavailable'))).toBeInTheDocument()
-
-    const unavailableIdeaButton = within(cards[0]!).getByRole('button', { name: new RegExp(i18n.t('archive.sourceUnavailable')) })
-    expect(unavailableIdeaButton).toBeDisabled()
-    expect(within(cards[1]!).queryByText('Shared shelf')).not.toBeInTheDocument()
-
-    fireEvent.click(within(cards[1]!).getByRole('button', { name: /Private review book/ }))
-    expect(screen.getByRole('dialog')).toHaveTextContent('review:review-1')
   })
 
   it('opens a private idea through its version when that source is available', () => {

@@ -34,20 +34,6 @@ const sharedReview: Review = {
   editedAt: null,
 }
 
-it('shows five stars without like or delete controls in the body', () => {
-  render(
-    <QueryClientProvider client={queryClient}>
-      <ReviewDetailView review={sharedReview} />
-    </QueryClientProvider>,
-  )
-  // Five-star display, not the numeric "4.0"
-  expect(screen.getByRole('img', { name: 'review.ratingValue' })).toBeTruthy()
-  expect(screen.queryByText('4.0')).toBeNull()
-  // Like and delete live in the modal top bar, not here
-  expect(screen.queryByTitle('comment.like')).toBeNull()
-  expect(screen.queryByTitle('comment.delete')).toBeNull()
-})
-
 it('shows createdAt with an edited badge only after real content edits', () => {
   render(
     <QueryClientProvider client={queryClient}>

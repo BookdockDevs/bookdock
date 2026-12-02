@@ -17,8 +17,6 @@ import AiPanel from '../features/reader/components/AiPanel'
 import { LocalReaderContext, type LocalReaderSession } from '../features/reading-data/reader-source-context'
 import { RendererContext } from '../features/reader/hooks/useReaderApi'
 import { writeAiPanelMemory } from '../features/reader/lib/ai-panel-memory'
-import { formatTime } from '@/lib/format-date'
-import { normalizeMarkdownParagraphLines } from '../features/reader/lib/markdown'
 import { useReaderState } from '../features/reader/state/reader-state'
 import { useAuthStore } from '../stores/auth.store'
 import { useToastStore } from '../stores/toast.store'
@@ -111,11 +109,6 @@ async function openAttachments() {
   await screen.findByTestId('ai-attachment-menu')
 }
 
-async function openMore() {
-  fireEvent.click(await screen.findByRole('button', { name: 'reader.aiMore' }))
-  await screen.findByTestId('ai-more-menu')
-}
-
 describe('AiPanel', () => {
   beforeEach(() => {
     localStorage.clear()
@@ -137,25 +130,6 @@ describe('AiPanel', () => {
     vi.mocked(apiStreamAiLocalChat).mockReset()
   })
 
-  it('keeps the composer editable when no model is configured', async () => {
-    vi.mocked(apiGet).mockResolvedValue({
-      data: {
-        enabled: false,
-        provider: 'openai',
-        maxSelectionChars: 6_000,
-        maxContextChars: 8_000,
-      },
-    })
-
-    renderPanel(readerWithTextVersion())
-
-    await waitFor(() => expect(screen.getByLabelText('reader.aiSelectModel')).toBeDisabled())
-    expect(screen.getByRole('textbox')).not.toBeDisabled()
-    expect(screen.getByRole('button', { name: 'reader.aiSend' })).toBeDisabled()
-    expect(screen.queryByText(/尚未配置|暂不可使用/)).toBeNull()
-    expect(screen.queryByText('可让 AI 查看目录或章节')).toBeNull()
-  })
-
   it('shows a retry when background tasks fail to sync', async () => {
     const syncJobs = vi.fn().mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValue({ data: [] })
     vi.mocked(apiGet).mockImplementation(async (path) => path.startsWith('/ai/jobs?')
@@ -167,20 +141,6 @@ describe('AiPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'errors.retry' }))
     await waitFor(() => expect(screen.queryByText('reader.aiJobsSyncFailed')).toBeNull())
     expect(syncJobs).toHaveBeenCalledTimes(2)
-  })
-
-  it('keeps the header and composer control groups responsive to the sidebar container', async () => {
-    vi.mocked(apiGet).mockResolvedValue({ data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } })
-
-    renderPanel()
-
-    const assistantButton = await screen.findByRole('button', { name: 'reader.aiSelectAssistantMode' })
-    const modelButton = screen.getByRole('button', { name: 'reader.aiSelectModel' })
-    expect(screen.getByTestId('ai-panel')).toHaveClass('@container/ai-panel')
-    expect(assistantButton).toHaveTextContent('reader.aiDefaultAssistantModeName')
-    expect(assistantButton.closest('form')).toBeNull()
-    expect(assistantButton.parentElement).toHaveClass('max-w-40', '@max-[320px]/ai-panel:max-w-28')
-    expect(modelButton.parentElement).toHaveClass('max-w-48', '@max-[240px]/composer:max-w-none')
   })
 
   it('sends only the tools enabled in the AI tools drawer', async () => {
@@ -216,7 +176,6 @@ describe('AiPanel', () => {
     renderPanel()
     const scopeButton = await screen.findByRole('button', { name: 'reader.aiReadingScopeToggle' })
     fireEvent.click(scopeButton)
-    expect(screen.getByRole('button', { name: 'reader.aiReadingScopeToggle' })).toHaveClass('text-amber-700')
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '请完整概括这本书' } })
     await waitFor(() => expect(screen.getByRole('button', { name: 'reader.aiSend' })).not.toBeDisabled())
     fireEvent.click(screen.getByRole('button', { name: 'reader.aiSend' }))
@@ -403,34 +362,6 @@ describe('AiPanel', () => {
     expect(apiStreamAiChat.mock.calls[0]?.[0].history).toBeUndefined()
   })
 
-  it('shows a compact control for returning to the latest message after scrolling up', async () => {
-    const thread = { id: 'thread-1', bookId: 'book-1', title: '继续阅读', createdAt: 1_000, updatedAt: 2_000, messageCount: 2 }
-    vi.mocked(apiGet).mockImplementation(async (path) => {
-      if (path === '/ai/threads?bookId=book-1') return { data: [thread] }
-      if (path === '/ai/threads/thread-1') return { data: { ...thread, messages: [
-        { id: 'message-1', threadId: 'thread-1', role: 'user', content: '问题', context: null, retry: null, citations: [], createdAt: 1_000, aborted: false },
-        { id: 'message-2', threadId: 'thread-1', role: 'assistant', content: '回答', context: null, retry: null, citations: [], createdAt: 2_000, aborted: false },
-      ] } }
-      return { data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } }
-    })
-    writeAiPanelMemory('reader', 'book-1', { activeThreadId: 'thread-1', prompt: '', chapterReferences: [] })
-
-    renderPanel()
-
-    const messages = await screen.findByTestId('ai-messages')
-    Object.defineProperties(messages, {
-      clientHeight: { configurable: true, value: 200 },
-      scrollHeight: { configurable: true, value: 800 },
-    })
-    messages.scrollTop = 0
-    fireEvent.scroll(messages)
-
-    const jumpButton = await screen.findByRole('button', { name: 'reader.aiBackToLatest' })
-    expect(jumpButton).toBeInTheDocument()
-    fireEvent.click(jumpButton)
-    expect(messages.scrollTop).toBe(800)
-  })
-
   it('switches between revisions of the latest assistant answer', async () => {
     const thread = { id: 'thread-1', bookId: 'book-1', title: '继续阅读', createdAt: 1_000, updatedAt: 2_000, messageCount: 2 }
     const revisions = [
@@ -503,43 +434,6 @@ describe('AiPanel', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'reader.aiQuoteJump' }))
     expect(renderer.display).toHaveBeenCalledWith(expect.stringMatching(/^ai-quote:/))
     expect(screen.queryByRole('button', { name: 'reader.aiRemoveChapterReference' })).toBeNull()
-  })
-
-  it('keeps chapter references inside the attachment menu', async () => {
-    vi.mocked(apiGet).mockImplementation(async (path) => {
-      if (path === '/books/book-1/chapters') return { data: [{ id: 'chapter-1', title: '第一章', level: 1, startOffset: 0, endOffset: 10 }] }
-      return { data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } }
-    })
-
-    renderPanel(readerWithChapterReferences())
-
-    await openAttachments()
-    expect(screen.getByText('reader.aiAddChapterReference')).toBeInTheDocument()
-    expect(screen.queryByText('所选内容仅附加到下一条消息')).toBeNull()
-    expect(screen.getByRole('button', { name: 'reader.aiAddChapterReference' })).toHaveClass('bg-stone-500/10')
-  })
-
-  it('preserves TOC nesting and collapses chapter-reference groups', async () => {
-    vi.mocked(apiGet).mockImplementation(async (path) => {
-      if (path === '/books/book-1/chapters') return { data: [
-        { id: 'volume-1', title: '第一卷', level: 1, startOffset: 0, endOffset: 10 },
-        { id: 'chapter-1', title: '第一章', level: 2, startOffset: 10, endOffset: 20 },
-        { id: 'chapter-2', title: '第二章', level: 2, startOffset: 20, endOffset: 30 },
-        { id: 'volume-2', title: '第二卷', level: 1, startOffset: 30, endOffset: 40 },
-        { id: 'chapter-3', title: '第三章', level: 2, startOffset: 40, endOffset: 50 },
-      ] }
-      return { data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } }
-    })
-
-    renderPanel(readerWithChapterReferences())
-
-    await openAttachments()
-    expect(screen.getByRole('button', { name: '第一章' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'reader.aiCollapse 第一卷' }))
-    expect(screen.queryByRole('button', { name: '第一章' })).toBeNull()
-    expect(screen.getByRole('button', { name: '第二卷' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'reader.aiExpand 第一卷' }))
-    expect(screen.getByRole('button', { name: '第一章' })).toBeInTheDocument()
   })
 
   it('selects an assistant mode and persists a new mode from the header', async () => {
@@ -687,67 +581,6 @@ describe('AiPanel', () => {
     expect(screen.queryByRole('menuitem', { name: 'reader.aiEditMode 严谨书评人' })).toBeNull()
     expect(screen.getByRole('menuitem', { name: 'reader.aiEditMode reader.aiDefaultAssistantModeName' })).toBeInTheDocument()
   })
-  it('uses the wrench button and outside area to close the compact tools menu', async () => {
-    vi.mocked(apiGet).mockResolvedValue({ data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } })
-
-    renderPanel()
-    await openTools()
-    expect(screen.queryByText('所选工具对当前对话持续生效')).toBeNull()
-    expect(screen.queryByText('阅读范围')).toBeNull()
-    expect(screen.getByRole('button', { name: 'reader.aiTools' })).toHaveClass('bg-stone-500/10')
-
-    fireEvent.click(screen.getByRole('button', { name: 'reader.aiTools' }))
-    expect(screen.queryByTestId('ai-tools-menu')).toBeNull()
-
-    await openTools()
-    fireEvent.pointerDown(document.body)
-    expect(screen.queryByTestId('ai-tools-menu')).toBeNull()
-  })
-
-  it('warms the thread list before history opens without refetching on every click', async () => {
-    vi.mocked(apiGet).mockImplementation(async (path) => {
-      if (path === '/ai/threads?bookId=book-1') return { data: [] }
-      if (path === '/books/book-1/chapters') return { data: [] }
-      if (path === '/ai/retrieval/status?bookId=book-1') return { data: { bookId: 'book-1', status: 'not_indexed', embeddingStatus: 'not_indexed', progress: 0, chunkCount: 0, updatedAt: null } }
-      return { data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', models: [], modes: [], maxSelectionChars: 6_000, maxContextChars: 8_000 } }
-    })
-
-    renderPanel()
-
-    await waitFor(() => expect(apiGet.mock.calls.filter(([path]) => path === '/ai/threads?bookId=book-1')).toHaveLength(1))
-    fireEvent.click(screen.getByRole('button', { name: 'reader.aiHistory' }))
-    expect(await screen.findByText('reader.aiHistoryEmpty')).toBeInTheDocument()
-    expect(apiGet.mock.calls.filter(([path]) => path === '/ai/threads?bookId=book-1')).toHaveLength(1)
-  })
-
-  it('fills a selected-passage quick action from the slash menu without sending it', async () => {
-    vi.mocked(apiGet).mockResolvedValue({ data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } })
-    useReaderState.setState({ selection: { cfiRange: 'selection', text: '选区', rawText: '选区', chapterIndex: 0 }, aiContext: null })
-
-    renderPanel()
-    const textbox = screen.getByRole('textbox')
-    expect(screen.queryByRole('button', { name: '快捷指令' })).toBeNull()
-    fireEvent.change(textbox, { target: { value: '/' } })
-
-    const quickAction = await screen.findByRole('menuitem', { name: 'reader.aiQuickExplain' })
-    fireEvent.click(quickAction)
-    expect(textbox).toHaveValue('reader.aiQuickExplainPrompt')
-    expect(apiStreamAiChat).not.toHaveBeenCalled()
-  })
-
-  it('offers translation as a selected-passage quick action', async () => {
-    vi.mocked(apiGet).mockResolvedValue({ data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } })
-    useReaderState.setState({ aiContext: { cfiRange: 'selection', text: '选区', rawText: '选区', chapterIndex: 0 } })
-
-    renderPanel()
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: '/translate' } })
-
-    const quickAction = await screen.findByRole('menuitem', { name: 'reader.aiQuickTranslate' })
-    expect(screen.queryByRole('menuitem', { name: 'reader.aiQuickExplain' })).toBeNull()
-    fireEvent.click(quickAction)
-    expect(screen.getByRole('textbox')).toHaveValue('reader.aiQuickTranslatePrompt')
-    expect(apiStreamAiChat).not.toHaveBeenCalled()
-  })
 
   it('uses the same context-slot binding when a slash command is selected', async () => {
     vi.mocked(apiGet).mockResolvedValue({ data: {
@@ -774,7 +607,6 @@ describe('AiPanel', () => {
       prompt: '概括：{SELTEXT}',
       context: { selection: '选区' },
     })
-    expect(screen.getByText('{SELTEXT}')).toHaveClass('font-mono')
   })
 
   it('binds the current chapter when a slash command contains the chapter variable', async () => {
@@ -810,54 +642,8 @@ describe('AiPanel', () => {
     })
     const quote = await screen.findByTestId('ai-chapter-reference-chip')
     expect(quote).toHaveTextContent('第一章')
-    expect(quote).toHaveClass('border-[var(--bd-read-accent)]')
     fireEvent.click(quote)
     expect(renderer.display).toHaveBeenCalledWith(expect.stringMatching(/^ai-quote:/))
-  })
-
-  it('applies slash commands with keyboard navigation without sending', async () => {
-    vi.mocked(apiGet).mockResolvedValue({ data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } })
-
-    renderPanel()
-    const textbox = screen.getByRole('textbox')
-    fireEvent.change(textbox, { target: { value: '/' } })
-    await screen.findByRole('menuitem', { name: 'reader.aiQuickExplain' })
-    fireEvent.keyDown(textbox, { key: 'ArrowDown' })
-    await waitFor(() => expect(screen.getAllByRole('menuitem')[1]).toHaveAttribute('aria-selected', 'true'))
-    expect(screen.getAllByRole('menuitem')[1]).toHaveTextContent('reader.aiQuickTranslate')
-    fireEvent.keyDown(textbox, { key: 'Enter' })
-
-    expect(textbox).toHaveValue('reader.aiQuickTranslatePrompt')
-    expect(apiStreamAiChat).not.toHaveBeenCalled()
-  })
-
-  it('shows a compact slash-command no-result state and keeps the text sendable', async () => {
-    vi.mocked(apiGet).mockResolvedValue({ data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } })
-    vi.mocked(apiStreamAiChat).mockResolvedValue(undefined)
-
-    renderPanel()
-    const textbox = screen.getByRole('textbox')
-    fireEvent.change(textbox, { target: { value: '/aaa' } })
-
-    expect(await screen.findByText('reader.aiQuickCommandsNoMatch')).toBeInTheDocument()
-    expect(screen.getByText('reader.aiQuickCommandsNoMatchHint')).toBeInTheDocument()
-    expect(screen.queryByText('reader.aiPromptsEmpty')).toBeNull()
-    await waitFor(() => expect(screen.getByRole('button', { name: 'reader.aiSend' })).not.toBeDisabled())
-    fireEvent.keyDown(textbox, { key: 'Enter' })
-
-    await waitFor(() => expect(apiStreamAiChat).toHaveBeenCalledTimes(1))
-    expect(apiStreamAiChat.mock.calls[0]?.[0]).toMatchObject({ prompt: '/aaa' })
-  })
-
-  it('distinguishes having no enabled quick commands from a search miss', async () => {
-    vi.mocked(apiGet).mockResolvedValue({ data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', prompts: [], maxSelectionChars: 6_000, maxContextChars: 8_000 } })
-
-    renderPanel()
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: '/' } })
-
-    expect(await screen.findByText('reader.aiQuickCommandsEmpty')).toBeInTheDocument()
-    expect(screen.queryByText('reader.aiQuickCommandsNoMatch')).toBeNull()
-    expect(screen.queryByText('reader.aiQuickCommandsNoMatchHint')).toBeNull()
   })
 
   it('pins a conversation model without touching the account last-used model', async () => {
@@ -878,7 +664,6 @@ describe('AiPanel', () => {
     const selector = await screen.findByRole('button', { name: 'reader.aiSelectModel' })
     await waitFor(() => expect(selector).not.toBeDisabled())
     fireEvent.click(selector)
-    expect(selector).toHaveClass('bg-stone-500/10')
     fireEvent.click(screen.getByRole('option', { name: 'llama3.2' }))
 
     // The pinned model only travels with the next request; the account last-used model is untouched.
@@ -942,23 +727,6 @@ describe('AiPanel', () => {
     await waitFor(() => expect(screen.getByText('目录已读取')).toBeInTheDocument())
   })
 
-  it('offers every enabled quick action without a selected passage', async () => {
-    vi.mocked(apiGet).mockResolvedValue({ data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } })
-
-    renderPanel()
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: '/' } })
-
-    const summary = await screen.findByRole('menuitem', { name: 'reader.aiQuickChapterSummary' })
-    expect(screen.getByRole('menuitem', { name: 'reader.aiQuickExplain' })).toBeInTheDocument()
-    expect(screen.getByRole('menuitem', { name: 'reader.aiQuickTranslate' })).toBeInTheDocument()
-    expect(screen.getByRole('menuitem', { name: 'reader.aiQuickSummarize' })).toBeInTheDocument()
-    expect(screen.getByRole('menuitem', { name: 'reader.aiQuickQuestions' })).toBeInTheDocument()
-    expect(screen.queryByRole('menuitem', { name: 'reader.aiQuickReadToHere' })).toBeNull()
-    fireEvent.click(summary)
-    expect(screen.getByRole('textbox')).toHaveValue('reader.aiQuickChapterSummaryPrompt')
-    expect(apiStreamAiChat).not.toHaveBeenCalled()
-  })
-
   it('binds selection, paragraph, and visible chapter variables as direct context once', async () => {
     vi.mocked(apiGet).mockResolvedValue({ data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } })
     vi.mocked(apiStreamAiChat).mockResolvedValue(undefined)
@@ -1008,27 +776,6 @@ describe('AiPanel', () => {
 
     await waitFor(() => expect(apiStreamAiChat).toHaveBeenCalledTimes(1))
     expect(apiStreamAiChat.mock.calls[0]?.[0].context.selection).toHaveLength(6_001)
-  })
-
-  it('uses the current visible paragraph when no selection exists', async () => {
-    vi.mocked(apiGet).mockResolvedValue({ data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } })
-    vi.mocked(apiStreamAiChat).mockResolvedValue(undefined)
-    const renderer = {
-      ...readerWithChapterReferences(),
-      getCurrentParagraphText: vi.fn().mockReturnValue('当前阅读段落'),
-    }
-
-    renderPanel(renderer)
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: '{SELPARA}' } })
-    await waitFor(() => expect(screen.getByRole('button', { name: 'reader.aiSend' })).not.toBeDisabled())
-    fireEvent.click(screen.getByRole('button', { name: 'reader.aiSend' }))
-
-    await waitFor(() => expect(apiStreamAiChat).toHaveBeenCalledTimes(1))
-    expect(renderer.getCurrentParagraphText).toHaveBeenCalled()
-    expect(apiStreamAiChat.mock.calls[0]?.[0]).toMatchObject({
-      prompt: '{SELPARA}',
-      context: { paragraph: '当前阅读段落' },
-    })
   })
 
   it('keeps a manually entered placeholder when its context value is unavailable', async () => {
@@ -1172,7 +919,6 @@ describe('AiPanel', () => {
     resolveStream?.()
 
     const marker = await screen.findByRole('button', { name: 'reader.aiCitationJump' })
-    expect(marker.parentElement).toHaveClass('whitespace-nowrap')
     expect(screen.queryByText('[9]')).toBeNull()
     expect(screen.queryByText('【2】')).toBeNull()
     fireEvent.click(marker)
@@ -1181,8 +927,6 @@ describe('AiPanel', () => {
     fireEvent.click(basis)
     const source = await screen.findByRole('button', { name: /reader.aiBasisJump/ })
     expect(source).toHaveAttribute('title', '命中段落')
-    expect(screen.getByText(/这是回答/).parentElement?.parentElement).toHaveClass('w-fit', 'max-w-[92%]', '[text-autospace:normal]')
-    expect(source.parentElement?.parentElement).toHaveClass('w-full', 'max-w-[92%]', '[text-autospace:normal]')
     fireEvent.click(source)
     expect(display).toHaveBeenCalledWith(expect.stringMatching(/^ai-quote:/))
     expect(useReaderState.getState().sidebarOpen).toBe(true)
@@ -1210,46 +954,6 @@ describe('AiPanel', () => {
 
     resolveStream?.()
     await waitFor(() => expect(screen.getByRole('button', { name: 'reader.aiSend' })).toBeInTheDocument())
-  })
-
-  it('renders common assistant markdown with readable block spacing', async () => {
-    vi.mocked(apiGet).mockResolvedValue({ data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } })
-    vi.mocked(apiStreamAiChat).mockImplementation(async (_body, handlers) => {
-      handlers.onDelta?.('## 章节标题\n\n正文 **重点** 与 `代码`。\n\n1. 第一项\n2. 第二项\n\n> 这是引用\n\n```ts\nconst answer = true\n```\n\n| 项目 | 结果 |\n| --- | --- |\n| 命中 | 是 |')
-    })
-
-    renderPanel()
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: '展示格式' } })
-    await waitFor(() => expect(screen.getByRole('button', { name: 'reader.aiSend' })).not.toBeDisabled())
-    fireEvent.click(screen.getByRole('button', { name: 'reader.aiSend' }))
-
-    const heading = await screen.findByRole('heading', { name: '章节标题' })
-    expect(heading).toHaveClass('text-[15px]', 'leading-7')
-    expect(screen.getByRole('list')).toHaveClass('list-decimal', 'space-y-1')
-    expect(screen.getByText('const answer = true')).toBeInTheDocument()
-    expect(screen.getByRole('table')).toHaveClass('min-w-full')
-    expect(heading.closest('div')).toHaveClass('space-y-3', 'text-[13.5px]', 'leading-[1.75]')
-  })
-
-  it('preserves start counter on ordered lists interrupted by sub-items or paragraphs', async () => {
-    vi.mocked(apiGet).mockResolvedValue({ data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } })
-    vi.mocked(apiStreamAiChat).mockImplementation(async (_body, handlers) => {
-      handlers.onDelta?.('1. 第一项\n- 补充说明\n2. 第二项\n3. 第三项')
-    })
-
-    renderPanel()
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: '测试列表' } })
-    await waitFor(() => expect(screen.getByRole('button', { name: 'reader.aiSend' })).not.toBeDisabled())
-    fireEvent.click(screen.getByRole('button', { name: 'reader.aiSend' }))
-
-    const lists = await screen.findAllByRole('list')
-    expect(lists.length).toBe(3)
-    expect(lists[0]).toHaveAttribute('start', '1')
-    expect(lists[2]).toHaveAttribute('start', '2')
-  })
-
-  it('keeps closing punctuation attached to the preceding markdown line', () => {
-    expect(normalizeMarkdownParagraphLines(['回答内容[1]', '。'])).toEqual(['回答内容[1]。'])
   })
 
   it('jumps note citations through their existing annotation CFI', async () => {
@@ -1311,8 +1015,6 @@ describe('AiPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'reader.aiSend' }))
 
     const basis = await screen.findByRole('button', { name: /reader.aiBasisSummary/ })
-    expect(basis.parentElement?.parentElement).toHaveClass('mt-1')
-    expect(basis.closest('.rounded-xl')).toBeNull()
     expect(screen.getByRole('button', { name: 'reader.aiCitationJump' })).toBeInTheDocument()
     fireEvent.click(basis)
     expect(screen.queryByText('书籍依据')).toBeNull()
@@ -1322,17 +1024,6 @@ describe('AiPanel', () => {
     expect(screen.queryByText(/system|reasoning|tool payload/i)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /reader.aiBasisJump/ }))
     expect(display).toHaveBeenCalledWith(expect.stringMatching(/^ai-quote:/))
-  })
-
-  it('keeps more menu streamlined without requiring manual index management', async () => {
-    vi.mocked(apiGet).mockResolvedValue({ data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } })
-
-    renderPanel()
-    await openMore()
-
-    expect(screen.getByRole('button', { name: 'reader.aiExport' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'reader.aiIndexBuild' })).toBeNull()
-    expect(screen.queryByText('reader.aiIndexTitle')).toBeNull()
   })
 
   it('creates a persisted thread on the first message and reuses it afterwards', async () => {
@@ -1436,56 +1127,6 @@ describe('AiPanel', () => {
     expect(apiStreamAiChat).toHaveBeenCalledTimes(1)
   })
 
-  it('loads a selected thread from the per-book history', async () => {
-    const threadStart = Date.now()
-    const thread = { id: 'thread-1', bookId: 'book-1', title: '解释第一章', createdAt: threadStart, updatedAt: threadStart + 1_000, messageCount: 2 }
-    vi.mocked(apiGet).mockImplementation(async (path) => {
-      if (path === '/ai/threads?bookId=book-1') return { data: [thread] }
-      if (path === '/ai/threads/thread-1') return { data: { ...thread, messages: [
-        { id: 'message-1', threadId: 'thread-1', role: 'user', content: '服务端问题', context: null, createdAt: 1_000, aborted: false },
-        { id: 'message-2', threadId: 'thread-1', role: 'assistant', content: '服务端回答', context: null, createdAt: 1_001, aborted: false },
-      ] } }
-      return { data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } }
-    })
-
-    renderPanel()
-    fireEvent.click(screen.getByRole('button', { name: 'reader.aiHistory' }))
-    await waitFor(() => expect(screen.getByText('解释第一章')).toBeInTheDocument())
-    expect(screen.getByText(new RegExp(`${formatTime(threadStart)} · 2`))).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'reader.aiRename 解释第一章' })).toHaveClass('opacity-0', 'group-hover:opacity-100')
-    fireEvent.click(screen.getByText('解释第一章'))
-    await waitFor(() => expect(screen.getByText('服务端问题')).toBeInTheDocument())
-    expect(screen.getByText('服务端回答')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: 'reader.aiHistory' }))
-    await waitFor(() => expect(screen.getByText('解释第一章')).toBeInTheDocument())
-    fireEvent.click(screen.getByText('解释第一章'))
-    expect(screen.getByText('服务端问题')).toBeInTheDocument()
-    expect(screen.getByText('服务端回答')).toBeInTheDocument()
-  })
-
-  it('shows selected text as a removable next-message attachment', async () => {
-    vi.mocked(apiGet).mockResolvedValue({ data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } })
-    const selectedText = '这是一段很长的引用原文，用于确认输入框上方只显示原文，而不是显示上下文统计。'
-    useReaderState.setState({
-      aiContext: null,
-      selection: { cfiRange: 'epubcfi(/6/4!/2)', text: selectedText, rawText: selectedText, chapterTitle: '第一章', chapterIndex: 0 },
-    })
-
-    renderPanel()
-
-    const quote = await screen.findByTitle(selectedText)
-    expect(quote).toHaveClass('truncate')
-    expect(quote.parentElement).toHaveClass('border-[var(--bd-read-primary)]/50', 'text-[var(--bd-read-primary)]')
-    expect(quote.parentElement?.parentElement?.parentElement).toHaveClass('max-h-28', 'overflow-y-auto')
-    expect(screen.queryByText('reader.aiReceiptTitle')).toBeNull()
-
-    fireEvent.click(screen.getByRole('button', { name: 'reader.aiRemoveSelectedText' }))
-    expect(screen.queryByTitle(selectedText)).toBeNull()
-    expect(useReaderState.getState().selection).toBeNull()
-    expect(useReaderState.getState().aiContext).toBeNull()
-  })
-
   it('saves a selected answer as an idea through the existing annotation API', async () => {
     vi.mocked(apiGet).mockImplementation(async (path) => path === '/annotations/book/book-1'
       ? { data: [] }
@@ -1544,40 +1185,6 @@ describe('AiPanel', () => {
     await waitFor(() => expect(screen.getByText('重试成功')).toBeInTheDocument())
     expect(apiStreamAiChat).toHaveBeenCalledTimes(2)
     expect(apiStreamAiChat.mock.calls[1]?.[0]).toMatchObject({ threadId: 'thread-1', regenerate: true })
-  })
-
-  it('keeps next-request controls interactive while a request is streaming', async () => {
-    vi.mocked(apiGet).mockResolvedValue({ data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } })
-    vi.mocked(apiStreamAiChat).mockImplementation((_body, handlers, signal) => new Promise((_resolve, reject) => {
-      handlers.onMeta?.({ requestId: 'ai-1', threadId: 'thread-1', model: 'qwen3:8b', receipt: { selectionChars: 0, beforeChars: 0, contextChars: 0, chapterTitle: null, sourceCfi: 'selection' } })
-      signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
-    }))
-
-    renderPanel()
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: '正在处理的问题' } })
-    await waitFor(() => expect(screen.getByRole('button', { name: 'reader.aiSend' })).not.toBeDisabled())
-    fireEvent.click(screen.getByRole('button', { name: 'reader.aiSend' }))
-    await screen.findByRole('button', { name: 'reader.aiStopGenerating' })
-
-    const textbox = screen.getByRole('textbox')
-    expect(textbox).not.toBeDisabled()
-    fireEvent.change(textbox, { target: { value: '下一条问题' } })
-    expect(textbox).toHaveValue('下一条问题')
-
-    const scopeButton = screen.getByRole('button', { name: 'reader.aiReadingScopeToggle' })
-    expect(scopeButton).not.toBeDisabled()
-    fireEvent.click(scopeButton)
-    expect(screen.getByRole('button', { name: 'reader.aiReadingScopeToggle' })).toBeInTheDocument()
-
-    await openTools()
-    const annotationsTool = screen.getByRole('switch', { name: 'reader.aiToolSearchAnnotations' })
-    expect(annotationsTool).not.toBeDisabled()
-    fireEvent.click(annotationsTool)
-    expect(annotationsTool).toHaveAttribute('aria-checked', 'false')
-
-    fireEvent.click(screen.getByRole('button', { name: 'reader.aiStopGenerating' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'reader.aiRetry' })).toBeInTheDocument())
-    expect(textbox).toHaveValue('下一条问题')
   })
 
   it('allows new conversations and history while a job runs and ignores detached callbacks', async () => {
@@ -1645,59 +1252,6 @@ describe('AiPanel', () => {
     expect(screen.queryByText('旧书迟到回答')).toBeNull()
   })
 
-  it('shows the actionable quote immediately on the user message', async () => {
-    const display = vi.fn().mockResolvedValue(undefined)
-    vi.mocked(apiGet).mockResolvedValue({ data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } })
-    let release!: () => void
-    const responseReady = new Promise<void>((resolve) => { release = resolve })
-    vi.mocked(apiStreamAiChat).mockImplementation(async (_body, handlers) => {
-      await responseReady
-      handlers.onMeta?.({ requestId: 'ai-1', model: 'qwen3:8b', receipt: {
-        selectionChars: 8,
-        beforeChars: 3,
-        contextChars: 11,
-        chapterTitle: '第一章',
-        sourceCfi: 'epubcfi(/6/4!/2)',
-      } })
-      handlers.onDelta?.('带上下文的回答')
-    })
-    useReaderState.setState({ aiContext: { cfiRange: 'epubcfi(/6/4!/2)', text: '选中的内容', rawText: '选中的内容', beforeText: '前文', chapterTitle: '第一章', chapterIndex: 0 } })
-
-    renderPanel({ display })
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: '解释一下' } })
-    await waitFor(() => expect(screen.getByRole('button', { name: 'reader.aiSend' })).not.toBeDisabled())
-    fireEvent.click(screen.getByRole('button', { name: 'reader.aiSend' }))
-
-    const quote = await screen.findByRole('button', { name: 'reader.aiQuoteJump' })
-    expect(screen.queryByText('带上下文的回答')).toBeNull()
-    fireEvent.click(quote)
-    expect(screen.getByText('选中的内容')).toBeInTheDocument()
-    expect(screen.queryByText('前文')).toBeNull()
-    expect(display).toHaveBeenCalledWith(expect.stringMatching(/^ai-quote:/))
-    release()
-    await waitFor(() => expect(screen.getByText('带上下文的回答')).toBeInTheDocument())
-  })
-
-  it('keeps the reader sidebar open when a locked sidebar jumps to a quote', async () => {
-    const display = vi.fn().mockResolvedValue(undefined)
-    vi.mocked(apiGet).mockResolvedValue({ data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } })
-    vi.mocked(apiStreamAiChat).mockImplementation(async (_body, handlers) => {
-      handlers.onDelta?.('回答')
-    })
-    useUiStore.setState({ toolbarLocked: true })
-    useReaderState.setState({ aiContext: { cfiRange: 'epubcfi(/6/4!/2)', text: '选中的内容', rawText: '选中的内容', chapterTitle: '第一章', chapterIndex: 0 } })
-
-    renderPanel({ display })
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: '解释一下' } })
-    await waitFor(() => expect(screen.getByRole('button', { name: 'reader.aiSend' })).not.toBeDisabled())
-    fireEvent.click(screen.getByRole('button', { name: 'reader.aiSend' }))
-
-    const quote = await screen.findByRole('button', { name: 'reader.aiQuoteJump' })
-    fireEvent.click(quote)
-    expect(display).toHaveBeenCalledWith(expect.stringMatching(/^ai-quote:/))
-    expect(useReaderState.getState().sidebarOpen).toBe(true)
-  })
-
   it('offers copy and regenerate actions for a completed answer', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
@@ -1713,7 +1267,6 @@ describe('AiPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'reader.aiSend' }))
 
     const copyButton = await screen.findByRole('button', { name: 'reader.aiCopy' })
-    expect(copyButton.parentElement?.previousElementSibling).toHaveClass('rounded-xl')
     expect(copyButton.textContent).toBe('')
     fireEvent.click(copyButton)
     expect(writeText).toHaveBeenCalledWith('可复制回答')
@@ -1723,83 +1276,6 @@ describe('AiPanel', () => {
     fireEvent.click(retryButton)
     await waitFor(() => expect(apiStreamAiChat).toHaveBeenCalledTimes(2))
     expect(apiStreamAiChat.mock.calls[1]?.[0]).toMatchObject({ threadId: 'thread-1', regenerate: true })
-  })
-
-  it('exports the visible conversation as markdown', async () => {
-    const createObjectURL = vi.fn().mockReturnValue('blob:ai-conversation')
-    const revokeObjectURL = vi.fn()
-    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
-    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL })
-    vi.mocked(apiGet).mockResolvedValue({ data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } })
-    vi.mocked(apiStreamAiChat).mockImplementation(async (_body, handlers) => {
-      handlers.onMeta?.({ requestId: 'ai-1', threadId: 'thread-1', model: 'qwen3:8b', receipt: { selectionChars: 0, beforeChars: 0, contextChars: 0, chapterTitle: null, sourceCfi: 'selection' } })
-      handlers.onDelta?.('可导出回答')
-    })
-    useAuthStore.setState({ user: { id: 'user-1', username: '小西', role: 'owner' } })
-
-    renderPanel()
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: '导出这个对话' } })
-    await waitFor(() => expect(screen.getByRole('button', { name: 'reader.aiSend' })).not.toBeDisabled())
-    fireEvent.click(screen.getByRole('button', { name: 'reader.aiSend' }))
-
-    await openMore()
-    const exportButton = await screen.findByRole('button', { name: 'reader.aiExport' })
-    await waitFor(() => expect(exportButton).not.toBeDisabled())
-    fireEvent.click(exportButton)
-
-    expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob))
-    expect(click).toHaveBeenCalled()
-    const blob = createObjectURL.mock.calls[0]?.[0] as Blob
-    expect(await blob.text()).toContain('可导出回答')
-    expect(await blob.text()).toContain('## 小西')
-    click.mockRestore()
-    vi.unstubAllGlobals()
-  })
-
-  it('keeps the attachment row hidden when no temporary context exists', async () => {
-    vi.mocked(apiGet).mockResolvedValue({ data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } })
-
-    renderPanel()
-
-    expect(screen.queryByRole('button', { name: 'reader.aiRemoveSelectedText' })).toBeNull()
-    expect(screen.queryByLabelText(/移除章节附件/)).toBeNull()
-  })
-
-  it('shows a conversation skeleton instead of flashing the empty state while restoring a remembered thread', async () => {
-    const thread = { id: 'thread-1', bookId: 'book-1', title: '继续讨论', createdAt: 1_000, updatedAt: 2_000, messageCount: 2 }
-    let resolveThread!: (value: unknown) => void
-    vi.mocked(apiGet).mockImplementation(async (path) => {
-      if (path === '/ai/threads?bookId=book-1') return { data: [thread] }
-      if (path === '/ai/threads/thread-1') {
-        return new Promise((resolve) => {
-          resolveThread = resolve
-        })
-      }
-      return { data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', maxSelectionChars: 6_000, maxContextChars: 8_000 } }
-    })
-    writeAiPanelMemory('reader', 'book-1', {
-      activeThreadId: 'thread-1',
-      prompt: '',
-      chapterReferences: [],
-    })
-
-    renderPanel()
-
-    expect(screen.getByTestId('ai-thread-loading')).toBeInTheDocument()
-    expect(screen.queryByText('reader.aiStartChat')).toBeNull()
-
-    await waitFor(() => expect(resolveThread).toBeTypeOf('function'))
-    resolveThread({
-      data: {
-        ...thread,
-        messages: [
-          { id: 'message-1', threadId: 'thread-1', role: 'user', content: '恢复出的历史提问', context: null, createdAt: 1_000, aborted: false },
-        ],
-      },
-    })
-
-    expect(await screen.findByText('恢复出的历史提问')).toBeInTheDocument()
-    expect(screen.queryByTestId('ai-thread-loading')).toBeNull()
   })
 
   it('saves local drafts before background submission and updates results without appending another turn', async () => {

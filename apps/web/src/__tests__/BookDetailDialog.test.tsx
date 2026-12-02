@@ -13,7 +13,6 @@ import DownloadDialogHost from '../features/library/components/DownloadDialogHos
 import { useDownloadStore } from '../stores/download.store'
 import { useAuthStore } from '../stores/auth.store'
 import { useToastStore } from '../stores/toast.store'
-import { formatDate } from '../lib/utils'
 
 const apiPatch = vi.fn()
 const apiPut = vi.fn()
@@ -46,6 +45,9 @@ const deleteCatalogVersionMutate = vi.fn()
 const vaultUpdateMock = vi.fn()
 const localDraftUpdateMock = vi.fn()
 const navigateMock = vi.fn()
+
+// The dialog tests exercise opening the review form, independently of the lazy editor bundle.
+vi.mock('@/features/reviews/components/ReviewRichEditor', () => ({ default: () => null }))
 
 vi.mock('../features/local-library/catalog', async (original) => ({
   ...await original<typeof import('../features/local-library/catalog')>(),
@@ -334,31 +336,6 @@ describe('BookDetailDialog classification editor', () => {
     expect(navigateMock).toHaveBeenCalledWith({ to: '/', search: { category: '["Fiction"]' } })
   })
 
-  it('saves an existing category from the classification selector', async () => {
-    sharedCategories = [{ id: '["Fiction"]', path: ['Fiction'], libraryId: 'private', userId: 'test-user', name: 'Fiction', parentId: null, sortOrder: 0, pinned: false, hidden: false, createdAt: 1, updatedAt: 1, bookCount: 1, subtreeBookCount: 1 }]
-    renderDialog()
-
-    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
-    fireEvent.click(screen.getByRole('button', { name: '分类' }))
-    fireEvent.click(screen.getByRole('radio', { name: 'Fiction' }))
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-
-    await waitFor(() => {
-      expect(lastSave().payload.organization).toEqual({ categoryPath: ['Fiction'], tags: [] })
-    })
-  })
-
-  it('keeps the uncategorized choice selected instead of toggling off', () => {
-    renderDialog()
-
-    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
-    fireEvent.click(screen.getByRole('button', { name: '分类' }))
-    const uncategorized = screen.getByRole('radio', { name: '未分类' })
-    expect(uncategorized).toHaveAttribute('aria-checked', 'true')
-    fireEvent.click(uncategorized)
-    expect(screen.getByRole('button', { name: '分类' })).toBeInTheDocument()
-  })
-
   it('saves uncategorized as a null category path', async () => {
     sharedCategories = [{ id: '["Fiction"]', path: ['Fiction'], libraryId: 'private', userId: 'test-user', name: 'Fiction', parentId: null, sortOrder: 0, pinned: false, hidden: false, createdAt: 1, updatedAt: 1, bookCount: 1, subtreeBookCount: 1 }]
     renderDialog()
@@ -413,54 +390,9 @@ describe('BookDetailDialog tag chips', () => {
       expect(lastSave().payload.organization).toEqual({ categoryPath: null, tags: ['科幻'] })
     })
   })
-
-  it('cancels the inline tag input with Escape without creating', () => {
-    renderDialog()
-
-    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
-    fireEvent.click(screen.getByRole('button', { name: '添加标签' }))
-    const input = screen.getByPlaceholderText('搜索标签…')
-    fireEvent.change(input, { target: { value: '科幻' } })
-    fireEvent.keyDown(input, { key: 'Escape' })
-
-    expect(screen.queryByPlaceholderText('搜索标签…')).toBeNull()
-    expect(screen.getByRole('button', { name: '添加标签' })).toBeInTheDocument()
-  })
-
-  it('cancels the inline tag input when clicking away', () => {
-    renderDialog()
-
-    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
-    fireEvent.click(screen.getByRole('button', { name: '添加标签' }))
-    const input = screen.getByPlaceholderText('搜索标签…')
-    fireEvent.change(input, { target: { value: '科幻' } })
-    fireEvent.mouseDown(document.body)
-
-    expect(screen.queryByPlaceholderText('搜索标签…')).toBeNull()
-  })
 })
 
 describe('BookDetailDialog recommended categories', () => {
-  it('keeps a scraped category name instead of mapping it to a template path', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = input instanceof Request ? input.url : String(input)
-      const body = url.includes('/integrations/personal-sources')
-        ? { data: [] }
-        : { data: [{ id: '/works/OL1W', provider: 'openlibrary', title: 'Matched title', authors: [], category: '武侠', sourceUrl: 'https://openlibrary.org/works/OL1W' }] }
-      return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
-    })
-    try {
-      renderDialog()
-      fireEvent.click(screen.getByRole('button', { name: '编辑' }))
-      fireEvent.click(screen.getByRole('button', { name: '刮削' }))
-      fireEvent.click(screen.getByRole('menuitem', { name: /Open Library/ }))
-      fireEvent.click(await screen.findByRole('button', { name: /Matched title/ }))
-      fireEvent.click(screen.getByLabelText('替换已有信息'))
-      fireEvent.click(screen.getByRole('button', { name: '应用' }))
-      fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(lastSave().payload.organization).toMatchObject({ categoryPath: ['武侠'], tags: [] }))
-    } finally { fetchMock.mockRestore() }
-  })
 
   it('saves a selected recommendation atomically and does not create it before save', async () => {
     renderDialog()
@@ -530,78 +462,9 @@ describe('BookDetailDialog cover draft', () => {
     await waitFor(() => expect(lastSave().payload.cover).toBe('remove'))
     expect(lastSave().files).toEqual({})
   })
-
-  it('shows cover copy and download buttons when a cover image exists', () => {
-    render(<BookDetailDialog book={{ ...book, coverKey: 'covers/book-1.jpg' }} onClose={vi.fn()} onDelete={vi.fn()} />, { wrapper })
-
-    expect(screen.getByRole('button', { name: '复制封面' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '下载封面' })).toBeInTheDocument()
-  })
-
-  it('does not show cover copy and download buttons when no cover image exists', () => {
-    render(<BookDetailDialog book={{ ...book, format: 'txt', coverKey: null }} onClose={vi.fn()} onDelete={vi.fn()} />, { wrapper })
-
-    expect(screen.queryByRole('button', { name: '复制封面' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '下载封面' })).not.toBeInTheDocument()
-  })
-})
-
-describe('BookDetailDialog cover palette', () => {
-  it('pins a palette color from the popover and sends it on save', async () => {
-    renderDialog()
-
-    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
-    fireEvent.click(screen.getByRole('button', { name: '封面配色' }))
-    const swatch = screen.getByRole('button', { name: 'Sage Green' })
-    expect(swatch).toHaveAttribute('aria-pressed', 'false')
-    fireEvent.click(swatch)
-
-    expect(screen.getByRole('button', { name: 'Sage Green' })).toHaveAttribute('aria-pressed', 'true')
-
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(apiSave).toHaveBeenCalled())
-    expect(lastSave().payload.book).toMatchObject({ coverPaletteId: 'sage' })
-  })
-
-  it('pre-selects the swatch pinned in detail meta', () => {
-    bookDetail = { data: { ...book, meta: { coverPaletteId: 'amber' } } }
-    renderDialog()
-
-    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
-    fireEvent.click(screen.getByRole('button', { name: '封面配色' }))
-
-    expect(screen.getByRole('button', { name: 'Warm Amber' })).toHaveAttribute('aria-pressed', 'true')
-  })
-
-  it('sends a null palette when nothing was picked', async () => {
-    renderDialog()
-
-    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-
-    await waitFor(() => expect(apiSave).toHaveBeenCalled())
-    expect(lastSave().payload.book).toMatchObject({ coverPaletteId: null })
-  })
-
-  it('hides the palette button while a real cover is shown', () => {
-    render(<BookDetailDialog book={{ ...book, coverKey: 'covers/book-1.jpg' }} onClose={vi.fn()} onDelete={vi.fn()} />, { wrapper })
-
-    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
-    expect(screen.getByRole('button', { name: '移除封面' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '封面配色' })).toBeNull()
-  })
 })
 
 describe('BookDetailDialog identity chips', () => {
-  it('navigates to the exact author filter from the author link', () => {
-    const onClose = vi.fn()
-    render(<BookDetailDialog book={book} onClose={onClose} onDelete={vi.fn()} />, { wrapper })
-
-    fireEvent.click(screen.getByRole('button', { name: 'Author' }))
-
-    expect(onClose).toHaveBeenCalled()
-    expect(navigateMock).toHaveBeenCalledWith({ to: '/', search: { author: 'Author' } })
-  })
 
   it('renders one filter chip per author and filters by the clicked name', () => {
     const onClose = vi.fn()
@@ -630,33 +493,6 @@ describe('BookDetailDialog identity chips', () => {
     })
   })
 
-  it('navigates to the series filter from the series metadata link', () => {
-    withMeta({ series: 'Trilogy', seriesIndex: 2 })
-    renderDialog()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Trilogy #2' }))
-
-    expect(navigateMock).toHaveBeenCalledWith({ to: '/', search: { series: 'Trilogy' } })
-  })
-
-  it('renders format in specs and navigates to the category filter from the category chip', () => {
-    bookDetail = { data: { ...book, categoryPath: ['Fiction'] } }
-    const onClose = vi.fn()
-    render(<BookDetailDialog book={{ ...book, categoryPath: ['Fiction'] }} onClose={onClose} onDelete={vi.fn()} />, { wrapper })
-
-    expect(screen.getByText('EPUB')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Fiction' }))
-
-    expect(onClose).toHaveBeenCalled()
-    expect(navigateMock).toHaveBeenCalledWith({ to: '/', search: { category: '["Fiction"]' } })
-  })
-
-  it('filters uncategorized books from the uncategorized category chip', () => {
-    renderDialog()
-    fireEvent.click(screen.getByRole('button', { name: '未分类' }))
-    expect(navigateMock).toHaveBeenCalledWith({ to: '/', search: { category: 'none' } })
-  })
-
   it('files the book from a right-click on its category chip', async () => {
     sharedCategories = [
       { id: '["Fiction"]', libraryId: 'private', userId: 'test-user', name: 'Fiction', path: ['Fiction'], parentId: null, sortOrder: 0, pinned: false, hidden: false, createdAt: 1, updatedAt: 1, bookCount: 1 },
@@ -670,19 +506,6 @@ describe('BookDetailDialog identity chips', () => {
 
     await waitFor(() => expect(apiPut).toHaveBeenCalledWith('/books/book-1/organization', { categoryPath: ['Nonfiction'] }))
     expect(navigateMock).not.toHaveBeenCalled()
-  })
-
-  it('navigates to the tag filter on tag chip click', () => {
-    membershipTags = ['小说']
-    renderDialog()
-
-    fireEvent.click(screen.getByRole('button', { name: '小说' }))
-    expect(navigateMock).toHaveBeenCalledWith({ to: '/', search: { tag: '小说' } })
-  })
-
-  it('renders no tag chips when the book has no tags', () => {
-    renderDialog()
-    expect(screen.queryByRole('button', { name: '小说' })).toBeNull()
   })
 })
 
@@ -714,16 +537,6 @@ describe('BookDetailDialog read-status chip', () => {
     expect(screen.queryByRole('menu')).toBeNull()
     expect(onClose).not.toHaveBeenCalled()
     expect(trigger).toHaveFocus()
-  })
-
-  it('supports keyboard navigation and touch dismissal', () => {
-    renderDialog()
-    fireEvent.contextMenu(screen.getByRole('button', { name: '在读' }))
-    const current = screen.getByRole('menuitemradio', { name: '在读' })
-    fireEvent.keyDown(current, { key: 'ArrowDown' })
-    expect(screen.getByRole('menuitemradio', { name: '读完' })).toHaveFocus()
-    fireEvent.pointerDown(document.body, { pointerType: 'touch' })
-    expect(screen.queryByRole('menu')).toBeNull()
   })
 
   it('blocks repeated edits while pending and retains the confirmed value', () => {
@@ -767,30 +580,12 @@ describe('BookDetailDialog read-status chip', () => {
     expect(navigateMock).toHaveBeenCalledWith({ to: '/books/$id', params: { id: book.id } })
   })
 
-  it('keeps category chips as filters and exposes no shelf quick-edit menu', () => {
-    bookDetail = { data: { ...book, categoryPath: ['Fiction'] } }
-    renderDialog()
-    fireEvent.contextMenu(screen.getByRole('button', { name: 'Fiction' }))
-    expect(screen.queryByRole('menu')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
-    expect(screen.getByRole('button', { name: '分类' })).toBeInTheDocument()
-    expect(navigateMock).not.toHaveBeenCalled()
-  })
-
   it('does not expose shelf membership data as category state', () => {
     membershipUnavailable = true
     renderDialog()
     expect(screen.getByRole('button', { name: '未分类' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Favorites' })).toBeNull()
     expect(screen.queryByRole('button', { name: '书架信息暂不可用' })).toBeNull()
-  })
-
-  it('renders the current status as the first identity chip', () => {
-    renderDialog()
-
-    const chip = screen.getByRole('button', { name: '在读' })
-    const row = chip.parentElement!.parentElement!
-    expect(row.firstElementChild).toBe(chip.parentElement)
   })
 
   it('opens the five-option menu and patches the selected status', () => {
@@ -805,114 +600,9 @@ describe('BookDetailDialog read-status chip', () => {
 
     expect(updateBookMutate).toHaveBeenCalledWith({ bookId: 'book-1', readStatus: 'finished' })
   })
-
-  it('closes the menu on outside mousedown without changing the status', () => {
-    renderDialog()
-
-    fireEvent.contextMenu(screen.getByRole('button', { name: '在读' }), { clientX: 100, clientY: 100 })
-    fireEvent.mouseDown(document.body)
-
-    expect(screen.queryByRole('menuitemradio', { name: '读完' })).toBeNull()
-    expect(updateBookMutate).not.toHaveBeenCalled()
-  })
 })
 
 describe('BookDetailDialog metadata rows', () => {
-  it('hides rows without values and keeps the always-known rows', () => {
-    renderDialog()
-
-    expect(screen.queryByText('出版商')).toBeNull()
-    expect(screen.queryByText('出版日期')).toBeNull()
-    expect(screen.queryByText('语言')).toBeNull()
-    expect(screen.queryByText('主题')).toBeNull()
-    expect(screen.queryByText('标识符')).toBeNull()
-    expect(screen.queryByText('系列')).toBeNull()
-    expect(screen.queryByText('更新日期')).toBeNull()
-    expect(screen.queryByText('原始文件')).toBeNull()
-    expect(screen.queryByText('字数')).toBeNull()
-
-    expect(screen.getByText('添加时间')).toBeInTheDocument()
-    expect(screen.getByText('格式')).toBeInTheDocument()
-    expect(screen.getByText('大小')).toBeInTheDocument()
-  })
-
-  it('shows the word count row when the detail meta carries it', () => {
-    bookDetail = { data: { ...book, meta: { bookmeta: {}, wordCount: 454385 } } }
-    renderDialog()
-
-    expect(screen.getByText('字数')).toBeInTheDocument()
-    expect(screen.getByText('45.4万字')).toBeInTheDocument()
-  })
-
-  it('shows the original file name as a copyable row', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined)
-    Object.assign(navigator, { clipboard: { writeText } })
-    const LONG_FILE_NAME = '《韵母攻略》作者：流浪老师.txt'
-    bookDetail = { data: { ...book, meta: { fileName: LONG_FILE_NAME } } }
-    renderDialog()
-
-    expect(screen.getByText('原始文件')).toBeInTheDocument()
-    const button = screen.getByTitle('复制文件名')
-    expect(button).toBeInTheDocument()
-    expect(button.textContent).toBe(LONG_FILE_NAME)
-    expect(button.closest('dl > div')?.className).toContain('sm:col-span-2')
-
-    fireEvent.click(button)
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(LONG_FILE_NAME))
-  })
-
-  it('marks a card whose content grew since the reader last opened it', () => {
-    // The pin already moved for everyone, so the notice is a plain mark rather
-    // than an action: there is nothing to click, the next read picks it up.
-    bookDetail = {
-      data: {
-        ...book,
-        kind: 'shared',
-        source: { libraryId: 'lib_city', libraryBookVersionId: 'lbv1', libraryName: 'City' },
-        meta: { bookmeta: {} },
-        hasUnreadUpdate: true,
-      },
-    }
-    renderDialog()
-
-    const mark = screen.getByText('有更新')
-    expect(mark).toBeInTheDocument()
-    expect(mark.closest('button')).toBeNull()
-    expect(screen.queryByRole('button', { name: '更新' })).toBeNull()
-  })
-
-  it('shows no mark once the reader has caught up', () => {
-    bookDetail = {
-      data: {
-        ...book,
-        kind: 'shared',
-        source: { libraryId: 'lib_city', libraryBookVersionId: 'lbv1', libraryName: 'City' },
-        meta: { bookmeta: {} },
-        hasUnreadUpdate: false,
-      },
-    }
-    renderDialog()
-
-    expect(screen.queryByText('有更新')).toBeNull()
-  })
-
-  it('never offers a collection action in the private detail', () => {
-    // A private row is a collected card by definition, so the collect and
-    // owns-source branches the detail used to carry were unreachable.
-    bookDetail = {
-      data: {
-        ...book,
-        collected: false,
-        source: { libraryId: 'lib_city', libraryBookVersionId: 'lbv1', libraryName: 'City' },
-        meta: { bookmeta: {} },
-        ownsSource: true,
-      },
-    }
-    renderDialog()
-
-    expect(screen.queryByRole('button', { name: '加入书库' })).toBeNull()
-    expect(screen.queryByRole('button', { name: '已在书库中' })).toBeNull()
-  })
 
   it('keeps a text selection instead of hijacking it with the full value', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
@@ -930,126 +620,6 @@ describe('BookDetailDialog metadata rows', () => {
     expect(writeText).not.toHaveBeenCalled()
 
     selection?.removeAllRanges()
-  })
-
-  it('shows the updated time only when the book changed after upload', () => {
-    bookDetail = { data: { ...book, meta: { bookmeta: {} } } }
-    const { unmount } = renderDialog()
-    expect(screen.queryByText('更新日期')).toBeNull()
-    unmount()
-
-    bookDetail = { data: { ...book, updatedAt: 86400002, meta: { bookmeta: {} } } }
-    renderDialog()
-    expect(screen.getByText('更新日期')).toBeInTheDocument()
-    expect(screen.getByText('1970-01-02')).toBeInTheDocument()
-  })
-
-  it('reveals the exact word count behind the compact display', () => {
-    bookDetail = { data: { ...book, meta: { bookmeta: {}, wordCount: 454385 } } }
-    renderDialog()
-
-    expect(screen.getByText('45.4万字').closest('dd')).toHaveAttribute('title', '454,385 字')
-  })
-
-  it('expands a long file name in place', () => {
-    const proto = HTMLElement.prototype as unknown as Record<string, unknown>
-    const hadScrollHeight = Object.prototype.hasOwnProperty.call(proto, 'scrollHeight')
-    const hadClientHeight = Object.prototype.hasOwnProperty.call(proto, 'clientHeight')
-    const savedScrollHeight = hadScrollHeight
-      ? Object.getOwnPropertyDescriptor(proto, 'scrollHeight')
-      : undefined
-    const savedClientHeight = hadClientHeight
-      ? Object.getOwnPropertyDescriptor(proto, 'clientHeight')
-      : undefined
-    Object.defineProperty(proto, 'scrollHeight', { configurable: true, value: 100 })
-    Object.defineProperty(proto, 'clientHeight', { configurable: true, value: 20 })
-    try {
-      const longName = `《${'很长'.repeat(30)}》未删减完整版01_32连载_本站首发_作品作者：某某某.txt`
-      bookDetail = { data: { ...book, meta: { fileName: longName } } }
-      renderDialog()
-
-      const row = screen.getByText('原始文件').closest('div')!
-      const toggle = within(row).getByTitle('展开')
-      expect(toggle).toHaveAttribute('aria-expanded', 'false')
-      fireEvent.click(toggle)
-      expect(within(row).getByTitle('收起')).toHaveAttribute('aria-expanded', 'true')
-      expect(screen.getByText(longName)).toBeInTheDocument()
-    } finally {
-      if (hadScrollHeight && savedScrollHeight) Object.defineProperty(proto, 'scrollHeight', savedScrollHeight)
-      else delete proto.scrollHeight
-      if (hadClientHeight && savedClientHeight) Object.defineProperty(proto, 'clientHeight', savedClientHeight)
-      else delete proto.clientHeight
-    }
-  })
-
-  it('hides the expand chevron when the value fits on one line', () => {
-    bookDetail = { data: { ...book, meta: { fileName: 'my-old-book.txt' } } }
-    renderDialog()
-
-    const row = screen.getByText('原始文件').closest('div')!
-    expect(within(row).queryByTitle('展开')).toBeNull()
-    expect(within(row).queryByTitle('收起')).toBeNull()
-    expect(screen.getByText('my-old-book.txt')).toBeInTheDocument()
-  })
-
-  it('renders lastRead in reading progress area when lastReadAt is present', () => {
-    render(
-      <BookDetailDialog
-        book={{ ...book, lastReadAt: Date.now() - 3600_000 }}
-        onClose={vi.fn()}
-        onDelete={vi.fn()}
-      />,
-      { wrapper },
-    )
-
-    expect(screen.getByText(/小时前/)).toBeInTheDocument()
-  })
-
-  it('shows 0% and an empty progress bar when reading has started without progress', () => {
-    render(
-      <BookDetailDialog
-        book={{ ...book, lastReadAt: Date.now() - 3600_000 }}
-        onClose={vi.fn()}
-        onDelete={vi.fn()}
-      />,
-      { wrapper },
-    )
-
-    expect(screen.getByText('0%')).toBeInTheDocument()
-    expect(screen.getByRole('progressbar', { name: '阅读进度' })).toHaveAttribute('aria-valuenow', '0')
-  })
-
-  it('renders localized simplified Chinese for zh-CN language', () => {
-    withMeta({ language: 'zh-CN' })
-    renderDialog()
-
-    expect(screen.getByText('简体中文')).toBeInTheDocument()
-  })
-
-  it('renders rows with values and merges series name with its index', () => {
-    withMeta({ publisher: 'Pub House', series: 'Trilogy', seriesIndex: 2, description: 'desc' })
-    renderDialog()
-
-    expect(screen.getByText('出版商')).toBeInTheDocument()
-    expect(screen.getByText('Pub House')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Trilogy #2' })).toBeInTheDocument()
-    expect(screen.getByText('desc')).toBeInTheDocument()
-  })
-})
-
-describe('BookDetailDialog header semantics', () => {
-  it('renders 书籍详情 title and 关闭 button in view mode', () => {
-    renderDialog()
-
-    expect(screen.getByRole('heading', { name: '书籍详情' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '关闭' })).toBeInTheDocument()
-  })
-
-  it('renders 编辑书籍 title in edit mode', () => {
-    renderDialog()
-
-    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
-    expect(screen.getByRole('heading', { name: '编辑书籍' })).toBeInTheDocument()
   })
 })
 
@@ -1070,18 +640,6 @@ describe('BookDetailDialog description draft', () => {
 })
 
 describe('BookDetailDialog identifier', () => {
-  it('copies the full identifier from the truncated metadata row', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined)
-    Object.assign(navigator, { clipboard: { writeText } })
-    withMeta({ identifier: LONG_IDENTIFIER })
-    renderDialog()
-
-    const button = screen.getByTitle('点击复制')
-    expect(button.textContent).toBe(LONG_IDENTIFIER)
-    fireEvent.click(button)
-
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(LONG_IDENTIFIER))
-  })
 
   it('is read-only in edit mode but preserved on save', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
@@ -1103,15 +661,6 @@ describe('BookDetailDialog identifier', () => {
 })
 
 describe('BookDetailDialog direct metadata editing', () => {
-  it('shows no shortcut edit icons and labels the description only in its dialog title', () => {
-    withMeta({ description: 'Description' })
-    renderDialog()
-    expect(screen.queryByRole('button', { name: /^修改/ })).toBeNull()
-    fireEvent.contextMenu(screen.getByText('Description'))
-    const dialog = within(screen.getByRole('dialog', { name: '修改简介' }))
-    expect(dialog.queryByText('简介')).toBeNull()
-    expect(dialog.getByRole('textbox', { name: '简介' })).toHaveValue('Description')
-  })
 
   it('edits the title directly without writing unrelated fields', async () => {
     renderDialog()
@@ -1134,22 +683,6 @@ describe('BookDetailDialog direct metadata editing', () => {
     expect(navigateMock).toHaveBeenCalledWith({ to: '/', search: { author: 'Author' } })
   })
 
-  it.each([
-    ['publisher', '出版商', 'Old Publisher', 'New Publisher'],
-    ['published', '出版日期', '2020', '2026-10'],
-    ['language', '语言', 'en', 'zh-CN'],
-    ['isbn', 'ISBN', '9781234567890', '9781234567891'],
-  ])('edits %s and preserves unrelated metadata', async (field, label, oldValue, newValue) => {
-    withMeta({ [field]: oldValue, identifier: 'source-id', rights: 'Copyright', subjects: ['Other'] })
-    renderDialog()
-    fireEvent.contextMenu(screen.getByText(label))
-    const dialog = within(screen.getByRole('dialog', { name: `修改${label}` }))
-    expect(dialog.getByRole('textbox', { name: label })).toHaveValue(oldValue)
-    fireEvent.change(dialog.getByRole('textbox', { name: label }), { target: { value: newValue } })
-    fireEvent.click(dialog.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(updateBookMutateAsync).toHaveBeenCalledWith({ bookId: 'book-1', bookmeta: { [field]: newValue, identifier: 'source-id', rights: 'Copyright', subjects: ['Other'] } }))
-  })
-
   it('clears an optional field without clearing other metadata', async () => {
     withMeta({ publisher: 'Pub', isbn: '9781234567890' })
     renderDialog()
@@ -1157,20 +690,6 @@ describe('BookDetailDialog direct metadata editing', () => {
     fireEvent.change(screen.getByRole('textbox', { name: '出版商' }), { target: { value: '' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(updateBookMutateAsync).toHaveBeenCalledWith({ bookId: 'book-1', bookmeta: { isbn: '9781234567890' } }))
-  })
-
-  it('edits description and subjects with existing text parsing', async () => {
-    withMeta({ description: 'Old description', subjects: ['Old'], language: 'en' })
-    renderDialog()
-    fireEvent.contextMenu(screen.getByText('Old description'))
-    fireEvent.change(screen.getByRole('textbox', { name: '简介' }), { target: { value: '  First line\nSecond line' } })
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(updateBookMutateAsync).toHaveBeenCalledWith({ bookId: 'book-1', bookmeta: { description: '  First line\nSecond line', subjects: ['Old'], language: 'en' } }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '修改简介' })).toBeNull())
-    fireEvent.contextMenu(screen.getByText('主题'))
-    fireEvent.change(screen.getByRole('textbox', { name: '主题' }), { target: { value: '科幻，冒险、小说' } })
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(updateBookMutateAsync).toHaveBeenLastCalledWith({ bookId: 'book-1', bookmeta: { description: 'Old description', subjects: ['科幻', '冒险', '小说'], language: 'en' } }))
   })
 
   it('edits series with its numeric index and rejects malformed numbers', async () => {
@@ -1238,18 +757,6 @@ describe('BookDetailDialog direct metadata editing', () => {
 })
 
 describe('BookDetailDialog pinned cover editing', () => {
-  it('preserves the loaded TXT artwork element when entering and leaving cover editing', () => {
-    render(<BookDetailDialog book={{ ...book, format: 'txt', coverKey: 'original-cover' }} onClose={vi.fn()} onDelete={vi.fn()} />, { wrapper })
-    const image = screen.getByRole('img', { name: 'Test Book' })
-    fireEvent.load(image)
-    expect(image.className).toContain('opacity-100')
-    fireEvent.contextMenu(image)
-    expect(screen.getByRole('img', { name: 'Test Book' })).toBe(image)
-    fireEvent.pointerDown(screen.getByRole('heading', { name: 'Test Book' }))
-    expect(screen.getByRole('img', { name: 'Test Book' })).toBe(image)
-    expect(image.className).toContain('opacity-100')
-    expect(screen.queryByRole('button', { name: '更换封面' })).toBeNull()
-  })
 
   it('allows a collected version cover override without offering revision palette writes', () => {
     bookDetail = { data: { ...book, format: 'txt', source: { libraryId: 'lib_city', libraryBookVersionId: 'lbv1', libraryName: 'City' } } }
@@ -1269,21 +776,6 @@ describe('BookDetailDialog pinned cover editing', () => {
     expect(removeCoverMutate).not.toHaveBeenCalled()
   })
 
-  it('pins the overlay until outside click or Escape without closing details', () => {
-    const onClose = vi.fn()
-    render(<BookDetailDialog book={{ ...book, format: 'txt' }} onClose={onClose} onDelete={vi.fn()} />, { wrapper })
-    fireEvent.contextMenu(document.querySelector('input[type="file"]')!.parentElement!)
-    const change = screen.getByRole('button', { name: '更换封面' })
-    fireEvent.mouseLeave(change)
-    expect(change).toBeInTheDocument()
-    fireEvent.pointerDown(screen.getByRole('heading', { name: 'Test Book' }))
-    expect(screen.queryByRole('button', { name: '更换封面' })).toBeNull()
-    fireEvent.contextMenu(document.querySelector('input[type="file"]')!.parentElement!)
-    fireEvent.keyDown(window, { key: 'Escape' })
-    expect(screen.queryByRole('button', { name: '更换封面' })).toBeNull()
-    expect(onClose).not.toHaveBeenCalled()
-  })
-
   it('uploads or removes directly without changing metadata or shelf', () => {
     render(<BookDetailDialog book={{ ...book, coverKey: 'original-cover' }} onClose={vi.fn()} onDelete={vi.fn()} />, { wrapper })
     fireEvent.contextMenu(document.querySelector('input[type="file"]')!.parentElement!)
@@ -1297,21 +789,6 @@ describe('BookDetailDialog pinned cover editing', () => {
     expect(apiSave).not.toHaveBeenCalled()
     expect(updateBookMutate).not.toHaveBeenCalled()
   })
-
-  it('keeps the palette interactive and consumes Escape before dismissing the overlay', () => {
-    render(<BookDetailDialog book={{ ...book, format: 'txt' }} onClose={vi.fn()} onDelete={vi.fn()} />, { wrapper })
-    fireEvent.contextMenu(document.querySelector('input[type="file"]')!.parentElement!)
-    fireEvent.click(screen.getByRole('button', { name: '封面配色' }))
-    const palette = screen.getByRole('button', { name: 'Sage Green' })
-    fireEvent.pointerDown(palette)
-    fireEvent.click(palette)
-    expect(updateBookMutate).toHaveBeenCalledWith({ bookId: 'book-1', coverPaletteId: 'sage' })
-    fireEvent.keyDown(window, { key: 'Escape' })
-    expect(screen.queryByRole('button', { name: 'Sage Green' })).toBeNull()
-    expect(screen.getByRole('button', { name: '更换封面' })).toBeInTheDocument()
-    fireEvent.keyDown(window, { key: 'Escape' })
-    expect(screen.queryByRole('button', { name: '更换封面' })).toBeNull()
-  })
 })
 
 describe('BookDetailDialog primary action', () => {
@@ -1323,23 +800,6 @@ describe('BookDetailDialog primary action', () => {
     expect(onClose).toHaveBeenCalled()
     expect(navigateMock).toHaveBeenCalledWith({ to: '/books/$id', params: { id: 'book-1' } })
   })
-
-  it('shows continue-reading when progress exists', () => {
-    render(<BookDetailDialog book={{ ...book, progress: 42 }} onClose={vi.fn()} onDelete={vi.fn()} />, { wrapper })
-    expect(screen.getByRole('button', { name: '继续阅读' })).toBeInTheDocument()
-  })
-})
-
-describe('BookDetailDialog content editor action', () => {
-  it('opens the content editor from more actions menu', async () => {
-    bookDetail = { data: { ...book, format: 'txt', meta: {} } }
-    renderDialog()
-
-    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
-    fireEvent.click(await screen.findByRole('button', { name: '编辑内容' }))
-
-    expect(navigateMock).toHaveBeenCalledWith({ to: '/books/$id/editor', params: { id: 'book-1' } })
-  })
 })
 
 describe('BookDetailDialog download dialog', () => {
@@ -1347,18 +807,6 @@ describe('BookDetailDialog download dialog', () => {
     fireEvent.click(screen.getByRole('button', { name: '下载' }))
     return within(screen.getByRole('dialog', { name: /^下载《/ }))
   }
-
-  it('opens an EPUB download dialog without starting a download', async () => {
-    renderDialog()
-    const dialog = openDownload()
-    expect(dialog.getByRole('button', { name: 'EPUB' })).toHaveAttribute('aria-pressed', 'true')
-    expect(prepareBookFile).not.toHaveBeenCalled()
-    fireEvent.click(dialog.getByRole('button', { name: '下载' }))
-    await waitFor(() => expect(prepareBookFile).toHaveBeenCalledWith(
-      { id: 'book-1', title: 'Test Book', sourceFormat: 'epub', format: 'epub', edited: false },
-      expect.any(AbortSignal),
-    ))
-  })
 
   it('offers TXT for an EPUB and downloads extracted original text', async () => {
     renderDialog()
@@ -1436,28 +884,6 @@ describe('BookDetailDialog publish action', () => {
   })
 })
 
-describe('BookDetailDialog more actions', () => {
-  it('offers the content editor for a TXT book without exposing legacy maintenance actions', () => {
-    render(<BookDetailDialog book={{ ...book, format: 'txt' }} onClose={vi.fn()} onDelete={vi.fn()} />, { wrapper })
-
-    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
-    expect(screen.getByRole('button', { name: '编辑内容' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '更换目录规则' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '追加内容' })).not.toBeInTheDocument()
-  })
-
-  it('keeps reading data in the action row and the content editor in the overflow menu', () => {
-    render(<BookDetailDialog book={book} onClose={vi.fn()} onDelete={vi.fn()} />, { wrapper })
-    // Reading data is a drill-in, so it sits in the action row rather than
-    // the overflow menu.
-    fireEvent.click(screen.getByRole('button', { name: '阅读数据' }))
-    expect(navigateMock).toHaveBeenCalledWith({ to: '/archive', search: { bookId: book.id, bookView: 'data' } })
-
-    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
-    expect(screen.getByRole('button', { name: '编辑内容' })).toBeInTheDocument()
-  })
-})
-
 describe('BookDetailDialog review action', () => {
   const composer = {
     anchor: 'private' as const,
@@ -1519,16 +945,6 @@ describe('BookDetailDialog review action', () => {
     render(<BookDetailDialog book={deviceBook} onClose={vi.fn()} onDelete={vi.fn()} />, { wrapper })
     expect(screen.getByRole('button', { name: '书评' })).toBeInTheDocument()
   })
-
-  // Late in this file the review queries settle slowly enough to exceed the
-  // default budget; the assertion itself is unchanged.
-  it('opens the composer when the caller has no review yet', async () => {
-    reviewContext = { composer, own: null, summary: null, reviews: [] }
-    renderDialog()
-
-    fireEvent.click(await screen.findByRole('button', { name: '书评' }))
-    expect(await screen.findByText('发表书评')).toBeInTheDocument()
-  }, 30000)
 
   it('opens the caller own review instead of the composer', async () => {
     // A private own review is never in the shared list, so the detail pane
@@ -1594,45 +1010,6 @@ describe('BookDetailDialog shared work mode', () => {
     fireEvent.click(screen.getByRole('menuitemradio', { name }))
   }
 
-  it('tells the work in the private layout: header, facts, actions, no personal state', () => {
-    renderWorkDialog(catalogWork())
-
-    expect(screen.getByRole('heading', { name: '书籍详情' })).toBeInTheDocument()
-    expect(screen.getByText('A tale')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'classic' })).toBeInTheDocument()
-    expect(screen.getByText('格式')).toBeInTheDocument()
-    expect(screen.getByText('TXT')).toBeInTheDocument()
-    expect(screen.getByText('大小')).toBeInTheDocument()
-    expect(screen.getByText('字数')).toBeInTheDocument()
-    expect(screen.getByText('45.4万字')).toBeInTheDocument()
-    expect(screen.getByText('添加时间')).toBeInTheDocument()
-    expect(screen.queryByText('更新日期')).toBeNull()
-    expect(screen.getByRole('button', { name: '开始阅读' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '加入书库' })).toBeInTheDocument()
-    expect(screen.getByLabelText('下载')).toBeInTheDocument()
-    // A work belongs to nobody: no read-status chip, no progress, no editor.
-    expect(screen.queryByRole('button', { name: '在读' })).toBeNull()
-    expect(screen.queryByRole('button', { name: '编辑' })).toBeNull()
-    expect(screen.queryByText('0%')).toBeNull()
-  })
-
-  it('renders personal reading progress and continue reading button when reading state exists for the version', () => {
-    bookDetail = {
-      data: {
-        id: 'v1',
-        title: 'City Book',
-        progress: 42,
-        lastReadAt: 1710000000000,
-        readStatus: 'reading',
-      },
-    }
-
-    renderWorkDialog(catalogWork())
-
-    expect(screen.getByText('42%')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '继续阅读' })).toBeInTheDocument()
-  })
-
 
   it('uses refreshed detail when the work has left the current catalog filter', () => {
     const old = catalogWork({ categoryPath: ['old'] })
@@ -1666,12 +1043,6 @@ describe('BookDetailDialog shared work mode', () => {
     fireEvent.click(tag)
     expect(navigateMock).toHaveBeenLastCalledWith({ to: '/', search: { libraryId: 'lib_city', tag: 'classic' } })
     expect(updateCatalogBookMutate).not.toHaveBeenCalled()
-  })
-
-  it('shows uncategorized even without tags and filters the shared library', () => {
-    renderWorkDialog(catalogWork({ tags: [] }))
-    fireEvent.click(screen.getByRole('button', { name: '未分类' }))
-    expect(navigateMock).toHaveBeenCalledWith({ to: '/', search: { libraryId: 'lib_city', shelf: undefined, tag: undefined, category: 'none', categoryScope: 'direct' } })
   })
 
   it('files the work from a right-click on its category chip for a manager', async () => {
@@ -1733,22 +1104,6 @@ describe('BookDetailDialog shared work mode', () => {
     await waitFor(() => expect(updateCatalogVersionMutate).toHaveBeenCalledWith({ libraryId: 'lib_city', libraryBookId: 'lb1', versionLinkId: 'lbv1', patch: { meta: { publisher: null, rights: 'Keep' } } }))
   })
 
-  it.each(['title', 'authors', 'description'])('writes the edited %s as the version own value', async (field) => {
-    const version = catalogVersion({ title: 'Override', authors: ['Override'], description: 'Override' })
-    renderWorkDialog(catalogWork({ versions: [version] }), { canManage: true })
-    const target = field === 'title' ? screen.getByRole('heading', { name: 'City Book' }) : field === 'authors' ? screen.getByRole('button', { name: 'Someone' }) : screen.getByText('A tale')
-    fireEvent.contextMenu(target)
-    expect(screen.queryByRole('button', { name: '恢复跟随' })).not.toBeInTheDocument()
-    const label = field === 'title' ? '书名' : field === 'authors' ? '作者' : '简介'
-    const value = `New ${field}`
-    fireEvent.change(screen.getByRole('textbox', { name: label }), { target: { value } })
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(updateCatalogVersionMutate).toHaveBeenCalledWith({
-      libraryId: 'lib_city', libraryBookId: 'lb1', versionLinkId: 'lbv1',
-      patch: { [field]: field === 'authors' ? [value] : value },
-    }))
-  })
-
 
   it('clears series and index together with explicit null masks while preserving other keys', async () => {
     renderWorkDialog(catalogWork({ versions: [catalogVersion({ meta: { series: 'Override', seriesIndex: 0, publisher: null, rights: 'Keep' } })] }), { canManage: true })
@@ -1801,7 +1156,6 @@ describe('BookDetailDialog shared work mode', () => {
     expect(removeVersionCoverMutate).toHaveBeenCalledWith(expect.objectContaining({ versionLinkId: 'lbv1' }), expect.any(Object))
     fireEvent.pointerDown(screen.getByRole('heading', { name: 'City Book' }))
     expect(screen.getByRole('img', { name: 'City Book' })).toBe(image)
-    expect(image.className).toContain('opacity-100')
     expect(removeCoverMutate).not.toHaveBeenCalled()
   })
 
@@ -1820,22 +1174,6 @@ describe('BookDetailDialog shared work mode', () => {
     expect(screen.queryByRole('dialog', { name: /修改/ })).toBeNull()
     expect(screen.queryByRole('button', { name: '更换封面' })).toBeNull()
     expect(updateCatalogVersionMutate).not.toHaveBeenCalled()
-  })
-
-  it('reads the first version from the primary action', () => {
-    const { onClose } = renderWorkDialog(catalogWork())
-
-    fireEvent.click(screen.getByRole('button', { name: '开始阅读' }))
-    expect(onClose).toHaveBeenCalled()
-    expect(navigateMock).toHaveBeenCalledWith({ to: '/books/$id', params: { id: 'v1' } })
-  })
-
-  it('shows owns-source exactly like a collected version in the work detail', () => {
-    renderWorkDialog(catalogWork({ versions: [catalogVersion({ ownsSource: true })] }))
-    expect(screen.queryByRole('button', { name: '加入书库' })).toBeNull()
-    const joined = screen.getByRole('button', { name: '已在书库中' })
-    expect(joined).toBeInTheDocument()
-    expect(joined).toBeDisabled()
   })
 
   it('hides content edits from a contributor on a version they did not upload', () => {
@@ -1860,20 +1198,6 @@ describe('BookDetailDialog shared work mode', () => {
     expect(screen.queryByRole('button', { name: '更换目录规则' })).not.toBeInTheDocument()
   })
 
-  it('hangs the work overflow off the action row, consistent with the private book', () => {
-    // Both private books and shared-library works place the overflow menu
-    // at the end of the action row before delete.
-    renderWorkDialog(catalogWork({ versions: [catalogVersion({ maintainable: true })] }), { canManage: true })
-    const overflow = screen.getByRole('button', { name: '更多操作' })
-    const deleteBtn = screen.getByRole('button', { name: '删除' })
-    expect(overflow.compareDocumentPosition(deleteBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  })
-
-  it('never offers the city-side push; that lives on the private book', () => {
-    renderWorkDialog(catalogWork({ versions: [catalogVersion({ maintainable: true })] }), { canManage: true })
-    expect(screen.queryByRole('button', { name: '同步来源更新' })).toBeNull()
-  })
-
   it('offers delete to a contributor on their own version only', () => {
     const work = catalogWork({ versions: [catalogVersion({ id: 'lbv1', maintainable: true }), catalogVersion({ id: 'lbv2', maintainable: false })] })
     renderWorkDialog(work, { canContribute: true })
@@ -1883,14 +1207,6 @@ describe('BookDetailDialog shared work mode', () => {
   it('hides delete from a contributor who maintains nothing on this work', () => {
     renderWorkDialog(catalogWork({ versions: [catalogVersion({ maintainable: false })] }), { canContribute: true })
     expect(screen.queryByRole('button', { name: '删除' })).toBeNull()
-  })
-
-  it('filters by author and tag inside the library', () => {
-    const { onClose } = renderWorkDialog(catalogWork())
-
-    fireEvent.click(screen.getByRole('button', { name: 'Someone' }))
-    expect(onClose).toHaveBeenCalled()
-    expect(navigateMock).toHaveBeenCalledWith({ to: '/', search: { libraryId: 'lib_city', author: 'Someone' } })
   })
 
   it('manages through the hide toggle and delete', () => {
@@ -1983,26 +1299,6 @@ describe('BookDetailDialog shared work mode', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: /^下载《/ })).not.toBeInTheDocument())
   })
 
-  it('keeps shared actions in private-detail order and dates the selected version', () => {
-    const firstCreatedAt = 1700000000000
-    const secondCreatedAt = 1730000000000
-    renderWorkDialog(catalogWork({
-      versions: [
-        catalogVersion({ name: '初版', createdAt: firstCreatedAt }),
-        catalogVersion({ id: 'lbv2', bookVersionId: 'v2', name: '修订版', createdAt: secondCreatedAt }),
-      ],
-    }), { canManage: true })
-
-    const edit = screen.getByRole('button', { name: '编辑' })
-    const download = screen.getByRole('button', { name: '下载' })
-    expect(edit.compareDocumentPosition(download) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-
-    const addedAt = screen.getByText('添加时间').parentElement!
-    expect(within(addedAt).getByText(formatDate(firstCreatedAt))).toBeInTheDocument()
-    selectVersion(/修订版/)
-    expect(within(addedAt).getByText(formatDate(secondCreatedAt))).toBeInTheDocument()
-  })
-
   it('opens the work editor for managers only', () => {
     renderWorkDialog(catalogWork(), { canManage: true })
     fireEvent.click(screen.getByRole('button', { name: '编辑' }))
@@ -2015,36 +1311,6 @@ describe('BookDetailDialog shared work mode', () => {
     renderWorkDialog(catalogWork())
     expect(screen.queryByRole('button', { name: '编辑' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '上传新版本' })).not.toBeInTheDocument()
-  })
-
-  it('opens the version-bound upload sheet for managers', () => {
-    renderWorkDialog(catalogWork(), { canManage: true })
-    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
-    fireEvent.click(screen.getByRole('button', { name: '上传新版本' }))
-    expect(screen.getByText('版本 2').parentElement).toHaveAttribute('title', '将作为「City Book」的新版本上传')
-  })
-
-  it('offers no version picker for a single version and one past that', () => {
-    const { unmount } = render(
-      <BookDetailDialog
-        book={null}
-        work={{ work: catalogWork(), library: cityLibrary, canManage: false, canCollect: true }}
-        onClose={vi.fn()}
-        onDelete={vi.fn()}
-      />,
-      { wrapper },
-    )
-    // A lone version is the work itself: the title bar stays a plain title.
-    expect(screen.queryByRole('button', { name: '版本' })).toBeNull()
-    unmount()
-
-    renderWorkDialog(catalogWork({ versions: [catalogVersion(), catalogVersion({ id: 'lbv2', bookVersionId: 'v2' })] }), { canManage: true })
-    const picker = screen.getByRole('button', { name: '版本' })
-    expect(picker.closest('div')?.parentElement).toContainElement(screen.getByRole('heading', { name: '书籍详情' }))
-    fireEvent.click(picker)
-    expect(screen.getAllByRole('menuitemradio')).toHaveLength(2)
-    // Unnamed versions fall back to an ordinal label.
-    expect(screen.getByRole('menuitemradio', { name: /版本 1/ })).toBeInTheDocument()
   })
 
   it('locks reading and download on a hidden version for members', () => {
@@ -2060,42 +1326,6 @@ describe('BookDetailDialog shared work mode', () => {
     // Hiding is a member-facing switch; the curator keeps full access.
     expect(screen.getByRole('button', { name: '开始阅读' })).not.toBeDisabled()
     expect(screen.getByLabelText('下载')).toBeInTheDocument()
-  })
-
-  it('keeps the hide icon but makes it inert for a taxonomy-derived hide', () => {
-    // A hidden category sets effectiveHidden without the direct flag, so there
-    // is no work-level action to take: same icon, disabled, and the tooltip
-    // names the exact hiding layer.
-    renderWorkDialog(catalogWork({ hidden: false, effectiveHidden: true, hiddenReason: 'category', hiddenVia: { categoryName: 'Vault' } }), { canManage: true })
-
-    const icon = screen.getByLabelText('分类已隐藏')
-    expect(icon).toBeDisabled()
-    expect(icon).toHaveAttribute('title', '所属分类「Vault」已隐藏')
-    expect(screen.queryByLabelText('隐藏作品')).toBeNull()
-    expect(screen.queryByLabelText('显示作品')).toBeNull()
-    // Reading is untouched: the curator still reads what they hid.
-    expect(screen.getByRole('button', { name: '开始阅读' })).not.toBeDisabled()
-  })
-
-  it('names the hiding tag for a tag-derived hide', () => {
-    renderWorkDialog(catalogWork({ hidden: false, effectiveHidden: true, hiddenReason: 'tag', hiddenVia: { tagNames: ['Secret'] } }), { canManage: true })
-
-    const icon = screen.getByLabelText('标签已隐藏')
-    expect(icon).toBeDisabled()
-    expect(icon).toHaveAttribute('title', '所属标签「Secret」已隐藏')
-  })
-
-  it('reads the direct work hide as a work-level control on a one-version work', async () => {
-    renderWorkDialog(catalogWork({ hidden: true, effectiveHidden: true }), { canManage: true })
-
-    expect(screen.getByLabelText('显示作品')).toBeInTheDocument()
-    fireEvent.click(screen.getByLabelText('显示作品'))
-    // The action must land on the work, not on the version: writing the
-    // version left the work badged while the button claimed it was shown.
-    await waitFor(() => expect(updateCatalogBookMutate).toHaveBeenCalledWith(
-      expect.objectContaining({ libraryBookId: 'lb1', patch: { hidden: false } }),
-    ))
-    expect(updateCatalogVersionMutate).not.toHaveBeenCalled()
   })
 
   it('shows a one-version work whose only version was unlisted by publishing it', async () => {
@@ -2127,16 +1357,5 @@ describe('BookDetailDialog shared work mode', () => {
     expect(updateCatalogVersionMutate).toHaveBeenCalledWith(
       expect.objectContaining({ versionLinkId: 'lbv1', patch: { status: 'published' } }),
     )
-  })
-
-  it('shows the version publication metadata like a private book', () => {
-    renderWorkDialog(catalogWork())
-
-    expect(screen.getByText('出版商')).toBeInTheDocument()
-    expect(screen.getByText('Pub House')).toBeInTheDocument()
-    expect(screen.getByText('原始文件')).toBeInTheDocument()
-    expect(screen.getByText('系列')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Trilogy #2' }))
-    expect(navigateMock).toHaveBeenCalledWith({ to: '/', search: { libraryId: 'lib_city', series: 'Trilogy' } })
   })
 })

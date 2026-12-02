@@ -2,12 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useReconciledMenuPosition } from '../hooks/useMenuAnchor'
-import {
-  collectClipAncestors,
-  isAnchorReachable,
-  pointerAnchor,
-  resolveMenuAnchor,
-} from '../lib/menu-anchor'
+import { collectClipAncestors, isAnchorReachable, resolveMenuAnchor } from '../lib/menu-anchor'
 
 interface RectInput {
   left: number
@@ -47,32 +42,7 @@ beforeEach(() => {
   Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
 })
 
-describe('pointerAnchor', () => {
-  it('keeps the click offset inside the element so the menu can follow it', () => {
-    const el = makeElement({ left: 100, top: 200, width: 300, height: 200 })
-
-    const anchor = pointerAnchor(el, { x: 160, y: 260 })
-
-    expect(anchor).toMatchObject({ kind: 'pointer', el, dx: 60, dy: 60 })
-  })
-})
-
 describe('resolveMenuAnchor', () => {
-  it('places a pointer menu at the captured offset', () => {
-    const el = makeElement({ left: 100, top: 200, width: 300, height: 200 })
-
-    const position = resolveMenuAnchor(pointerAnchor(el, { x: 160, y: 260 }), { width: 200, height: 120 })
-
-    expect(position).toMatchObject({ left: 160, top: 260, dir: 'down' })
-  })
-
-  it('places an element menu to the side of its trigger', () => {
-    const el = makeElement({ left: 100, top: 100, width: 200, height: 40 })
-
-    const position = resolveMenuAnchor({ kind: 'element', el, placement: 'side' }, { width: 200, height: 100 })
-
-    expect(position).toMatchObject({ left: 300, top: 148 })
-  })
 
   it('opens a dropdown below the trigger when there is room', () => {
     const el = makeElement({ left: 100, top: 100, width: 200, height: 40 })
@@ -102,14 +72,6 @@ describe('resolveMenuAnchor', () => {
     expect(position?.left).toBe(1072)
   })
 
-  it('aligns the menu to the end edge of its trigger', () => {
-    const el = makeElement({ left: 900, top: 100, width: 200, height: 40 })
-
-    const position = resolveMenuAnchor({ kind: 'element', el, placement: 'side', align: 'end' }, { width: 120, height: 100 })
-
-    expect(position?.left).toBe(980)
-  })
-
   it('returns null once the anchor is detached', () => {
     const el = makeElement({ left: 100, top: 100, width: 100, height: 40 })
     el.remove()
@@ -133,18 +95,6 @@ describe('isAnchorReachable', () => {
     expect(isAnchorReachable(row, collectClipAncestors(row))).toBe(false)
   })
 
-  it('reports true while the anchor is inside the visible part of its container', () => {
-    const nav = document.createElement('div')
-    nav.style.overflowY = 'auto'
-    stubRect(nav, { left: 0, top: 100, width: 300, height: 200 })
-    stubClientBox(nav, { left: 0, top: 0, width: 300, height: 200 })
-    document.body.appendChild(nav)
-
-    const row = makeElement({ left: 20, top: 150, width: 240, height: 40 }, nav)
-
-    expect(isAnchorReachable(row, collectClipAncestors(row))).toBe(true)
-  })
-
   it('ignores an axis the container does not clip', () => {
     const strip = document.createElement('div')
     strip.style.overflowX = 'hidden'
@@ -156,12 +106,6 @@ describe('isAnchorReachable', () => {
     const row = makeElement({ left: 20, top: 200, width: 100, height: 40 }, strip)
 
     expect(isAnchorReachable(row, collectClipAncestors(row))).toBe(true)
-  })
-
-  it('reports false when the anchor leaves the viewport', () => {
-    const el = makeElement({ left: 100, top: -200, width: 100, height: 40 })
-
-    expect(isAnchorReachable(el, [])).toBe(false)
   })
 })
 

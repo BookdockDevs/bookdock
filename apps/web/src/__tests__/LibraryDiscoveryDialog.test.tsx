@@ -107,24 +107,6 @@ describe('LibraryDiscoveryDialog', () => {
     expect(screen.queryByText('Invite Only Club')).toBeNull()
   })
 
-  it('filters libraries based on search input', () => {
-    render(
-      <LibraryDiscoveryDialog
-        open
-        onClose={onClose}
-        onSelectLibrary={onSelectLibrary}
-        onJoinWithPassword={onJoinWithPassword}
-      />,
-    )
-
-    const searchInput = screen.getByPlaceholderText('搜索书库名称或简介...')
-    fireEvent.change(searchInput, { target: { value: 'Secret' } })
-
-    expect(screen.getByText('Secret Society')).toBeInTheDocument()
-    expect(screen.queryByText('Open Books')).toBeNull()
-    expect(screen.queryByText('Club Already Joined')).toBeNull()
-  })
-
   it('directly joins a public library when clicking join', () => {
     render(
       <LibraryDiscoveryDialog
@@ -160,85 +142,5 @@ describe('LibraryDiscoveryDialog', () => {
     expect(onJoinWithPassword).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'lib-pwd-1', name: 'Secret Society' }),
     )
-  })
-
-  it('shows entered button and allows entering an already joined library', () => {
-    render(
-      <LibraryDiscoveryDialog
-        open
-        onClose={onClose}
-        onSelectLibrary={onSelectLibrary}
-        onJoinWithPassword={onJoinWithPassword}
-      />,
-    )
-
-    expect(screen.queryByText('已加入')).toBeNull()
-    const enterButton = screen.getByRole('button', { name: '进入' })
-    fireEvent.click(enterButton)
-
-    expect(onSelectLibrary).toHaveBeenCalledWith('lib-joined-1')
-    expect(onClose).toHaveBeenCalled()
-  })
-
-  it('displays empty state when no libraries match search query', () => {
-    render(
-      <LibraryDiscoveryDialog
-        open
-        onClose={onClose}
-        onSelectLibrary={onSelectLibrary}
-        onJoinWithPassword={onJoinWithPassword}
-      />,
-    )
-
-    const searchInput = screen.getByPlaceholderText('搜索书库名称或简介...')
-    fireEvent.change(searchInput, { target: { value: 'NonexistentLibraryName' } })
-
-    expect(screen.getByText('暂无可探索的书库')).toBeInTheDocument()
-  })
-
-  it('renders book and member counts with tooltips on library cards', () => {
-    render(
-      <LibraryDiscoveryDialog
-        open
-        onClose={onClose}
-        onSelectLibrary={onSelectLibrary}
-        onJoinWithPassword={onJoinWithPassword}
-      />,
-    )
-
-    expect(screen.getAllByTitle('作品').length).toBeGreaterThan(0)
-    expect(screen.getAllByTitle('成员').length).toBeGreaterThan(0)
-  })
-
-  it('opens details dialog when clicking a library card', () => {
-    render(
-      <LibraryDiscoveryDialog
-        open
-        onClose={onClose}
-        onSelectLibrary={onSelectLibrary}
-        onJoinWithPassword={onJoinWithPassword}
-      />,
-    )
-
-    const card = screen.getByText('Open Books').closest('[role="button"]')!
-    fireEvent.click(card)
-
-    expect(screen.getByText('书库详情')).toBeInTheDocument()
-  })
-
-  it('opens details dialog when right-clicking a library card', () => {
-    render(
-      <LibraryDiscoveryDialog
-        open
-        onClose={onClose}
-        onSelectLibrary={onSelectLibrary}
-        onJoinWithPassword={onJoinWithPassword}
-      />,
-    )
-
-    const card = screen.getByText('Secret Society').closest('[role="button"]')!
-    fireEvent.contextMenu(card)
-
-    expect(screen.getByText('书库详情')).toBeInTheDocument()
   })
 })

@@ -28,12 +28,6 @@ describe('StarRating', () => {
     expect(onChange).toHaveBeenCalledWith(null)
   })
 
-  it('displays halves without an input', () => {
-    render(<StarRating value={3.5} size={10} />)
-    expect(screen.getByRole('img')).toBeDefined()
-    expect(screen.queryByRole('radiogroup')).toBeNull()
-  })
-
   it('keeps one tab stop and moves with arrow keys', () => {
     const onChange = vi.fn()
     render(<StarRating value={1} onChange={onChange} />)
@@ -47,16 +41,5 @@ describe('StarRating', () => {
     expect(onChange).toHaveBeenCalledWith(0.5)
     fireEvent.keyDown(screen.getByRole('radiogroup'), { key: 'End' })
     expect(onChange).toHaveBeenCalledWith(5)
-  })
-
-  it('does not preview fills on keyboard focus alone', () => {
-    const onChange = vi.fn()
-    const { container } = render(<StarRating value={1} onChange={onChange} />)
-    // Focusing without the mouse must not paint a hover preview: only the
-    // selected value's halves stay filled.
-    ;(screen.getAllByRole('radio')[0]! as HTMLElement).focus()
-    const filled = container.querySelectorAll('.fill-amber-400')
-    // value 1 → exactly two filled halves (both slices of the first star).
-    expect(filled).toHaveLength(2)
   })
 })

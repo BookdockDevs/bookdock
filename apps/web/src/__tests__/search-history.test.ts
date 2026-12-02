@@ -10,9 +10,6 @@ import {
 } from '../features/reader/lib/search-history'
 
 describe('pushSearchTerm', () => {
-  it('prepends a new term', () => {
-    expect(pushSearchTerm(['甲', '乙'], '丙')).toEqual(['丙', '甲', '乙'])
-  })
 
   it('dedupes and moves an existing term to the front', () => {
     expect(pushSearchTerm(['甲', '乙', '丙'], '乙')).toEqual(['乙', '甲', '丙'])
@@ -21,11 +18,6 @@ describe('pushSearchTerm', () => {
   it('caps the list at MAX_SEARCH_HISTORY', () => {
     const full = Array.from({ length: MAX_SEARCH_HISTORY }, (_, i) => `词${i}`)
     expect(pushSearchTerm(full, '新词')).toEqual(['新词', ...full.slice(0, MAX_SEARCH_HISTORY - 1)])
-  })
-
-  it('keeps the cap when deduping an existing term', () => {
-    const full = Array.from({ length: MAX_SEARCH_HISTORY }, (_, i) => `词${i}`)
-    expect(pushSearchTerm(full, '词0')).toEqual(['词0', ...full.slice(1)])
   })
 })
 

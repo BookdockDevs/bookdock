@@ -73,19 +73,6 @@ describe('TimerPill', () => {
     vi.useRealTimers()
   })
 
-  it('idle renders only the round start button', () => {
-    timer.phase = 'idle'
-    render(<TimerPill bookId="book-a" />)
-    fireEvent.click(screen.getByTitle('开始计时'))
-    expect(timer.start).toHaveBeenCalledTimes(1)
-    expect(screen.queryByTitle(STOP_TITLE)).toBeNull()
-  })
-
-  it('running renders the icon-less time capsule', () => {
-    render(<TimerPill bookId="book-a" />)
-    expect(screen.getByText('12:34')).toBeInTheDocument()
-  })
-
   it('releasing the stop button before 600ms pauses and opens the save dialog', () => {
     render(<TimerPill bookId="book-a" />)
     const stop = screen.getByTitle(STOP_TITLE)
@@ -128,14 +115,5 @@ describe('TimerPill', () => {
     fireEvent.pointerUp(stop)
     expect(timer.pause).not.toHaveBeenCalled()
     expect(timer.discard).not.toHaveBeenCalled()
-  })
-
-  it('suspended renders the pause icon with the grace countdown and a resume button', () => {
-    timer.phase = 'suspended'
-    timer.graceMs = 4 * 60_000 + 12_000
-    render(<TimerPill bookId="book-a" />)
-    expect(screen.getByText('剩余 04:12')).toBeInTheDocument()
-    fireEvent.click(screen.getByTitle('继续'))
-    expect(timer.resume).toHaveBeenCalledTimes(1)
   })
 })

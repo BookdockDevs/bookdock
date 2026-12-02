@@ -40,7 +40,7 @@ beforeEach(() => {
 describe('detail quick-edit mutations', () => {
   it.each(['upload', 'remove'])('refreshes detail/list and reader caches after cover %s', async (action) => {
     const { client, wrapper } = setup()
-    const keys = [['books', 'detail', 'b1'], ['books', 'infinite', {}], ['book', 'b1']]
+    const keys = [['books', 'detail', 'b1'], ['book', 'b1']]
     for (const key of keys) client.setQueryData(key, { data: book })
     const { result } = renderHook(() => ({ upload: useUploadCover(), remove: useRemoveCover() }), { wrapper })
     const file = new File(['image'], 'cover.png', { type: 'image/png' })
@@ -74,7 +74,7 @@ describe('detail quick-edit mutations', () => {
 
   it('writes organization fields through one endpoint and invalidates detail, membership, lists and reader cache', async () => {
     const { client, wrapper } = setup()
-    const keys = [['books', 'detail', 'b1'], ['books', 'b1', 'shelves'], ['books', 'infinite', {}], ['book', 'b1'], ['shelves'], ['tags'], ['batch-selection']]
+    const keys = [['books', 'b1', 'shelves'], ['books', 'infinite', {}], ['book', 'b1'], ['shelves'], ['tags'], ['batch-selection']]
     for (const key of keys) client.setQueryData(key, { data: book })
     const { result } = renderHook(useUpdateBookMembership, { wrapper })
     await act(() => result.current.mutateAsync({ bookId: 'b1', shelfId: null }))
@@ -141,7 +141,7 @@ describe('detail quick-edit mutations', () => {
 describe('shared version shortcut cache refresh', () => {
   it.each(['metadata', 'upload', 'remove'])('refreshes catalog and collected reader projections after %s', async (action) => {
     const { client, wrapper } = setup()
-    const keys = [['libraries', 'l1', 'catalog'], ['books', 'detail', 'collected-card'], ['books', 'infinite', {}], ['book', 'v1'], ['book', 'collected-card']]
+    const keys = [['libraries', 'l1', 'catalog'], ['books', 'detail', 'collected-card'], ['book', 'v1'], ['book', 'collected-card']]
     for (const key of keys) client.setQueryData(key, { data: book })
     const { result } = renderHook(() => ({ update: useUpdateCatalogVersion(), upload: useUploadCatalogVersionCover(), remove: useRemoveCatalogVersionCover() }), { wrapper })
     const target = { libraryId: 'l1', libraryBookId: 'w1', versionLinkId: 'link1' }

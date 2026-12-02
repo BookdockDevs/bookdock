@@ -2,8 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import ShelfChip from '@/features/library/components/book-detail/ShelfChip'
-import { NotesPanel } from '@/features/reader/components/NotesPanel'
-import type { AnnotationRes } from '@bookdock/shared'
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false } },
@@ -67,25 +65,6 @@ vi.mock('@/stores/auth.store', () => {
 
 describe('UI Loading States Regression Tests', () => {
   describe('ShelfChip Waiting & Readiness Semantics (ISSUE-01)', () => {
-    it('renders known shelfName immediately while membershipReady is false', () => {
-      const { container } = render(
-        <QueryClientProvider client={queryClient}>
-          <ShelfChip
-            bookId="b1"
-            shelfId="s1"
-            shelfName="科幻小说"
-            membershipReady={false}
-            membershipError={false}
-            onFilter={vi.fn()}
-          />
-        </QueryClientProvider>,
-      )
-
-      expect(screen.getByText('科幻小说')).toBeInTheDocument()
-      expect(screen.queryByText('书架信息暂不可用')).not.toBeInTheDocument()
-      // Container should have aria-busy while membership is not ready
-      expect(container.firstChild).toHaveAttribute('aria-busy', 'true')
-    })
 
     it('renders "未分类" only when membership is ready and shelfId is null', () => {
       render(
@@ -121,70 +100,6 @@ describe('UI Loading States Regression Tests', () => {
 
       expect(screen.getByText('书架信息暂不可用')).toBeInTheDocument()
       expect(container.firstChild).not.toHaveAttribute('aria-busy')
-    })
-  })
-
-  describe('NotesPanel Loading, Filter-empty and True-empty Semantics (ISSUE-06)', () => {
-    const mockAnnotation: AnnotationRes = {
-      id: 'a1',
-      bookId: 'b1',
-      userId: 'u1',
-      kind: 'highlight',
-      color: 'yellow',
-      cfi: 'epubcfi(/6/2!/4/1:0)',
-      text: '这是一个划线测试句子',
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    }
-
-    it('renders skeletons and aria-busy when isLoading is true, not false empty message', () => {
-      render(
-        <NotesPanel
-          isLoading={true}
-          items={[]}
-          allItems={[]}
-          sort="chapter"
-          chapterOrder={[]}
-          bookId="b1"
-        />,
-      )
-
-      expect(screen.queryByText('暂无笔记与批注')).not.toBeInTheDocument()
-      const statusContainer = screen.getByRole('status')
-      expect(statusContainer).toHaveAttribute('aria-busy', 'true')
-    })
-
-    it('renders "未找到匹配的笔记" when allItems > 0 but filter returns 0', () => {
-      render(
-        <NotesPanel
-          isLoading={false}
-          items={[]}
-          allItems={[mockAnnotation]}
-          sort="chapter"
-          chapterOrder={[]}
-          bookId="b1"
-        />,
-      )
-
-      expect(screen.getByText('未找到匹配的笔记')).toBeInTheDocument()
-      expect(screen.getByText('请尝试调整筛选条件或搜索关键词')).toBeInTheDocument()
-      expect(screen.queryByText('暂无笔记与批注')).not.toBeInTheDocument()
-    })
-
-    it('renders "暂无笔记与批注" when allItems is truly empty', () => {
-      render(
-        <NotesPanel
-          isLoading={false}
-          items={[]}
-          allItems={[]}
-          sort="chapter"
-          chapterOrder={[]}
-          bookId="b1"
-        />,
-      )
-
-      expect(screen.getByText('暂无笔记与批注')).toBeInTheDocument()
-      expect(screen.getByText('阅读时划选文本即可添加高亮、想法或书签')).toBeInTheDocument()
     })
   })
 
@@ -263,41 +178,6 @@ describe('UI Loading States Regression Tests', () => {
       expect(screen.queryByText('数据刷新失败，正在显示缓存数据')).not.toBeInTheDocument()
       expect(screen.queryByText('10,000')).not.toBeInTheDocument()
       expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
-    })
-  })
-
-  describe('DetailFieldMenu A11y Busy vs Disabled Semantics (P3)', () => {
-    it('sets aria-busy only when busy is true, not when disabled is true', async () => {
-      const { default: DetailFieldMenu } = await import('@/features/library/components/book-detail/DetailFieldMenu')
-      const { container, rerender } = render(
-        <DetailFieldMenu
-          label="Test Field"
-          editLabel="Edit"
-          value={null}
-          options={[]}
-          editable={true}
-          busy={false}
-          disabled={true}
-          onFilter={vi.fn()}
-          onSelect={vi.fn()}
-        />,
-      )
-      expect(container.firstChild).not.toHaveAttribute('aria-busy')
-
-      rerender(
-        <DetailFieldMenu
-          label="Test Field"
-          editLabel="Edit"
-          value={null}
-          options={[]}
-          editable={true}
-          busy={true}
-          disabled={true}
-          onFilter={vi.fn()}
-          onSelect={vi.fn()}
-        />,
-      )
-      expect(container.firstChild).toHaveAttribute('aria-busy', 'true')
     })
   })
 

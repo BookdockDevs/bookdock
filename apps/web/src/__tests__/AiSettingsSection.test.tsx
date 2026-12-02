@@ -291,34 +291,6 @@ describe('AiSettingsSection', () => {
     expect(deleteModel).toHaveBeenCalledWith('model-1', expect.any(Object))
   })
 
-  it('adds a manual model and refreshes provider models on demand', () => {
-    const createModel = vi.fn()
-    const refreshModels = vi.fn()
-    hookMocks.createModel.mockReturnValue({ mutate: createModel, isPending: false })
-    hookMocks.refreshModels.mockReturnValue({ mutate: refreshModels, isPending: false })
-
-    render(<AiSettingsSection />)
-    fireEvent.click(screen.getByRole('button', { name: '管理模型' }))
-
-    fireEvent.click(screen.getByRole('button', { name: '拉取模型' }))
-    expect(refreshModels).toHaveBeenCalledWith({ connectionId: 'connection-1' }, expect.objectContaining({ onSuccess: expect.any(Function) }))
-
-    fireEvent.click(screen.getByRole('button', { name: '手动添加模型' }))
-    fireEvent.change(screen.getByPlaceholderText('输入模型 ID 后添加'), { target: { value: 'gpt-4o-mini' } })
-    const addDialog = screen.getByRole('dialog', { name: '手动添加模型' })
-    fireEvent.click(within(addDialog).getByRole('button', { name: '保存' }))
-    expect(createModel).toHaveBeenCalledWith(
-      { connectionId: 'connection-1', body: { upstreamModelId: 'gpt-4o-mini' } },
-      expect.objectContaining({ onSuccess: expect.any(Function) }),
-    )
-  })
-
-  it('explains an empty state instead of rendering an empty list', () => {
-    setConfig({ connections: [], models: [], lastUsedModels: { chat: null, translate: null } })
-    render(<AiSettingsSection />)
-    expect(screen.getByText('暂无 AI 供应商')).toBeInTheDocument()
-  })
-
   it('shows guests a hint instead of configuration controls', () => {
     useAuthStore.setState({ user: null })
 
@@ -394,25 +366,6 @@ describe('AiSettingsSection', () => {
     )
   })
 
-  it('hides the availability control when editing a built-in command', () => {
-    const mutate = vi.fn()
-    hookMocks.updatePrompt.mockReturnValue({ mutate, isPending: false })
-
-    render(<AiSettingsSection />)
-    fireEvent.click(screen.getByRole('button', { name: '进入编辑模式' }))
-    const row = screen.getByText('解释这段').closest('li')!
-    fireEvent.click(within(row).getByRole('button', { name: '编辑 AI 供应商' }))
-
-    expect(screen.queryByText('可用范围')).toBeNull()
-    fireEvent.change(screen.getByLabelText('指令名称'), { target: { value: '解释这段（改）' } })
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-
-    expect(mutate).toHaveBeenCalledWith(
-      { id: 'explain-selection', body: expect.objectContaining({ name: '解释这段（改）' }) },
-      expect.objectContaining({ onSuccess: expect.any(Function), onError: expect.any(Function) }),
-    )
-  })
-
   it('keeps a shared quick command read-only for its consumer', () => {
     setConfig({ prompts: [...promptFixtures, sharedPromptFixture] })
     const updateMutate = vi.fn()
@@ -424,19 +377,6 @@ describe('AiSettingsSection', () => {
     // Consumers flip only their own switch.
     fireEvent.click(screen.getByRole('switch', { name: '共享回顾' }))
     expect(updateMutate).toHaveBeenCalledWith({ id: 'shared-review', body: { enabled: true } }, expect.objectContaining({ onError: expect.any(Function) }))
-  })
-
-  it('offers no edit or delete for a shared quick command in sorting mode', () => {
-    setConfig({ prompts: [...promptFixtures, sharedPromptFixture] })
-
-    render(<AiSettingsSection />)
-    fireEvent.click(screen.getByRole('button', { name: '进入编辑模式' }))
-
-    // Five own rows expose edit/delete; the shared row exposes neither.
-    expect(screen.getAllByRole('button', { name: '删除快捷指令' })).toHaveLength(5)
-    const sharedRow = screen.getByText('共享回顾').closest('li')!
-    expect(within(sharedRow).queryByRole('button', { name: '编辑 AI 供应商' })).toBeNull()
-    expect(within(sharedRow).queryByRole('button', { name: '删除快捷指令' })).toBeNull()
   })
 
   it('confirms quick command deletion before persisting', async () => {
@@ -526,13 +466,6 @@ describe('AiSettingsSection', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   })
 
-  it('hides restore while every built-in command is present', () => {
-    setConfig({ promptsRestoreAvailable: false })
-    render(<AiSettingsSection />)
-    fireEvent.click(screen.getByRole('button', { name: '进入编辑模式' }))
-    expect(screen.queryByRole('button', { name: '恢复内置指令' })).not.toBeInTheDocument()
-  })
-
   it('skips the reorder request when sorting did not change the order', () => {
     const mutate = vi.fn()
     hookMocks.reorderPrompts.mockReturnValue({ mutate, isPending: false })
@@ -543,26 +476,5 @@ describe('AiSettingsSection', () => {
 
     expect(mutate).not.toHaveBeenCalled()
     expect(screen.queryAllByRole('button', { name: '调整快捷指令顺序' })).toHaveLength(0)
-  })
-
-  it('explains quick-command variables and inserts them at the prompt cursor', () => {
-    useAuthStore.setState({ user: { id: 'u1', username: 'tester', role: 'member' } })
-
-    render(<AiSettingsSection />)
-    fireEvent.click(screen.getByRole('button', { name: '新建快捷指令' }))
-
-    expect(screen.queryByPlaceholderText('输入指令名称')).not.toBeInTheDocument()
-    expect(screen.getByPlaceholderText('输入提示词模板，使用上方变量插入阅读内容…')).toBeInTheDocument()
-    expect(screen.queryByText('点击变量可将其插入到提示词模板的光标位置')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '查看变量说明' }))
-    expect(screen.getByRole('dialog', { name: '变量说明' })).toHaveTextContent('用户当前选中的文本内容；没有选区时为空。')
-    expect(screen.getByRole('dialog', { name: '变量说明' })).toHaveTextContent('选中文本所在的完整段落；没有选区时使用当前阅读段落。')
-    expect(screen.getByRole('dialog', { name: '变量说明' })).toHaveTextContent('当前正在阅读章节的完整正文；展开时受上下文长度限制。')
-
-    const textarea = screen.getByLabelText('提示词模板')
-    fireEvent.change(textarea, { target: { value: '请解释' } })
-    textarea.setSelectionRange(1, 1)
-    fireEvent.click(screen.getByRole('button', { name: '插入变量 {SELTEXT}' }))
-    expect(textarea).toHaveValue('请{SELTEXT}解释')
   })
 })

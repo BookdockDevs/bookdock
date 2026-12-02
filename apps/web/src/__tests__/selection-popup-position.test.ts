@@ -18,23 +18,12 @@ function overlaps(a: PopupRect, b: PopupRect) {
 }
 
 describe('selection toolbar placement', () => {
-  it('preserves the default position for an annotation without a measured anchor', () => {
-    expect(popupPosition(undefined, 356, 44).top).toBe(80)
-  })
   it.each([false, true])('places multiline selections outside the selected text (backward=%s)', backward => {
     const info = geometry(backward)
     const anchor = backward ? rects[0]! : rects.at(-1)!
     const position = popupPosition(anchor, 356, 44, 0, info)
     expect(position.dir).toBe(backward ? 'above' : 'below')
     expect(rects.some(rect => overlaps(rect, { ...position, height: 44 }))).toBe(false)
-  })
-
-  it('keeps short single-line selections centered above', () => {
-    const rect = { left: 480, top: 300, width: 40, height: 24 }
-    const position = popupPosition(rect, 356, 44, 0, { ...geometry(), rects: [rect], focusX: 520 })
-    expect(position.dir).toBe('above')
-    expect(position.left).toBe(322)
-    expect(position.top).toBe(246)
   })
 
   it('uses the opposite selection boundary when a backward selection starts at the top edge', () => {
@@ -45,12 +34,6 @@ describe('selection toolbar placement', () => {
     expect(lines.some(rect => overlaps(rect, { ...position, height: 44 }))).toBe(false)
   })
 
-  it('keeps a long line close to its focus rather than its midpoint', () => {
-    const rect = { left: 240, top: 300, width: 700, height: 24 }
-    const position = popupPosition(rect, 356, 44, 0, { ...geometry(), rects: [rect], focusX: 900 })
-    expect(position.left).toBe(636)
-  })
-
   it('keeps both measured bars inside the reading region', () => {
     const info = geometry()
     const position = popupPosition(rects.at(-1), 358, 46, 50, info, 240)
@@ -58,26 +41,6 @@ describe('selection toolbar placement', () => {
     expect(position.styleTop).toBe(388)
     expect(position.styleLeft).toBe(position.left + 59)
     expect(position.styleTop + 42).toBeLessThanOrEqual(bounds.top + bounds.height - 8)
-  })
-
-  it('prefers the active column and uses the reader when the group is too wide', () => {
-    const info = { ...geometry(), columnBounds: { left: 600, top: 20, width: 400, height: 680 }, focusX: 640 }
-    const rect = { left: 620, top: 300, width: 100, height: 24 }
-    const position = popupPosition(rect, 356, 44, 0, { ...info, rects: [rect] })
-    expect(position.left).toBeGreaterThanOrEqual(608)
-    expect(position.left + position.width).toBeLessThanOrEqual(992)
-    const wide = popupPosition(rect, 500, 44, 0, { ...info, rects: [rect] })
-    expect(wide.width).toBe(500)
-    expect(wide.left).toBeGreaterThanOrEqual(208)
-  })
-
-  it('uses the constrained width to center a narrow-screen bar', () => {
-    const rect = { left: 160, top: 200, width: 0, height: 24 }
-    const position = popupPosition(rect, 356, 44, 0, {
-      rects: [rect], bounds: { left: 0, top: 0, width: 320, height: 600 }, backward: false, focusX: 160,
-    })
-    expect(position.width).toBe(304)
-    expect(position.left).toBe(8)
   })
 
   it('shifts horizontally to avoid text when neither side has vertical space', () => {

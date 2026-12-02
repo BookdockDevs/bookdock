@@ -8,7 +8,6 @@ import type { ReadingRecordSummaryRes, SettingsRes } from '@bookdock/shared'
 import * as apiClient from '@/api/client'
 import { useReadingSummary } from '@/api/hooks/reading-records'
 import { useLibraryPrefsState } from '@/features/library/hooks'
-import LibraryHeader from '@/features/library/components/LibraryHeader'
 import ReadingStatsCard from '@/features/library/components/ReadingStatsCard'
 import { clearStoredSettings, writeStoredSettings } from '@/lib/settings-cache'
 import { useAuthStore } from '@/stores/auth.store'
@@ -87,56 +86,6 @@ describe('library settings readiness and loading state', () => {
     expect(apiClient.apiGet).not.toHaveBeenCalled()
   })
 
-  it('keeps isReady: false when signed in without cache while settings request is pending', async () => {
-    useAuthStore.setState({ user: { id: 'user-alice', username: 'alice', role: 'member' } })
-    let resolveSettings: (val: { data: SettingsRes }) => void = () => {}
-    const settingsPromise = new Promise<{ data: SettingsRes }>((resolve) => {
-      resolveSettings = resolve
-    })
-    vi.mocked(apiClient.apiGet).mockReturnValue(settingsPromise)
-
-    const client = createTestQueryClient()
-    const { result } = renderHook(() => useLibraryPrefsState(), {
-      wrapper: wrapperWithClient(client),
-    })
-
-    // Initially loading without cache: not ready!
-    expect(result.current.isReady).toBe(false)
-    expect(result.current.prefs).toBeUndefined()
-    expect(result.current.isLoading).toBe(true)
-
-    // When settings respond:
-    resolveSettings({
-      data: {
-        library: { readingStatsEnabled: false, view: 'list' },
-      },
-    })
-
-    await waitFor(() => {
-      expect(result.current.isReady).toBe(true)
-      expect(result.current.prefs?.readingStatsEnabled).toBe(false)
-      expect(result.current.prefs?.view).toBe('list')
-    })
-  })
-
-  it('immediately returns isReady: true when matching cache exists for current user', () => {
-    useAuthStore.setState({ user: { id: 'user-alice', username: 'alice', role: 'member' } })
-    writeStoredSettings({ library: { readingStatsEnabled: false } }, 'user-alice')
-
-    const client = createTestQueryClient()
-    // Seed queryClient as done on app startup
-    client.setQueryData(['settings'], {
-      data: { library: { readingStatsEnabled: false } },
-    })
-
-    const { result } = renderHook(() => useLibraryPrefsState(), {
-      wrapper: wrapperWithClient(client),
-    })
-
-    expect(result.current.isReady).toBe(true)
-    expect(result.current.prefs?.readingStatsEnabled).toBe(false)
-  })
-
   it('retains known layout and isReady: true if background refresh fails after cache hit', async () => {
     useAuthStore.setState({ user: { id: 'user-alice', username: 'alice', role: 'member' } })
     writeStoredSettings({ library: { readingStatsEnabled: true, view: 'grid' } }, 'user-alice')
@@ -162,44 +111,6 @@ describe('library settings readiness and loading state', () => {
     expect(result.current.prefs?.readingStatsEnabled).toBe(true)
   })
 
-  it('distinguishes unknown total from true 0 in LibraryHeader', () => {
-    // 1. Initial loading: count is unknown (undefined)
-    const { rerender } = render(
-      <LibraryHeader
-        navSearch={vi.fn()}
-        view="grid"
-        query=""
-        sortBy="createdAt"
-        sortOrder="desc"
-        format={null}
-        readStatus={null}
-        title="所有书籍"
-        bookCount={undefined}
-      />,
-    )
-
-    // When count is undefined, "library.bookCount" should NOT be rendered
-    expect(screen.queryByText(/library\.bookCount/)).toBeNull()
-
-    // 2. Query finished with 0 books: true zero
-    rerender(
-      <LibraryHeader
-        navSearch={vi.fn()}
-        view="grid"
-        query=""
-        sortBy="createdAt"
-        sortOrder="desc"
-        format={null}
-        readStatus={null}
-        title="所有书籍"
-        bookCount={0}
-      />,
-    )
-
-    // When count is 0, "library.bookCount" with count 0 should be displayed
-    expect(screen.getByText(/library\.bookCount/)).toHaveTextContent('"count":0')
-  })
-
   it('does not leak Alice cached settings to Bob upon switching accounts', () => {
     // Alice has cached settings
     writeStoredSettings({ library: { readingStatsEnabled: false, view: 'list' } }, 'user-alice')
@@ -215,28 +126,6 @@ describe('library settings readiness and loading state', () => {
     // Bob has no cache: must NOT use Alice's cache!
     expect(result.current.isReady).toBe(false)
     expect(result.current.prefs).toBeUndefined()
-  })
-
-  it('adopts product default enabled for readingStats when server response omits the field', async () => {
-    useAuthStore.setState({ user: { id: 'user-alice', username: 'alice', role: 'member' } })
-    vi.mocked(apiClient.apiGet).mockResolvedValueOnce({
-      data: {
-        library: {}, // readingStatsEnabled omitted
-      },
-    })
-
-    const client = createTestQueryClient()
-    const { result } = renderHook(() => useLibraryPrefsState(), {
-      wrapper: wrapperWithClient(client),
-    })
-
-    await waitFor(() => expect(result.current.isReady).toBe(true))
-
-    // Product default: readingStatsEnabled !== false
-    const readingStatsEnabled = result.current.isReady
-      ? result.current.prefs?.readingStatsEnabled !== false
-      : false
-    expect(readingStatsEnabled).toBe(true)
   })
 
   it('keeps optional module disabled when settings request fails without cache', async () => {

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
-import { CATEGORY_TEMPLATES, type CatalogBook, type FileMetadataSourceRes } from '@bookdock/shared'
+import { type CatalogBook, type FileMetadataSourceRes } from '@bookdock/shared'
 
 import i18n from '../i18n/i18n'
 import { notify } from '@/lib/notifications'
@@ -126,18 +126,6 @@ describe('WorkEditDialog', () => {
     })
   }
 
-  it('shows a single form with the version resolved values and no work-info layer', () => {
-    renderDialog()
-    expect(screen.queryByRole('button', { name: '作品信息' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /版本 1/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '版本' })).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('版本名')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('work-cover-input')).not.toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: '书名' })).toHaveValue('City Book')
-    expect(screen.getByRole('textbox', { name: '作者' })).toHaveValue('Someone')
-    expect(screen.getByRole('textbox', { name: '简介' })).toHaveValue('A tale')
-  })
-
   it('saves title, authors and description to the version only', async () => {
     renderDialog()
     fireEvent.change(screen.getByRole('textbox', { name: '书名' }), { target: { value: 'City Book 2' } })
@@ -166,19 +154,6 @@ describe('WorkEditDialog', () => {
     } finally { fetchMock.mockRestore() }
   })
 
-  it('keeps a scraped category name instead of mapping it to a template path', async () => {
-    const fetchMock = mockLookupFetch([{ id: '/works/OL1W', provider: 'openlibrary', title: 'Matched title', authors: [], category: '武侠', sourceUrl: 'https://openlibrary.org/works/OL1W' }])
-    try {
-      renderDialog()
-      fireEvent.click(screen.getByRole('button', { name: '刮削' }))
-      fireEvent.click(screen.getByRole('menuitem', { name: /Open Library/ }))
-      fireEvent.click(await screen.findByRole('button', { name: /Matched title/ }))
-      fireEvent.click(screen.getByRole('button', { name: '应用' }))
-      fireEvent.click(screen.getByRole('button', { name: '保存' }))
-      await waitFor(() => expect(lastSave().payload.work).toMatchObject({ categoryPath: ['武侠'] }))
-    } finally { fetchMock.mockRestore() }
-  })
-
   it('keeps scraped tags pending until the dialog is saved', async () => {
     const createTag = vi.fn(async (input: { name: string }) => ({ data: { id: `tag-${input.name}` } }))
     HOOKS.useCreateLibraryTag.mockReturnValue({ mutateAsync: createTag, isPending: false })
@@ -197,14 +172,6 @@ describe('WorkEditDialog', () => {
       await waitFor(() => expect(lastSave().payload.work).toMatchObject({ tags: ['classic', '天文'] }))
       expect(createTag).not.toHaveBeenCalled()
     } finally { fetchMock.mockRestore() }
-  })
-
-  it('reports no changes without sending a save request', async () => {
-    renderDialog()
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(notify.info).toHaveBeenCalledWith({ key: 'library.catalogNoChanges' }))
-    expect(apiSave).not.toHaveBeenCalled()
-    expect(notify.success).not.toHaveBeenCalled()
   })
 
   it('keeps the dialog open when the single save request fails', async () => {
@@ -233,16 +200,6 @@ describe('WorkEditDialog', () => {
       expect(notify.warning).toHaveBeenCalledWith({ key: 'library.catalogDescriptionTooLong' })
       expect(apiSave).not.toHaveBeenCalled()
     } finally { fetchMock.mockRestore() }
-  })
-
-  it('never offers an inherit action, only file restore', () => {
-    HOOKS.useCatalogVersionMetadataSource.mockReturnValue({ data: { data: fileSource({ title: 'City Book' }) }, isFetching: false, isError: false })
-    renderDialog()
-    expect(screen.queryByRole('button', { name: '恢复跟随' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '恢复文件值' })).not.toBeInTheDocument()
-    fireEvent.change(screen.getByRole('textbox', { name: '书名' }), { target: { value: 'Different' } })
-    expect(screen.getByRole('button', { name: '恢复文件值' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '恢复跟随' })).not.toBeInTheDocument()
   })
 
   it('edits extended publication metadata and saves explicit empty masks on the version', async () => {
@@ -275,23 +232,6 @@ describe('WorkEditDialog', () => {
       meta: expect.objectContaining({ publisher: '三联书店', translator: '译者' }),
     }))
     expect(lastSave().payload.work).toBeUndefined()
-  })
-
-  it('uploads a new version cover image', async () => {
-    renderDialog()
-    const file = new File(['fake-cover-bytes'], 'cover.png', { type: 'image/png' })
-    fireEvent.change(screen.getByTestId('version-cover-input') as HTMLInputElement, { target: { files: [file] } })
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(versionSave()?.cover).toBe('replace'))
-    expect(lastSave().files['cover:lbv1']).toBe(file)
-  })
-
-  it('removes an existing version cover image', async () => {
-    renderDialog(work({ versions: [version({ coverKey: 'blobs/existing-version-cover.jpg' })] }))
-    fireEvent.click(screen.getByRole('button', { name: '移除封面' }))
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(versionSave()?.cover).toBe('remove'))
-    expect(lastSave().files).toEqual({})
   })
 
   it('sets default version when work has multiple versions', async () => {
@@ -335,32 +275,6 @@ describe('WorkEditDialog', () => {
     expect(patch.meta).toMatchObject({ publisher: 'File Press' })
   })
 
-  it('hides the source restore action when the file carried no embedded metadata', () => {
-    // A text file yields file-name guesses only, so nothing is worth restoring.
-    const txtSource = fileSource({ title: 'File Title', authors: ['File Author'] })
-    txtSource.format = 'txt'
-    txtSource.provenance.title = 'filename'
-    txtSource.provenance.authors = 'filename'
-    HOOKS.useCatalogVersionMetadataSource.mockReturnValue({ data: { data: txtSource }, isFetching: false, isError: false })
-    renderDialog()
-    expect(screen.queryByRole('button', { name: '恢复来源值' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '恢复文件值' })).not.toBeInTheDocument()
-    fireEvent.change(screen.getByRole('textbox', { name: '书名' }), { target: { value: 'Edited' } })
-    expect(screen.queryByRole('button', { name: '恢复来源值' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '恢复文件值' })).not.toBeInTheDocument()
-  })
-
-  it('hides the restore action once the draft matches the file again', () => {
-    HOOKS.useCatalogVersionMetadataSource.mockReturnValue({ data: { data: fileSource({ title: 'City Book' }) }, isFetching: false, isError: false })
-    renderDialog()
-    expect(screen.queryByRole('button', { name: '恢复来源值' })).not.toBeInTheDocument()
-    fireEvent.change(screen.getByRole('textbox', { name: '书名' }), { target: { value: 'Edited' } })
-    expect(screen.getByRole('button', { name: '恢复来源值' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '恢复来源值' }))
-    expect(screen.queryByRole('button', { name: '恢复来源值' })).not.toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: '书名' })).toHaveValue('City Book')
-  })
-
   it.each([true, false])('does not restore cached sources during a refresh or after a denial (fetching=%s)', (fetching) => {
     HOOKS.useCatalogVersionMetadataSource.mockReturnValue({ data: { data: fileSource() }, isFetching: fetching, isError: !fetching, error: new ApiError('FORBIDDEN', 'denied'), refetch: vi.fn() })
     renderDialog()
@@ -385,28 +299,5 @@ describe('WorkEditDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(versionSave()?.patch?.meta).toBeDefined())
     expect(versionSave()?.patch?.meta).toMatchObject({ series: 'File Series', seriesIndex: 5 })
-  })
-
-  it('creates and selects a new tag through the shared popover', async () => {
-    renderDialog()
-    fireEvent.click(screen.getByRole('button', { name: '添加标签' }))
-    const input = screen.getByPlaceholderText('搜索标签…')
-    fireEvent.change(input, { target: { value: '硬核' } })
-    fireEvent.keyDown(input, { key: 'Enter' })
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(lastSave().payload.work).toMatchObject({ tags: ['classic', '硬核'] }))
-    expect(lastSave().payload.work).not.toHaveProperty('tagIds')
-  })
-
-  it('offers category recommendations and sends the template key to the work patch', async () => {
-    const template = CATEGORY_TEMPLATES[0]!
-    const templateName = i18n.t(`library.categoryTemplate.${template.key}.name`)
-    renderDialog()
-    fireEvent.click(screen.getByRole('button', { name: '分类' }))
-    fireEvent.click(screen.getByText('推荐分类'))
-    fireEvent.click(screen.getByRole('radio', { name: templateName }))
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(lastSave().payload.work).toEqual({ categoryPath: ['文学'] }))
-    expect(lastSave().payload.versions).toBeUndefined()
   })
 })

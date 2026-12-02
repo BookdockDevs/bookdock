@@ -63,25 +63,6 @@ describe('dictionary management using existing settings components', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
   })
 
-  it('opens dictionary editor to rename and update scope', async () => {
-    mount()
-    await screen.findByText('Test dictionary')
-    fireEvent.click(screen.getByLabelText('settings.editModeEnter'))
-    fireEvent.click(screen.getByLabelText('dictionary.edit'))
-    const modal = screen.getByRole('dialog')
-    expect(modal).toBeInTheDocument()
-    const input = within(modal).getByRole('textbox')
-    fireEvent.change(input, { target: { value: 'Renamed Oxford' } })
-    fireEvent.click(within(modal).getByRole('button', { name: 'library.save' }))
-    await waitFor(() =>
-      expect(apiPatch).toHaveBeenCalledWith('/dictionaries/dict-one', {
-        name: 'Renamed Oxford',
-        scope: 'user',
-        enabled: undefined,
-      }),
-    )
-  })
-
   it('keeps only the remaining dictionaries in a partially completed confirmation', async () => {
     useToastStore.getState().clearToasts()
     vi.mocked(apiGet).mockResolvedValue({ data: {

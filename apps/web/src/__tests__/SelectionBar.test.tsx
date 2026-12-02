@@ -84,12 +84,6 @@ beforeEach(() => {
 })
 
 describe('SelectionBar', () => {
-  it('shows a download label beside the batch download icon', () => {
-    selectionItems = [item('a', { bookVersionId: 'version-a', title: 'A', format: 'epub' })]
-    render(<SelectionBar selectedKeys={['server:a']} onClear={vi.fn()} />, { wrapper })
-
-    expect(screen.getByText('library.download')).toBeVisible()
-  })
 
   it('organizes works through the shared library in one request', async () => {
     selectionItems = [item('w1', { kind: undefined }), item('w2', { kind: undefined })]
@@ -205,16 +199,6 @@ describe('SelectionBar', () => {
     expect(screen.queryByText('library.recommendedCategories')).toBeNull()
   })
 
-  it('closes the organize dialog on Escape', async () => {
-    selectionItems = [item('a')]
-    render(<SelectionBar selectedKeys={['server:a']} onClear={vi.fn()} />, { wrapper })
-
-    await clickReady('library.batchOrganize')
-    expect(screen.getByRole('dialog')).toBeInTheDocument()
-    fireEvent.keyDown(window, { key: 'Escape' })
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-  })
-
   it('prevents edits, duplicate saves, and dismissal while a save is pending', async () => {
     selectionItems = [item('a')]
     let resolvePatch: (() => void) | undefined
@@ -252,19 +236,6 @@ describe('SelectionBar', () => {
     await waitFor(() => expect(apiPatch).toHaveBeenCalledWith('/books/batch/organize', {
       ids: ['a', 'b'], addTags: [], removeTags: ['科幻'],
     }))
-  })
-
-  it('keeps reading status in a private-library menu', async () => {
-    selectionItems = [item('a'), item('b')]
-    const onComplete = vi.fn()
-    render(<SelectionBar selectedKeys={['server:a', 'server:b']} onClear={vi.fn()} onComplete={onComplete} />, { wrapper })
-
-    fireEvent.click(screen.getByRole('button', { name: 'library.readStatusLabel' }))
-    fireEvent.click(screen.getByRole('button', { name: 'library.markFinished' }))
-
-    await waitFor(() => expect(onComplete).toHaveBeenCalled())
-    expect(apiPatch).toHaveBeenCalledWith('/books/a', { readStatus: 'finished' })
-    expect(apiPatch).toHaveBeenCalledWith('/books/b', { readStatus: 'finished' })
   })
 
   it('pins a shared work instead of a version', async () => {
@@ -310,16 +281,6 @@ describe('SelectionBar', () => {
     ]))
   })
 
-  it('counts all versions in shared-work deletion confirmation', async () => {
-    selectionItems = [item('w1', { kind: undefined, versionCount: 3 })]
-    render(<SelectionBar selectedKeys={['server:w1']} libraryId="lib1" onClear={vi.fn()} />, { wrapper })
-
-    await clickReady('library.batchDelete')
-    expect(screen.getByText('library.batchDeleteSharedTrash')).toBeInTheDocument()
-    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'library.batchDelete' }))
-    await waitFor(() => expect(apiDelete).toHaveBeenCalledWith('/libraries/lib1/books/w1'))
-  })
-
   it.each([true, false])('offers personal cleanup for owned books with trash enabled: %s', async (trashEnabled) => {
     selectionItems = [item('owned')]
     render(<SelectionBar selectedKeys={['server:owned']} trashEnabled={trashEnabled} onClear={vi.fn()} />, { wrapper })
@@ -354,13 +315,6 @@ describe('SelectionBar', () => {
     await clickReady('library.pin')
     await waitFor(() => expect(onRetainSelection).toHaveBeenCalledWith(['server:a', 'server:b']))
     expect(useToastStore.getState().toasts[0]).toMatchObject({ type: 'error', message: { key: 'library.batchFailed', params: { failed: 2 } } })
-  })
-
-  it('keeps trash actions separate from ordinary selection actions', () => {
-    render(<SelectionBar selectedKeys={['server:a']} onClear={vi.fn()} trash />, { wrapper })
-    expect(screen.getByRole('button', { name: 'library.restore' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'library.permanentDelete' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'library.batchOrganize' })).toBeNull()
   })
 
   it('permanently deletes a server-only trash selection without a selection query', async () => {

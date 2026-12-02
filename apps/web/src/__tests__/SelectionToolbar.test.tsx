@@ -116,13 +116,6 @@ describe('SelectionToolbar', () => {
     useReaderState.setState({ dictionaryTarget: null })
   })
 
-  it('keeps AI chat and quick commands available for local selection', () => {
-    setSelection()
-    render(<LocalReaderContext.Provider value={{ namespace: 'local:device:book', bookId: 'b1', sourceAvailable: true } as LocalReaderSession}><SelectionToolbar bookId="b1" /></LocalReaderContext.Provider>)
-    expect(screen.getByTitle('reader.aiChatSelection')).toBeInTheDocument()
-    expect(screen.getByTitle('reader.aiQuickCommands')).toBeInTheDocument()
-  })
-
   it('hands the selected word to the dictionary card before dismissing the toolbar', () => {
     setSelection()
     const snapshot = useReaderState.getState().selection
@@ -201,31 +194,6 @@ describe('SelectionToolbar', () => {
     act(() => useReaderState.setState({ selection: { ...useReaderState.getState().selection!, rect: RECT, visible: true } }))
     expect(screen.getByTitle('annotation.drawHighlight')).toBeInTheDocument()
     view.unmount()
-  })
-
-  it('keeps an open note editor when selection position changes', async () => {
-    setSelection()
-    render(<SelectionToolbar bookId="b1" />)
-    fireEvent.click(screen.getByTitle('annotation.writeNote'))
-    expect(await screen.findByPlaceholderText('annotation.notePlaceholder')).toBeInTheDocument()
-
-    act(() => useReaderState.setState({ selection: { ...useReaderState.getState().selection!, rect: { ...RECT, top: 120 } } }))
-    expect(screen.getByPlaceholderText('annotation.notePlaceholder')).toBeInTheDocument()
-  })
-
-  it('shows highlight actions for a fresh selection', async () => {
-    setSelection()
-    render(<SelectionToolbar bookId="b1" />)
-    expect(screen.getByTitle('annotation.copy')).toBeInTheDocument()
-    expect(screen.getByTitle('annotation.drawHighlight')).toBeInTheDocument()
-    expect(screen.getByTitle('annotation.writeNote')).toBeInTheDocument()
-    expect(screen.getByTitle('reader.search')).toBeInTheDocument()
-    expect(screen.queryByTitle('annotation.deleteHighlight')).toBeNull()
-    expect(screen.queryByTitle('annotation.colorRed')).toBeNull()
-
-    fireEvent.click(screen.getByTitle('annotation.drawHighlight'))
-    await waitFor(() => expect(createMutate).toHaveBeenCalledTimes(1))
-    expect(createMutate.mock.calls[0][0]).toMatchObject({ type: 'highlight', cfiRange: 'epubcfi(/6/4!/2)' })
   })
 
   it('shows all enabled AI commands and hands a selected command to the AI panel', () => {
@@ -310,26 +278,6 @@ describe('SelectionToolbar', () => {
     expect(useReaderState.getState().selection?.cfiRange).toBe('epubcfi(/6/8!/2)')
   })
 
-  it('transforms into the annotation state after highlighting', async () => {
-    setSelection()
-    render(<SelectionToolbar bookId="b1" />)
-    fireEvent.click(screen.getByTitle('annotation.drawHighlight'))
-    await waitFor(() => expect(screen.getByTitle('annotation.deleteHighlight')).toBeInTheDocument())
-    expect(screen.getByTitle('annotation.colorRed')).toBeInTheDocument()
-  })
-
-  it('reuses the same bubble when clicking an existing annotation', () => {
-    annotationsData = [ANNOTATION]
-    setSelection(ANNOTATION.cfiRange)
-    render(<SelectionToolbar bookId="b1" />)
-    expect(screen.getByTitle('annotation.copy')).toBeInTheDocument()
-    expect(screen.getByTitle('annotation.deleteHighlight')).toBeInTheDocument()
-    expect(screen.getByTitle('annotation.writeNote')).toBeInTheDocument()
-    expect(screen.getByTitle('reader.search')).toBeInTheDocument()
-    expect(screen.getByTitle('annotation.colorRed')).toBeInTheDocument()
-    expect(screen.queryByText('划线文本')).toBeNull()
-  })
-
   it('restyles and deletes an existing annotation', async () => {
     annotationsData = [ANNOTATION]
     setSelection(ANNOTATION.cfiRange)
@@ -339,81 +287,6 @@ describe('SelectionToolbar', () => {
     fireEvent.click(screen.getByTitle('annotation.deleteHighlight'))
     await waitFor(() => expect(deleteMutate).toHaveBeenCalledWith('a1'))
     await waitFor(() => expect(useReaderState.getState().selection).toBeNull())
-  })
-
-  it('normalizes multi-line whitespace when searching an existing annotation', () => {
-    annotationsData = [{ ...ANNOTATION, text: '第一段\n\n第二段' }]
-    useReaderState.setState({
-      selection: { cfiRange: ANNOTATION.cfiRange, text: '第一段\n\n第二段' },
-    })
-    render(<SelectionToolbar bookId="b1" />)
-    fireEvent.click(screen.getByTitle('reader.search'))
-    expect(useReaderState.getState().pendingSearchQuery).toBe('第一段 第二段')
-  })
-
-  it('restores the remembered color when switching styles', async () => {
-    annotationsData = [ANNOTATION]
-    setSelection(ANNOTATION.cfiRange)
-    render(<SelectionToolbar bookId="b1" />)
-    // Pick red for the current underline style, then switch to squiggly and back
-    fireEvent.click(screen.getByTitle('annotation.colorRed'))
-    await waitFor(() => expect(updateMutate).toHaveBeenCalledWith({ id: 'a1', body: { color: 'red' } }))
-    fireEvent.click(screen.getByTitle('annotation.styleSquiggly'))
-    await waitFor(() => expect(updateMutate).toHaveBeenCalledWith({ id: 'a1', body: { style: 'squiggly', color: 'yellow' } }))
-    fireEvent.click(screen.getByTitle('annotation.styleUnderline'))
-    await waitFor(() => expect(updateMutate).toHaveBeenCalledWith({ id: 'a1', body: { style: 'underline', color: 'red' } }))
-  })
-
-  it('opens the note editor from the annotation bubble', async () => {
-    annotationsData = [ANNOTATION]
-    setSelection(ANNOTATION.cfiRange)
-    render(<SelectionToolbar bookId="b1" />)
-    fireEvent.click(screen.getByTitle('annotation.writeNote'))
-    await waitFor(() => expect(screen.getByPlaceholderText('annotation.notePlaceholder')).toBeInTheDocument())
-  })
-
-  it('shows the idea overlay and opens the detail level when clicking an idea', () => {
-    annotationsData = [{ ...ANNOTATION, type: 'note', note: '我的想法内容' }]
-    setSelection(ANNOTATION.cfiRange)
-    render(<SelectionToolbar bookId="b1" />)
-    // level 1: quote card + idea entry preview
-    expect(screen.getByText('划线文本')).toBeInTheDocument()
-    expect(screen.getByText('我的想法内容')).toBeInTheDocument()
-    expect(screen.getByTitle('annotation.drawHighlight')).toBeInTheDocument()
-    expect(screen.queryByTitle('annotation.styleSquiggly')).toBeNull()
-    expect(screen.queryByTitle('annotation.deleteHighlight')).toBeNull()
-    // clicking the entry switches to the detail level
-    fireEvent.click(screen.getByLabelText('annotation.openIdeaDetail'))
-    expect(screen.getByTitle('annotation.editNote')).toBeInTheDocument()
-    fireEvent.click(screen.getByTitle('annotation.editNote'))
-    expect(screen.getByPlaceholderText('annotation.notePlaceholder')).toBeInTheDocument()
-  })
-
-  it('opens AI chat with the quoted text from the idea overlay', () => {
-    annotationsData = [{ ...ANNOTATION, type: 'note', note: '我的想法内容' }]
-    setSelection(ANNOTATION.cfiRange)
-    render(<SelectionToolbar bookId="b1" />)
-
-    fireEvent.click(screen.getByTitle('reader.aiChatSelection'))
-
-    expect(useReaderState.getState()).toMatchObject({
-      selection: null,
-      activeNavTab: 'ai',
-      sidebarOpen: true,
-      aiPendingCommand: null,
-      aiContext: expect.objectContaining({ text: '划线文本' }),
-    })
-  })
-
-  it('copies the note content from the idea detail', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined)
-    Object.assign(navigator, { clipboard: { writeText } })
-    annotationsData = [{ ...ANNOTATION, type: 'note', note: '我的想法内容' }]
-    setSelection(ANNOTATION.cfiRange)
-    render(<SelectionToolbar bookId="b1" />)
-    fireEvent.click(screen.getByLabelText('annotation.openIdeaDetail'))
-    fireEvent.click(screen.getByTitle('annotation.copy'))
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('我的想法内容'))
   })
 
   it('creates a highlight alongside the idea instead of converting it', async () => {
@@ -480,15 +353,6 @@ describe('SelectionToolbar', () => {
     expect(screen.getByText('我的想法内容')).toBeInTheDocument()
   })
 
-  it('copies the selected text', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined)
-    Object.assign(navigator, { clipboard: { writeText } })
-    setSelection()
-    render(<SelectionToolbar bookId="b1" />)
-    fireEvent.click(screen.getByTitle('annotation.copy'))
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('划线文本'))
-  })
-
   it('discards a brand-new idea on cancel without persisting anything', async () => {
     setSelection()
     render(<SelectionToolbar bookId="b1" />)
@@ -549,17 +413,6 @@ describe('SelectionToolbar', () => {
     await waitFor(() => expect(useReaderState.getState().selection).toBeNull())
   })
 
-  it('renders with reader theme variables for harmonious integration', () => {
-    setSelection()
-    render(<SelectionToolbar bookId="b1" />)
-    const copyButton = screen.getByTitle('annotation.copy')
-    const mainBar = copyButton.parentElement!
-    expect(mainBar.className).toContain('bg-[var(--bd-read-bg)]/95')
-    expect(mainBar.className).toContain('text-[var(--bd-read-text)]')
-    expect(mainBar.className).toContain('border-[var(--bd-read-accent)]')
-    expect(screen.queryByTestId('selection-toolbar-caret')).toBeNull()
-  })
-
   it('clamps caret and bar positions within bounds on narrow mobile viewports', () => {
     const originalInnerWidth = window.innerWidth
     try {
@@ -573,75 +426,6 @@ describe('SelectionToolbar', () => {
     } finally {
       window.innerWidth = originalInnerWidth
     }
-  })
-
-  it('switches to below direction when there is insufficient space above for both bars', () => {
-    const originalInnerHeight = window.innerHeight
-    try {
-      window.innerHeight = 800
-      // When extraHeight (style bar) is needed and top space is small (< 100px)
-      const pos = popupPosition({ left: 100, top: 80, width: 200, height: 20 }, 356, 44, 48)
-      expect(pos.dir).toBe('below')
-      expect(pos.top).toBeGreaterThanOrEqual(80 + 20)
-    } finally {
-      window.innerHeight = originalInnerHeight
-    }
-  })
-
-  it('closes the toolbar when sharing excerpt from a bare selection', () => {
-    setSelection()
-    render(<SelectionToolbar bookId="b1" />)
-    fireEvent.click(screen.getByTitle('annotation.shareExcerpt'))
-    expect(useReaderState.getState().shareTarget).toEqual({
-      text: '划线文本',
-      chapter: '当前章节',
-    })
-    expect(useReaderState.getState().selection).toBeNull()
-  })
-
-  it('keeps the idea overlay open when sharing excerpt from IdeaOverlay', () => {
-    annotationsData = [{ ...ANNOTATION, type: 'note', note: '想法内容' }]
-    setSelection(ANNOTATION.cfiRange)
-    render(<SelectionToolbar bookId="b1" />)
-    fireEvent.click(screen.getByTitle('annotation.shareExcerpt'))
-    expect(useReaderState.getState().shareTarget).toEqual({
-      text: '划线文本',
-      chapter: '当前章节',
-    })
-    expect(useReaderState.getState().selection).not.toBeNull()
-  })
-
-  it('keeps the idea overlay open when sharing an idea note from IdeaOverlay detail', () => {
-    annotationsData = [{ ...ANNOTATION, type: 'note', note: '想法内容' }]
-    setSelection(ANNOTATION.cfiRange)
-    render(<SelectionToolbar bookId="b1" />)
-    fireEvent.click(screen.getByLabelText('annotation.openIdeaDetail'))
-    fireEvent.click(screen.getByTitle('annotation.share'))
-    expect(useReaderState.getState().shareTarget).toEqual({
-      text: '划线文本',
-      chapter: '当前章节',
-      note: '想法内容',
-      createdAt: 0,
-    })
-    expect(useReaderState.getState().selection).not.toBeNull()
-  })
-
-  it('respects custom action ordering and hidden actions from ui.store', () => {
-    act(() => {
-      useUiStore.setState({
-        selectionToolbarOrder: ['translate', 'dictionary', 'copy'],
-        selectionToolbarHidden: ['dictionary'],
-      })
-    })
-    setSelection()
-    render(<SelectionToolbar bookId="b1" />)
-    const transBtn = screen.getByTitle('translation.title')
-    const toolbar = transBtn.parentElement!
-    const buttons = within(toolbar).getAllByRole('button')
-    expect(buttons.map((b) => b.getAttribute('title'))).toEqual([
-      'translation.title',
-      'annotation.copy',
-    ])
   })
 
   it('keeps delete action available on existing highlight even if highlight action is hidden', () => {

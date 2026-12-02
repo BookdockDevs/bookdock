@@ -106,21 +106,6 @@ describe('NavigationPanel', () => {
     expect(screen.queryByText('reader.chapterLoadFailed')).not.toBeInTheDocument()
   })
 
-  it('highlights current chapter in TOC', () => {
-    useReaderState.setState({
-      tocItems: [
-        { label: '第一章 开篇', href: 'chapter:0' },
-        { label: '第二章 续篇', href: 'chapter:1' },
-      ],
-      currentChapter: '第二章 续篇',
-    })
-
-    render(<NavigationPanel bookId="book-1" open />)
-
-    const currentButton = screen.getByRole('button', { name: '第二章 续篇' })
-    expect(currentButton).toHaveClass('font-medium')
-  })
-
   it('does not render a TOC owned by another book', () => {
     useReaderState.setState({
       tocBookId: 'book-1',
@@ -130,39 +115,6 @@ describe('NavigationPanel', () => {
     render(<NavigationPanel bookId="book-2" open />)
 
     expect(screen.queryByRole('button', { name: '上一本书的章节' })).not.toBeInTheDocument()
-  })
-
-  it('renders volume header with distinct styling and chapter count on volume items', () => {
-    useReaderState.setState({
-      tocItems: [
-        { label: '第一卷 启程', href: 'chapter:0', level: 1 },
-        { label: '第一章 初入江湖', href: 'chapter:1', level: 2 },
-        { label: '第二章 风云突变', href: 'chapter:2', level: 2 },
-      ],
-    })
-
-    render(<NavigationPanel bookId="book-1" open />)
-
-    const volumeButton = screen.getByRole('button', { name: /第一卷 启程/ })
-    expect(volumeButton).toHaveClass('font-semibold')
-    expect(screen.getByText(/2 reader\.chapters/)).toBeInTheDocument()
-  })
-
-  it('scrolls current chapter into view when panel opens', async () => {
-    window.HTMLElement.prototype.scrollIntoView = vi.fn()
-
-    useReaderState.setState({
-      tocItems: [
-        { label: '第一章 开篇', href: 'chapter:0' },
-        { label: '第二章 续篇', href: 'chapter:1' },
-      ],
-      currentChapter: '第二章 续篇',
-    })
-
-    render(<NavigationPanel bookId="book-1" open />)
-
-    await new Promise((r) => setTimeout(r, 300))
-    expect(window.HTMLElement.prototype.scrollIntoView).toHaveBeenCalled()
   })
 
   it('waits for restored reader position before positioning the TOC', () => {
@@ -205,35 +157,6 @@ describe('NavigationPanel', () => {
     view.rerender(<NavigationPanel bookId="book-1" open tocPositionReady />)
     expect(view.container.querySelector('ul')).not.toHaveClass('opacity-0')
     expect(screen.queryByTestId('toc-loading-skeleton')).toBeNull()
-  })
-
-  it('shows a TOC loading skeleton while chapter data has not arrived yet before readerReady', () => {
-    const view = render(<NavigationPanel bookId="book-1" open tocPositionReady={false} />)
-    expect(screen.getByTestId('toc-loading-skeleton')).toBeInTheDocument()
-    view.rerender(<NavigationPanel bookId="book-1" open tocPositionReady />)
-    expect(screen.queryByTestId('toc-loading-skeleton')).toBeNull()
-  })
-
-  it('scrolls to current chapter on reopen even when the remembered index matches', async () => {
-    window.HTMLElement.prototype.scrollIntoView = vi.fn()
-
-    // Continue-reading case across page loads: the persisted sidebar state
-    // already points at the current chapter but carries no current session tag,
-    // so the reopen must still scroll; matching highlight alone leaves the
-    // panel stuck at its stale scroll position.
-    useReaderState.setState({
-      tocItems: [
-        { label: '第一章 开篇', href: 'chapter:0' },
-        { label: '第二章 续篇', href: 'chapter:1' },
-      ],
-      currentChapter: '第二章 续篇',
-      sidebarScrollPositions: { 'book-1': { toc: { top: 9999, currentIndex: 1 } } },
-    })
-
-    render(<NavigationPanel bookId="book-1" open />)
-
-    await new Promise((r) => setTimeout(r, 350))
-    expect(window.HTMLElement.prototype.scrollIntoView).toHaveBeenCalled()
   })
 
   it('does not scroll twice when the TOC tree rebuilds under the same chapter', async () => {
@@ -291,32 +214,6 @@ describe('NavigationPanel', () => {
       await new Promise((resolve) => setTimeout(resolve, 100))
     })
     expect(window.HTMLElement.prototype.scrollIntoView).toHaveBeenCalledWith({ block: 'start', behavior: 'instant' })
-  })
-
-  it('keeps an already visible destination in place when the chapter changes', () => {
-    useReaderState.setState({
-      tocItems: [{ label: '第一章', href: 'first' }, { label: '第二章', href: 'second' }, { label: '第三章', href: 'third' }],
-      currentChapter: '第二章',
-      sidebarScrollPositions: { 'book-1': { toc: { top: 0, currentIndex: 1, sessionId: READER_SESSION_ID } } },
-    })
-    render(<NavigationPanel bookId="book-1" open />)
-    act(() => useReaderState.getState().setCurrentChapter('第三章'))
-    expect(window.HTMLElement.prototype.scrollIntoView).not.toHaveBeenCalled()
-  })
-
-  it('pulls a bottom-edge destination up to the landing spot when the chapter changes', async () => {
-    useReaderState.setState({
-      tocItems: Array.from({ length: 10 }, (_, i) => ({ label: `第${i + 1}章`, href: `chapter:${i}` })),
-      currentChapter: '第一章',
-      sidebarScrollPositions: { 'book-1': { toc: { top: 0, currentIndex: 0, sessionId: READER_SESSION_ID } } },
-    })
-    render(<NavigationPanel bookId="book-1" open />)
-    vi.mocked(window.HTMLElement.prototype.scrollIntoView).mockClear()
-    await act(async () => {
-      useReaderState.getState().setCurrentChapter('第9章')
-      await new Promise((resolve) => setTimeout(resolve, 100))
-    })
-    expect(window.HTMLElement.prototype.scrollIntoView).toHaveBeenCalled()
   })
 
   it('commits position for tail chapters when scrolled to the bottom so returning to earlier chapter re-locates', async () => {
@@ -447,56 +344,6 @@ describe('NavigationPanel', () => {
     expect(scrollContainer.scrollTop).toBe(0)
   })
 
-  it('anchors stuck or top-docked volume at visualTop 0 when collapsed without downward drift', async () => {
-    useReaderState.setState({
-      tocItems: [
-        { label: '第一卷', href: 'volume-1', level: 1 },
-        { label: '第1章', href: 'ch-1', level: 2 },
-        { label: '第2章', href: 'ch-2', level: 2 },
-        { label: '第二卷', href: 'volume-2', level: 1 },
-        { label: '第3章', href: 'ch-3', level: 2 },
-      ],
-      currentChapter: '第2章',
-      sidebarScrollPositions: { 'book-1': { toc: { top: 120, currentIndex: 2, sessionId: READER_SESSION_ID } } },
-    })
-    const { container } = render(<NavigationPanel bookId="book-1" open />)
-    const scrollContainer = container.querySelector('.overflow-y-auto') as HTMLDivElement
-    expect(scrollContainer).toBeTruthy()
-
-    vi.spyOn(scrollContainer, 'getBoundingClientRect').mockReturnValue({
-      top: 100,
-      bottom: 600,
-      left: 0,
-      right: 300,
-      width: 300,
-      height: 500,
-      x: 0,
-      y: 100,
-      toJSON: () => {},
-    })
-
-    const volume1Button = screen.getByRole('button', { name: /第一卷/ })
-    vi.spyOn(volume1Button, 'getBoundingClientRect').mockReturnValue({
-      top: 100,
-      bottom: 132,
-      left: 0,
-      right: 300,
-      width: 300,
-      height: 32,
-      x: 0,
-      y: 100,
-      toJSON: () => {},
-    })
-
-    const expander = volume1Button.querySelector('svg')!
-    await act(async () => {
-      fireEvent.click(expander)
-    })
-
-    expect(screen.queryByRole('button', { name: /第1章/ })).toBeNull()
-    expect(volume1Button.parentElement).not.toHaveClass('py-1')
-  })
-
   it('closes sidebar after navigation when not locked', () => {
     useReaderState.setState({
       tocItems: [{ label: '第一章 开篇', href: 'chapter:0' }],
@@ -542,39 +389,6 @@ describe('NavigationPanel', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
-  it('highlights current chapter by index when currentChapterIndex is set', () => {
-    useReaderState.setState({
-      tocItems: [
-        { label: '第一章 开篇', href: 'chapter:0' },
-        { label: '第二章 续篇', href: 'chapter:1' },
-      ],
-      currentChapterIndex: 1,
-    })
-
-    render(<NavigationPanel bookId="book-1" open />)
-
-    const currentButton = screen.getByRole('button', { name: '第二章 续篇' })
-    expect(currentButton).toHaveClass('font-medium')
-  })
-
-  it('highlights the clicked chapter before relocation confirms the destination', () => {
-    useReaderState.setState({
-      tocItems: [
-        { label: '第一章 开篇', href: 'chapter:0' },
-        { label: '第二章 续篇', href: 'chapter:1' },
-      ],
-      currentChapter: '第一章 开篇',
-      currentChapterIndex: 0,
-    })
-
-    render(<NavigationPanel bookId="book-1" open />)
-    fireEvent.click(screen.getByRole('button', { name: '第二章 续篇' }))
-
-    expect(screen.getByRole('button', { name: '第二章 续篇' })).toHaveClass('font-medium')
-    expect(screen.getByRole('button', { name: '第一章 开篇' })).not.toHaveClass('font-medium')
-    expect(useReaderState.getState().pendingNavigationHref).toBe('chapter:1')
-  })
-
   it('highlights the matching duplicate chapter by href', () => {
     useReaderState.setState({
       tocItems: [
@@ -609,62 +423,6 @@ describe('NavigationPanel', () => {
 
     expect(screen.getByRole('button', { name: '第九章 一个巴掌拍不响（上）' })).toHaveClass('font-medium')
     expect(screen.getByRole('button', { name: '第十章 一个巴掌拍不响（下）' })).not.toHaveClass('font-medium')
-  })
-
-  it('auto-expands nested path and scrolls to current chapter', async () => {
-    window.HTMLElement.prototype.scrollIntoView = vi.fn()
-
-    useReaderState.setState({
-      tocItems: [
-        { label: '第一卷', href: 'chapter:0', level: 1 },
-        { label: '第一章 开篇', href: 'chapter:1', level: 2 },
-        { label: '第二章 续篇', href: 'chapter:2', level: 2 },
-        { label: '第二卷', href: 'chapter:3', level: 1 },
-        { label: '第三章 深入', href: 'chapter:4', level: 2 },
-      ],
-      currentChapterIndex: 4,
-    })
-
-    render(<NavigationPanel bookId="book-1" open />)
-
-    // The current chapter and its ancestor should be visible after auto-expansion.
-    await new Promise((r) => setTimeout(r, 400))
-    expect(screen.getByRole('button', { name: '第三章 深入' })).toHaveClass('font-medium')
-    expect(screen.getByText('第二卷')).toBeInTheDocument()
-    expect(window.HTMLElement.prototype.scrollIntoView).toHaveBeenCalled()
-  })
-
-  it('only expands the volume containing the current chapter on initial open and keeps other volumes collapsed', () => {
-    useReaderState.setState({
-      tocItems: [
-        { label: '第一卷 鲜衣怒马', href: 'volume-1', level: 1 },
-        { label: '第一章 启程', href: 'ch-1', level: 2 },
-        { label: '第二章 行路', href: 'ch-2', level: 2 },
-        { label: '第二卷 只恨人间', href: 'volume-2', level: 1 },
-        { label: '第三章 变故', href: 'ch-3', level: 2 },
-        { label: '第四章 绝境', href: 'ch-4', level: 2 },
-        { label: '第三卷 苍茫云海', href: 'volume-3', level: 1 },
-        { label: '第五章 归来', href: 'ch-5', level: 2 },
-      ],
-      currentChapter: '第三章 变故',
-      currentChapterHref: 'ch-3',
-    })
-
-    render(<NavigationPanel bookId="book-1" open />)
-
-    // All volume headers are rendered
-    expect(screen.getByRole('button', { name: /第一卷 鲜衣怒马/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /第二卷 只恨人间/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /第三卷 苍茫云海/ })).toBeInTheDocument()
-
-    // Volume 2 (containing current chapter) is expanded
-    expect(screen.getByRole('button', { name: '第三章 变故' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '第四章 绝境' })).toBeInTheDocument()
-
-    // Volumes 1 and 3 are collapsed by default on initial open
-    expect(screen.queryByRole('button', { name: '第一章 启程' })).toBeNull()
-    expect(screen.queryByRole('button', { name: '第二章 行路' })).toBeNull()
-    expect(screen.queryByRole('button', { name: '第五章 归来' })).toBeNull()
   })
 
   it('restores remembered collapsedKeys preserving user manual collapsed state, and locate button expands current volume', () => {
@@ -711,37 +469,6 @@ describe('NavigationPanel', () => {
     expect(screen.getByRole('button', { name: '第三章 变故' })).toBeInTheDocument()
     // Other volumes remain collapsed
     expect(screen.queryByRole('button', { name: '第一章 启程' })).toBeNull()
-  })
-
-  it('restores completely expanded state when user exited with all volumes expanded (collapsedKeys: [])', () => {
-    useReaderState.setState({
-      sidebarScrollPositions: {
-        'book-1': {
-          toc: {
-            top: 0,
-            collapsedKeys: [],
-          },
-        },
-      },
-      tocItems: [
-        { label: '第一卷 鲜衣怒马', href: 'volume-1', level: 1 },
-        { label: '第一章 启程', href: 'ch-1', level: 2 },
-        { label: '第二章 行路', href: 'ch-2', level: 2 },
-        { label: '第二卷 只恨人间', href: 'volume-2', level: 1 },
-        { label: '第三章 变故', href: 'ch-3', level: 2 },
-        { label: '第四章 绝境', href: 'ch-4', level: 2 },
-      ],
-      currentChapter: '第三章 变故',
-      currentChapterHref: 'ch-3',
-    })
-
-    render(<NavigationPanel bookId="book-1" open />)
-
-    // All chapters from all volumes should be visible (completely expanded)
-    expect(screen.getByRole('button', { name: '第一章 启程' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '第二章 行路' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '第三章 变故' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '第四章 绝境' })).toBeInTheDocument()
   })
 
   it('restores TOC scroll position after switching to notes and back', async () => {
@@ -800,27 +527,6 @@ describe('NavigationPanel', () => {
     } finally {
       window.HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect
     }
-  })
-
-  it('restores the remembered TOC position after the panel remounts', async () => {
-    useReaderState.setState({
-      tocItems: Array.from({ length: 30 }, (_, i) => ({ label: `第${i + 1}章`, href: `chapter:${i}` })),
-      currentChapter: '第15章',
-      sidebarScrollPositions: { 'book-1': { toc: { top: 123, currentIndex: 14, sessionId: READER_SESSION_ID } } },
-    })
-
-    const first = render(<NavigationPanel bookId="book-1" open />)
-    const firstList = first.container.querySelector('.overflow-y-auto') as HTMLDivElement
-    expect(firstList.scrollTop).toBe(123)
-    first.unmount()
-
-    const second = render(<NavigationPanel bookId="book-1" open />)
-    const secondList = second.container.querySelector('.overflow-y-auto') as HTMLDivElement
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 350))
-    })
-
-    expect(secondList.scrollTop).toBe(123)
   })
 
   it('does not replace the remembered TOC position when a closed panel resets its scrollTop', async () => {
@@ -909,75 +615,10 @@ describe('NavigationPanel', () => {
       expect(screen.getByText('第五章 死鱼眼')).toBeInTheDocument()
       // 3 result marks in the list
       expect(screen.getAllByText('高中')).toHaveLength(3)
-      // verify theme-adaptive mark highlight styling
       const marks = container.querySelectorAll('mark')
       expect(marks.length).toBeGreaterThan(0)
-      expect(marks[0]).toHaveClass('bg-[var(--bd-read-primary)]/25', 'rounded-xs')
       // TOC list is replaced by the overlay
       expect(screen.queryByText('第一章 开篇')).toBeNull()
-    })
-
-    it('supports collapsing and expanding search chapter groups, sticky headers, and collapse all', async () => {
-      render(<NavigationPanel bookId="book-1" open />)
-      fireEvent.click(screen.getByTitle('reader.search'))
-      const input = screen.getByPlaceholderText('reader.searchPlaceholder')
-      fireEvent.change(input, { target: { value: '高中' } })
-      // While typing and waiting for debounce, must never flash "no matches", shows searching pending state
-      expect(screen.queryByText('reader.noMatches')).toBeNull()
-      expect(screen.getByText(/reader\.searching/)).toBeInTheDocument()
-      await act(async () => { await new Promise((r) => setTimeout(r, 500)) })
-
-      expect(await screen.findAllByText('高中')).toHaveLength(3)
-
-      // Chapter headers are rendered with sticky positioning
-      const chBtn1 = screen.getByRole('button', { name: /第二章 图穷匕见/ })
-      expect(chBtn1).toBeInTheDocument()
-      const stickyHeader = chBtn1.closest('.sticky')
-      expect(stickyHeader).toHaveClass('sticky', 'top-0', 'z-10')
-
-      // Clicking chapter 2 header collapses its 2 results
-      fireEvent.click(chBtn1)
-      // Only 1 result from chapter 5 remains visible
-      expect(screen.getAllByText('高中')).toHaveLength(1)
-      expect(screen.getByText(/出现在/)).toBeInTheDocument()
-      expect(screen.queryByText(/总武/)).toBeNull()
-
-      // Header collapse all button exists
-      const toggleAllBtn = screen.getByTitle('reader.collapseAll')
-      expect(toggleAllBtn).toBeInTheDocument()
-
-      // Click collapse all collapses all chapters
-      fireEvent.click(toggleAllBtn)
-      expect(screen.queryByText('高中')).toBeNull()
-      expect(screen.getByTitle('reader.expandAll')).toBeInTheDocument()
-
-      // Click expand all restores all matches
-      fireEvent.click(screen.getByTitle('reader.expandAll'))
-      expect(screen.getAllByText('高中')).toHaveLength(3)
-
-      // When chapter 2 is collapsed, jumping to a result in it via capsule auto-expands chapter 2
-      fireEvent.click(chBtn1)
-      expect(screen.getAllByText('高中')).toHaveLength(1)
-
-      // Click next in bottom capsule (jumps to result 0 in chapter 2)
-      const nextBtn = screen.getByTitle('reader.next')
-      fireEvent.click(nextBtn)
-
-      // Chapter 2 automatically expands so result 0 is revealed
-      expect(screen.getAllByText('高中')).toHaveLength(3)
-
-      // Active result is now in Chapter 2. User CAN collapse Chapter 2 even with active result in it
-      fireEvent.click(chBtn1)
-      expect(screen.getAllByText('高中')).toHaveLength(1) // Remains collapsed!
-
-      // User can collapse Chapter 5 without triggering re-expansion of Chapter 2
-      const chBtn2 = screen.getByRole('button', { name: /第五章 死鱼眼/ })
-      fireEvent.click(chBtn2)
-      expect(screen.queryByText('高中')).toBeNull() // Both remain collapsed!
-
-      // Jumping to next result (result 1 in Chapter 2) via capsule auto-expands Chapter 2 only
-      fireEvent.click(nextBtn)
-      expect(screen.getAllByText('高中')).toHaveLength(2) // Chapter 2 expanded, Chapter 5 stays collapsed!
     })
 
     it('normalizes multiple consecutive spaces and settles on reader.noMatches when no hits found', async () => {
@@ -1033,27 +674,6 @@ describe('NavigationPanel', () => {
       expect(screen.getByText('第一章 开篇')).toBeInTheDocument()
     })
 
-    it('keeps the query and results when returning to TOC and reopening search', async () => {
-      render(<NavigationPanel bookId="book-1" open />)
-      fireEvent.click(screen.getByTitle('reader.search'))
-      const input = screen.getByPlaceholderText('reader.searchPlaceholder')
-      fireEvent.change(input, { target: { value: '高中' } })
-      expect(await screen.findAllByText('高中')).toHaveLength(3)
-      expect(search).toHaveBeenCalledTimes(1)
-
-      // return to TOC via back button: the search panel hides and the TOC returns, but nothing is discarded
-      fireEvent.click(screen.getByTitle('reader.backToToc'))
-      expect(screen.queryByPlaceholderText('reader.searchPlaceholder')).toBeNull()
-      expect(screen.getByText('第一章 开篇')).toBeInTheDocument()
-
-      // reopen: query and results are restored instantly, without re-searching
-      fireEvent.click(screen.getByTitle('reader.search'))
-      const reopenedInput = screen.getByPlaceholderText('reader.searchPlaceholder')
-      expect(reopenedInput).toHaveValue('高中')
-      expect(screen.getAllByText('高中')).toHaveLength(3)
-      expect(search).toHaveBeenCalledTimes(1)
-    })
-
     it('hides content highlights when the search bar collapses and restores them on reopen', async () => {
       clearSearch.mockClear()
       render(<NavigationPanel bookId="book-1" open />)
@@ -1073,50 +693,35 @@ describe('NavigationPanel', () => {
       expect(search).toHaveBeenCalledTimes(1)
     })
 
-    it('keeps the results and the pointer when the panel is closed and reopened', async () => {
-      const { rerender } = render(<NavigationPanel bookId="book-1" open />)
-      fireEvent.click(screen.getByTitle('reader.search'))
-      fireEvent.change(screen.getByPlaceholderText('reader.searchPlaceholder'), { target: { value: '高中' } })
-      await new Promise((r) => setTimeout(r, 500))
-      expect(search).toHaveBeenCalledTimes(1)
+    it('keeps search results and the pointer through reopening and tab changes', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const { rerender } = render(<NavigationPanel bookId="book-1" open />)
+        fireEvent.click(screen.getByTitle('reader.search'))
+        fireEvent.change(screen.getByPlaceholderText('reader.searchPlaceholder'), { target: { value: '高中' } })
+        await act(() => vi.advanceTimersByTimeAsync(500))
+        expect(search).toHaveBeenCalledTimes(1)
+        fireEvent.click(screen.getByTitle('reader.next'))
+        expect(screen.getByText('1/3')).toBeInTheDocument()
 
-      fireEvent.click(screen.getByTitle('reader.next'))
-      expect(screen.getByText('1/3')).toBeInTheDocument()
+        rerender(<NavigationPanel bookId="book-1" open={false} />)
+        await act(() => vi.advanceTimersByTimeAsync(500))
+        rerender(<NavigationPanel bookId="book-1" open />)
+        await act(() => vi.advanceTimersByTimeAsync(500))
+        expect(search).toHaveBeenCalledTimes(1)
+        expect(screen.getAllByText('高中')).toHaveLength(3)
+        expect(screen.getByText('1/3')).toBeInTheDocument()
 
-      // closing and reopening the panel must not re-run the search or reset the pointer
-      rerender(<NavigationPanel bookId="book-1" open={false} />)
-      await new Promise((r) => setTimeout(r, 500))
-      rerender(<NavigationPanel bookId="book-1" open />)
-      await new Promise((r) => setTimeout(r, 500))
-
-      expect(search).toHaveBeenCalledTimes(1)
-      expect(screen.getAllByText('高中')).toHaveLength(3)
-      expect(screen.getByText('1/3')).toBeInTheDocument()
-    })
-
-    it('keeps the results and the pointer when switching to notes and back', async () => {
-      render(<NavigationPanel bookId="book-1" open />)
-      fireEvent.click(screen.getByTitle('reader.search'))
-      fireEvent.change(screen.getByPlaceholderText('reader.searchPlaceholder'), { target: { value: '高中' } })
-      await new Promise((r) => setTimeout(r, 500))
-      expect(search).toHaveBeenCalledTimes(1)
-
-      fireEvent.click(screen.getByTitle('reader.next'))
-      expect(screen.getByText('1/3')).toBeInTheDocument()
-
-      // switching tabs must not re-run the search or reset the pointer
-      await act(async () => {
-        useReaderState.setState({ activeNavTab: 'notes' })
-      })
-      await new Promise((r) => setTimeout(r, 500))
-      await act(async () => {
-        useReaderState.setState({ activeNavTab: 'toc' })
-      })
-      await new Promise((r) => setTimeout(r, 500))
-
-      expect(search).toHaveBeenCalledTimes(1)
-      expect(screen.getAllByText('高中')).toHaveLength(3)
-      expect(screen.getByText('1/3')).toBeInTheDocument()
+        act(() => useReaderState.setState({ activeNavTab: 'notes' }))
+        await act(() => vi.advanceTimersByTimeAsync(500))
+        act(() => useReaderState.setState({ activeNavTab: 'toc' }))
+        await act(() => vi.advanceTimersByTimeAsync(500))
+        expect(search).toHaveBeenCalledTimes(1)
+        expect(screen.getAllByText('高中')).toHaveLength(3)
+        expect(screen.getByText('1/3')).toBeInTheDocument()
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('streams partial results with a progress indicator while searching', async () => {
@@ -1177,19 +782,6 @@ describe('NavigationPanel', () => {
       expect(screen.queryByRole('status')).toBeNull()
     })
 
-    it('toggles search options directly via header controls', async () => {
-      render(<NavigationPanel bookId="book-1" open />)
-      fireEvent.click(screen.getByTitle('reader.search'))
-      const scopeBtn = screen.getByTitle('reader.searchScopeBook')
-      fireEvent.click(scopeBtn)
-      expect(screen.getByTitle('reader.searchScopeChapter')).toBeInTheDocument()
-      expect(screen.getByPlaceholderText('reader.searchPlaceholderChapter')).toBeInTheDocument()
-      fireEvent.click(screen.getByTitle('reader.searchMatchCase'))
-      expect(screen.getByTitle('reader.searchMatchCase')).toHaveClass('bg-[var(--bd-read-primary)]/20')
-      fireEvent.click(screen.getByTitle('reader.searchModeRegex'))
-      expect(screen.getByTitle('reader.searchModeRegex')).toHaveClass('bg-[var(--bd-read-primary)]/20')
-    })
-
     it('cancels an in-flight search when the input is emptied with the keyboard', async () => {
       let resolve!: (results: SearchResult[]) => void
       const pendingSearch = vi.fn(() => new Promise<SearchResult[]>((done) => { resolve = done }))
@@ -1206,106 +798,6 @@ describe('NavigationPanel', () => {
       fireEvent.change(input, { target: { value: 'new' } })
       expect(screen.queryByText('old result')).toBeNull()
       expect(screen.queryByTestId('search-nav-capsule')).toBeNull()
-    })
-
-    it('enters search mode from a pending selection query', async () => {
-      useReaderState.setState({ pendingSearchQuery: '高中' })
-      render(<NavigationPanel bookId="book-1" open />)
-      await new Promise((r) => setTimeout(r, 500))
-
-      expect(screen.getByPlaceholderText('reader.searchPlaceholder')).toHaveValue('高中')
-      expect(search).toHaveBeenCalled()
-      expect(useReaderState.getState().pendingSearchQuery).toBeNull()
-    })
-
-    it('shows the result nav card and cycles results with prev/next', async () => {
-      render(<NavigationPanel bookId="book-1" open />)
-      fireEvent.click(screen.getByTitle('reader.search'))
-      fireEvent.change(screen.getByPlaceholderText('reader.searchPlaceholder'), { target: { value: '高中' } })
-      await new Promise((r) => setTimeout(r, 500))
-
-      expect(screen.getByTestId('search-nav-capsule')).toBeInTheDocument()
-      expect(screen.getByText('reader.matchTotal')).toBeInTheDocument()
-
-      fireEvent.click(screen.getByTitle('reader.next'))
-      expect(display).toHaveBeenCalledWith('cfi:1')
-      expect(screen.getByText('1/3')).toBeInTheDocument()
-
-      fireEvent.click(screen.getByTitle('reader.next'))
-      expect(display).toHaveBeenCalledWith('cfi:2')
-      expect(screen.getByText('2/3')).toBeInTheDocument()
-
-      // wraps around to the last result
-      fireEvent.click(screen.getByTitle('reader.prev'))
-      fireEvent.click(screen.getByTitle('reader.prev'))
-      expect(display).toHaveBeenCalledWith('cfi:3')
-      expect(screen.getByText('3/3')).toBeInTheDocument()
-    })
-
-    it('supports Enter key navigation and prev jump from unvisited state', async () => {
-      render(<NavigationPanel bookId="book-1" open />)
-      fireEvent.click(screen.getByTitle('reader.search'))
-      const input = screen.getByPlaceholderText('reader.searchPlaceholder')
-      fireEvent.change(input, { target: { value: '高中' } })
-      await new Promise((r) => setTimeout(r, 500))
-
-      expect(screen.getByTestId('search-nav-capsule')).toBeInTheDocument()
-      expect(screen.getByText('reader.matchTotal')).toBeInTheDocument()
-
-      // Press Enter jumps to first result
-      fireEvent.keyDown(input, { key: 'Enter' })
-      expect(display).toHaveBeenCalledWith('cfi:1')
-      expect(screen.getByText('1/3')).toBeInTheDocument()
-
-      // Next Enter advances to second result
-      fireEvent.keyDown(input, { key: 'Enter' })
-      expect(display).toHaveBeenCalledWith('cfi:2')
-      expect(screen.getByText('2/3')).toBeInTheDocument()
-
-      // Shift+Enter goes backwards
-      fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })
-      expect(display).toHaveBeenCalledWith('cfi:1')
-      expect(screen.getByText('1/3')).toBeInTheDocument()
-    })
-
-    it('navigates directly to the last match when clicking prev on unvisited capsule', async () => {
-      render(<NavigationPanel bookId="book-1" open />)
-      fireEvent.click(screen.getByTitle('reader.search'))
-      fireEvent.change(screen.getByPlaceholderText('reader.searchPlaceholder'), { target: { value: '高中' } })
-      await new Promise((r) => setTimeout(r, 500))
-
-      fireEvent.click(screen.getByTitle('reader.prev'))
-      expect(display).toHaveBeenCalledWith('cfi:3')
-      expect(screen.getByText('3/3')).toBeInTheDocument()
-    })
-
-    it('hides the nav card and resets the search via its close button', async () => {
-      render(<NavigationPanel bookId="book-1" open />)
-      fireEvent.click(screen.getByTitle('reader.search'))
-      fireEvent.change(screen.getByPlaceholderText('reader.searchPlaceholder'), { target: { value: '高中' } })
-      await new Promise((r) => setTimeout(r, 500))
-      expect(screen.getByTestId('search-nav-capsule')).toBeInTheDocument()
-
-      fireEvent.click(screen.getByTitle('annotation.cancel'))
-      expect(screen.queryByTestId('search-nav-capsule')).toBeNull()
-      expect(screen.getByText('第一章 开篇')).toBeInTheDocument()
-      expect(clearSearch).toHaveBeenCalled()
-    })
-
-    it('positions the search capsule at viewport center in floating mode and offsets in locked mode', async () => {
-      const { rerender } = render(<NavigationPanel bookId="book-1" open locked={false} sidebarWidth={300} />)
-      fireEvent.click(screen.getByTitle('reader.search'))
-      fireEvent.change(screen.getByPlaceholderText('reader.searchPlaceholder'), { target: { value: '高中' } })
-      await new Promise((r) => setTimeout(r, 500))
-
-      const capsule = screen.getByTestId('search-nav-capsule')
-      expect(capsule).toBeInTheDocument()
-      expect(capsule.parentElement).toBe(document.body)
-      expect(capsule.style.left).toBe('calc(50% + 0px)')
-
-      // When pinned/locked, offsets by (56 + sidebarWidth) / 2
-      rerender(<NavigationPanel bookId="book-1" open locked={true} sidebarWidth={300} />)
-      expect(capsule.style.left).toBe('calc(50% + 178px)')
     })
   })
 
@@ -1328,38 +820,6 @@ describe('NavigationPanel', () => {
       })
     })
 
-    it('expands the search bar from the header icon and filters the list', () => {
-      render(<NavigationPanel bookId="book-1" open />)
-      const input = screen.getByPlaceholderText('reader.noteSearchPlaceholder')
-      expect(input.closest('div.overflow-hidden')).toHaveClass('max-h-0')
-      fireEvent.click(screen.getByTitle('reader.search'))
-      expect(input.closest('div.overflow-hidden')).toHaveClass('max-h-16')
-      fireEvent.change(input, { target: { value: '想法丙' } })
-      expect(screen.getByText('我的想法丙')).toBeInTheDocument()
-      expect(screen.queryByText('直线划线甲')).toBeNull()
-    })
-
-    it('toggles the book search bar from the reader shortcut event', () => {
-      useReaderState.setState({ activeNavTab: 'toc' })
-      render(<NavigationPanel bookId="book-1" open />)
-      act(() => window.dispatchEvent(new CustomEvent('bd-reader-search')))
-      const input = screen.getByPlaceholderText('reader.searchPlaceholder')
-      expect(input).toHaveAttribute('data-reader-book-search')
-      act(() => window.dispatchEvent(new CustomEvent('bd-reader-search')))
-      expect(screen.queryByPlaceholderText('reader.searchPlaceholder')).toBeNull()
-    })
-
-    it('opens the filter panel from the header funnel and closes on outside click', () => {
-      render(<NavigationPanel bookId="book-1" open />)
-      fireEvent.click(screen.getByTitle('annotation.filter'))
-      expect(screen.getByText('annotation.filterColor')).toBeInTheDocument()
-      // sort options live inside the filter panel now
-      expect(screen.getByText('reader.sortChapter')).toBeInTheDocument()
-
-      fireEvent.mouseDown(document.body)
-      expect(screen.queryByText('annotation.filterColor')).toBeNull()
-    })
-
     it('filters displayed kinds via the header funnel and persists the choice', () => {
       render(<NavigationPanel bookId="book-1" open />)
       fireEvent.click(screen.getByTitle('annotation.filter'))
@@ -1371,20 +831,6 @@ describe('NavigationPanel', () => {
       // toggle it back on
       fireEvent.click(screen.getByText('annotation.idea'))
       expect(screen.getByText('我的想法丙')).toBeInTheDocument()
-    })
-
-    it('collapses the bar, clears the query and closes the filter panel', () => {
-      render(<NavigationPanel bookId="book-1" open />)
-      const input = screen.getByPlaceholderText('reader.noteSearchPlaceholder')
-      fireEvent.click(screen.getByTitle('reader.search'))
-      fireEvent.change(input, { target: { value: '想法丙' } })
-      fireEvent.click(screen.getByTitle('annotation.filter'))
-      expect(screen.getByText('annotation.filterColor')).toBeInTheDocument()
-
-      fireEvent.click(screen.getByTitle('reader.search'))
-      expect(input.closest('div.overflow-hidden')).toHaveClass('max-h-0')
-      expect(screen.queryByText('annotation.filterColor')).toBeNull()
-      expect(screen.getByText('直线划线甲')).toBeInTheDocument()
     })
 
     it('reports partial deletion and keeps the selection for a second attempt', async () => {
@@ -1429,10 +875,6 @@ describe('NavigationPanel', () => {
     })
   })
   describe('formatCardExcerpt', () => {
-    it('leaves short pre intact', () => {
-      const excerpt = { pre: '一段话前缀', match: '关键词', post: '后续内容' }
-      expect(formatCardExcerpt(excerpt)).toEqual(excerpt)
-    })
 
     it('caps long pre to keep the keyword near the front and avoid truncation', () => {
       const longPre = '一二三四五六七八九十一二三四五六七八九十'

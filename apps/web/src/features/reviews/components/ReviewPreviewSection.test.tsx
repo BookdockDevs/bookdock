@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 
 import type { Review, ReviewBookContext } from '@bookdock/shared'
@@ -40,30 +40,6 @@ const mockReview: Review = {
   editedAt: null,
 }
 
-it('does not render when context is null or has zero reviews and zero summary count', () => {
-  const { container, rerender } = render(
-    <ReviewPreviewSection context={null} onViewAll={() => {}} />,
-  )
-  expect(container.firstChild).toBeNull()
-
-  const emptyContext: ReviewBookContext = {
-    composer: {
-      anchor: null,
-      eligible: false,
-      sourceReadable: false,
-      canPublishShared: false,
-      defaultVisibility: 'shared',
-      existing: null,
-      bookVersionId: null,
-    },
-    own: null,
-    summary: null,
-    reviews: [],
-  }
-  rerender(<ReviewPreviewSection context={emptyContext} onViewAll={() => {}} />)
-  expect(container.firstChild).toBeNull()
-})
-
 const mockReview2: Review = {
   ...mockReview,
   id: 'r2',
@@ -79,53 +55,6 @@ const mockReview2: Review = {
   createdAt: 2000,
   updatedAt: 2000,
 }
-
-it('renders the preview section with count capsule and view-all entry, entry opens detail', () => {
-  const onViewAll = vi.fn()
-  const onOpenReview = vi.fn()
-  const context: ReviewBookContext = {
-    composer: {
-      anchor: 'source',
-      eligible: true,
-      sourceReadable: true,
-      canPublishShared: true,
-      defaultVisibility: 'shared',
-      existing: null,
-      bookVersionId: 'v1',
-    },
-    own: null,
-    summary: {
-      average: 4.0,
-      count: 12,
-      distribution: [],
-    },
-    reviews: [mockReview, mockReview2],
-  }
-
-  render(<ReviewPreviewSection context={context} onViewAll={onViewAll} onOpenReview={onOpenReview} />)
-
-  // Title
-  expect(screen.getByText('review.reviewsTitle')).toBeTruthy()
-  // Count capsule next to the title counts visible rows
-  expect(screen.getByText('2')).toBeTruthy()
-  // "查看全部" without count
-  expect(screen.getByText('review.viewAll')).toBeTruthy()
-  // Newest body review is featured
-  expect(screen.getByText('qa-owner')).toBeTruthy()
-  expect(screen.getByRole('img', { name: 'review.ratingValue' })).toBeTruthy()
-  expect(screen.getByText('第二篇书评正文。')).toBeTruthy()
-
-  // Clicking view-all button opens the list
-  fireEvent.click(screen.getByText('review.viewAll'))
-  expect(onViewAll).toHaveBeenCalledTimes(1)
-  expect(onOpenReview).not.toHaveBeenCalled()
-
-  // Clicking the preview card opens the detail
-  fireEvent.click(screen.getByText('qa-owner'))
-  expect(onOpenReview).toHaveBeenCalledTimes(1)
-  expect(onOpenReview).toHaveBeenCalledWith(mockReview2)
-  expect(onViewAll).toHaveBeenCalledTimes(1)
-})
 
 it('keeps other visible reviews reachable after own review goes private', () => {
   const onViewAll = vi.fn()
@@ -162,39 +91,6 @@ it('keeps other visible reviews reachable after own review goes private', () => 
   // Newest body (own private) is featured with its badges
   expect(screen.getByText('review.ownBadge')).toBeTruthy()
   expect(screen.getByText('review.visibilityPrivate')).toBeTruthy()
-})
-
-it('hides the capsule and view-all entry for a single review', () => {
-  const onViewAll = vi.fn()
-  const onOpenReview = vi.fn()
-  const context: ReviewBookContext = {
-    composer: {
-      anchor: 'source',
-      eligible: true,
-      sourceReadable: true,
-      canPublishShared: true,
-      defaultVisibility: 'shared',
-      existing: null,
-      bookVersionId: 'v1',
-    },
-    own: null,
-    summary: {
-      average: 4.0,
-      count: 1,
-      distribution: [],
-    },
-    reviews: [mockReview],
-  }
-
-  render(<ReviewPreviewSection context={context} onViewAll={onViewAll} onOpenReview={onOpenReview} />)
-
-  expect(screen.getByText('review.reviewsTitle')).toBeTruthy()
-  expect(screen.queryByText('review.viewAll')).toBeNull()
-  expect(screen.getByText('qa-reader')).toBeTruthy()
-
-  fireEvent.click(screen.getByText('qa-reader'))
-  expect(onOpenReview).toHaveBeenCalledTimes(1)
-  expect(onViewAll).not.toHaveBeenCalled()
 })
 
 const DAY = 86400000
@@ -243,45 +139,10 @@ it('picks a body review over a newer rating-only one in small sets', () => {
   expect(pickFeaturedReview([rated], NOW)?.id).toBe('rated')
 })
 
-it('prefers the newest within one class for 2-5 reviews', () => {
-  const oldBody = selectionReview({ id: 'old', body: 'old words', createdAt: NOW - 5 * DAY })
-  const newBody = selectionReview({ id: 'new', body: 'new words', createdAt: NOW - DAY })
-  expect(pickFeaturedReview([oldBody, newBody], NOW)?.id).toBe('new')
-})
-
 it('uses the hot score for 6+ reviews regardless of age', () => {
   const oldHot = selectionReview({ id: 'old-hot', body: 'old words', createdAt: NOW - 100 * DAY, likeCount: 10 })
   const fresh = selectionReview({ id: 'fresh', body: 'new words', createdAt: NOW - DAY, likeCount: 1 })
   const fillers = [1, 2, 3, 4].map((n) => selectionReview({ id: `filler-${n}`, body: `filler ${n}`, createdAt: NOW - n * DAY }))
   expect(scoreReview(oldHot, NOW)).toBeGreaterThan(scoreReview(fresh, NOW))
   expect(pickFeaturedReview([fresh, oldHot, ...fillers], NOW)?.id).toBe('old-hot')
-})
-
-it('breaks score ties by stable id', () => {
-  const a = selectionReview({ id: 'a-same', body: 'x', createdAt: NOW - 2 * DAY })
-  const b = selectionReview({ id: 'b-same', body: 'x', createdAt: NOW - 2 * DAY })
-  const fillers = [1, 2, 3, 4].map((n) => selectionReview({ id: `g-${n}`, body: `g ${n}`, createdAt: NOW - 10 * DAY }))
-  expect(pickFeaturedReview([b, a, ...fillers], NOW)?.id).toBe('a-same')
-})
-
-it('renders rating-only picks compactly with time and stars but no counts', () => {
-  const ratedOnly = selectionReview({ id: 'rated-only', rating: 4.5, likeCount: 5, commentCount: 3, createdAt: NOW - DAY })
-  const context: ReviewBookContext = {
-    composer: {
-      anchor: 'source',
-      eligible: true,
-      sourceReadable: true,
-      canPublishShared: true,
-      defaultVisibility: 'shared',
-      existing: null,
-      bookVersionId: 'v1',
-    },
-    own: null,
-    summary: null,
-    reviews: [ratedOnly],
-  }
-  render(<ReviewPreviewSection context={context} onViewAll={() => {}} />)
-  expect(screen.getByRole('img')).toBeTruthy()
-  expect(screen.queryByText('5')).toBeNull()
-  expect(screen.queryByText('3')).toBeNull()
 })

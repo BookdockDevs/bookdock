@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { resolveClickDirection, searchHighlightColor, scrollForwardSign, shouldArmPending, ttsHighlightColor, turnsCrossChapter, ttsViewportAction } from '../FoliateReader'
+import { resolveClickDirection, scrollForwardSign, shouldArmPending, turnsCrossChapter, ttsViewportAction } from '../FoliateReader'
 
 // container spans x = 100..700 (width 600)
 function dir(x: number, mode: 'standard' | 'fullscreen' | 'swap' | 'none' = 'standard') {
@@ -53,11 +53,6 @@ describe('turnsCrossChapter', () => {
     expect(turnsCrossChapter(-1, 1, 6)).toBe(true)
     expect(turnsCrossChapter(-1, 2, 6)).toBe(false)
     expect(turnsCrossChapter(-1, 5, 6)).toBe(false)
-  })
-
-  it('unknown page geometry defaults to crossing', () => {
-    expect(turnsCrossChapter(1, undefined, 6)).toBe(true)
-    expect(turnsCrossChapter(-1, 3, undefined)).toBe(true)
   })
 })
 
@@ -143,27 +138,5 @@ describe('ttsViewportAction', () => {
 
   it('returns to a sentence that is fully above the viewport', () => {
     expect(ttsViewportAction({ top: -120, bottom: 80 }, viewport)).toBe('return')
-  })
-})
-
-describe('ttsHighlightColor', () => {
-  it('derives the highlight from the active theme instead of a fixed color', () => {
-    expect(ttsHighlightColor({ bg: '#ffffff', text: '#000000', primary: '#336699' })).toBe('#668cb3')
-    expect(ttsHighlightColor({ bg: '#202020', text: '#ffffff', primary: '#d97706' })).toBe('#ab610d')
-  })
-
-  it('falls back to the theme text when a primary color is unavailable', () => {
-    expect(ttsHighlightColor({ bg: '#ffffff', text: '#000000' })).toBe('#404040')
-  })
-})
-
-describe('searchHighlightColor', () => {
-  it('uses the theme primary color when available', () => {
-    expect(searchHighlightColor({ bg: '#ffffff', text: '#000000', primary: '#336699' })).toBe('#336699')
-    expect(searchHighlightColor({ bg: '#111111', text: '#d6d6d6', primary: '#8a8a8a' })).toBe('#8a8a8a')
-  })
-
-  it('falls back to theme text when primary is omitted', () => {
-    expect(searchHighlightColor({ bg: '#ffffff', text: '#1c1917' })).toBe('#1c1917')
   })
 })

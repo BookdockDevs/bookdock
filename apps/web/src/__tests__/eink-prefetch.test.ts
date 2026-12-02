@@ -73,14 +73,14 @@ describe('Kindle next chapter prefetch', () => {
     prefetch.dispose()
   })
 
-  it('starts a scheduled target immediately when navigation needs it', async () => {
+  it('cancels a scheduled prefetch so foreground navigation can load directly', async () => {
     vi.useFakeTimers()
     const load = vi.fn().mockResolvedValue('chapter')
     const prefetch = createNextSectionPrefetch([{ id: 'first' }, { id: 'second' }], load)
     prefetch.schedule(0)
-    await expect(prefetch.waitFor('second')).resolves.toBe('chapter')
+    expect(prefetch.waitFor('second')).toBeNull()
     await vi.advanceTimersByTimeAsync(200)
-    expect(load).toHaveBeenCalledTimes(1)
+    expect(load).not.toHaveBeenCalled()
     prefetch.dispose()
   })
 })

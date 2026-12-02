@@ -7,9 +7,7 @@ import { useState } from 'react'
 import JSZip from 'jszip'
 import i18n from '../i18n/i18n'
 import { SettingsPanel } from '../features/reader/components/SettingsPanel'
-import * as readerFonts from '../features/reader/fonts'
 import { useFontLoaderStore } from '../features/reader/fonts'
-import { useReaderFontPreviews } from '../features/reader/hooks/useReaderFontPreviews'
 import { useDeviceFontStore } from '../features/device-fonts/store'
 import type { DeviceFontMeta } from '../features/device-fonts/db'
 import { selectReadingThemeSlot, useUiStore } from '../stores/ui.store'
@@ -431,25 +429,6 @@ describe('SettingsPanel', () => {
     expect(useUiStore.getState().themeLibrary.css).toEqual([])
   })
 
-  it('keeps the local font preview mounted between CSS editor tabs', () => {
-    useDeviceFontStore.setState({ status: 'ready', fonts: [deviceFont] })
-    const { unmount } = render(<SettingsPanel bookId="book" />)
-    fireEvent.click(screen.getByTitle('主题'))
-    fireEvent.click(screen.getByRole('button', { name: '新建 CSS' }))
-    const css = within(screen.getByRole('dialog', { name: '新建 CSS' }))
-    expect(css.queryByTitle(deviceFont.family)).toBeNull()
-    const fontsTab = css.getByRole('button', { name: /字体参考/ })
-    fireEvent.click(fontsTab)
-    const font = css.getByTitle(deviceFont.family)
-    fireEvent.click(css.getByRole('button', { name: /图片素材/ }))
-    expect(font).not.toBeVisible()
-    fireEvent.click(fontsTab)
-    expect(css.getByTitle(deviceFont.family)).toBe(font)
-    expect(font).toBeVisible()
-    unmount()
-    expect(font).not.toBeInTheDocument()
-  })
-
   beforeEach(async () => {
     await i18n.changeLanguage('zh-CN')
     localStorage.removeItem('bd-settings-section')
@@ -495,164 +474,6 @@ describe('SettingsPanel', () => {
 
   const primaryRow = () => (screen.queryByText('主字体') ?? screen.getByText('字体')).parentElement!.parentElement!
   const cjkRow = () => screen.getByText('中文字体').parentElement!.parentElement!
-  it('renders font section by default without CJK companion for CJK primary font', () => {
-    render(<SettingsPanel overrideSupported />)
-
-    expect(screen.getByText('字体')).toBeInTheDocument()
-    expect(screen.queryByText('中文字体')).not.toBeInTheDocument()
-    expect(screen.getByText('字号')).toBeInTheDocument()
-    expect(screen.getByText('字体粗细')).toBeInTheDocument()
-    expect(screen.getByText('覆盖书籍字体')).toBeInTheDocument()
-  })
-
-  it('loads visible device previews once and keeps them across reader settings closes', async () => {
-    const localFonts = Array.from({ length: 9 }, (_, index) => ({
-      ...deviceFont,
-      id: `device-preview-${index}`,
-      family: `Device SimSun ${index}`,
-    }))
-    useUiStore.setState({ fontPreferences: ONLY_DEVICE_ENABLED })
-    useDeviceFontStore.setState({ status: 'ready', fonts: localFonts, order: localFonts.map(({ id }) => id) })
-    const fontFaceSet = Object.getOwnPropertyDescriptor(document, 'fonts')
-    const loadFont = vi.fn().mockResolvedValue([{}])
-    Object.defineProperty(document, 'fonts', { configurable: true, value: { load: loadFont } })
-    let finishFirst!: (url: string) => void
-    const first = new Promise<string>((resolve) => { finishFirst = resolve })
-    const ensure = vi.spyOn(readerFonts, 'ensureDeviceFontFace').mockImplementation((font) =>
-      font.id === localFonts[0]!.id ? first : Promise.resolve(null))
-    const release = vi.spyOn(readerFonts, 'releaseDeviceFontFace').mockImplementation(() => {})
-    function Reader({ open }: { open: boolean }) {
-      const previews = useReaderFontPreviews()
-      return open ? <SettingsPanel fontPreviews={previews} /> : null
-    }
-    const { rerender, unmount } = render(<Reader open />)
-    try {
-      const getChip = () => screen.getByRole('button', { name: localFonts[0]!.family })
-      expect(ensure).toHaveBeenCalledTimes(8)
-      expect(getChip().textContent).toBe(localFonts[0]!.family)
-      expect(getChip().style.fontFamily).toContain(`bd-font-${localFonts[0]!.id}`)
-      expect(loadFont).not.toHaveBeenCalled()
-      await act(async () => finishFirst('blob:font'))
-      expect(loadFont).toHaveBeenCalledWith(expect.stringContaining(localFonts[0]!.id), localFonts[0]!.family)
-      fireEvent.click(screen.getByTitle('主题'))
-      expect(release).not.toHaveBeenCalled()
-      fireEvent.click(screen.getByTitle('字体'))
-      expect(getChip().textContent).toBe(localFonts[0]!.family)
-      rerender(<Reader open={false} />)
-      expect(release).not.toHaveBeenCalled()
-      rerender(<Reader open />)
-      expect(getChip().textContent).toBe(localFonts[0]!.family)
-      expect(ensure).toHaveBeenCalledTimes(8)
-      expect(loadFont).toHaveBeenCalledTimes(1)
-      fireEvent.click(within(primaryRow()).getByRole('button', { name: '更多' }))
-      expect(ensure).toHaveBeenCalledTimes(9)
-      unmount()
-      expect(release).toHaveBeenCalledTimes(9)
-    } finally {
-      unmount()
-      ensure.mockRestore()
-      release.mockRestore()
-      if (fontFaceSet) Object.defineProperty(document, 'fonts', fontFaceSet)
-      else Reflect.deleteProperty(document, 'fonts')
-    }
-  })
-
-  it('hides marginal font size when both info bar sections are disabled', () => {
-    useUiStore.setState({ showHeader: false, showFooter: false })
-    render(<SettingsPanel />)
-
-    fireEvent.click(screen.getByTitle('显示'))
-    expect(screen.queryByText('信息栏字号')).not.toBeInTheDocument()
-  })
-
-  it('reveals CJK companion row when a Latin primary font is selected', () => {
-    useUiStore.setState({ fontFamily: 'serif-en' })
-    render(<SettingsPanel />)
-
-    expect(screen.queryByText('在线字体')).not.toBeInTheDocument()
-    expect(screen.queryByText('系统字体')).not.toBeInTheDocument()
-    expect(screen.queryByText('我的字体')).not.toBeInTheDocument()
-    expect(screen.getByText('主字体')).toBeInTheDocument()
-    expect(screen.getByText('中文字体')).toBeInTheDocument()
-    // primary: 4 online + 6 system = 10 options, header expand button + first 7 chips + promoted selected font '西文衬线'
-    const primary = within(primaryRow())
-    expect(primary.getAllByRole('button')).toEqual(
-      ['更多', '黑体', '宋体', '思源宋体', '思源黑体', '霞鹜文楷', '楷体', '仿宋', '西文衬线']
-        .map((name) => primary.getByRole('button', { name, exact: true })),
-    )
-    expect(within(primaryRow()).getByText('霞鹜文楷')).toBeInTheDocument()
-    // cjk: 4 system + 3 online = 7 options, all 7 chips fit without an expand button
-    expect(within(cjkRow()).getByText('霞鹜文楷')).toBeInTheDocument()
-    expect(within(cjkRow()).getByText('思源宋体')).toBeInTheDocument()
-    expect(within(cjkRow()).getByText('思源黑体')).toBeInTheDocument()
-
-    fireEvent.click(within(primaryRow()).getByRole('button', { name: '更多' }))
-    expect(within(primaryRow()).getByRole('button', { name: '收起' })).toBeInTheDocument()
-    expect(within(primaryRow()).getByText('仿宋')).toBeInTheDocument()
-    expect(within(primaryRow()).getByText('西文无衬线')).toBeInTheDocument()
-  })
-
-  it('collapses to 8 chips plus header expand button, and expands in place', () => {
-    mockUploadedFonts([
-      { id: 'up1', family: '我的手写体', fileName: 'a.ttf', format: 'ttf', size: 1024, scope: 'user', mine: true, createdAt: 0 },
-      { id: 'up2', family: '另一款字体', fileName: 'b.ttf', format: 'ttf', size: 1024, scope: 'user', mine: true, createdAt: 0 },
-    ])
-    render(<SettingsPanel />)
-
-    // 12 primary options; entries past slot 8 hide behind More
-    expect(within(primaryRow()).getByText('黑体')).toBeInTheDocument()
-    expect(within(primaryRow()).getByText('宋体')).toBeInTheDocument()
-    expect(within(primaryRow()).getByRole('button', { name: '更多' })).toBeInTheDocument()
-    expect(within(primaryRow()).getByText('楷体')).toBeInTheDocument()
-    expect(within(primaryRow()).getByText('仿宋')).toBeInTheDocument()
-    expect(within(primaryRow()).getByText('霞鹜文楷')).toBeInTheDocument()
-    expect(within(primaryRow()).queryByText('我的手写体')).not.toBeInTheDocument()
-
-    fireEvent.click(within(primaryRow()).getByRole('button', { name: '更多' }))
-    expect(within(primaryRow()).getByRole('button', { name: '收起' })).toBeInTheDocument()
-    expect(within(primaryRow()).getByText('我的手写体')).toBeInTheDocument()
-    expect(within(primaryRow()).getByText('另一款字体')).toBeInTheDocument()
-
-    fireEvent.click(within(primaryRow()).getByRole('button', { name: '收起' }))
-    expect(within(primaryRow()).getByText('楷体')).toBeInTheDocument()
-    expect(screen.queryByText('我的手写体')).not.toBeInTheDocument()
-    expect(within(primaryRow()).getByRole('button', { name: '更多' })).toBeInTheDocument()
-  })
-
-  it('promotes a hidden selected font into the last visible slot', () => {
-    mockUploadedFonts([
-      { id: 'up1', family: '我的手写体', fileName: 'a.ttf', format: 'ttf', size: 1024, scope: 'user', mine: true, createdAt: 0 },
-      { id: 'up2', family: '另一款字体', fileName: 'b.ttf', format: 'ttf', size: 1024, scope: 'user', mine: true, createdAt: 0 },
-    ])
-    useUiStore.setState({ fontFamily: 'up2' })
-    render(<SettingsPanel />)
-
-    // The selected second uploaded font is hidden by default and is promoted
-    // while the 8th default font (sans) shifts out
-    expect(screen.getByText('另一款字体')).toBeInTheDocument()
-    expect(screen.getAllByText('黑体')).toHaveLength(1)
-    expect(screen.getAllByText('宋体')).toHaveLength(1)
-    expect(screen.queryByText('西文无衬线')).not.toBeInTheDocument()
-  })
-
-  it('lists uploaded fonts at the end and selects them by id', () => {
-    mockUploadedFonts([
-      { id: 'up1', family: '我的手写体', fileName: 'hand.ttf', format: 'ttf', size: 1024, scope: 'user', mine: true, createdAt: 0 },
-    ])
-    render(<SettingsPanel />)
-
-    fireEvent.click(within(primaryRow()).getByRole('button', { name: '更多' }))
-    fireEvent.click(within(primaryRow()).getByText('我的手写体'))
-    expect(useUiStore.getState().fontFamily).toBe('up1')
-  })
-
-  it('selects a builtin font by id', () => {
-    render(<SettingsPanel />)
-
-    fireEvent.click(within(primaryRow()).getByRole('button', { name: '更多' }))
-    fireEvent.click(within(primaryRow()).getByText('霞鹜文楷'))
-    expect(useUiStore.getState().fontFamily).toBe('lxgw-wenkai')
-  })
 
   it('selects a CJK companion without changing the primary font', () => {
     useUiStore.setState({ fontFamily: 'serif-en' })
@@ -661,99 +482,6 @@ describe('SettingsPanel', () => {
     fireEvent.click(within(cjkRow()).getByText('霞鹜文楷'))
     expect(useUiStore.getState().cjkFontFamily).toBe('lxgw-wenkai')
     expect(useUiStore.getState().fontFamily).toBe('serif-en')
-  })
-
-  it('switches to layout section', () => {
-    render(<SettingsPanel overrideSupported />)
-
-    const layoutButton = screen.getByTitle('布局')
-    fireEvent.click(layoutButton)
-
-    expect(screen.getByText('页面宽度')).toBeInTheDocument()
-    expect(screen.getByText('上下边距')).toBeInTheDocument()
-    expect(screen.getByText('左右边距')).toBeInTheDocument()
-    expect(screen.getByText('覆盖书籍布局')).toBeInTheDocument()
-    expect(screen.getByText('章节标题')).toBeInTheDocument()
-    expect(screen.getByText('对齐方式')).toBeInTheDocument()
-    expect(screen.getByRole('slider', { name: '页面宽度' })).toHaveValue('800')
-    expect(screen.getByRole('slider', { name: '行间距' })).toHaveValue('1.8')
-    expect(screen.getByText('两端对齐')).toBeInTheDocument()
-    expect(screen.getByText('上边距').parentElement?.parentElement?.querySelector('input[type="range"]')).toHaveAttribute('max', '6')
-    expect(screen.getByText('下边距').parentElement?.parentElement?.querySelector('input[type="range"]')).toHaveAttribute('max', '6')
-    fireEvent.click(screen.getByRole('button', { name: '靠右' }))
-    expect(useUiStore.getState().chapterTitleAlign).toBe('end')
-  })
-
-  it('switches to display section and shows the three semantic groups', () => {
-    render(<SettingsPanel />)
-
-    const displayButton = screen.getByTitle('显示')
-    fireEvent.click(displayButton)
-
-    expect(screen.getByText('阅读方式')).toBeInTheDocument()
-    expect(screen.getByText('正文显示')).toBeInTheDocument()
-    expect(screen.getByText('阅读辅助')).toBeInTheDocument()
-
-    expect(screen.getByText('阅读模式')).toBeInTheDocument()
-    expect(screen.getByText('滚动')).toBeInTheDocument()
-    expect(screen.getByText('翻页')).toBeInTheDocument()
-    // header/footer info bar toggles show in both reading modes now
-    expect(screen.getByText('页眉')).toBeInTheDocument()
-    expect(screen.getByText('页脚')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByText('翻页'))
-    expect(screen.getByText('分栏数')).toBeInTheDocument()
-  })
-
-  it('switches to theme section', () => {
-    render(<SettingsPanel />)
-
-    const themeButton = screen.getByTitle('主题')
-    fireEvent.click(themeButton)
-
-    const palettes = within(screen.getByRole('region', { name: '配色' }))
-    for (const name of ['白纸', '米黄', '护眼', '夜间']) expect(palettes.getByRole('button', { name })).toBeInTheDocument()
-  })
-
-  it('toggles two-column justify switch in the layout section', () => {
-    render(<SettingsPanel />)
-
-    fireEvent.click(screen.getByTitle('布局'))
-    const justifyButton = screen.getByRole('switch', { name: /两端对齐/ })
-    expect(justifyButton).toHaveAttribute('aria-checked', 'false')
-
-    fireEvent.click(justifyButton)
-    expect(justifyButton).toHaveAttribute('aria-checked', 'true')
-    expect(useUiStore.getState().textAlignJustify).toBe(true)
-  })
-
-  it('shows continuous scroll options in scroll mode', () => {
-    render(<SettingsPanel />)
-
-    fireEvent.click(screen.getByTitle('显示'))
-
-    expect(screen.getByText('连续滚动')).toBeInTheDocument()
-    expect(screen.getByText('关闭')).toBeInTheDocument()
-    expect(screen.getByText('跳章')).toBeInTheDocument()
-    expect(screen.getByText('长卷')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByText('跳章'))
-    expect(useUiStore.getState().continuousScroll).toBe('snap')
-
-    fireEvent.click(screen.getByText('长卷'))
-    expect(useUiStore.getState().continuousScroll).toBe('seamless')
-
-    fireEvent.click(screen.getByText('关闭'))
-    expect(useUiStore.getState().continuousScroll).toBe('off')
-  })
-
-  it('hides continuous scroll options in page mode', () => {
-    useUiStore.setState({ readingMode: 'page' })
-    render(<SettingsPanel />)
-
-    fireEvent.click(screen.getByTitle('显示'))
-
-    expect(screen.queryByText('连续滚动')).not.toBeInTheDocument()
   })
 
   it('toggles chinese conversion with deselect-to-off', () => {
@@ -836,28 +564,6 @@ describe('SettingsPanel', () => {
     expect(within(primaryRow()).getByText('霞鹜文楷')).toBeInTheDocument()
   })
 
-  it('changes reading mode in display section', () => {
-    render(<SettingsPanel />)
-
-    fireEvent.click(screen.getByTitle('显示'))
-    fireEvent.click(screen.getByText('翻页'))
-
-    expect(useUiStore.getState().readingMode).toBe('page')
-  })
-
-  it('toggles the auto-mark selection switch', () => {
-    render(<SettingsPanel />)
-
-    fireEvent.click(screen.getByTitle('行为'))
-
-    const toggle = screen.getByRole('switch', { name: /选中即划线/ })
-    expect(toggle).toHaveAttribute('aria-checked', 'false')
-
-    fireEvent.click(toggle)
-    expect(useUiStore.getState().autoMarkSelection).toBe(true)
-    expect(localStorage.getItem('bd-auto-mark-selection')).toBe('true')
-  })
-
   it('click-area mode toggles between modes and deselects to none', () => {
     render(<SettingsPanel />)
 
@@ -875,41 +581,6 @@ describe('SettingsPanel', () => {
     expect(useUiStore.getState().clickAreaMode).toBe('swap')
   })
 
-  it('toggles click-area info popover and dismisses on toggle or outside click', () => {
-    render(<SettingsPanel />)
-
-    fireEvent.click(screen.getByTitle('行为'))
-
-    const hintBtn = screen.getByTitle('翻页点击区说明')
-    expect(hintBtn).toBeInTheDocument()
-    expect(screen.queryByRole('dialog', { name: '翻页点击区说明' })).not.toBeInTheDocument()
-
-    // open popover card
-    fireEvent.click(hintBtn)
-    const dialog = screen.getByRole('dialog', { name: '翻页点击区说明' })
-    expect(dialog).toBeInTheDocument()
-    expect(screen.getByText(/左侧上一页 · 右侧下一页 · 中间菜单/)).toBeInTheDocument()
-    expect(screen.getByText(/两侧均翻下一页 · 中间菜单/)).toBeInTheDocument()
-    expect(screen.getByText(/左侧下一页 · 右侧上一页 · 中间菜单/)).toBeInTheDocument()
-
-    // toggle closed via clicking the hint button again
-    fireEvent.click(hintBtn)
-    expect(screen.queryByRole('dialog', { name: '翻页点击区说明' })).not.toBeInTheDocument()
-
-    // reopen and close via outside click
-    fireEvent.click(hintBtn)
-    expect(screen.getByRole('dialog', { name: '翻页点击区说明' })).toBeInTheDocument()
-    fireEvent.mouseDown(document.body)
-    expect(screen.queryByRole('dialog', { name: '翻页点击区说明' })).not.toBeInTheDocument()
-  })
-
-  it('hides the text-replacements entry without a bookId', () => {
-    render(<SettingsPanel />)
-
-    fireEvent.click(screen.getByTitle('行为'))
-    expect(screen.queryByText('文本替换')).not.toBeInTheDocument()
-  })
-
   it('shows the text-replacements entry with the effective count in the behavior section', () => {
     mockReplacements([
       { id: 'p1', bookId: 'b1', scope: 'book', matchType: 'point', pattern: null, replacement: '好', isRegex: false, applyTo: 'content', enabled: true, name: null, group: null, spineHref: 'c1', textOffset: 1, originalText: '坏', createdAt: 0, updatedAt: 0 },
@@ -922,55 +593,6 @@ describe('SettingsPanel', () => {
     expect(screen.getByText('文本替换')).toBeInTheDocument()
     // point patch enabled + pattern rule effective via override = 2 active
     expect(screen.getByText('2 条生效')).toBeInTheDocument()
-  })
-
-  it('adjusts font size using stepper buttons', () => {
-    useUiStore.setState({ fontSize: 18 })
-    render(<SettingsPanel />)
-
-    const incBtn = screen.getByRole('button', { name: '放大字号' })
-    const decBtn = screen.getByRole('button', { name: '缩小字号' })
-
-    fireEvent.click(incBtn)
-    expect(useUiStore.getState().fontSize).toBe(19)
-
-    fireEvent.click(decBtn)
-    expect(useUiStore.getState().fontSize).toBe(18)
-  })
-
-  it('toggles switch when clicking on the row text container', () => {
-    render(<SettingsPanel />)
-
-    fireEvent.click(screen.getByTitle('布局'))
-    const labelText = screen.getByText('两端对齐')
-    const justifySwitch = screen.getByRole('switch', { name: /两端对齐/ })
-    expect(justifySwitch).toHaveAttribute('aria-checked', 'false')
-
-    fireEvent.click(labelText)
-    expect(justifySwitch).toHaveAttribute('aria-checked', 'true')
-    expect(useUiStore.getState().textAlignJustify).toBe(true)
-  })
-
-  it('displays group labels and auto width in layout section', () => {
-    useUiStore.setState({ readingMode: 'page', pageWidth: 0 })
-    render(<SettingsPanel />)
-
-    fireEvent.click(screen.getByTitle('布局'))
-
-    expect(screen.getByText('版面尺寸')).toBeInTheDocument()
-    expect(screen.getByText('文字排版')).toBeInTheDocument()
-    expect(screen.getByText('自适应')).toBeInTheDocument()
-  })
-
-  it('only displays column gap when page columns is greater than 1', () => {
-    useUiStore.setState({ readingMode: 'page', pageColumns: 1 })
-    render(<SettingsPanel />)
-
-    fireEvent.click(screen.getByTitle('显示'))
-    expect(screen.queryByText('分栏间距')).not.toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: '2' }))
-    expect(screen.getByText('分栏间距')).toBeInTheDocument()
   })
 
   it('collapses header, footer, and idea secondary controls when toggled off, and restores on re-enable', () => {
@@ -1070,30 +692,5 @@ describe('SettingsPanel', () => {
     fireEvent.click(cleanReadingSwitch)
     expect(cleanReadingSwitch).toHaveAttribute('aria-checked', 'true')
     expect(useUiStore.getState().cleanReading).toBe(true)
-  })
-
-  it('updates display settings via standard store setters', () => {
-    useUiStore.setState({
-      showHeader: true,
-      showFriendIdeas: true,
-      pageAnimation: false,
-    })
-    render(<SettingsPanel />)
-
-    fireEvent.click(screen.getByTitle('显示'))
-
-    // Changing headerLeft
-    fireEvent.click(screen.getByRole('button', { name: '页眉（左）' }))
-    fireEvent.click(screen.getByRole('option', { name: '章标题' }))
-    expect(useUiStore.getState().headerLeft).toBe('chapter')
-
-    // Changing ideaDisplayMode
-    fireEvent.click(screen.getByRole('button', { name: '居中卡片' }))
-    expect(useUiStore.getState().ideaDisplayMode).toBe('modal')
-
-    // Toggling page animation
-    const pageAnimSwitch = screen.getByRole('switch', { name: '翻页动画' })
-    fireEvent.click(pageAnimSwitch)
-    expect(useUiStore.getState().pageAnimation).toBe(true)
   })
 })

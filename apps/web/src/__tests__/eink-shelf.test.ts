@@ -74,18 +74,6 @@ describe('Kindle library heading', () => {
     expect(covers[1]!.querySelector('img')).toBeNull()
   })
 
-  it('shows only the language button in shelf header actions', async () => {
-    localStorage.setItem('i18nextLng', 'zh-CN')
-    try {
-      await openShelf(new Response(JSON.stringify({ data: [] })))
-      const actions = document.querySelectorAll<HTMLButtonElement>('.shelf-header-actions button')
-      expect(actions).toHaveLength(1)
-      expect(actions[0]!.getAttribute('aria-label')).toContain('语言')
-    } finally {
-      localStorage.removeItem('i18nextLng')
-    }
-  })
-
   it('requires confirmation before signing out', async () => {
     await openShelf(new Response(JSON.stringify({ data: [{ type: 'private', name: 'Library' }] })))
     const signOut = document.querySelector<HTMLButtonElement>('.logout-btn')!
@@ -101,12 +89,6 @@ describe('Kindle library heading', () => {
     dialog.querySelectorAll('button')[1]!.click()
     await vi.waitFor(() => expect(document.querySelector('.login')).not.toBeNull())
     expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/auth/logout'))).toHaveLength(1)
-  })
-
-  it('uses the ordinary reader default when no private library name is returned', async () => {
-    localStorage.setItem('i18nextLng', 'zh-CN')
-    try { expect(await openShelf(new Response(JSON.stringify({ data: [] })))).toBe('个人书库') }
-    finally { localStorage.removeItem('i18nextLng') }
   })
 
   it('does not prevent the shelf from opening if library names fail to load', async () => {

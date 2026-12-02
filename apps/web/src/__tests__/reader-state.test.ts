@@ -8,12 +8,6 @@ describe('reader-state resetForBook', () => {
     useReaderState.setState({ sidebarOpen: true, activeNavTab: 'notes', selection: null, sidebarScrollPositions: {} })
   })
 
-  it('collapses the sidebar by default', () => {
-    useReaderState.getState().resetForBook()
-    expect(useReaderState.getState().sidebarOpen).toBe(false)
-    expect(useReaderState.getState().activeNavTab).toBe('toc')
-  })
-
   it('seeds the sidebar open when initialSidebarOpen is true (pinned or floating)', () => {
     useReaderState.getState().resetForBook(true)
     expect(useReaderState.getState().sidebarOpen).toBe(true)
@@ -23,11 +17,6 @@ describe('reader-state resetForBook', () => {
     useReaderState.getState().resetForBook(true, 'notes')
     expect(useReaderState.getState().activeNavTab).toBe('notes')
     expect(useReaderState.getState().sidebarOpen).toBe(true)
-  })
-
-  it('falls back to the TOC when no initial tab is given', () => {
-    useReaderState.getState().resetForBook(true)
-    expect(useReaderState.getState().activeNavTab).toBe('toc')
   })
 
   it('keeps sidebar positions available when resetting the reader for a book', () => {

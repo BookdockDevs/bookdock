@@ -192,7 +192,7 @@ import { booksService } from './books.service'
 ## Testing instructions
 
 - CI plan in `.github/workflows`.
-- Start with checks relevant to the changed behavior. Add or update meaningful regression tests for behavior changes; documentation-only edits do not require application tests.
+- Start with checks relevant to the changed behavior. Before adding a test, identify the concrete regression it would catch and check whether an existing case can cover it. Prioritize authorization, data integrity, migrations, format compatibility, important error paths, and core workflows. Routine styling changes, native prop forwarding, and duplicate coverage do not need new tests. Documentation-only edits do not require application tests.
 - Run a package suite with `pnpm --filter @bookdock/server test` or `pnpm --filter @bookdock/web test`.
 - Focus a test from its package directory with `pnpm exec vitest run <test-file> -t "<test name>"` so package aliases and configuration resolve correctly.
 - Run package type checks with `pnpm --filter <package-name> typecheck`. After moving files or changing imports, run affected type checks and the root `pnpm lint`.
@@ -200,7 +200,8 @@ import { booksService } from './books.service'
 - During development and before local commits, run relevant tests and affected type checks; run lint as appropriate. Broaden checks when the impact is unclear.
 - Before pushing or merging, run `pnpm lint`, `pnpm typecheck`, and `pnpm test`. Reuse passing results for the same revision if the relevant environment is unchanged. Documentation-only changes do not require application checks.
 - If a check is blocked, report what ran, what did not, and why. Never present an unrun check as passed.
-- Component test assertions should prefer semantic state the component already exposes (data-state attributes, ARIA attributes, element presence/absence) over verbatim Tailwind class strings. jsdom does not render Tailwind styles, so class-string assertions are only acceptable when specifically guarding a style regression — keep those minimal. When a style refactor turns an old test red without a behavior change, convert that test's class assertions to semantic assertions while fixing it; do not batch-convert existing tests or add new markers to components just for tests.
+- Prefer observable behavior and accessible state in component tests. When an intentional change makes a test fail, check whether the old assertion protects a requirement worth keeping. Remove checks for obsolete or incidental details. Use semantic assertions for the behavior worth retaining and use browser checks for layout.
+- During implementation or test cleanup, remove confirmed obsolete or redundant tests within the current scope and run the affected checks in the same change. Before removing duplicate coverage, identify the retained test that guards the meaningful behavior.
 
 ## Git & PR instructions
 

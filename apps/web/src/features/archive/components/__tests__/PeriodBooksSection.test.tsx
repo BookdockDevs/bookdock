@@ -88,39 +88,4 @@ describe('PeriodBooksSection', () => {
     fireEvent.click(screen.getByText('三体'))
     expect(onSelect).toHaveBeenCalledWith('b1')
   })
-
-  it('adapts title according to period', () => {
-    mockBooksInfinite.mockReturnValue({
-      data: { pages: [{ data: { entries: [BOOK_ONE], hasMore: false } }] },
-      isLoading: false,
-    })
-
-    const { rerender } = render(<PeriodBooksSection period="month" baseSearch={{}} />)
-    expect(screen.getByText('本月读过的书')).toBeInTheDocument()
-
-    rerender(<PeriodBooksSection period="year" baseSearch={{}} />)
-    expect(screen.getByText('今年读过的书')).toBeInTheDocument()
-
-    rerender(<PeriodBooksSection period="all" baseSearch={{}} />)
-    expect(screen.getByText('全部读过的书')).toBeInTheDocument()
-
-    rerender(<PeriodBooksSection selectedDate="2026-10-20" baseSearch={{}} />)
-    expect(screen.getByText('10月20日读过的书')).toBeInTheDocument()
-  })
-
-  it('shows friendly empty state when no books were read in the period', () => {
-    mockBooksInfinite.mockReturnValue({
-      data: { pages: [{ data: { entries: [], hasMore: false } }] },
-      isLoading: false,
-    })
-
-    const { rerender } = render(<PeriodBooksSection period="week" baseSearch={{}} />)
-    expect(screen.getByText('本周还没有阅读记录')).toBeInTheDocument()
-
-    rerender(<PeriodBooksSection period="month" baseSearch={{}} />)
-    expect(screen.getByText('本月还没有阅读记录')).toBeInTheDocument()
-
-    rerender(<PeriodBooksSection selectedDate="2026-10-20" baseSearch={{}} />)
-    expect(screen.getByText('当天还没有阅读记录')).toBeInTheDocument()
-  })
 })

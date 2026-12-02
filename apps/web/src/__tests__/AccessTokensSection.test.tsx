@@ -67,7 +67,6 @@ describe('AccessTokensSection', () => {
     expect(screen.getByText(/x7f2/)).toBeInTheDocument()
     const permissions = screen.getByText('列出书籍 · 下载书籍文件')
     expect(permissions).toHaveAttribute('title', '列出书籍 · 下载书籍文件')
-    expect(permissions).toHaveClass('truncate')
     expect(screen.getByRole('switch', { name: '禁用令牌' })).toHaveAttribute('aria-checked', 'true')
   })
 

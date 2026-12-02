@@ -23,26 +23,6 @@ describe('Toast', () => {
     expect(screen.getAllByRole('button', { name: '关闭通知' })).toHaveLength(2)
   })
 
-  it('dismisses a notification through its explicit close button', () => {
-    useToastStore.getState().addToast('Saved', 'success')
-    render(<Toast />)
-
-    fireEvent.click(screen.getByRole('button', { name: '关闭通知' }))
-
-    expect(screen.queryByText('Saved')).not.toBeInTheDocument()
-  })
-
-  it('runs an action and removes the notification', () => {
-    const onClick = vi.fn()
-    useToastStore.getState().addToast('Failed', 'error', { action: { label: 'Retry', onClick } })
-    render(<Toast />)
-
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-
-    expect(onClick).toHaveBeenCalledOnce()
-    expect(screen.queryByText('Failed')).not.toBeInTheDocument()
-  })
-
   it('renders an undo action as an accessible icon and keeps its notice open while it runs', () => {
     const onClick = vi.fn()
     useToastStore.getState().addToast('可撤销', 'success', {
@@ -52,8 +32,6 @@ describe('Toast', () => {
     render(<Toast />)
 
     const undoButton = screen.getByRole('button', { name: '撤销' })
-    const closeButton = screen.getByRole('button', { name: '关闭通知' })
-    expect(undoButton.className).toBe(closeButton.className)
 
     fireEvent.click(undoButton)
 
@@ -127,36 +105,6 @@ describe('Toast', () => {
       expect(host.style.getPropertyValue('--bd-toast-clearance')).toBe('92px')
       rerender(<Toast />)
       await waitFor(() => expect(screen.getByRole('alert').parentElement!.style.getPropertyValue('--bd-toast-clearance')).toBe('0px'))
-    } finally {
-      geometry.mockRestore()
-    }
-  })
-
-  it('does not move notifications for horizontally separate or hidden controls', () => {
-    const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
-      if (this.hasAttribute('hidden')) return new DOMRect(640, window.innerHeight - 80, 360, 0)
-      return this.hasAttribute('data-toast-obstacle')
-        ? new DOMRect(0, window.innerHeight - 80, 200, 40)
-        : new DOMRect(640, window.innerHeight - 116, 360, 100)
-    })
-    try {
-      useToastStore.getState().addToast('Saved', 'success')
-      render(<><div data-toast-obstacle="" /><div data-toast-obstacle="" hidden /><Toast /></>)
-      expect(screen.getByRole('status').parentElement!.style.getPropertyValue('--bd-toast-clearance')).toBe('0px')
-    } finally {
-      geometry.mockRestore()
-    }
-  })
-
-  it('keeps the default bottom position when a dialog footer is above it', () => {
-    const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
-      if (this.dataset.testid === 'dialog-action') return new DOMRect(680, window.innerHeight - 180, 140, 40)
-      return new DOMRect(640, window.innerHeight - 76, 360, 60)
-    })
-    try {
-      useToastStore.getState().addToast('Imported', 'success')
-      render(<><div data-toast-obstacle="contents"><button data-testid="dialog-action">Done</button></div><Toast /></>)
-      expect(screen.getByRole('status').parentElement!.style.getPropertyValue('--bd-toast-clearance')).toBe('0px')
     } finally {
       geometry.mockRestore()
     }

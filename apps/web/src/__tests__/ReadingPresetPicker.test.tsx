@@ -157,55 +157,6 @@ describe('ReadingPresetPicker', () => {
     expect(setBoundPreset).toHaveBeenCalledWith(null)
   })
 
-  it('keeps the chip action group visible on touch devices', () => {
-    mockPointer(true)
-    seedPresets()
-    render(
-      <ViewSettingsContext.Provider value={contextWith(null)}>
-        <ReadingPresetPicker />
-      </ViewSettingsContext.Provider>,
-    )
-    const actionGroup = screen.getAllByTitle('重命名')[0].parentElement!
-    expect(actionGroup.className).toContain('flex')
-    expect(actionGroup.className).not.toContain('hidden')
-  })
-
-  it('opens a right-click context menu on pointer devices', () => {
-    const { aId } = seedPresets()
-    const setBoundPreset = vi.fn()
-    render(
-      <ViewSettingsContext.Provider value={contextWith(null, setBoundPreset)}>
-        <ReadingPresetPicker />
-      </ViewSettingsContext.Provider>,
-    )
-    // No inline action buttons on pointer devices
-    expect(screen.queryByTitle('绑定到本书')).toBeNull()
-
-    fireEvent.contextMenu(screen.getByText('A'))
-    fireEvent.click(screen.getByText('绑定到本书'))
-    expect(setBoundPreset).toHaveBeenCalledWith(aId)
-    // The menu closes after the action
-    expect(screen.queryByText('重命名')).toBeNull()
-  })
-
-  it('dismisses the context menu on Escape and outside click', () => {
-    seedPresets()
-    render(
-      <ViewSettingsContext.Provider value={contextWith(null)}>
-        <ReadingPresetPicker />
-      </ViewSettingsContext.Provider>,
-    )
-
-    fireEvent.contextMenu(screen.getByText('A'))
-    expect(screen.getByText('重命名')).toBeInTheDocument()
-    fireEvent.keyDown(window, { key: 'Escape' })
-    expect(screen.queryByText('重命名')).toBeNull()
-
-    fireEvent.contextMenu(screen.getByText('A'))
-    fireEvent.mouseDown(document.body)
-    expect(screen.queryByText('重命名')).toBeNull()
-  })
-
   it('clicking menu items does not close the enclosing settings popover', () => {
     // Regression: the popover dismisses on document click in the CAPTURE
     // phase, so the body-portaled menu (outside the popover DOM) used to

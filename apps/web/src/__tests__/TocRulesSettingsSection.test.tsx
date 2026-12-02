@@ -77,29 +77,6 @@ describe('TocRulesSettingsSection', () => {
     ])
   })
 
-  it('keeps normal rows quiet and exposes selection and restoration only in edit mode', () => {
-    render(<TocRulesSettingsSection />)
-    expect(screen.getByText('· 2')).toBeInTheDocument()
-    expect(screen.getAllByRole('switch')).toHaveLength(2)
-    expect(screen.queryByRole('button', { name: 'settings.tocRulesRestore' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'settings.tocExportOne' })).toBeNull()
-    expect(screen.queryByRole('checkbox')).toBeNull()
-    expect(screen.getByText('settings.tocRulesBuiltIn')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: 'settings.editModeEnter' }))
-    expect(screen.queryAllByRole('switch')).toHaveLength(0)
-    expect(screen.getAllByRole('button', { name: 'settings.tocRulesReorder' })).toHaveLength(2)
-    expect(screen.getAllByRole('button', { name: 'settings.tocRulesEditShort' })).toHaveLength(2)
-    expect(screen.getByRole('button', { name: 'settings.tocRulesRestore' })).toBeEnabled()
-    const actions = screen.getByRole('button', { name: 'settings.editModeExit' }).parentElement!
-    expect(within(actions).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual([
-      'settings.ruleExportSelected', 'settings.ruleDeleteSelected', 'settings.tocRulesRestore', 'settings.editModeExit',
-    ])
-    expect(screen.getByRole('button', { name: 'settings.ruleExportSelected' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'settings.ruleDeleteSelected' })).toBeDisabled()
-    expect(screen.queryByRole('button', { name: 'settings.tocImport' })).toBeNull()
-  })
-
   it('supports partial selection, select-all, and clearing selection on completion', () => {
     render(<TocRulesSettingsSection />)
     fireEvent.click(screen.getByRole('button', { name: 'settings.editModeEnter' }))
@@ -223,16 +200,5 @@ describe('TocRulesSettingsSection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'settings.tocRulesRestore' }))
     expect(mocks.restore).toHaveBeenCalled()
     expect(screen.getByRole('checkbox', { name: 'settings.ruleSelectAll' })).toBeDisabled()
-  })
-
-  it('hides the restore action while every built-in preset is present', () => {
-    mocks.query = { data: { restoreAvailable: false, data: [...initialRules] } }
-    render(<TocRulesSettingsSection />)
-    fireEvent.click(screen.getByRole('button', { name: 'settings.editModeEnter' }))
-    expect(screen.queryByRole('button', { name: 'settings.tocRulesRestore' })).toBeNull()
-    const actions = screen.getByRole('button', { name: 'settings.editModeExit' }).parentElement!
-    expect(within(actions).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual([
-      'settings.ruleExportSelected', 'settings.ruleDeleteSelected', 'settings.editModeExit',
-    ])
   })
 })

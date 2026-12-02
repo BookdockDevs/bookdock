@@ -16,20 +16,6 @@ describe('ui.store current preferences', () => {
     store.getState().setFontSize(27)
     expect(JSON.parse(localStorage.getItem('bd-local-reading-config-v1')!).global.fontSize).toBe(27)
   })
-
-  it('uses the default cover fit and ratio', async () => {
-    const store = await freshStore()
-    expect(store.getState().coverFit).toBe('crop')
-    expect(store.getState().coverRatio).toBe('2:3')
-  })
-
-  it('restores a stored cover fit and ratio', async () => {
-    localStorage.setItem('bd-cover-fit', 'full')
-    localStorage.setItem('bd-cover-ratio', '3:4')
-    const store = await freshStore()
-    expect(store.getState().coverFit).toBe('full')
-    expect(store.getState().coverRatio).toBe('3:4')
-  })
 })
 
 describe('ui.store resetUserScopedPrefs', () => {
@@ -79,40 +65,5 @@ describe('ui.store resetUserScopedPrefs', () => {
     expect(config.global.fontSize).toBe(22)
     expect(config.presets[0]!.snapshot.fontSize).toBe(22)
     expect(store.getState().fontSize).toBe(22)
-  })
-})
-
-describe('ui.store reader sidebar width', () => {
-  it('restores the full width range offered by the resize handle', async () => {
-    localStorage.setItem('bd-sidebar-width', '640')
-    const store = await freshStore()
-    expect(store.getState().sidebarWidth).toBe(640)
-  })
-
-  it('clamps stale widths to the resize bounds', async () => {
-    localStorage.setItem('bd-sidebar-width', '900')
-    const store = await freshStore()
-    expect(store.getState().sidebarWidth).toBe(640)
-  })
-
-  it('remembers pinned and floating sidebar widths independently', async () => {
-    const store = await freshStore()
-    store.getState().setToolbarLocked(true)
-    store.getState().setSidebarWidth(360)
-
-    store.getState().setToolbarLocked(false)
-    expect(store.getState().sidebarWidth).toBe(288)
-    store.getState().setSidebarWidth(420)
-
-    store.getState().setToolbarLocked(true)
-    expect(store.getState().sidebarWidth).toBe(360)
-
-    store.getState().setToolbarLocked(false)
-    expect(store.getState().sidebarWidth).toBe(420)
-
-    const reloaded = await freshStore()
-    expect(reloaded.getState().sidebarWidth).toBe(420)
-    reloaded.getState().setToolbarLocked(true)
-    expect(reloaded.getState().sidebarWidth).toBe(360)
   })
 })

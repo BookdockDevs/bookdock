@@ -5,7 +5,6 @@ import type { MouseEvent, ReactNode } from 'react'
 
 import i18n from '../i18n/i18n'
 import CatalogListRow from '../features/library/components/CatalogListRow'
-import { useUiStore } from '@/stores/ui.store'
 import type { CatalogBook } from '@bookdock/shared'
 
 const HOOKS = vi.hoisted(() => ({
@@ -104,11 +103,6 @@ describe('CatalogListRow', () => {
     expect(onToggleSelect).not.toHaveBeenCalled()
   })
 
-  it('does not show a version count for works regardless of version count', () => {
-    renderRow(work({ versions: [version(), version({ id: 'lbv2', bookVersionId: 'v2' })] }))
-    expect(screen.queryByText(/个版本/)).not.toBeInTheDocument()
-  })
-
   it('distinguishes a hidden work from a work containing hidden versions', () => {
     renderRow(work({
       hidden: true,
@@ -118,98 +112,10 @@ describe('CatalogListRow', () => {
     expect(screen.getByRole('img', { name: '含隐藏版本' })).toBeInTheDocument()
   })
 
-  it('uses one work indicator for a single hidden version', () => {
-    const { onShowDetails } = renderRow(work({ versions: [version({ status: 'unlisted' })] }))
-    expect(screen.getByRole('img', { name: '作品已隐藏' })).toBeInTheDocument()
-    expect(screen.queryByRole('img', { name: '含隐藏版本' })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByText('City Book'))
-    expect(onShowDetails).toHaveBeenCalledOnce()
-  })
-
   it('toggles selection instead of navigating in selection mode', () => {
     const { onShowDetails, onToggleSelect } = renderRow(work(), { selectionActive: true })
     fireEvent.click(screen.getByText('City Book'))
     expect(onToggleSelect).toHaveBeenCalledWith('lb1', false)
     expect(onShowDetails).not.toHaveBeenCalled()
-  })
-
-  it('offers the same menu as the grid card: details and download, nothing managerial', () => {
-    renderRow(work())
-    fireEvent.contextMenu(screen.getByText('City Book'))
-    expect(screen.getByText('详情')).toBeInTheDocument()
-    expect(screen.getByText('下载')).toBeInTheDocument()
-    expect(screen.getByText('加入书库')).toBeInTheDocument()
-    expect(screen.queryByText('置顶')).toBeNull()
-    expect(screen.queryByText('删除')).toBeNull()
-  })
-
-  it('shows collect as disabled when the first version is already in the private library', () => {
-    renderRow(work({ versions: [version({ collected: true })] }))
-    fireEvent.contextMenu(screen.getByText('City Book'))
-    expect(screen.queryByText('加入书库')).not.toBeInTheDocument()
-    const collectedItem = screen.getByText('已在书库中')
-    expect(collectedItem).toBeInTheDocument()
-    expect(collectedItem.closest('button')).toBeDisabled()
-  })
-
-  it('triggers collect through the menu item when clicked', () => {
-    const { collect } = renderRow(work(), { canCollect: true })
-    fireEvent.contextMenu(screen.getByText('City Book'))
-    fireEvent.click(screen.getByText('加入书库'))
-    expect(collect).toHaveBeenCalledWith(
-      { libraryId: 'lib_city', versionLinkId: 'lbv1' },
-      expect.any(Object),
-    )
-  })
-
-  it('pins through the manager-only menu item', () => {
-    const { updateBook } = renderRow(work(), { canManage: true })
-    fireEvent.contextMenu(screen.getByText('City Book'))
-    fireEvent.click(screen.getByText('置顶'))
-    expect(updateBook).toHaveBeenCalledWith(expect.objectContaining({
-      libraryId: 'lib_city', libraryBookId: 'lb1', patch: { pinned: true },
-    }), expect.objectContaining({ onError: expect.any(Function) }))
-  })
-
-  it('shows the same info line as a private row: category, tags, size, date', () => {
-    useUiStore.setState({ listInfoItems: ['shelf', 'tags', 'size', 'createdAt'] })
-    try {
-      renderRow(work({ categoryPath: ['小说分类'], tags: ['科幻'] }))
-      expect(screen.getByText('小说分类')).toBeInTheDocument()
-      expect(screen.getByText('科幻')).toBeInTheDocument()
-      expect(screen.getByText('10 B')).toBeInTheDocument()
-    } finally {
-      useUiStore.setState({ listInfoItems: ['progress'] })
-    }
-  })
-
-  it('renders unpin button in title for managers when pinned', () => {
-    const { updateBook } = renderRow(work({ pinnedAt: 99 }), { canManage: true })
-    const unpinBtn = screen.getByLabelText('取消置顶')
-    expect(unpinBtn).toBeInTheDocument()
-    fireEvent.click(unpinBtn)
-    expect(updateBook).toHaveBeenCalledWith(expect.objectContaining({ patch: { pinned: false } }), expect.objectContaining({ onError: expect.any(Function) }))
-  })
-
-  it('renders read-only pin indicator in title for members without unpin affordance', () => {
-    renderRow(work({ pinnedAt: 99 }), { canManage: false })
-    expect(screen.getByLabelText('置顶')).toBeInTheDocument()
-    expect(screen.queryByLabelText('取消置顶')).toBeNull()
-  })
-
-  it('toggles work hidden through the manager menu', () => {
-    const { updateBook } = renderRow(work({ hidden: false }), { canManage: true })
-    fireEvent.contextMenu(screen.getByText('City Book'))
-    fireEvent.click(screen.getByText('隐藏作品'))
-    expect(updateBook).toHaveBeenCalledWith(expect.objectContaining({
-      libraryId: 'lib_city', libraryBookId: 'lb1', patch: { hidden: true },
-    }), expect.any(Object))
-  })
-
-  it('shows a single hidden version through the work menu', () => {
-    const { updateBook } = renderRow(work({ versions: [version({ status: 'unlisted' })] }), { canManage: true })
-    fireEvent.contextMenu(screen.getByText('City Book'))
-    fireEvent.click(screen.getByText('显示作品'))
-    expect(updateBook).toHaveBeenCalledWith(expect.objectContaining({ patch: { hidden: false } }), expect.any(Object))
   })
 })

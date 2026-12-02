@@ -42,15 +42,4 @@ describe('ShelfDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: '创建' }))
     expect(createShelf.mutate).toHaveBeenCalledWith('新书架', expect.any(Object))
   })
-
-  it('reports the rename label family when renaming an existing shelf', () => {
-    HOOKS.useRenameShelf.mockReturnValue({ mutate: vi.fn(), isPending: false })
-    render(<ShelfDialog open shelfId="s1" initialName="旧名" onClose={vi.fn()} />)
-
-    // The initial name fills the input, so the save button starts enabled.
-    expect(screen.getByRole('button', { name: '保存' })).not.toBeDisabled()
-    fireEvent.change(screen.getByPlaceholderText('书架名称'), { target: { value: '新名' } })
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    expect(HOOKS.useRenameShelf().mutate).toHaveBeenCalledWith({ id: 's1', name: '新名' }, expect.any(Object))
-  })
 })

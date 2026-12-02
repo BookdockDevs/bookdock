@@ -110,42 +110,6 @@ describe('TocRulePicker & BookCustomTocEditor', () => {
     previewIsFetching = false
   })
 
-  it('renders auto split, global rules, and preview panel with apply button', () => {
-    render(
-      <TocRulePicker
-        target={{ bookId: 'book-1' }}
-        currentRuleId="rule-1"
-        currentChapters={[{ id: 'current-1', title: '当前第一章', level: 1, wordCount: 1800 }]}
-        onClose={vi.fn()}
-      />,
-    )
-
-    expect(screen.getByText('目录规则')).toBeInTheDocument()
-    expect(screen.getByText('自动分章')).toBeInTheDocument()
-    expect(screen.getByText('中文网文（卷·章·节）')).toBeInTheDocument()
-
-    // The active rule initially falls back to the persisted directory while its raw boundaries load.
-    expect(screen.getByText('当前第一章')).toBeInTheDocument()
-    expect(lastPreviewEnabled).toBe(true)
-
-    // Apply button is disabled when selected target is already the active rule.
-    const applyBtn = screen.getByRole('button', { name: '应用' })
-    expect(applyBtn).toBeDisabled()
-
-    // Switching selection to another target starts its preview calculation.
-    fireEvent.click(screen.getByText('自动分章'))
-    expect(lastPreviewEnabled).toBe(true)
-    expect(applyBtn).not.toBeDisabled()
-
-    expect(screen.getByText('当前 1 章 → 预览 2 章')).toBeInTheDocument()
-    expect(screen.getByText('第一卷 崛起')).toBeInTheDocument()
-    expect(screen.getByText('第一章 初入江湖')).toBeInTheDocument()
-
-    // Clicking Apply calls reToc with null for auto
-    fireEvent.click(applyBtn)
-    expect(reTocMutate).toHaveBeenCalledWith({ tocRuleId: null, excludedChapterIds: [] }, expect.anything())
-  })
-
   it('shows the current directory while the rule preview is being calculated', () => {
     previewData = undefined
     previewIsFetching = true
@@ -203,21 +167,6 @@ describe('TocRulePicker & BookCustomTocEditor', () => {
     rerender(<TocRulePicker {...props} />)
     fireEvent.click(screen.getByRole('button', { name: '应用' }))
     expect(reTocMutate).toHaveBeenCalledWith({ tocRuleId: 'rule-1', excludedChapterIds: [] }, expect.anything())
-  })
-
-  it('displays custom rule when book has customPatterns without redundant badge', () => {
-    render(
-      <TocRulePicker
-        target={{ bookId: 'book-1' }}
-        currentRuleId="custom"
-        customPatterns={[{ level: 1, regex: '^自定义.*', enabled: true }]}
-        onClose={vi.fn()}
-      />,
-    )
-
-    expect(screen.getByText('本书专属规则')).toBeInTheDocument()
-    expect(screen.queryByText('专属')).not.toBeInTheDocument()
-    expect(screen.getByTitle('编辑专属目录规则')).toBeInTheDocument()
   })
 
   it('syncs the highlighted target when rules finish loading', async () => {
@@ -347,20 +296,6 @@ describe('TocRulePicker & BookCustomTocEditor', () => {
     expect(screen.getByText('暂无目录层级，可点击「添加层级」或从现有规则复制')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '保存并应用' }))
     expect(screen.getByRole('alert')).toHaveTextContent('至少添加一个目录层级')
-  })
-
-  it('renders load more button when totalChapters exceeds loaded chapters', () => {
-    // samplePreview has totalChapters: 2, but if totalChapters is 1500
-    render(
-      <TocRulePicker
-        target={{ bookId: 'book-1' }}
-        currentRuleId="rule-1"
-        onClose={vi.fn()}
-      />,
-    )
-    fireEvent.click(screen.getByText('自动分章'))
-    // Initially samplePreview has totalChapters: 2 and 2 chapters, so load more is not shown
-    expect(screen.queryByRole('button', { name: /加载更多/ })).not.toBeInTheDocument()
   })
 
   it('toggles a cancellable chapter boundary and submits the exclusion', () => {

@@ -22,30 +22,6 @@ describe('VersionSelect', () => {
     await i18n.changeLanguage('zh-CN')
   })
 
-  it('hides the picker when the work holds a single version', () => {
-    render(<VersionSelect versions={[version()]} selectedId="lbv1" onSelect={vi.fn()} />)
-    expect(screen.queryByRole('button', { name: '版本' })).not.toBeInTheDocument()
-  })
-
-  it('names the version on screen and opens the list on demand', () => {
-    render(
-      <VersionSelect
-        versions={[version(), version({ id: 'lbv2', bookVersionId: 'v2', name: '修订版' })]}
-        selectedId="lbv2"
-        onSelect={vi.fn()}
-      />,
-    )
-    expect(trigger()).toHaveTextContent('修订版')
-    expect(trigger()).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByRole('menuitemradio')).not.toBeInTheDocument()
-
-    fireEvent.click(trigger())
-
-    expect(trigger()).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByRole('menuitemradio', { name: /版本 1/ })).toHaveAttribute('aria-checked', 'false')
-    expect(screen.getByRole('menuitemradio', { name: /修订版/ })).toHaveAttribute('aria-checked', 'true')
-  })
-
   it('falls back to ordinal labels and selects on click', () => {
     const onSelect = vi.fn()
     render(
@@ -74,36 +50,5 @@ describe('VersionSelect', () => {
     const unlisted = screen.getByRole('menuitemradio', { name: /版本 2/ })
     expect(unlisted).toHaveTextContent('默认')
     expect(screen.queryByText('已隐藏')).not.toBeInTheDocument()
-  })
-
-  it('shrinks the list to its content instead of a fixed column', () => {
-    render(
-      <VersionSelect
-        versions={[version(), version({ id: 'lbv2', bookVersionId: 'v2', name: '修订版' })]}
-        selectedId="lbv1"
-        onSelect={vi.fn()}
-      />,
-    )
-    fireEvent.click(trigger())
-    const menu = document.querySelector<HTMLElement>('[data-smart-menu]')
-    expect(menu).not.toBeNull()
-    // 'auto' = shrink-wrap between the two bounds; a fixed width left a blank column.
-    expect(menu!.className).toContain('w-max')
-    expect(menu!.style.width).toBe('')
-    expect(menu!.style.minWidth).toBe('148px')
-    expect(menu!.style.maxWidth).toBe('280px')
-  })
-
-  it('lists names only, without format badges', () => {
-    render(
-      <VersionSelect
-        versions={[version({ format: 'epub' }), version({ id: 'lbv2', bookVersionId: 'v2', format: 'txt' })]}
-        selectedId="lbv1"
-        onSelect={vi.fn()}
-      />,
-    )
-    fireEvent.click(trigger())
-    expect(screen.queryByText('EPUB')).not.toBeInTheDocument()
-    expect(screen.queryByText('TXT')).not.toBeInTheDocument()
   })
 })

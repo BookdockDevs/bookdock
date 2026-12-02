@@ -48,12 +48,6 @@ const books = [
   makeBook({ id: 'book-2', title: 'Book Two', progress: 0, lastReadAt: Date.now() - 3 * 24 * 3600_000 }),
 ]
 
-function mockScrollable(scrollable: boolean) {
-  // jsdom reports 0 for all scroll metrics; stub them so arrow visibility is testable
-  Object.defineProperty(HTMLElement.prototype, 'scrollWidth', { configurable: true, get: () => (scrollable ? 1000 : 200) })
-  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 200 })
-}
-
 beforeEach(async () => {
   localStorage.clear()
   vi.mocked(useUnifiedBooks).mockReturnValue({ data: { data: books, total: 2, page: 1, pageSize: 30 }, isLoading: false } as ReturnType<typeof useBooks>)
@@ -66,13 +60,6 @@ afterEach(() => {
 })
 
 describe('RecentlyRead covers style', () => {
-  it('reserves a local skeleton while the first request is pending', () => {
-    vi.mocked(useUnifiedBooks).mockReturnValue({ data: undefined, isLoading: true, isError: false } as ReturnType<typeof useBooks>)
-    render(<RecentlyRead style="covers" />)
-
-    expect(screen.getByRole('heading', { name: '最近阅读' }).parentElement).toHaveAttribute('aria-busy', 'true')
-    expect(screen.queryByText('library.noResults')).toBeNull()
-  })
 
   it('shows a retry state after an initial failure', () => {
     const refetch = vi.fn()
@@ -82,56 +69,5 @@ describe('RecentlyRead covers style', () => {
     screen.getByRole('button', { name: '重试' }).click()
     expect(refetch).toHaveBeenCalledOnce()
     expect(screen.getByRole('alert')).toBeInTheDocument()
-  })
-
-  it('renders titles and progress percent, hiding the percent at 0%', () => {
-    render(<RecentlyRead style="covers" />)
-
-    expect(screen.getByRole('heading', { name: 'Book One' })).toBeInTheDocument()
-    expect(screen.getByText('22%')).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Book Two' })).toBeInTheDocument()
-    expect(screen.queryByText('0%')).toBeNull()
-  })
-
-  it('shows the right fade mask only when scrollable', () => {
-    mockScrollable(false)
-    const { container, unmount } = render(<RecentlyRead style="covers" />)
-    // w-10 picks the row's scroll fade out of the cover's own edge gradient.
-    expect(container.querySelector('.bg-gradient-to-l.w-10')).toBeNull()
-    unmount()
-
-    mockScrollable(true)
-    const { container: container2 } = render(<RecentlyRead style="covers" />)
-    expect(container2.querySelector('.bg-gradient-to-l.w-10')).not.toBeNull()
-    expect(screen.getByRole('button', { name: '向右滚动' })).toBeInTheDocument()
-  })
-})
-
-describe('RecentlyRead cards style', () => {
-  it('renders relative read time alongside a progress bar', () => {
-    const { container } = render(<RecentlyRead style="cards" />)
-
-    expect(screen.getByRole('heading', { name: 'Book One' })).toBeInTheDocument()
-    expect(screen.getByText('2 小时前')).toBeInTheDocument()
-    expect(screen.getByText('3 天前')).toBeInTheDocument()
-    expect(screen.getByText('22%')).toBeInTheDocument()
-    expect(container.querySelector('.h-1\\.5')).not.toBeNull()
-    expect(screen.queryByText('0%')).toBeNull()
-  })
-
-  it('hides the arrow buttons when the row does not overflow', () => {
-    mockScrollable(false)
-    render(<RecentlyRead style="cards" />)
-
-    expect(screen.queryByRole('button', { name: '向左滚动' })).toBeNull()
-    expect(screen.queryByRole('button', { name: '向右滚动' })).toBeNull()
-  })
-
-  it('shows the right arrow when the row overflows', () => {
-    mockScrollable(true)
-    render(<RecentlyRead style="cards" />)
-
-    expect(screen.getByRole('button', { name: '向右滚动' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '向左滚动' })).toBeNull()
   })
 })

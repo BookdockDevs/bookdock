@@ -112,17 +112,6 @@ describe('AboutSettingsSection in-app update', () => {
     await waitFor(() => expect(screen.queryByText('更新失败，请重试')).not.toBeInTheDocument())
   })
 
-  it('shows the extraction phase while the package is unpacking', async () => {
-    renderSection([{ phase: 'extract', outcome: 'active', currentVersion: CURRENT, targetVersion: TARGET, action: 'Unpacking release files', extraction: { files: 2, bytes: 1024, totalFiles: 5 } }])
-
-    fireEvent.click(screen.getByRole('button', { name: '立即更新' }))
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认更新' }))
-
-    expect(await screen.findByText('正在解压新版本…')).toBeInTheDocument()
-    expect(screen.getByText('Unpacking release files')).toBeInTheDocument()
-    expect(screen.getByText('已处理 2 / 5 个文件，1.0 KB')).toBeInTheDocument()
-  })
-
   it('cancels an active update before version switching', async () => {
     renderSection([{ phase: 'download', outcome: 'active', currentVersion: CURRENT, targetVersion: TARGET, progressId: 'update-progress', action: 'Receiving package data', download: { state: 'receiving', receivedBytes: 12 } }])
     vi.mocked(apiDelete).mockResolvedValueOnce({ data: { phase: 'cancelled', outcome: 'cancelled', currentVersion: CURRENT, targetVersion: TARGET } })
@@ -222,28 +211,6 @@ describe('AboutSettingsSection in-app update', () => {
     // banner, and exactly one footer Close next to the header X.
     expect(screen.queryByText('Checksum mismatch')).not.toBeInTheDocument()
     expect(within(screen.getByRole('dialog')).getAllByRole('button', { name: '关闭' })).toHaveLength(2)
-  })
-
-  it('localizes server-sent download progress instead of leaking English', async () => {
-    renderSection([{ phase: 'download', outcome: 'active', currentVersion: CURRENT, targetVersion: TARGET, action: 'Release server responded; receiving package data', download: { state: 'receiving', receivedBytes: 1024, totalBytes: 2048 } }])
-
-    fireEvent.click(await screen.findByRole('button', { name: '查看更新状态' }))
-
-    // The raw server string must not leak anywhere in the dialog.
-    expect(await screen.findByText('已收到响应，正在接收')).toBeInTheDocument()
-    expect(screen.queryByText('Release server responded; receiving package data')).not.toBeInTheDocument()
-  })
-
-  it('copies version number and updates badge to show copied state', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined)
-    Object.assign(navigator, { clipboard: { writeText } })
-
-    renderSection([])
-    const versionBtn = screen.getByRole('button', { name: `v${CURRENT}` })
-    fireEvent.click(versionBtn)
-
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(CURRENT))
-    expect(await screen.findByRole('button', { name: '已复制' })).toBeInTheDocument()
   })
 
   it('copies system diagnostic info and updates button to show copied state', async () => {

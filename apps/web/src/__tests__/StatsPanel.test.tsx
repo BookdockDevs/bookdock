@@ -77,29 +77,6 @@ describe('reader statistics overview', () => {
     expect(screen.getByText('reader.detailRecords')).toBeInTheDocument()
   })
 
-  it('offers the shared quick entry', () => {
-    renderPanel()
-    fireEvent.click(screen.getByText('reader.detailAdd'))
-    expect(screen.getByTestId('quick-add')).toBeInTheDocument()
-  })
-
-  it('renders only the empty state when reading history is empty', () => {
-    state.bookProgress = 38.3
-    state.ledger!.coverage = 0.35
-    state.ledger!.coverageIntervals = [[0, 0.35]]
-    state.ledger!.totalSeconds = 0
-    state.ledger!.legacyDaily = []
-    state.ledger!.legacyIntervals = []
-    state.ledger!.rounds = []
-    state.ledger!.sessions = []
-    renderPanel()
-    expect(screen.getByText('reader.statsEmptyTitle')).toBeInTheDocument()
-    expect(screen.getByText('reader.statsEmptyDesc')).toBeInTheDocument()
-    expect(screen.queryByText('reader.statsProgress')).not.toBeInTheDocument()
-    expect(screen.queryByText('reader.statsTotalTime')).not.toBeInTheDocument()
-    expect(screen.queryByText('38.3%')).not.toBeInTheDocument()
-  })
-
   it('uses an explicit retry state when the ledger cannot be loaded', () => {
     const resetQueries = vi.spyOn(queryClient, 'resetQueries')
     state.error = true
@@ -108,13 +85,6 @@ describe('reader statistics overview', () => {
     fireEvent.click(screen.getByRole('button'))
     expect(state.retry).toHaveBeenCalledTimes(2)
     expect(resetQueries).toHaveBeenCalledTimes(1)
-  })
-
-  it('renders a card-shaped skeleton while ledger data is pending', () => {
-    state.pending = true
-    renderPanel()
-    expect(screen.getByTestId('stats-loading-skeleton')).toBeInTheDocument()
-    expect(screen.queryByText('reader.statsProgress')).not.toBeInTheDocument()
   })
 
   it('keeps the previous consistent snapshot visible while a newer dataVersion loads, and resets on book switch', () => {

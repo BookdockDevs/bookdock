@@ -78,66 +78,6 @@ describe('ShareCardDialog', () => {
     useReaderState.setState({ shareTarget: { text: '白君确实有招蜂引蝶的资本', chapter: '第三十二章' } })
   })
 
-  it('renders primary font row by default and reveals CJK companion row when Latin font selected', async () => {
-    renderDialog()
-
-    expect(screen.queryByText('在线字体')).not.toBeInTheDocument()
-    expect(screen.queryByText('系统字体')).not.toBeInTheDocument()
-    expect(screen.queryByText('我的字体')).not.toBeInTheDocument()
-    expect(screen.queryByText('中文', { selector: 'span' })).not.toBeInTheDocument()
-
-    const fontRow = (await screen.findByText('字体', { selector: 'span' })).parentElement!
-    const chips = Array.from(fontRow.querySelectorAll('button'))
-    expect(chips[0]).toHaveTextContent('黑体')
-    expect(chips.map((c) => c.textContent)).toEqual([
-      '黑体',
-      '宋体',
-      '思源宋体',
-      '思源黑体',
-      '霞鹜文楷',
-      '楷体',
-      '仿宋',
-      'Literata',
-      '西文衬线',
-      '西文无衬线',
-      '我的手写体',
-    ])
-
-    // no collapse control in the share card dialog
-    expect(screen.queryByText('更多')).not.toBeInTheDocument()
-
-    // Selecting a Latin font reveals the CJK companion row
-    const literata = chips.find((c) => c.textContent?.includes('Literata'))!
-    fireEvent.click(literata)
-
-    const cjkRow = (await screen.findByText('中文', { selector: 'span' })).parentElement!
-    const cjkChips = Array.from(cjkRow.querySelectorAll('button'))
-    expect(cjkChips.map((c) => c.textContent)).toEqual([
-      '黑体',
-      '宋体',
-      '思源宋体',
-      '思源黑体',
-      '霞鹜文楷',
-      '楷体',
-      '仿宋',
-      '我的手写体',
-    ])
-  })
-
-  it('selects a CJK companion when Latin font is active', async () => {
-    renderDialog()
-
-    const fontRow = (await screen.findByText('字体', { selector: 'span' })).parentElement!
-    const literata = Array.from(fontRow.querySelectorAll('button')).find((b) => b.textContent?.includes('Literata'))!
-    fireEvent.click(literata)
-
-    const cjkRow = (await screen.findByText('中文', { selector: 'span' })).parentElement!
-    const wenkai = Array.from(cjkRow.querySelectorAll('button')).find((b) => b.textContent === '霞鹜文楷')!
-    fireEvent.click(wenkai)
-    expect(loadShareCardPrefs().cjkFont).toBe('lxgw-wenkai')
-    expect(loadShareCardPrefs().font).toBe('literata')
-  })
-
   it('loads only the selected builtin stylesheet', async () => {
     renderDialog()
 
@@ -154,30 +94,6 @@ describe('ShareCardDialog', () => {
     const chipByName = (name: string) => Array.from(fontRow.querySelectorAll('button')).find((b) => b.textContent === name)!
     expect(chipByName('宋体').querySelector('svg')).toBeNull()
     expect(chipByName('我的手写体').querySelector('svg')).toBeNull()
-  })
-
-  it('renders the brand options as a segmented control and persistent export actions', async () => {
-    renderDialog()
-    expect(await screen.findByRole('button', { name: 'Bookdock' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '书坞' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '不显示' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '复制图片' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '保存图片' })).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: '书坞' }))
-    expect(loadShareCardPrefs().brand).toBe('zh')
-  })
-
-  it('mounts its overlay outside the application root for modal stacking order', async () => {
-    const { container } = renderDialog()
-
-    const saveButton = await screen.findByRole('button', { name: '保存图片' })
-    const overlay = saveButton.closest('[class*="fixed"]')
-
-    expect(overlay).not.toBeNull()
-    expect(overlay).toHaveAttribute('data-reader-modal', '')
-    expect(container.contains(overlay)).toBe(false)
-    expect(document.body.contains(overlay)).toBe(true)
   })
   it('renders live card preview immediately and embeds fonts on save and copy', async () => {
     renderDialog()

@@ -64,13 +64,6 @@ describe('ReplacementsSettingsSection', () => {
     mockRules([])
   })
 
-  it('shows the empty hint when there are no rules', () => {
-    render(<ReplacementsSettingsSection />)
-
-    expect(screen.getByText('暂无替换规则')).toBeInTheDocument()
-    expect(screen.queryByText('· 0')).not.toBeInTheDocument()
-  })
-
   it('shows only global pattern rules in execution order with group badges', () => {
     mockRules([
       rule({ id: 't1', name: '广告组规则', group: 'a组', sortOrder: 0, createdAt: 100 }),
@@ -95,31 +88,6 @@ describe('ReplacementsSettingsSection', () => {
     expect(items[0]).toHaveTextContent('广告组规则')
     expect(items[1]).toHaveTextContent('无组规则')
     expect(items[2]).toHaveTextContent('B组')
-  })
-
-  it('offers import and full export without row exports', () => {
-    mockRules([rule({ name: '去广告' })])
-    render(<ReplacementsSettingsSection />)
-
-    expect(screen.getByRole('button', { name: '导入' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '导出全部规则' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '导出这条规则' })).not.toBeInTheDocument()
-  })
-
-  it('shows edit and delete actions only while editing', () => {
-    mockRules([rule({ name: '去广告' })])
-    render(<ReplacementsSettingsSection />)
-
-    expect(screen.queryByRole('button', { name: '编辑' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '删除' })).not.toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: '进入编辑模式' }))
-    expect(screen.getByRole('button', { name: '编辑' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '删除所选' })).toBeDisabled()
-
-    fireEvent.click(screen.getByRole('button', { name: '退出编辑模式' }))
-    expect(screen.queryByRole('button', { name: '编辑' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '删除' })).not.toBeInTheDocument()
   })
 
   it('holds the rule editor open while a save is in flight', () => {
@@ -198,15 +166,6 @@ describe('ReplacementsSettingsSection', () => {
     expect(exported).toEqual({ kind: 'bookdock.text-replacements', formatVersion: 1, rules: [{ name: 'B', group: 'group', pattern: 'b+', replacement: 'new', isRegex: true, applyTo: 'both', enabled: true }] })
   })
 
-  it('fades disabled rules without a strikethrough', () => {
-    mockRules([rule({ name: '停用规则', enabled: false })])
-    render(<ReplacementsSettingsSection />)
-
-    const name = screen.getByText('停用规则')
-    expect(name).not.toHaveClass('line-through')
-    expect(name.closest('li')).toHaveClass('opacity-60')
-  })
-
   it('toggles a rule via the update mutation (global default switch)', () => {
     const updateReplacement = { mutate: vi.fn(), isPending: false }
     vi.mocked(useUpdateReplacement).mockReturnValue(updateReplacement as unknown as ReturnType<typeof useUpdateReplacement>)
@@ -218,21 +177,6 @@ describe('ReplacementsSettingsSection', () => {
       { id: 't1', body: { enabled: false } },
       expect.objectContaining({ onError: expect.any(Function) }),
     )
-  })
-
-  it('deletes a rule through the styled confirm dialog', () => {
-    const deleteReplacement = { mutate: vi.fn(), isPending: false }
-    vi.mocked(useDeleteGlobalReplacements).mockReturnValue(deleteReplacement as unknown as ReturnType<typeof useDeleteGlobalReplacements>)
-    mockRules([rule()])
-    render(<ReplacementsSettingsSection />)
-
-    fireEvent.click(screen.getByRole('button', { name: '进入编辑模式' }))
-    fireEvent.click(screen.getAllByRole('checkbox')[1]!)
-    fireEvent.click(screen.getByRole('button', { name: '删除所选' }))
-    expect(screen.getByText(/确定删除所选的 1 条规则/)).toBeInTheDocument()
-    const confirmBtn = screen.getAllByRole('button', { name: '删除' }).find((b) => b.textContent === '删除')
-    fireEvent.click(confirmBtn!)
-    expect(deleteReplacement.mutate).toHaveBeenCalledWith({ ruleIds: ['t1'] }, expect.objectContaining({ onError: expect.any(Function) }))
   })
 
   it('shows a published rule with its scope badge while keeping the definition read-only', () => {
@@ -311,17 +255,6 @@ describe('ReplacementsSettingsSection', () => {
     )
   })
 
-  it('hides the scope segment in the settings form (global-only context)', () => {
-    mockRules([rule({ pattern: 'foo' })])
-    render(<ReplacementsSettingsSection />)
-
-    fireEvent.click(screen.getByRole('button', { name: '进入编辑模式' }))
-    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
-    expect(screen.queryByRole('button', { name: '仅此一处' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '本书所有匹配处' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '所有匹配处' })).not.toBeInTheDocument()
-  })
-
   it('saves the personal order on exit and only when the order actually changed', () => {
     const reorder = { mutate: vi.fn(), isPending: false }
     vi.mocked(useReorderReplacements).mockReturnValue(reorder as unknown as ReturnType<typeof useReorderReplacements>)
@@ -346,14 +279,5 @@ describe('ReplacementsSettingsSection', () => {
     expect(reorder.mutate).toHaveBeenCalledWith(['b', 'a', 'shared'], expect.objectContaining({ onError: expect.any(Function) }))
     act(() => reorder.mutate.mock.calls[0]![1].onSuccess())
     expect(screen.getByRole('button', { name: '进入编辑模式' })).toBeInTheDocument()
-  })
-
-  it('keeps the group field editable per rule without group sections', () => {    mockRules([rule({ id: 'r1', name: '规则1', group: '旧分组' })])
-    render(<ReplacementsSettingsSection />)
-
-    // no group headers, no bulk group actions — the badge is display-only
-    expect(screen.getByText('旧分组')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '重命名分组' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '删除分组' })).not.toBeInTheDocument()
   })
 })

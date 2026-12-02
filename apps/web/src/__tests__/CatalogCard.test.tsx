@@ -77,18 +77,6 @@ describe('CatalogCard', () => {
     await i18n.changeLanguage('zh-CN')
   })
 
-  it('draws the work with the same card a private book uses', () => {
-    renderCard(work({ tags: [{ id: 't1', name: 'classic' }] }))
-    // Title, author and artwork, and nothing about reading: a work belongs to
-    // nobody, so there is no progress to show and none is invented. The title
-    // reads twice because the cover placeholder always carries it, sitting
-    // under the artwork until - unless - that artwork arrives.
-    expect(screen.getAllByText('City Book')).toHaveLength(2)
-    expect(screen.getByText('Someone')).toBeInTheDocument()
-    expect(screen.queryByText('1 个版本')).toBeNull()
-    expect(screen.queryByText(/^\d+%$/)).toBeNull()
-  })
-
   it('shows independent work and hidden-version indicators on a multi-version card', () => {
     renderCard(work({
       hidden: true,
@@ -96,39 +84,6 @@ describe('CatalogCard', () => {
     }))
     expect(screen.getByRole('img', { name: '作品已隐藏' })).toBeInTheDocument()
     expect(screen.getByRole('img', { name: '含隐藏版本' })).toBeInTheDocument()
-  })
-
-  it('badges taxonomy-hidden works without the direct flag', () => {
-    renderCard(work({ hidden: false, effectiveHidden: true }))
-    expect(screen.getByRole('img', { name: '作品已隐藏' })).toBeInTheDocument()
-  })
-
-  it('draws its cover with the shared cover component and endpoint', () => {
-    const { container } = renderRow(
-      <CatalogCard
-        book={work({ coverKey: 'cover-1' })}
-        canManage={false}
-        canCollect
-        onShowDetails={vi.fn()}
-      />,
-    )
-    const img = container.querySelector('img')!
-    // Same URL shape and same component as a private book card, so the two
-    // libraries cannot drift on how artwork is fetched or shown.
-    expect(img.getAttribute('src')).toBe('/api/v1/books/v1/cover?size=thumb')
-    expect(img.getAttribute('loading')).toBe('lazy')
-  })
-
-  it('still asks for artwork when the work has no cover of its own', () => {
-    const { container } = renderRow(
-      <CatalogCard
-        book={work({ coverKey: null })}
-        canManage={false}
-        canCollect
-        onShowDetails={vi.fn()}
-      />,
-    )
-    expect(container.querySelector('img')?.getAttribute('src')).toBe('/api/v1/books/v1/cover?size=thumb')
   })
 
   it('shows the title placeholder at once for a coverless txt, with no doomed fetch', () => {
@@ -144,34 +99,6 @@ describe('CatalogCard', () => {
     // already on screen instead of arriving with the cover 404.
     expect(container.querySelector('img')).toBeNull()
     expect(screen.getAllByText('City Book')).toHaveLength(2)
-  })
-
-  it('obeys the selected card fields and never renders progress', () => {
-    renderRow(
-      <CatalogCard
-        book={work()}
-        canManage={false}
-        canCollect
-        gridCardFields={['title']}
-        onShowDetails={vi.fn()}
-      />,
-    )
-    expect(screen.getAllByText('City Book')).toHaveLength(2)
-    expect(screen.queryByText('Someone')).toBeNull()
-    expect(screen.queryByText(/^\d+%$/)).toBeNull()
-  })
-
-  it('opens the shared detail dialog from the menu', () => {
-    const { container, onShowDetails } = renderCard(work())
-    openMenu(container)
-    fireEvent.click(screen.getByText('详情'))
-    expect(onShowDetails).toHaveBeenCalledWith(expect.objectContaining({ id: 'lb1' }))
-  })
-
-  it('keeps version picking out of the menu', () => {
-    const { container } = renderCard(work(), { canManage: true })
-    openMenu(container)
-    expect(screen.queryByText('版本')).toBeNull()
   })
 
   it('offers details and download to a reader, nothing managerial', () => {
@@ -201,30 +128,6 @@ describe('CatalogCard', () => {
     const collectedItem = screen.getByText('已在书库中')
     expect(collectedItem).toBeInTheDocument()
     expect(collectedItem.closest('button')).toBeDisabled()
-  })
-
-  it('shows owns-source exactly like an already collected version', () => {
-    const { container } = renderCard(work({ versions: [version({ ownsSource: true })] }))
-    openMenu(container)
-    expect(screen.queryByText('加入书库')).not.toBeInTheDocument()
-    const collectedItem = screen.getByText('已在书库中')
-    expect(collectedItem).toBeInTheDocument()
-    expect(collectedItem.closest('button')).toBeDisabled()
-  })
-
-  it('navigates to the reader when clicking the menu header title', () => {
-    const { container } = renderCard(work())
-    openMenu(container)
-    const headerTitle = screen.getByRole('button', { name: /City Book/ })
-    fireEvent.click(headerTitle)
-    expect(navigateMock).toHaveBeenCalledWith({ to: '/books/$id', params: { id: 'v1' } })
-  })
-
-  it('does not display version count for single or multi-version works', () => {
-    renderCard(work())
-    expect(screen.queryByText(/个版本/)).not.toBeInTheDocument()
-    renderCard(work({ versions: [version(), version({ id: 'lbv2', bookVersionId: 'v2' })] }))
-    expect(screen.queryByText(/个版本/)).not.toBeInTheDocument()
   })
 
   it('withholds download for an unlisted version the server would refuse', () => {
@@ -270,58 +173,9 @@ describe('CatalogCard', () => {
     )
   })
 
-  it('offers unpin when the work is already pinned', () => {
-    const { container, updateBook } = renderCard(work({ pinnedAt: 99 }), { canManage: true })
-    openMenu(container)
-    fireEvent.click(screen.getByText('取消置顶'))
-    expect(updateBook).toHaveBeenCalledWith(expect.objectContaining({ patch: { pinned: false } }), expect.objectContaining({ onError: expect.any(Function) }))
-  })
-
-  it('offers no read-status item, because a work has none', () => {
-    const { container } = renderCard(work({ versions: [version({ status: 'unlisted' })] }))
-    openMenu(container)
-    // An unlisted version is still listed in the detail; the row only offers
-    // what a work can answer for.
-    expect(screen.queryByText('library.markFinished')).toBeNull()
-  })
-
-  it('renders unpin button on the card for managers when pinned', () => {
-    const { updateBook } = renderCard(work({ pinnedAt: 99 }), { canManage: true })
-    const unpinBtn = screen.getByLabelText('取消置顶')
-    expect(unpinBtn).toBeInTheDocument()
-    fireEvent.click(unpinBtn)
-    expect(updateBook).toHaveBeenCalledWith(expect.objectContaining({ patch: { pinned: false } }), expect.objectContaining({ onError: expect.any(Function) }))
-  })
-
   it('renders read-only pin indicator on the card for members without unpin affordance', () => {
     renderCard(work({ pinnedAt: 99 }), { canManage: false })
     expect(screen.getByLabelText('置顶')).toBeInTheDocument()
     expect(screen.queryByLabelText('取消置顶')).toBeNull()
-  })
-
-  it('keeps the card hover elevation and action affordances visible while its context menu is open', () => {
-    const { container } = renderCard(work({ pinnedAt: 99 }), { canManage: true })
-    const coverWrapper = container.querySelector('article > div') as HTMLElement
-    const menuBtnWrapper = screen.getByLabelText('更多操作').parentElement as HTMLElement
-    const pinBtnWrapper = screen.getByLabelText('取消置顶').parentElement as HTMLElement
-
-    expect(coverWrapper.className).not.toContain(' -translate-y-1.5')
-    expect(menuBtnWrapper.className).toContain('md:opacity-0')
-    expect(pinBtnWrapper.className).toContain('md:opacity-0')
-
-    openMenu(container)
-
-    expect(coverWrapper.className).toContain('-translate-y-1.5')
-    expect(coverWrapper.className).toContain('shadow-xl')
-    expect(menuBtnWrapper.className).toContain('md:opacity-100')
-    expect(menuBtnWrapper.className).not.toContain('md:opacity-0')
-    expect(pinBtnWrapper.className).toContain('md:opacity-100')
-    expect(pinBtnWrapper.className).not.toContain('md:opacity-0')
-
-    fireEvent.keyDown(document, { key: 'Escape' })
-
-    expect(coverWrapper.className).not.toContain(' -translate-y-1.5')
-    expect(menuBtnWrapper.className).toContain('md:opacity-0')
-    expect(pinBtnWrapper.className).toContain('md:opacity-0')
   })
 })

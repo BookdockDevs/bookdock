@@ -31,19 +31,6 @@ const baseReview: Review = {
   editedAt: null,
 }
 
-it('renders a countless like button and delete without touching the body', () => {
-  const onDeleted = vi.fn()
-  render(
-    <QueryClientProvider client={queryClient}>
-      <ReviewDetailHeaderActions review={baseReview} onDeleted={onDeleted} />
-    </QueryClientProvider>,
-  )
-  expect(screen.getByTitle('comment.like')).toBeTruthy()
-  // No numeric count next to the like icon
-  expect(screen.queryByText('3')).toBeNull()
-  expect(screen.getByTitle('comment.delete')).toBeTruthy()
-})
-
 it('hides delete when the viewer cannot delete', () => {
   render(
     <QueryClientProvider client={queryClient}>

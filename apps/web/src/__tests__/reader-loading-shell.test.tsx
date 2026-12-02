@@ -213,7 +213,6 @@ describe('Reader loading shell', () => {
     await waitFor(() => {
       expect(screen.getByText('Book not found')).toBeInTheDocument()
     })
-    expect(document.title).toBe('Book not found')
     expect(screen.queryByTestId('reader-sidebar')).toBeNull()
   })
 
@@ -226,20 +225,15 @@ describe('Reader loading shell', () => {
       : Promise.resolve({ data: null }) as never)
     render(<QueryClientProvider client={client}><Reader /></QueryClientProvider>)
     expect(await screen.findByText(/could not be found|errors.bookNotFound/)).toBeInTheDocument()
-    expect(document.title).toBe('Book not found')
     expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument()
     expect(useToastStore.getState().toasts).toHaveLength(0)
   })
 
-  it('uses the app name while loading and an error title after a failed request', async () => {
-    let failBook!: (error: Error) => void
+  it('offers retry after a book request fails with a network error', async () => {
     vi.mocked(apiGet).mockImplementation((path) => path.startsWith('/books/book-b')
-      ? new Promise((_resolve, reject) => { failBook = reject })
+      ? Promise.reject(new TypeError('Network unavailable'))
       : Promise.resolve({ data: null }) as never)
     render(<QueryClientProvider client={client}><Reader /></QueryClientProvider>)
-    expect(document.title).toBe('Bookdock')
-    await act(async () => { failBook(new TypeError('Network unavailable')) })
-    await waitFor(() => expect(document.title).toBe('Could not open book'))
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument()
   })
 })

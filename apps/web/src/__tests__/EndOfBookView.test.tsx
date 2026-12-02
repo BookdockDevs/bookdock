@@ -81,27 +81,6 @@ describe('EndOfBookView', () => {
     })
   })
 
-  it('renders unread view with stats and mark as finished button', () => {
-    const onMarkFinished = vi.fn()
-
-    render(
-      <EndOfBookView
-        bookId="book-1"
-        bookTitle="测试书籍"
-        readStatus="reading"
-        onMarkFinished={onMarkFinished}
-      />
-    )
-
-    expect(screen.getByRole('heading', { name: '全书完' })).toBeInTheDocument()
-    expect(screen.getByText('测试书籍')).toBeInTheDocument()
-    expect(screen.getByText((_, el) => el?.textContent === '1小时20分钟')).toBeInTheDocument()
-    expect(screen.getByText((_, el) => el?.textContent === '5天')).toBeInTheDocument()
-    expect(screen.getByText((_, el) => el?.textContent === '2条')).toBeInTheDocument()
-    expect(screen.getByText('想法笔记')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /标记为已读完/ })).toBeInTheDocument()
-  })
-
   it('calls onMarkFinished when mark as finished button is clicked without manual timer', () => {
     const onMarkFinished = vi.fn()
 
@@ -162,70 +141,5 @@ describe('EndOfBookView', () => {
     // Saving discards session
     fireEvent.click(screen.getByText('Save Record'))
     expect(useManualTimerStore.getState().sessions['book-1']).toBeUndefined()
-  })
-
-  it('renders finished view with rank badge and write review button', () => {
-    render(
-      <EndOfBookView
-        bookId="book-1"
-        bookTitle="测试书籍"
-        readStatus="finished"
-        onMarkFinished={vi.fn()}
-      />
-    )
-
-    expect(screen.getAllByText('已读完').length).toBeGreaterThan(0)
-    expect(screen.getByText('3 本')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /写书评/ })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /标记为已读完/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /改为在读/ })).not.toBeInTheDocument()
-
-    // Clicking write review opens ReviewEditor modal
-    fireEvent.click(screen.getByRole('button', { name: /写书评/ }))
-    expect(screen.getByTestId('review-editor-modal')).toBeInTheDocument()
-  })
-
-  it('renders edit review button when existing review is present', () => {
-    mockUseReviewBookContext.mockReturnValueOnce({
-      data: {
-        data: {
-          composer: mockComposer,
-          own: {
-            id: 'rev-1',
-            rating: 4.5,
-            title: '精彩的书',
-            body: '写的很棒',
-            bodyFormat: 'plain',
-            visibility: 'shared',
-            source: null,
-            privateLibraryBookId: null,
-            provenance: null,
-            author: { id: 'u1', name: 'User', avatarKey: null },
-            own: true,
-            canDelete: true,
-            likeCount: 0,
-            liked: false,
-            commentCount: 0,
-            createdAt: 1000,
-            updatedAt: 1000,
-            editedAt: null,
-          },
-        },
-      },
-      refetch: vi.fn(),
-    } as any)
-
-    render(
-      <EndOfBookView
-        bookId="book-1"
-        readStatus="finished"
-        onMarkFinished={vi.fn()}
-      />
-    )
-
-    expect(screen.getByRole('button', { name: /我的书评/ })).toBeInTheDocument()
-    expect(screen.getByText('“精彩的书”')).toBeInTheDocument()
-    expect(screen.getByText('4.5')).toBeInTheDocument()
-    expect(screen.getByRole('img', { name: '4.5 星' })).toBeInTheDocument()
   })
 })

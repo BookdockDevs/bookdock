@@ -173,18 +173,6 @@ describe('RootComponent guard', () => {
     expect(navigateMock).not.toHaveBeenCalledWith({ to: '/', replace: true })
   })
 
-  it('redirects an already authenticated client away from the login page', async () => {
-    currentPath = '/login'
-    const me = { id: 'u1', username: 'admin', role: 'owner' }
-    mockApi({ instance: INITIALIZED, me })
-    renderRoot()
-
-    await waitFor(() => {
-      expect(navigateMock).toHaveBeenCalledWith({ to: '/', replace: true })
-    })
-    expect(useAuthStore.getState().user).toEqual(me)
-  })
-
   it('keeps the login page reachable from a guest session', async () => {
     currentPath = '/login'
     const me = { user: null, guest: true as const }

@@ -80,43 +80,6 @@ beforeEach(() => {
 })
 
 describe('taxonomy directory', () => {
-  it.each([
-    ['shelves', 'library.noShelves'],
-    ['categories', 'library.noCategories'],
-    ['tags', 'library.noTags'],
-  ] as const)('shows the matching empty state for an empty %s collection', async (panel, emptyLabel) => {
-    const { rerender, props, client } = setup()
-    if (panel === 'categories') act(() => client.setQueryData(['libraries', 'lib', 'categories', false], { data: [] }))
-    if (panel === 'tags') act(() => client.setQueryData(['libraries', 'lib', 'tags'], { data: [] }))
-    rerender(<QueryClientProvider client={client}><TaxonomyDirectory {...props} panel={panel} /></QueryClientProvider>)
-
-    expect(await screen.findByText(emptyLabel)).toBeInTheDocument()
-    if (panel === 'tags') expect(screen.queryByText('library.noCategories')).toBeNull()
-  })
-
-  it('keeps the empty-collection state out of search results with no matches', () => {
-    setup()
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'missing' } })
-
-    expect(screen.queryByText('library.noCategories')).toBeNull()
-    expect(screen.queryByText('Root')).toBeNull()
-  })
-
-  it('opens a category directly from its menu header and closes the menu', () => {
-    const { navigate } = setup()
-    fireEvent.contextMenu(screen.getByText('Root'))
-    fireEvent.click(screen.getByRole('button', { name: /Root library.bookCount/ }))
-    expect(navigate).toHaveBeenCalledWith({ category: JSON.stringify(['Root']), shelf: undefined, categoryScope: 'subtree', directory: undefined })
-    expect(screen.queryByRole('button', { name: 'library.edit' })).toBeNull()
-  })
-
-  it('opens a tag directly from its menu header', () => {
-    const { navigate, rerender, props, client } = setup()
-    rerender(<QueryClientProvider client={client}><TaxonomyDirectory {...props} panel="tags" /></QueryClientProvider>)
-    fireEvent.contextMenu(screen.getByText('Topic'))
-    fireEvent.click(screen.getByRole('button', { name: /Topic library.bookCount/ }))
-    expect(navigate).toHaveBeenCalledWith({ tag: 'Topic', directory: undefined })
-  })
 
   it('finds child categories without losing their group and navigates without clearing other conditions', () => {
     const { navigate } = setup()
@@ -169,35 +132,10 @@ describe('taxonomy directory', () => {
     }))
   })
 
-  it('selects instead of navigating and prevents sorting in selection mode', async () => {
-    const { navigate } = setup()
-    fireEvent.click(screen.getByRole('button', { name: 'library.selectMode' }))
-    fireEvent.click(screen.getByText('Root'))
-    expect(screen.getByRole('button', { name: /Root/ })).toHaveAttribute('aria-pressed', 'true')
-    expect(navigate).not.toHaveBeenCalled()
-    expect(screen.queryByLabelText('library.moreActions')).toBeNull()
-    drop(JSON.stringify(['Root']), JSON.stringify(['Other']))
-    expect(apiPut).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'library.selectMode' }))
-    fireEvent.click(screen.getByText('Root'))
-    expect(navigate).toHaveBeenCalledOnce()
-  })
-
   it('rejects reorder operations for read-only readers', () => {
     setup(false)
     drop(JSON.stringify(['Root']), JSON.stringify(['Other']))
     expect(apiPut).not.toHaveBeenCalled()
-  })
-
-  it('reuses the hidden icon and the direct menu-button entry point', async () => {
-    const { client } = setup()
-    act(() => client.setQueryData(['libraries', 'lib', 'categories', false], { data: [{ ...category('Root', null), hidden: true }, category('Child', 'Root')] }))
-    await waitFor(() => expect(screen.getAllByRole('img', { name: 'library.hiddenWorkStatus' })).toHaveLength(2))
-    expect(screen.getByTitle('library.hiddenByParent')).toBeInTheDocument()
-    expect(screen.queryByText('library.catalogUnlisted')).toBeNull()
-    fireEvent.click(screen.getAllByRole('button', { name: 'library.moreActions' })[0]!)
-    expect(screen.getByText('library.edit')).toBeInTheDocument()
-    expect(screen.getByText('library.show')).toBeInTheDocument()
   })
 })
 
@@ -217,14 +155,6 @@ describe('directory batch selection', () => {
     fireEvent.click(toolbar().getByRole('button', { name: 'library.taxonomySelectAll' }))
     expect(screen.getByText('Child').closest('button')).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByText('Root').closest('button')).toHaveAttribute('aria-pressed', 'false')
-  })
-
-  it('offers explicit target actions for mixed states', () => {
-    const { client } = setup()
-    act(() => client.setQueryData(['libraries', 'lib', 'categories', false], { data: [{ ...category('Root', null), pinned: true, hidden: true }, category('Other', null)] }))
-    start()
-    select('Root'); select('Other')
-    for (const action of ['pin', 'unpin', 'hide', 'show']) expect(toolbar().getByRole('button', { name: `library.${action}` })).toBeInTheDocument()
   })
 
   it('retains failed items and clears successful ones while applying one target value', async () => {

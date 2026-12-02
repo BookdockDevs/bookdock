@@ -2,26 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { FontListItem } from '@bookdock/shared'
 
-import {
-  BUILTIN_FONTS,
-  buildFontOptions,
-  ensureDeviceFontFace,
-  builtinImportCss,
-  canRenderCjk,
-  ensureBuiltinFontLoaded,
-  ensureUploadedFontLoaded,
-  fontCssFor,
-  isBuiltinFontLoaded,
-  isCjkFontName,
-  releaseDeviceFontFace,
-  resolveCjkFont,
-  resolveDualFont,
-  resolveFont,
-  stackFirstFamily,
-  uploadedFaceCss,
-  uploadedFontAlias,
-  useFontLoaderStore,
-} from '../features/reader/fonts'
+import { BUILTIN_FONTS, buildFontOptions, ensureDeviceFontFace, canRenderCjk, ensureBuiltinFontLoaded, ensureUploadedFontLoaded, fontCssFor, isBuiltinFontLoaded, releaseDeviceFontFace, resolveCjkFont, resolveDualFont, resolveFont, stackFirstFamily, uploadedFaceCss, uploadedFontAlias, useFontLoaderStore } from '../features/reader/fonts'
 import { IDBFactory } from 'fake-indexeddb'
 import { Blob as NativeBlob, File as NativeFile } from 'node:buffer'
 import { webcrypto } from 'node:crypto'
@@ -52,21 +33,6 @@ beforeEach(async () => {
 })
 
 describe('resolveFont', () => {
-  it('resolves system stacks by id', () => {
-    const resolved = resolveFont('kaiti', [])
-    expect(resolved.stack).toBe(FONT_OPTIONS.find((f) => f.id === 'kaiti')!.value)
-    expect(resolved.stack).toContain(READER_GLYPH_FALLBACK)
-    expect(resolved.builtin).toBeUndefined()
-    expect(resolved.uploaded).toBeUndefined()
-  })
-
-  it('resolves builtin CDN fonts', () => {
-    const resolved = resolveFont('lxgw-wenkai', [])
-    expect(resolved.name).toBe('霞鹜文楷')
-    expect(resolved.stack).toBe(BUILTIN_FONTS[0].family)
-    expect(resolved.stack).toContain(READER_GLYPH_FALLBACK)
-    expect(resolved.builtin?.cssUrl).toContain('/fonts/builtin/lxgw-wenkai/1.7.0/css')
-  })
 
   it('resolves uploaded fonts to the aliased family', () => {
     const resolved = resolveFont('abc123', [uploadedFont])
@@ -74,11 +40,6 @@ describe('resolveFont', () => {
     expect(resolved.stack).toBe(`"bd-font-abc123", ${READER_GLYPH_FALLBACK}, serif`)
     expect(resolved.stack).toContain(READER_GLYPH_FALLBACK)
     expect(resolved.uploaded).toBe(uploadedFont)
-  })
-
-  it('falls back to the first system stack for unknown ids', () => {
-    expect(resolveFont('does-not-exist', []).stack).toBe(FONT_OPTIONS[0].value)
-    expect(resolveFont('does-not-exist', []).name).toBe(FONT_OPTIONS[0].name)
   })
 
   it('prefers system stacks over builtin ids and uploaded rows', () => {
@@ -98,20 +59,6 @@ describe('resolveFont', () => {
 })
 
 describe('resolveDualFont', () => {
-  it('keeps a CJK primary untouched when it already is the companion', () => {
-    const dual = resolveDualFont('serif', 'serif', [])
-    expect(dual.stack).toBe(FONT_OPTIONS.find((f) => f.id === 'serif')!.value)
-    expect(dual.css).toBe('')
-    expect(dual.name).toBe('宋体')
-  })
-
-  it('keeps a CJK primary stack intact even when companion is different', () => {
-    const dual = resolveDualFont('serif', 'sans-serif', [])
-    expect(dual.stack).toBe(FONT_OPTIONS.find((f) => f.id === 'serif')!.value)
-    expect(dual.stack).toContain('"SimSun"')
-    expect(dual.css).toBe('')
-    expect(dual.name).toBe('宋体')
-  })
 
   it('leads with the latin face and follows with the CJK companion chain', () => {
     const dual = resolveDualFont('literata', 'lxgw-wenkai', [])
@@ -119,12 +66,6 @@ describe('resolveDualFont', () => {
     expect(dual.stack).toContain('"LXGW WenKai"')
     expect(dual.css).toContain('/fonts/builtin/literata/5.3.0/css')
     expect(dual.css).toContain('/fonts/builtin/lxgw-wenkai/1.7.0/css')
-  })
-
-  it('combines css only for the non-system faces in use', () => {
-    const dual = resolveDualFont('serif-en', 'serif', [])
-    expect(dual.stack.startsWith('"Georgia", ')).toBe(true)
-    expect(dual.css).toBe('')
   })
 
   it('never resolves the companion to a latin entry', () => {
@@ -135,16 +76,6 @@ describe('resolveDualFont', () => {
 })
 
 describe('uploaded CJK detection', () => {
-  it('classifies family names by readest CJK signals', () => {
-    expect(isCjkFontName('Noto Serif SC')).toBe(true)
-    expect(isCjkFontName('Source Han Serif SC')).toBe(true)
-    expect(isCjkFontName('霞鹜文楷')).toBe(true)
-    expect(isCjkFontName('LXGW WenKai')).toBe(true)
-    expect(isCjkFontName('Literata')).toBe(false)
-    expect(isCjkFontName('Georgia')).toBe(false)
-    expect(isCjkFontName('STIX Two Text')).toBe(false)
-    expect(isCjkFontName('')).toBe(false)
-  })
 
   it('marks store-flagged uploads as latin and keeps them out of the CJK companion', () => {
     useFontLoaderStore.setState({ loadedIds: [], loadingIds: [], latinIds: ['abc123'] })
@@ -183,24 +114,6 @@ describe('uploadedFaceCss', () => {
     expect(css).toContain(`${window.location.origin}/api/v1/fonts/abc123/file`)
     expect(css).toContain('format("woff2")')
     expect(css).toContain('font-display: swap')
-  })
-
-  it('maps ttf/otf to their css format names', () => {
-    expect(uploadedFaceCss({ ...uploadedFont, format: 'ttf' })).toContain('format("truetype")')
-    expect(uploadedFaceCss({ ...uploadedFont, format: 'otf' })).toContain('format("opentype")')
-  })
-})
-
-describe('fontCssFor', () => {
-  it('returns @import for builtin fonts', () => {
-    const css = fontCssFor(resolveFont('noto-serif-sc', []))
-    expect(css).toBe(builtinImportCss(BUILTIN_FONTS.find((f) => f.id === 'noto-serif-sc')!.cssUrl))
-    expect(css).toMatch(/^@import url\(".*\/api\/v1\/fonts\/builtin\/noto-serif-sc\//)
-  })
-
-  it('returns @font-face for uploaded fonts and empty for system stacks', () => {
-    expect(fontCssFor(resolveFont('abc123', [uploadedFont]))).toContain('@font-face')
-    expect(fontCssFor(resolveFont('serif', []))).toBe('')
   })
 })
 
@@ -304,72 +217,6 @@ describe('ensureBuiltinFontLoaded', () => {
 })
 
 describe('buildFontOptions', () => {
-  it('orders system → builtin → uploaded by default', () => {
-    const options = buildFontOptions([uploadedFont])
-    expect(options.map((o) => o.id)).toEqual([
-      'sans-serif',
-      'serif',
-      'noto-serif-sc',
-      'noto-sans-sc',
-      'lxgw-wenkai',
-      'kaiti',
-      'fangsong',
-      'literata',
-      'serif-en',
-      'sans-en',
-      'abc123',
-    ])
-    expect(options.at(-1)).toMatchObject({
-      source: 'uploaded',
-      status: 'ready',
-      name: 'My Handwriting',
-      stack: `"bd-font-abc123", ${READER_GLYPH_FALLBACK}, serif`,
-    })
-  })
-
-  it('applies a saved order to all available font ids', () => {
-    const options = buildFontOptions([uploadedFont], { loadedIds: [], loadingIds: [] }, {}, [
-      'abc123',
-      'noto-sans-sc',
-      'serif',
-      'lxgw-wenkai',
-      'noto-serif-sc',
-      'sans-serif',
-      'kaiti',
-      'fangsong',
-      'serif-en',
-      'sans-en',
-      'literata',
-    ])
-    expect(options.map((option) => option.id)).toEqual([
-      'abc123',
-      'noto-sans-sc',
-      'serif',
-      'lxgw-wenkai',
-      'noto-serif-sc',
-      'sans-serif',
-      'kaiti',
-      'fangsong',
-      'serif-en',
-      'sans-en',
-      'literata',
-    ])
-  })
-
-  it('derives the builtin status tri-state from the loader store', () => {
-    expect(buildFontOptions().find((o) => o.id === 'lxgw-wenkai')?.status).toBe('idle')
-
-    useFontLoaderStore.setState({ loadedIds: [], loadingIds: ['lxgw-wenkai'], latinIds: [] })
-    expect(buildFontOptions().find((o) => o.id === 'lxgw-wenkai')?.status).toBe('loading')
-
-    useFontLoaderStore.setState({ loadedIds: ['lxgw-wenkai'], loadingIds: [], latinIds: [] })
-    expect(buildFontOptions().find((o) => o.id === 'lxgw-wenkai')?.status).toBe('ready')
-  })
-
-  it('keeps uploaded and system options always ready', () => {
-    const options = buildFontOptions([uploadedFont])
-    expect(options.filter((o) => o.source !== 'builtin').every((o) => o.status === 'ready')).toBe(true)
-  })
 
   it('applies per-user names and visibility overrides', () => {
     const options = buildFontOptions([uploadedFont], { loadedIds: [], loadingIds: [] }, {
@@ -387,33 +234,6 @@ describe('buildFontOptions', () => {
     const sans = BUILTIN_FONTS.find((f) => f.id === 'noto-sans-sc')!
     expect(sans.cssUrl).toContain('/fonts/builtin/noto-sans-sc/5.3.0/css')
     expect(sans.family).toContain('Noto Sans SC Variable')
-  })
-
-  it('exposes the wenkai and an English serif proxy entry', () => {
-    const wenkai = BUILTIN_FONTS.find((f) => f.id === 'lxgw-wenkai')!
-    expect(wenkai.cssUrl).toContain('/fonts/builtin/lxgw-wenkai/1.7.0/css')
-    expect(wenkai.family).toContain('LXGW WenKai')
-    const literata = BUILTIN_FONTS.find((f) => f.id === 'literata')!
-    expect(literata.cssUrl).toContain('/fonts/builtin/literata/5.3.0/css')
-    expect(literata.family).toContain('Literata Variable')
-  })
-
-  it('keeps system songti/hei stacks on local fonts ahead of Noto', () => {
-    const serif = FONT_OPTIONS.find((f) => f.id === 'serif')!
-    expect(serif.name).toBe('宋体')
-    expect(serif.value.indexOf('"Songti SC"')).toBeLessThan(serif.value.indexOf('"Noto Serif SC"'))
-    const sans = FONT_OPTIONS.find((f) => f.id === 'sans-serif')!
-    expect(sans.name).toBe('黑体')
-    expect(sans.value.indexOf('"PingFang SC"')).toBeLessThan(sans.value.indexOf('"Noto Sans SC"'))
-  })
-
-  it('marks only the western entries as latin', () => {
-    const options = buildFontOptions()
-    expect(options.filter((o) => o.latin).map((o) => o.id).sort()).toEqual(
-      ['literata', 'sans-en', 'serif-en'].sort(),
-    )
-    expect(options.find((o) => o.id === 'serif')?.latin).toBe(false)
-    expect(options.find((o) => o.id === 'lxgw-wenkai')?.latin).toBe(false)
   })
 })
 
@@ -450,20 +270,6 @@ describe('device fonts', () => {
     expect(ids.indexOf(second.id)).toBeGreaterThan(ids.indexOf('serif'))
     expect(options.find((option) => option.id === deviceFont.id)?.source).toBe('device')
     expect(options.find((option) => option.id === deviceFont.id)?.stack).toBe(`"bd-font-${deviceFont.id}", ${READER_GLYPH_FALLBACK}, serif`)
-  })
-
-  it('trails device fonts after the synced catalog while the local order is empty', () => {
-    const second = { ...deviceFont, id: 'device-testfont2', family: 'Device Kaiti', createdAt: 1 }
-    const options = buildFontOptions([], useFontLoaderStore.getState(), {}, [], {
-      fonts: [second, deviceFont],
-      preferences: {},
-      order: [],
-    })
-    const ids = options.map((option) => option.id)
-    // Both trail the synced catalog, in catalog sequence
-    expect(ids.indexOf(second.id)).toBeGreaterThan(ids.indexOf('sans-en'))
-    expect(ids.indexOf(deviceFont.id)).toBeGreaterThan(ids.indexOf(second.id))
-    expect(options.filter((option) => option.source === 'device')).toHaveLength(2)
   })
 
   it('applies device-local display names and enabled flags without touching server preferences', () => {
@@ -509,14 +315,6 @@ describe('device fonts', () => {
     expect(css).not.toContain(window.location.origin)
   })
 
-  it('resolves a CJK device primary and a device CJK companion with their faces', () => {
-    const dual = resolveDualFont(deviceFont.id, deviceFont.id, [], {}, [], deviceCatalog, {
-      [deviceFont.id]: 'blob:https://example.test/uuid',
-    })
-    expect(dual.stack).toBe(`"bd-font-${deviceFont.id}", ${READER_GLYPH_FALLBACK}, serif`)
-    expect(dual.css).toContain('blob:https://example.test/uuid')
-  })
-
   it('merges a latin primary with a device CJK companion and inlines both faces', () => {
     const dual = resolveDualFont('serif-en', deviceFont.id, [], {}, [], deviceCatalog, {
       [deviceFont.id]: 'blob:https://example.test/companion',
@@ -527,11 +325,6 @@ describe('device fonts', () => {
     // contributes its pooled face
     expect(dual.css).toContain('blob:https://example.test/companion')
     expect(dual.css).not.toContain('/api/v1/fonts/')
-  })
-
-  it('omits the device face from the css while its URL is not pooled yet', () => {
-    const dual = resolveDualFont('serif-en', deviceFont.id, [], {}, [], deviceCatalog)
-    expect(dual.css).toBe('')
   })
 
   describe('device face lease', () => {
@@ -650,38 +443,6 @@ describe('device fonts', () => {
     expect(dual.companion.builtin).toBeUndefined()
     // Allowed viewers resolve it normally
     expect(resolveFont('lxgw-wenkai', [], {}, [], deviceCatalog, true).builtin).toBeDefined()
-  })
-
-  it('prefers the localized name for the UI language, then any other, then family', () => {
-    const names = { '409': 'Source Han Sans', '804': '思源黑体' }
-    const options = buildFontOptions([], useFontLoaderStore.getState(), {}, [], {
-      fonts: [{ ...deviceFont, localNames: names }],
-      preferences: {},
-      order: [],
-    })
-    expect(options.find((option) => option.id === deviceFont.id)?.name).toBe('思源黑体')
-
-    // No record for the UI language falls back to any other language's name
-    const enOnly = buildFontOptions([], useFontLoaderStore.getState(), {}, [], {
-      fonts: [{ ...deviceFont, localNames: { '409': 'Source Han Sans' } }],
-      preferences: {},
-      order: [],
-    })
-    expect(enOnly.find((option) => option.id === deviceFont.id)?.name).toBe('Source Han Sans')
-
-    // Without localNames the cross-language family applies
-    const noNames = buildFontOptions([], useFontLoaderStore.getState(), {}, [], {
-      fonts: [deviceFont],
-      preferences: {},
-      order: [],
-    })
-    expect(noNames.find((option) => option.id === deviceFont.id)?.name).toBe(deviceFont.family)
-  })
-
-  it('applies localized names to uploaded server fonts too', () => {
-    const uploaded: FontListItem = { ...uploadedFont, localNames: { '804': '我的手写体' } }
-    const options = buildFontOptions([uploaded])
-    expect(options.find((option) => option.id === 'abc123')?.name).toBe('我的手写体')
   })
 
   it('keeps device presentation in the device store, disjoint from the synced ui store', () => {

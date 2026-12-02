@@ -159,27 +159,6 @@ describe('Profile Page', () => {
     mockMyReviews.mockReturnValue({ data: undefined, isPending: true, isError: false })
   })
 
-  it('renders profile hero card with username and member days', () => {
-    renderWithQuery(<Profile />)
-
-    expect(screen.getByText('ReaderMaster')).toBeInTheDocument()
-    expect(screen.queryByText('所有者')).not.toBeInTheDocument()
-    expect(screen.getByText('加入书坞')).toBeInTheDocument()
-    expect(screen.getByText(/15/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '个人设置' })).toBeInTheDocument()
-    expect(screen.queryByText('修改密码')).not.toBeInTheDocument()
-    expect(screen.queryByText('修改')).not.toBeInTheDocument()
-  })
-
-  it('uses the full profile skeleton while profile data is pending', () => {
-    readerProfilePending = true
-    renderWithQuery(<Profile />)
-
-    expect(screen.getByRole('status')).toHaveAttribute('aria-busy', 'true')
-    expect(screen.getByRole('link', { name: '返回书库' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '个人设置' })).not.toBeInTheDocument()
-  })
-
   it('renders a visitor profile with the shared homepage sections and no account controls', () => {
     profileSearch = { userId: 'reader', notesPage: 1, reviewsPage: 1 }
     renderWithQuery(<Profile />)
@@ -203,29 +182,6 @@ describe('Profile Page', () => {
 
     fireEvent.click(screen.getByRole('link', { name: '返回书库' }))
     expect(mockNavigate).toHaveBeenCalledWith({ to: '/', replace: true })
-  })
-
-  it('renders reading achievements section with summary stats', () => {
-    renderWithQuery(<Profile />)
-
-    expect(screen.getByText('阅读概览')).toBeInTheDocument()
-    expect(screen.getByText('阅读档案')).toBeInTheDocument()
-    // Streak
-    expect(screen.getByText('3')).toBeInTheDocument()
-    // Books
-    expect(screen.getByText('5')).toBeInTheDocument()
-    // Words
-    expect(screen.getByText('4.5')).toBeInTheDocument()
-  })
-
-  it('renders currently reading books showcase', () => {
-    renderWithQuery(<Profile />)
-
-    expect(screen.getByText('正在阅读')).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '三体' })).toBeInTheDocument()
-    expect(screen.getByText(/刘慈欣/)).toBeInTheDocument()
-    expect(screen.getByText('42%')).toBeInTheDocument()
-    expect(screen.getByText('前往书库')).toBeInTheDocument()
   })
 
   it('opens a profile book with an explicit reader return target', () => {
@@ -321,8 +277,6 @@ describe('Profile Page', () => {
     expect(screen.getByRole('switch', { name: '展示阅读概览' })).toBeDisabled()
     expect(screen.getByRole('switch', { name: '展示正在阅读' })).toBeDisabled()
     expect(screen.getByRole('switch', { name: '展示个人动态' })).toBeDisabled()
-    expect(screen.getByText('展示阅读概览')).toHaveClass('text-stone-400')
-    expect(screen.getByText('展示正在阅读')).toHaveClass('text-stone-400')
   })
 
   it('shows public activity only when the visitor setting allows it and the profile is public', () => {

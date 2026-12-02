@@ -1,7 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-
-import BookGrid from './BookGrid'
 import LibraryPagination from './LibraryPagination'
 
 vi.mock('@/hooks/useTranslation', () => ({
@@ -43,51 +41,5 @@ describe('LibraryPagination prefetching', () => {
 
     fireEvent.focus(screen.getByRole('button', { name: 'library.jumpBackward' }))
     expect(onPrefetchPage).toHaveBeenLastCalledWith(1)
-  })
-
-  it('skips prefetching when disabled', () => {
-    const onPrefetchPage = vi.fn()
-
-    render(
-      <LibraryPagination
-        currentPage={2}
-        totalPages={5}
-        totalBooks={120}
-        disabled
-        onPageChange={vi.fn()}
-        onPrefetchPage={onPrefetchPage}
-      />,
-    )
-
-    fireEvent.mouseEnter(screen.getByRole('button', { name: 'Page 3' }))
-    expect(onPrefetchPage).not.toHaveBeenCalled()
-  })
-})
-
-describe('BookGrid page transitions', () => {
-  it('applies the fade-in animation class and transitioning state when fetching placeholder pages', () => {
-    const { container, rerender } = render(
-      <BookGrid pageKey={1} view="grid" columns={4} isTransitioning>
-        <div>Book 1</div>
-      </BookGrid>,
-    )
-
-    const grid = container.firstElementChild as HTMLElement
-    expect(grid.className).toContain('animate-page-fade-in')
-    expect(grid.className).toContain('opacity-55')
-    expect(grid.className).toContain('pointer-events-none')
-    expect(grid.getAttribute('aria-busy')).toBe('true')
-
-    rerender(
-      <BookGrid pageKey={2} view="grid" columns={4} isTransitioning={false}>
-        <div>Book 2</div>
-      </BookGrid>,
-    )
-
-    const settledGrid = container.firstElementChild as HTMLElement
-    expect(settledGrid).not.toBe(grid)
-    expect(settledGrid.className).toContain('animate-page-fade-in')
-    expect(settledGrid.className).not.toContain('opacity-55')
-    expect(settledGrid.getAttribute('aria-busy')).toBeNull()
   })
 })

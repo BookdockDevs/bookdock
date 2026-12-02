@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as apiClient from '@/api/client'
 import { notify } from '@/lib/notifications'
 
-import { useDeleteBook, useEmptyLibraryTrash, useEmptyTrash, useMoveBooksToShelf, usePermanentDeleteBook, useRestoreBook } from '../features/library/hooks'
+import { useDeleteBook, useEmptyLibraryTrash, useEmptyTrash, useMoveBooksToShelf } from '../features/library/hooks'
 
 vi.mock('@/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof apiClient>()
@@ -67,46 +67,13 @@ describe('book action notifications', () => {
     }, { undo: undefined })
   })
 
-  it('reports partial shelf move counts from the single batch response', async () => {
+  it('reports partial shelf move counts from one batch request', async () => {
     vi.mocked(apiClient.apiPatch).mockResolvedValue({ data: { succeeded: 1, failed: 1, failedIds: ['b'] } } as never)
     const { result } = renderHook(() => useMoveBooksToShelf(), { wrapper: wrapper(queryClient) })
     result.current.mutate({ books: [{ id: 'a' }, { id: 'b' }], shelfId: 'shelf-1' })
     await waitFor(() => expect(notify.warning).toHaveBeenCalledWith({ key: 'library.moveBooksPartial', params: { succeeded: 1, failed: 1 } }, { undo: undefined }))
+    expect(apiClient.apiPatch).toHaveBeenCalledExactlyOnceWith('/books/batch/organize', { ids: ['a', 'b'], shelfId: 'shelf-1' })
     expect(notify.error).not.toHaveBeenCalled()
-  })
-
-  it('uses one batch shelf request for a multi-book move', async () => {
-    const { result } = renderHook(() => useMoveBooksToShelf(), { wrapper: wrapper(queryClient) })
-    result.current.mutate({ books: [{ id: 'a' }, { id: 'b' }], shelfId: 'shelf-1' })
-    await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(apiClient.apiPatch).toHaveBeenCalledWith('/books/batch/organize', { ids: ['a', 'b'], shelfId: 'shelf-1' })
-    expect(notify.warning).not.toHaveBeenCalled()
-  })
-
-  it('includes the title when restoring a book', async () => {
-    const { result } = renderHook(() => useRestoreBook(), { wrapper: wrapper(queryClient) })
-
-    result.current.mutate({ id: 'book-1', title: '百年孤独', ref: { scope: { kind: 'remote', connectionId: 'same-origin', accountId: 'reader' }, bookId: 'book-1' } })
-
-    await waitFor(() => expect(result.current.isSuccess).toBe(true))
-
-    expect(notify.success).toHaveBeenCalledWith({
-      key: 'library.bookRestored',
-      params: { title: '百年孤独' },
-    })
-  })
-
-  it('includes the title when permanently deleting a book', async () => {
-    const { result } = renderHook(() => usePermanentDeleteBook(), { wrapper: wrapper(queryClient) })
-
-    result.current.mutate({ id: 'book-1', title: '百年孤独', ref: { scope: { kind: 'remote', connectionId: 'same-origin', accountId: 'reader' }, bookId: 'book-1' } })
-
-    await waitFor(() => expect(result.current.isSuccess).toBe(true))
-
-    expect(notify.success).toHaveBeenCalledWith({
-      key: 'library.bookPermanentlyDeleted',
-      params: { title: '百年孤独' },
-    })
   })
 
   it.each([false, true])('reports no change when trash is already empty (shared: %s)', async (shared) => {

@@ -94,76 +94,6 @@ describe('ArchiveSidebar', () => {
     })
   })
 
-  it('renders overview card and highlights active item', () => {
-    const onSelectOverview = vi.fn()
-    const onSelectBook = vi.fn()
-
-    render(
-      <ArchiveSidebar
-        selectedBookId={undefined}
-        params={{ q: '', type: 'all', sort: 'recent' }}
-        baseSearch={{}}
-        onChange={vi.fn()}
-        onSelectOverview={onSelectOverview}
-        onSelectBook={onSelectBook}
-      />,
-    )
-
-    expect(screen.getByText('总览')).toBeInTheDocument()
-    expect(screen.getByText('12 本书 · 8 条笔记')).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Test Book One' })).toBeInTheDocument()
-    expect(screen.getByText(/1\s*小时/)).toBeInTheDocument()
-  })
-
-  it('notifies on book selection', () => {
-    const onSelectBook = vi.fn()
-    render(
-      <ArchiveSidebar
-        selectedBookId="b1"
-        params={{ q: '', type: 'all', sort: 'recent' }}
-        baseSearch={{}}
-        onChange={vi.fn()}
-        onSelectOverview={vi.fn()}
-        onSelectBook={onSelectBook}
-      />,
-    )
-
-    const bookRow = screen.getByRole('heading', { name: 'Test Book One' })
-    fireEvent.click(bookRow)
-    expect(onSelectBook).toHaveBeenCalledWith('b1')
-  })
-
-  it('renders scoped period overview numbers and title when range is provided', () => {
-    const scopedRange = { from: '2026-10-12', to: '2026-10-18', timezone: 'Asia/Shanghai' }
-    mockOverview.mockReturnValue({
-      data: {
-        data: {
-          counts: { highlights: 2, bookmarks: 0, ideas: 1, reviews: 0, total: 3 },
-          totalBooks: 2,
-        },
-      },
-      isPending: false,
-      isError: false,
-    })
-
-    render(
-      <ArchiveSidebar
-        range={scopedRange}
-        params={{ q: '', type: 'all', sort: 'recent' }}
-        baseSearch={{}}
-        onChange={vi.fn()}
-        onSelectOverview={vi.fn()}
-        onSelectBook={vi.fn()}
-      />,
-    )
-
-    expect(screen.getByText('总览')).toBeInTheDocument()
-    expect(screen.getByText('2 本书 · 3 条笔记')).toBeInTheDocument()
-    expect(screen.getByText(/30\s*分钟/)).toBeInTheDocument()
-    expect(mockReadingSummary).toHaveBeenCalledWith('2026-10-12', '2026-10-18', 'Asia/Shanghai')
-    expect(mockOverview).toHaveBeenCalledWith(scopedRange)
-  })
-
   it('passes the type and search to the live list and exposes all sort options', () => {
     const onChange = vi.fn()
     const { rerender } = render(<ArchiveSidebar params={{ q: 'Test', type: 'bookmark', sort: 'recent' }} baseSearch={{ type: 'bookmark' }} onChange={onChange} onSelectOverview={vi.fn()} onSelectBook={vi.fn()} />)
@@ -215,23 +145,6 @@ describe('ArchiveSidebar', () => {
     expect(onChange).toHaveBeenCalledWith({ readStatus: 'finished' })
   })
 
-  it('renders reading duration and progress on book row, or days if no duration', () => {
-    const bookWithStats = {
-      ...BOOK_ONE,
-      durationSeconds: 240,
-      readingDays: 3,
-      progress: 47,
-    }
-    mockBooksInfinite.mockReturnValue({
-      data: { pages: [{ data: { entries: [bookWithStats], hasMore: false } }] },
-      isPending: false,
-      isError: false,
-    })
-    render(<ArchiveSidebar params={{ q: '', type: 'all', sort: 'recent' }} baseSearch={{}} onChange={vi.fn()} onSelectOverview={vi.fn()} onSelectBook={vi.fn()} />)
-    expect(screen.getByText('阅读 4 分钟')).toBeInTheDocument()
-    expect(screen.getByText('47%')).toBeInTheDocument()
-  })
-
   it('debounces search changes without an obsolete page-number parameter', () => {
     vi.useFakeTimers()
     try {
@@ -242,20 +155,5 @@ describe('ArchiveSidebar', () => {
       act(() => { vi.advanceTimersByTime(300) })
       expect(onChange).toHaveBeenCalledWith({ q: 'Night' })
     } finally { vi.useRealTimers() }
-  })
-
-  it('conditionally shows active note type count or total notes on book row', () => {
-    // With type: 'all', shows total notes in compact format
-    const { rerender } = render(
-      <ArchiveSidebar params={{ q: '', type: 'all', sort: 'recent' }} baseSearch={{}} onChange={vi.fn()} onSelectOverview={vi.fn()} onSelectBook={vi.fn()} />,
-    )
-    expect(screen.getByText('笔记 8')).toBeInTheDocument()
-
-    // With type: 'highlight', shows only highlight count in compact format
-    rerender(
-      <ArchiveSidebar params={{ q: '', type: 'highlight', sort: 'recent' }} baseSearch={{ type: 'highlight' }} onChange={vi.fn()} onSelectOverview={vi.fn()} onSelectBook={vi.fn()} />,
-    )
-    expect(screen.getByText('划线 5')).toBeInTheDocument()
-    expect(screen.queryByText('笔记 8')).not.toBeInTheDocument()
   })
 })

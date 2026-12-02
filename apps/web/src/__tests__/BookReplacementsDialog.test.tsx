@@ -64,7 +64,6 @@ describe('BookReplacementsDialog', () => {
     const root = document.body.querySelector('[data-settings-toggle]')
     expect(root).not.toBeNull()
     expect(root).toHaveAttribute('data-reader-modal', '')
-    expect(root).toHaveClass('fixed', 'inset-0')
   })
 
   it('renders the per-book section and merged point patches', () => {

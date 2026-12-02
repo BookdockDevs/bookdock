@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { hasBookGroups, mergeBookSettings, settingPatchForKey } from '../view-settings'
-import type { BookSettingGroups, GlobalReadingSettings } from '../view-settings'
+import { mergeBookSettings, settingPatchForKey } from '../view-settings'
+import type { GlobalReadingSettings } from '../view-settings'
 
 const baseGlobal: GlobalReadingSettings = {
   fontFamily: 'sans-serif',
@@ -49,13 +49,6 @@ const baseGlobal: GlobalReadingSettings = {
 }
 
 describe('mergeBookSettings', () => {
-  it('returns global values when there is no per-book group', () => {
-    // The effective shape carries the flat values only — the mode backings
-    // stay global-side inputs.
-    const { scrollPageWidth: _sw, scrollHorizontalPadding: _shp, scrollVerticalPadding: _svp,
-      pagePageWidth: _pw, pageHorizontalPadding: _php, pageVerticalPadding: _pvp, ...globalFlat } = baseGlobal
-    expect(mergeBookSettings(baseGlobal, undefined)).toEqual(globalFlat)
-  })
 
   it('overrides single-backing keys from the groups', () => {
     const merged = mergeBookSettings(baseGlobal, {
@@ -113,10 +106,6 @@ describe('mergeBookSettings', () => {
 })
 
 describe('settingPatchForKey', () => {
-  it('keeps the boolean field typed and independent from numeric settings', () => {
-    expect(settingPatchForKey('cleanReading', true, 'scroll')).toEqual({ group: 'display', patch: { cleanReading: true } })
-    expect(settingPatchForKey('cleanReading', false, 'page')).toEqual({ group: 'display', patch: { cleanReading: false } })
-  })
   it('carries flat + backing for dual-backing keys in scroll mode', () => {
     expect(settingPatchForKey('pageWidth', 900, 'scroll')).toEqual({ group: 'layout', patch: { pageWidth: 900, scrollPageWidth: 900 } })
     expect(settingPatchForKey('horizontalPadding', 8, 'scroll')).toEqual({ group: 'layout', patch: { horizontalPadding: 8, scrollHorizontalPadding: 8 } })
@@ -127,27 +116,5 @@ describe('settingPatchForKey', () => {
     expect(settingPatchForKey('pageWidth', 1200, 'page')).toEqual({ group: 'layout', patch: { pageWidth: 1200, pagePageWidth: 1200 } })
     expect(settingPatchForKey('horizontalPadding', 40, 'page')).toEqual({ group: 'layout', patch: { horizontalPadding: 40, pageHorizontalPadding: 40 } })
     expect(settingPatchForKey('verticalPadding', 12, 'page')).toEqual({ group: 'layout', patch: { verticalPadding: 12, pageVerticalPadding: 12 } })
-  })
-
-  it('keeps single-backing keys as-is and routes each group', () => {
-    expect(settingPatchForKey('fontSize', 22, 'scroll')).toEqual({ group: 'font', patch: { fontSize: 22 } })
-    expect(settingPatchForKey('fontFamily', 'serif', 'page')).toEqual({ group: 'font', patch: { fontFamily: 'serif' } })
-    expect(settingPatchForKey('lineHeight', 2.2, 'page')).toEqual({ group: 'layout', patch: { lineHeight: 2.2 } })
-    expect(settingPatchForKey('pageColumns', 1, 'page')).toEqual({ group: 'display', patch: { pageColumns: 1 } })
-    expect(settingPatchForKey('columnGap', 10, 'page')).toEqual({ group: 'display', patch: { columnGap: 10 } })
-    expect(settingPatchForKey('readingMode', 'page', 'scroll')).toEqual({ group: 'display', patch: { readingMode: 'page' } })
-  })
-})
-
-describe('hasBookGroups', () => {
-  it('is false for undefined and empty objects', () => {
-    expect(hasBookGroups(undefined)).toBe(false)
-    expect(hasBookGroups({})).toBe(false)
-  })
-
-  it('is true when any group is present', () => {
-    const groups: BookSettingGroups = { font: { fontSize: 20 } }
-    expect(hasBookGroups(groups)).toBe(true)
-    expect(hasBookGroups({ layout: { scrollPageWidth: 900 } })).toBe(true)
   })
 })

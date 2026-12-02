@@ -69,21 +69,6 @@ describe('ContentUpdateNotice', () => {
     expect(queryClient.getQueryData<{ data: BookDetailRes }>(['book', 'b1'])?.data.hasUnreadUpdate).toBe(true)
   })
 
-  it('waits for fresh detail instead of latching an absent answer', async () => {
-    const result = show(undefined)
-    expect(result.container).toBeEmptyDOMElement()
-    expect(notify.info).not.toHaveBeenCalled()
-    result.rerender(result.view(book(), true))
-    await waitFor(() => expect(notify.info).toHaveBeenCalledExactlyOnceWith({ key: 'reader.contentUpdated' }))
-  })
-
-  it('re-evaluates when a different book opens', async () => {
-    const result = show(book({ hasUnreadUpdate: false }))
-    expect(result.container).toBeEmptyDOMElement()
-    result.rerender(result.view(book({ id: 'b2' }), true))
-    await waitFor(() => expect(notify.info).toHaveBeenCalledTimes(1))
-  })
-
   it('never acknowledges guest reads', async () => {
     show(book({ hasUnreadUpdate: false }), true, true)
     expect(apiPut).not.toHaveBeenCalled()

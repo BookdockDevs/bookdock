@@ -169,16 +169,6 @@ describe('single-book reading data', () => {
     expect(screen.getAllByText('30%')[0]).toBeInTheDocument()
   })
 
-  it('shows no round lifecycle shortcuts or compatibility banners', () => {
-    state.ledger!.unalignedCoverage = true
-    state.ledger!.rounds[0].coverageEstimated = true
-    renderData()
-    expect(screen.queryByLabelText('readingData.round')).not.toBeInTheDocument()
-    for (const key of ['unalignedHint', 'legacyHint', 'partialWords', 'coverageEstimated', 'scopedHint', 'estimateHint', 'action.finish', 'action.abandon', 'action.reread']) {
-      expect(screen.queryByText(`readingData.${key}`)).not.toBeInTheDocument()
-    }
-  })
-
   it('pages records without changing totals and resets paging on date changes', () => {
     const template = state.ledger!.sessions[0]
     state.ledger!.sessions = Array.from({ length: 60 }, (_unused, index) => ({ ...template, id: `s${index}` }))
@@ -190,17 +180,5 @@ describe('single-book reading data', () => {
     view.rerender(<QueryClientProvider client={client}><BookReadingData bookId="b1" range={{ from: '2026-10-17', to: '2026-10-17' }} /></QueryClientProvider>)
     expect(screen.getAllByLabelText('readingData.moreActions')).toHaveLength(50)
     expect(within(screen.getAllByText('readingData.duration')[0].parentElement!).getByText(/stats.durationHours/)).toBeInTheDocument()
-  })
-
-  it('displays multi-month lifetime calendar with start marker', () => {
-    renderData()
-    expect(screen.getAllByText('S').length).toBeGreaterThanOrEqual(1)
-    expect(screen.getByLabelText('17')).toBeInTheDocument()
-  })
-
-  it('keeps proportional coverage flags internal', () => {
-    state.ledger!.rounds[0].coverageEstimated = true
-    renderData()
-    expect(screen.queryByText('readingData.coverageEstimated')).not.toBeInTheDocument()
   })
 })

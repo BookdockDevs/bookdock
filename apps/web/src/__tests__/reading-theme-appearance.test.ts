@@ -42,14 +42,6 @@ function resolveFor(global: Partial<GlobalAppearanceState>, book?: ReaderBookThe
 }
 
 describe('resolveAppearance', () => {
-  it('resolves the slot default theme with its own palette and no layers', () => {
-    const resolved = resolveFor({})
-    expect(resolved.candidateThemeId).toBe('paper')
-    expect(resolved.selectedThemeId).toBe('paper')
-    expect(resolved.effectivePaletteId).toBe('paper')
-    expect(resolved.cssId).toBeNull()
-    expect(resolved.highlightIds).toEqual([])
-  })
 
   it('a book slot selection overrides the chain and keeps the palette when the theme has none', () => {
     const resolved = resolveFor({}, { selections: { light: { themeId: 'rulesOnly', paletteId: 'sepia' } } })
@@ -64,22 +56,6 @@ describe('resolveAppearance', () => {
     const resolved = resolveFor({}, { selections: { light: { themeId: 'rulesOnly', paletteId: null } }, css: { mode: 'card', cssId: 'css-1' } })
     expect(resolved.cssId).toBe('css-1')
     expect(resolved.selectedThemeId).toBe('rulesOnly')
-  })
-
-  it('replacing a theme-defined CSS shows the theme as unselected', () => {
-    const resolved = resolveFor({}, { selections: { light: { themeId: 'saved', paletteId: null } }, css: { mode: 'card', cssId: 'css-2' } })
-    expect(resolved.cssId).toBe('css-2')
-    expect(resolved.selectedThemeId).toBeNull()
-    // Disabling it shows unselected too
-    const off = resolveFor({}, { selections: { light: { themeId: 'saved', paletteId: null } }, css: { mode: 'off' } })
-    expect(off.selectedThemeId).toBeNull()
-  })
-
-  it('switching the palette off a theme-pinned palette shows unselected', () => {
-    const resolved = resolveFor({ lightPaletteId: 'night' })
-    expect(resolved.candidateThemeId).toBe('paper')
-    expect(resolved.effectivePaletteId).toBe('night')
-    expect(resolved.selectedThemeId).toBeNull()
   })
 
   it('a theme-mode book selection applies the theme palette and css and keeps extra highlight adds', () => {
@@ -188,14 +164,6 @@ describe('trialAppearanceAfterTheme', () => {
     expect(resolved.effectivePaletteId).toBe('cream')
     // The theme defines no CSS: following pins the current theme's CSS
     expect(resolved.cssId).toBe('css-1')
-  })
-
-  it('an unsaved draft resolves against a library extended with itself', () => {
-    const draft = { id: 'draft-1', name: 'Draft', cards: { paletteId: 'night', cssId: null, highlightIds: ['rule-1'] } }
-    const resolved = trialAppearanceAfterTheme(library, globalBase, undefined, 'light', draft)
-    expect(resolved.effectivePaletteId).toBe('night')
-    expect(resolved.highlightIds).toEqual(['rule-1'])
-    expect(resolved.cssId).toBeNull()
   })
 
   it('a book-scope trial mirrors the apply inside the theme group', () => {

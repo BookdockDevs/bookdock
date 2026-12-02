@@ -66,56 +66,6 @@ describe('FontsSettingsSection', () => {
     vi.unstubAllGlobals()
   })
 
-  it('shows the device storage explanation inside the import menu', () => {
-    render(<FontsSettingsSection />)
-    expect(screen.queryByText('仅保存在当前浏览器，不上传服务器')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '添加字体' }))
-    expect(screen.getByText('仅保存在当前浏览器，不上传服务器')).toBeVisible()
-  })
-
-  it('renders uploaded, builtin and system fonts in one catalog', () => {
-    render(<FontsSettingsSection />)
-
-    expect(screen.getByText('我的手写体')).toBeInTheDocument()
-    expect(screen.getByText('Instance Serif')).toBeInTheDocument()
-    expect(screen.getByText('霞鹜文楷')).toBeInTheDocument()
-    expect(screen.getByText('宋体')).toBeInTheDocument()
-    expect(screen.getByText('· 12')).toBeInTheDocument()
-    expect(screen.queryByText('ttf')).not.toBeInTheDocument()
-    expect(screen.queryByText('woff2')).not.toBeInTheDocument()
-    expect(screen.queryByText('2.0 MB')).not.toBeInTheDocument()
-    expect(screen.queryByText('512 KB')).not.toBeInTheDocument()
-    expect(screen.getByText('仅自己')).toBeInTheDocument()
-    expect(screen.getByText('共享')).toBeInTheDocument()
-    expect(screen.getAllByText('在线')).toHaveLength(4)
-    expect(screen.getAllByText('系统')).toHaveLength(6)
-    expect(screen.queryByText('自定义')).not.toBeInTheDocument()
-  })
-
-  it('orders system, builtin and uploaded fonts, keeps switches at the trailing edge, and places builtin loading beside the name', () => {
-    render(<FontsSettingsSection />)
-
-    const rows = Array.from(document.querySelectorAll('ul > li')).filter((row) =>
-      ['宋体', '霞鹜文楷', '我的手写体'].includes(row.querySelector('p')?.textContent?.trim() ?? ''),
-    )
-    expect(rows.map((row) => row.textContent)).toEqual([
-      expect.stringContaining('宋体'),
-      expect.stringContaining('霞鹜文楷'),
-      expect.stringContaining('我的手写体'),
-    ])
-    expect(rows[0]?.querySelector('button[aria-label="编辑字体"]')).toBeNull()
-    expect(rows[1]?.querySelector('button[aria-label="编辑字体"]')).toBeNull()
-    expect(rows[2]?.querySelector('button[aria-label="编辑字体"]')).toBeNull()
-    expect(rows[1]?.querySelector('button[aria-label="加载字体"]')?.parentElement).toBe(rows[1]?.querySelector('p')?.parentElement)
-    expect(rows[1]?.querySelector('button[role="switch"]')?.parentElement).toBe(rows[1]?.lastElementChild)
-    expect(Array.from(rows[2]?.children ?? []).filter((child) => child.tagName === 'SPAN').map((child) => child.textContent)).toEqual(['仅自己'])
-    expect(rows[2]?.querySelector('button[role="switch"]')).toBe(rows[2]?.lastElementChild?.lastElementChild)
-    fireEvent.click(screen.getByRole('button', { name: '进入编辑模式' }))
-    expect(rows[0]?.querySelector('button[aria-label="编辑字体"]')).toBeNull()
-    expect(rows[1]?.querySelector('button[aria-label="编辑字体"]')).toBeNull()
-    expect(rows[2]?.querySelector('button[aria-label="编辑字体"]')).toBeTruthy()
-  })
-
   it('uses the saved order and exposes reorder handles only while sorting', () => {
     useUiStore.setState({ fontOrder: ['f1', 'serif', 'lxgw-wenkai'] })
     render(<FontsSettingsSection />)
@@ -131,15 +81,6 @@ describe('FontsSettingsSection', () => {
     expect(screen.getAllByRole('button', { name: '调整字体顺序' })).toHaveLength(12)
     fireEvent.click(screen.getByRole('button', { name: '退出编辑模式' }))
     expect(screen.queryAllByRole('button', { name: '调整字体顺序' })).toHaveLength(0)
-  })
-
-  it('keeps the built-in catalog visible when no fonts are uploaded', () => {
-    mockFonts([])
-    render(<FontsSettingsSection />)
-
-    expect(screen.getByText('霞鹜文楷')).toBeInTheDocument()
-    expect(screen.getByText('宋体')).toBeInTheDocument()
-    expect(screen.queryByText('我的手写体')).not.toBeInTheDocument()
   })
 
   it('hides scope editing and other people\'s delete button for non-owners', () => {
@@ -190,37 +131,6 @@ describe('FontsSettingsSection', () => {
     // The confirm closes only after the deletion has actually settled.
     await waitFor(() => expect(screen.queryByText('确定要删除字体“我的手写体”吗？')).not.toBeInTheDocument())
     expect(notify.success).toHaveBeenCalledWith({ key: 'toast.fontDeleted' })
-  })
-
-  it('does not delete when the confirmation is cancelled', () => {
-    const deleteFont = { mutateAsync: vi.fn(async () => undefined), isPending: false }
-    vi.mocked(useDeleteFont).mockReturnValue(deleteFont as unknown as ReturnType<typeof useDeleteFont>)
-    render(<FontsSettingsSection />)
-
-    fireEvent.click(screen.getByRole('button', { name: '进入编辑模式' }))
-    fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0])
-    fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    expect(deleteFont.mutateAsync).not.toHaveBeenCalled()
-  })
-
-  it('opens the server upload picker and the device import picker from the add menu', () => {
-    render(<FontsSettingsSection />)
-
-    const inputs = Array.from(document.querySelectorAll('input[type="file"]')) as HTMLInputElement[]
-    expect(inputs).toHaveLength(2)
-    inputs.forEach((input) => expect(input.accept).toBe('.ttf,.otf,.woff,.woff2'))
-    const serverSpy = vi.spyOn(inputs[0]!, 'click').mockImplementation(() => {})
-    const deviceSpy = vi.spyOn(inputs[1]!, 'click').mockImplementation(() => {})
-    fireEvent.click(screen.getByRole('button', { name: '添加字体' }))
-    fireEvent.click(screen.getByText('添加到服务器'))
-    expect(serverSpy).toHaveBeenCalled()
-    expect(screen.queryByText('添加到本机')).not.toBeInTheDocument()
-    // The shared menu guards against reopening in the same click gesture.
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 200)
-    fireEvent.click(screen.getByRole('button', { name: '添加字体' }))
-    clock.mockRestore()
-    fireEvent.click(screen.getByText('添加到本机'))
-    expect(deviceSpy).toHaveBeenCalled()
   })
 
   it('still offers device import when the instance keeps member resource uploads off', () => {

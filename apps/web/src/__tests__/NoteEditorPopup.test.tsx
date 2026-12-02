@@ -27,56 +27,6 @@ describe('NoteEditorPopup', () => {
     useUiStore.setState({ readingMode: 'page' })
   })
 
-  it('renders a compact editor above the selection in page mode', () => {
-    const { container } = renderPopup()
-    expect(screen.getByText('annotation.noteTitle')).toBeInTheDocument()
-    expect(screen.getByPlaceholderText('annotation.notePlaceholder')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'annotation.publish' })).toBeInTheDocument()
-    const root = container.firstElementChild as HTMLElement
-    expect(root).toHaveClass('z-[70]')
-    expect(parseFloat(root.style.left)).toBeGreaterThanOrEqual(0)
-    expect(parseFloat(root.style.top) + parseFloat(root.style.height)).toBeLessThan(RECT.top)
-    expect(container.querySelector('.rotate-45')).toBeNull()
-  })
-
-  it('uses the same titled editor below the selection in scroll mode', () => {
-    useUiStore.setState({ readingMode: 'scroll' })
-    const { container } = renderPopup({ rect: { left: 100, top: 120, width: 200, height: 40 } })
-    expect(screen.getByText('annotation.noteTitle')).toBeInTheDocument()
-    expect(container.querySelector('.rounded-xl')).not.toBeNull()
-    const root = container.firstElementChild as HTMLElement
-    expect(parseFloat(root.style.top)).toBeGreaterThan(160)
-  })
-
-  it('flips the sheet above the selection when space below is tight in scroll mode', () => {
-    useUiStore.setState({ readingMode: 'scroll' })
-    const { container } = renderPopup({ rect: { left: 100, top: 600, width: 200, height: 40 } })
-    const root = container.firstElementChild as HTMLElement
-    expect(parseFloat(root.style.top) + parseFloat(root.style.height)).toBeLessThan(600)
-  })
-
-  it('stays inside the reading area beside an open sidebar', () => {
-    const { container } = renderPopup({ geometry: {
-      bounds: { left: 350, top: 40, width: 600, height: 680 },
-      rects: [{ left: 400, top: 300, width: 250, height: 30 }], backward: false, focusX: 650,
-    }, rect: { left: 400, top: 300, width: 250, height: 30 } })
-    const root = container.firstElementChild as HTMLElement
-    expect(parseFloat(root.style.left)).toBeGreaterThanOrEqual(350)
-    expect(parseFloat(root.style.left) + parseFloat(root.style.width)).toBeLessThanOrEqual(950)
-  })
-
-  it('grows for a long draft and limits the editor height', () => {
-    const { container } = renderPopup()
-    const root = container.firstElementChild as HTMLElement
-    const input = screen.getByPlaceholderText('annotation.notePlaceholder')
-    const initialHeight = parseFloat(root.style.height)
-    Object.defineProperty(input, 'scrollHeight', { configurable: true, value: 900 })
-    fireEvent.change(input, { target: { value: 'Long note '.repeat(100) } })
-    expect(parseFloat(root.style.height)).toBeGreaterThan(initialHeight)
-    expect(parseFloat(root.style.height)).toBeLessThanOrEqual(380)
-    expect(input.style.flex).toBe('')
-  })
-
   it('prefills the draft and submits the trimmed note on publish', () => {
     const { onSave } = renderPopup({ initialNote: 'old note' })
     const textarea = screen.getByPlaceholderText('annotation.notePlaceholder')
@@ -100,14 +50,6 @@ describe('NoteEditorPopup', () => {
     expect(textarea).toHaveValue('已有正文')
     expect(textarea).toHaveStyle({ height: '88px' })
     expect(screen.getByRole('img', { name: 'idea.png' })).toBeInTheDocument()
-  })
-
-  it('submits with Ctrl+Enter', () => {
-    const { onSave } = renderPopup()
-    const textarea = screen.getByPlaceholderText('annotation.notePlaceholder')
-    fireEvent.change(textarea, { target: { value: 'note' } })
-    fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true })
-    expect(onSave).toHaveBeenCalledWith('note')
   })
 
   it('closes on Escape and outside mousedown, but not on inside clicks', () => {

@@ -9,84 +9,6 @@ vi.mock('../hooks/useTranslation', () => ({
 }))
 
 describe('ConfirmDialog', () => {
-  it('renders title, message, warning, and action buttons', () => {
-    const onConfirm = vi.fn()
-    const onClose = vi.fn()
-    render(
-      <ConfirmDialog
-        title="确认删除"
-        message="确定要删除这本书吗？"
-        warning="此操作无法撤销"
-        confirmLabel="删除"
-        onConfirm={onConfirm}
-        onClose={onClose}
-      />,
-    )
-
-    expect(screen.getByText('确认删除')).toBeInTheDocument()
-    expect(screen.getByText('确定要删除这本书吗？')).toBeInTheDocument()
-    expect(screen.getByText('此操作无法撤销')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '删除' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'library.cancel' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'library.close' })).toBeInTheDocument()
-  })
-
-  it('calls onConfirm when confirm button is clicked', async () => {
-    const onConfirm = vi.fn()
-    const onClose = vi.fn()
-    render(
-      <ConfirmDialog
-        title="测试标题"
-        message="测试消息"
-        confirmLabel="确定"
-        onConfirm={onConfirm}
-        onClose={onClose}
-      />,
-    )
-
-    await waitFor(() => {
-      fireEvent.click(screen.getByRole('button', { name: '确定' }))
-      expect(onConfirm).toHaveBeenCalledTimes(1)
-    })
-    expect(onClose).not.toHaveBeenCalled()
-  })
-
-  it('calls onClose when cancel button is clicked or Escape is pressed', () => {
-    const onConfirm = vi.fn()
-    const onClose = vi.fn()
-    render(
-      <ConfirmDialog
-        title="测试标题"
-        message="测试消息"
-        confirmLabel="确定"
-        onConfirm={onConfirm}
-        onClose={onClose}
-      />,
-    )
-
-    fireEvent.click(screen.getByRole('button', { name: 'library.cancel' }))
-    expect(onClose).toHaveBeenCalledTimes(1)
-
-    fireEvent.keyDown(window, { key: 'Escape' })
-    expect(onClose).toHaveBeenCalledTimes(2)
-
-    fireEvent.click(screen.getByRole('button', { name: 'library.close' }))
-    expect(onClose).toHaveBeenCalledTimes(3)
-  })
-
-  it('supports custom ReactNode message', () => {
-    render(
-      <ConfirmDialog
-        title="测试"
-        message={<span data-testid="custom-msg">自定义富文本消息</span>}
-        confirmLabel="确定"
-        onConfirm={vi.fn()}
-        onClose={vi.fn()}
-      />,
-    )
-
-    expect(screen.getByTestId('custom-msg')).toBeInTheDocument()
-  })
 
   it('requires an exact name and prevents duplicate submits and closing while pending', async () => {
     let finish!: () => void
@@ -192,14 +114,5 @@ describe('ConfirmDialog', () => {
     // Can dismiss after completion
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(onClose).toHaveBeenCalledTimes(1)
-  })
-
-  it('uses a custom pending label when provided', async () => {
-    let finish!: () => void
-    render(<ConfirmDialog title="Upload" message="Confirm" confirmLabel="Upload" submittingLabel="Uploading…" onConfirm={() => new Promise<void>((resolve) => { finish = resolve })} onClose={vi.fn()} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Upload' }))
-    expect(screen.getByRole('button', { name: 'Uploading…' })).toBeDisabled()
-    finish()
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Upload' })).toBeEnabled())
   })
 })

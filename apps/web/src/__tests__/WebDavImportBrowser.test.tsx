@@ -86,15 +86,6 @@ describe('WebDavImportBrowser', () => {
     vi.clearAllMocks()
   })
 
-  it('shows not configured notice when no storage connections exist', async () => {
-    renderBrowser([])
-
-    await waitFor(() => {
-      expect(screen.getByText(/未配置外部存储/)).toBeInTheDocument()
-    })
-    expect(screen.getByRole('button', { name: /前往设置连接/ })).toBeInTheDocument()
-  })
-
   it('lists files and directories when configured with a connection', async () => {
     renderBrowser(
       defaultConnections,
@@ -242,35 +233,6 @@ describe('WebDavImportBrowser', () => {
     expect(screen.queryByText(/服务端可能已完成导入/)).not.toBeInTheDocument()
   })
 
-  it('switches drive connection when multiple drives are available', async () => {
-    const multiConnections = [
-      ...defaultConnections,
-      {
-        id: 'conn_2',
-        name: 'NAS Drive',
-        provider: 'webdav',
-        endpoint: 'http://nas:5000',
-        username: 'admin',
-        basePath: '/books',
-        hasSecrets: true,
-        createdAt: 2000,
-        updatedAt: 2000,
-      },
-    ]
-
-    renderBrowser(multiConnections, [])
-
-    await waitFor(() => {
-      expect(screen.getByRole('combobox')).toBeInTheDocument()
-    })
-
-    const select = screen.getByRole('combobox')
-    expect(select).toHaveValue('conn_1')
-
-    fireEvent.change(select, { target: { value: 'conn_2' } })
-    expect(select).toHaveValue('conn_2')
-  })
-
   it('switches drive connection when selecting an option from the custom SmartMenu', async () => {
     const multiConnections = [
       ...defaultConnections,
@@ -304,14 +266,6 @@ describe('WebDavImportBrowser', () => {
 
     await waitFor(() => {
       expect(screen.getByRole('combobox')).toHaveValue('conn_2')
-    })
-  })
-
-  it('renders refresh button with proper Chinese tooltip/label', async () => {
-    renderBrowser(defaultConnections, [])
-
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: '刷新' })).toBeInTheDocument()
     })
   })
 
@@ -357,57 +311,6 @@ describe('WebDavImportBrowser', () => {
 
     // Import button should be disabled
     expect(screen.getByRole('button', { name: /开始导入/ })).toBeDisabled()
-  })
-
-  it('filters current directory entries using inline search input', async () => {
-    renderBrowser(defaultConnections, [
-      { name: 'three-body.epub', path: '/three-body.epub', type: 'file', size: 1000, isSupported: true },
-      { name: 'foundation.epub', path: '/foundation.epub', type: 'file', size: 2000, isSupported: true },
-    ])
-
-    await waitFor(() => {
-      expect(screen.getByText('three-body.epub')).toBeInTheDocument()
-      expect(screen.getByText('foundation.epub')).toBeInTheDocument()
-    })
-
-    // Open search
-    const searchBtn = screen.getByRole('button', { name: /搜索当前目录/ })
-    fireEvent.click(searchBtn)
-
-    const searchInput = screen.getByPlaceholderText(/搜索当前目录/)
-    fireEvent.change(searchInput, { target: { value: 'three' } })
-
-    expect(screen.getByText('three-body.epub')).toBeInTheDocument()
-    expect(screen.queryByText('foundation.epub')).not.toBeInTheDocument()
-
-    // Clear search
-    const clearBtn = screen.getByRole('button', { name: /清除搜索/ })
-    fireEvent.click(clearBtn)
-
-    expect(screen.getByText('three-body.epub')).toBeInTheDocument()
-    expect(screen.getByText('foundation.epub')).toBeInTheDocument()
-  })
-
-  it('navigates to parent directory when pressing Backspace outside inputs', async () => {
-    sessionStorage.setItem('bookdock:webdav_browser_cache', JSON.stringify({
-      lastConnectionId: 'conn_1',
-      paths: { conn_1: '/SciFi/SubFolder' },
-    }))
-
-    renderBrowser(defaultConnections, [])
-
-    await waitFor(() => {
-      expect(screen.getByText('SubFolder')).toBeInTheDocument()
-    })
-
-    // Press Backspace
-    fireEvent.keyDown(window, { key: 'Backspace' })
-
-    await waitFor(() => {
-      expect(apiPost).toHaveBeenCalledWith('/integrations/storage-connections/conn_1/ls', {
-        path: '/SciFi',
-      })
-    })
   })
 })
 

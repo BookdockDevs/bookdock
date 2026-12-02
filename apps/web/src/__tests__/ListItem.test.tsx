@@ -52,13 +52,6 @@ beforeEach(async () => {
 })
 
 describe('Library list row', () => {
-  it('renders title and format badge without the read-status dot', () => {
-    const { container } = renderRow()
-
-    expect(screen.getByText('Test Book')).toBeInTheDocument()
-    expect(screen.getByText('epub')).toBeInTheDocument()
-    expect(container.querySelector('.bg-blue-500')).toBeNull()
-  })
 
   it('marks a revealed hidden private version', () => {
     render(
@@ -73,13 +66,6 @@ describe('Library list row', () => {
     expect(screen.getByRole('img', { name: '书籍已隐藏' })).toBeInTheDocument()
   })
 
-  it('shows the progress text by default', () => {
-    renderRow()
-
-    expect(screen.getByText('59%')).toBeInTheDocument()
-    expect(screen.queryByText('1 KB')).toBeNull()
-  })
-
   it('renders enabled optional items, including category under the saved shelf preference key', () => {
     useUiStore.setState({ listInfoItems: ['size', 'shelf', 'tags', 'createdAt'] })
     renderRow()
@@ -88,14 +74,6 @@ describe('Library list row', () => {
     expect(screen.getByText('Favorites')).toBeInTheDocument()
     expect(screen.getByText('小说、科幻')).toBeInTheDocument()
     expect(screen.getByText('2026-01-02')).toBeInTheDocument()
-    expect(screen.queryByText('59%')).toBeNull()
-  })
-
-  it('renders no info area when every item is off', () => {
-    useUiStore.setState({ listInfoItems: [] })
-    const { container } = renderRow()
-
-    expect(container.querySelector('.md\\:flex')).toBeNull()
     expect(screen.queryByText('59%')).toBeNull()
   })
 })

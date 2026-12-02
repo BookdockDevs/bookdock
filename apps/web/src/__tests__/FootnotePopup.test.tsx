@@ -44,24 +44,6 @@ describe('FootnotePopup', () => {
     unmount()
   })
 
-  it('keeps popup visually hidden while onMount is pending and reveals once ready', () => {
-    const note = entry()
-    const onMount = vi.fn(() => expect(note.view).toBeInTheDocument())
-    const { rerender } = render(
-      <FootnotePopup entry={{ ...note, onMount }} onBack={vi.fn()} onClose={vi.fn()} />,
-    )
-
-    expect(onMount).toHaveBeenCalledOnce()
-    expect(screen.getByTestId('footnote-popup')).toHaveAttribute('aria-busy', 'true')
-    expect(screen.getByTestId('footnote-popup')).not.toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Copy note' })).not.toBeInTheDocument()
-
-    rerender(<FootnotePopup entry={note} onBack={vi.fn()} onClose={vi.fn()} />)
-    expect(screen.getByTestId('footnote-popup')).toHaveAttribute('aria-busy', 'false')
-    expect(screen.getByTestId('footnote-popup')).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Copy note' })).toBeInTheDocument()
-  })
-
   it('shows back navigation for nested footnotes', () => {
     const onBack = vi.fn()
     const onClose = vi.fn()

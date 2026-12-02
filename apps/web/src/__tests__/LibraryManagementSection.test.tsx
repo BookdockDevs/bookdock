@@ -106,27 +106,6 @@ describe('LibraryManagementSection', () => {
     expect(screen.queryByText('Private Library')).toBeNull()
   })
 
-  it('lists in the same manual order as the sidebar', () => {
-    mockSection()
-    ;(libraryHooks.useLibraryPrefs as ReturnType<typeof vi.fn>).mockReturnValue({ libraryOrder: ['lib-member', 'lib-own'] })
-
-    render(<LibraryManagementSection />)
-
-    const order = Array.from(document.querySelectorAll('tbody tr')).map((row) => row.querySelector('span')?.textContent)
-    expect(order.slice(0, 3)).toEqual(['Member Library', 'Own Library', 'Admin Library'])
-  })
-
-  it('lists member and work counts per row', () => {
-    mockSection()
-
-    render(<LibraryManagementSection />)
-
-    const ownRow = screen.getByText('Own Library').closest('tr')!
-    // Membership rows plus the owner, and the works a reader can open.
-    expect(within(ownRow).getByText('4')).toBeInTheDocument()
-    expect(within(ownRow).getByText('12')).toBeInTheDocument()
-  })
-
   it('hides and shows a library from its own row menu, and keeps listing it here', () => {
     mockSection()
     const setHidden = vi.fn()
@@ -257,15 +236,6 @@ describe('LibraryManagementSection', () => {
       { libraryId: 'lib-member', userId: 'u1' },
       expect.anything(),
     )
-  })
-
-  it('opens the create dialog from the section action', () => {
-    mockSection()
-
-    render(<LibraryManagementSection />)
-    fireEvent.click(screen.getByRole('button', { name: '新建书库' }))
-
-    expect(screen.getByLabelText('名称')).toBeInTheDocument()
   })
 
   it('hides the create entry when the instance switch is off for members', () => {

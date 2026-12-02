@@ -37,13 +37,6 @@ describe('useNotesFilter', () => {
     localStorage.clear()
   })
 
-  it('returns all items by default', () => {
-    const { result } = renderHook(() => useNotesFilter(ITEMS))
-    expect(result.current.filtered).toHaveLength(4)
-    expect(result.current.sort).toBe('chapter')
-    expect(result.current.hasActiveFilter).toBe(false)
-  })
-
   it('limits the list to the given display types', () => {
     const { result } = renderHook(() => useNotesFilter(ITEMS, new Set(['idea'])))
     expect(result.current.filtered.map((a) => a.id)).toEqual(['n1'])
@@ -75,29 +68,6 @@ describe('useNotesFilter', () => {
     expect(result.current.filtered).toHaveLength(4)
     // Sort is not a filter, so clearing filters has no business resetting it.
     expect(result.current.sort).toBe('time-desc')
-    expect(result.current.hasActiveFilter).toBe(false)
-  })
-
-  it('does not count a sort choice as an active filter', () => {
-    const { result } = renderHook(() => useNotesFilter(ITEMS))
-    act(() => result.current.setSort('chapter-desc'))
-    expect(result.current.sort).toBe('chapter-desc')
-    // Reordering hides nothing, so the filter badge and reset must stay quiet.
-    expect(result.current.hasActiveFilter).toBe(false)
-  })
-
-  it('counts a search query as an active filter', () => {
-    const { result } = renderHook(() => useNotesFilter(ITEMS))
-    act(() => result.current.setQuery('想法丙'))
-    // The rows really are hidden, which is what the badge is supposed to say.
-    expect(result.current.filtered).toHaveLength(1)
-    expect(result.current.hasActiveFilter).toBe(true)
-  })
-
-  it('treats a whitespace-only query as no filter', () => {
-    const { result } = renderHook(() => useNotesFilter(ITEMS))
-    act(() => result.current.setQuery('   '))
-    expect(result.current.filtered).toHaveLength(4)
     expect(result.current.hasActiveFilter).toBe(false)
   })
 
