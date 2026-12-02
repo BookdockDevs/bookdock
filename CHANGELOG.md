@@ -2,16 +2,19 @@
 
 All notable changes to Bookdock are documented here.
 
-## [Unreleased]
+## [0.8.12] - 2026-12-03
 
 ### Changed
 
-- The Web library keeps bookshelf, shared-library, sidebar, reading-summary, and archive caches in memory for 4 hours instead of evicting them after 5 minutes, so returning from a long reading session shows cached pages right away while refreshing in the background. Shared-library catalogs also refresh in the background when revisited after 1 minute, and the reader Data sidebar keeps its last consistent snapshot visible while a newer reading-record version loads.
-- The E Ink reader uses softer gray press feedback on bottom control buttons instead of full black-and-white inversion, reducing glare in dark mode and ghosting on E Ink displays.
+- After a long reading session, the Web app can show cached library and archive pages while it refreshes them in the background. The reader’s Data sidebar keeps the previous reading statistics visible while updated data loads.
+- Book details show the full cover image without cropping or a frame.
+- Incremental library sync now includes series and cover metadata, along with reading progress for private libraries and collection status for shared libraries.
 
 ### Fixed
 
-- The E Ink reader applies the saved dark theme before its main script loads, preventing a white flash while waiting for `/eink` to initialize.
+- The E Ink reader applies the saved dark theme before loading, preventing a white flash at startup. Bottom controls also use softer gray press feedback.
+- In continuous EPUB reading on a touch screen, dragging toward the previous chapter at the start of the loaded content can load that chapter even when the page bounces at the top.
+- Retrying an upload of a device TOC or text replacement rule no longer creates a duplicate on the server.
 
 ## [0.8.11] - 2026-12-01
 
@@ -1513,16 +1516,19 @@ All notable changes to Bookdock are documented here.
 
 ## 中文
 
-### [未发布]
+### [0.8.12] - 2026-12-03
 
 #### 优化
 
-- Web 端书架、共享书库、侧栏目录、阅读统计摘要与阅读档案的内存缓存保留时间延长至 4 小时（原默认 5 分钟），长时间阅读后返回可直接显示缓存内容并在后台静默刷新，减少重复加载骨架屏；共享书库目录在离开超过 1 分钟后重新进入也会在后台静默刷新；阅读器「数据」侧栏在阅读记录版本更新期间保留上一份一致快照，不再闪出骨架屏。
-- 墨水屏阅读器底部按键的按压反馈改为柔和灰阶高亮（浅色浅灰底、深色深灰底），替代整块黑白全反色，减少深色模式下的刺眼感与墨水屏残影。
+- 长时间阅读后返回书库或阅读档案时，Web 可以先显示缓存内容，再在后台刷新。阅读器的「数据」侧栏在加载新数据时会继续显示上一份阅读统计。
+- 书籍详情页完整显示封面图片，去掉了裁切和外框。
+- 书库增量同步补充了系列和封面信息，以及私人书库的阅读进度和共享书库的收藏状态。
 
 #### 修复
 
-- 墨水屏页面在主脚本加载前即同步应用已保存的深色主题，避免打开或刷新 `/eink` 等待加载期间出现白屏闪烁。
+- 墨水屏阅读器在加载前应用已保存的深色主题，避免启动时白闪。底部按钮按下时也改用更柔和的灰色反馈。
+- 触屏连续滚动阅读 EPUB 时，到达已加载内容的顶部后继续向上一章滑动，即使页面在顶部回弹，也能加载上一章。
+- 重试上传设备上的目录规则或文本替换规则时，服务端不会创建重复规则。
 
 ### [0.8.11] - 2026-12-01
 
