@@ -65,6 +65,7 @@ struct ReaderTopBar: View {
     let timerRunning: Bool
     let timerLocked: Bool
     let canBookmark: Bool
+    var bookmarkActive = false
     var autoReadingStatus: ReaderControls.AutoReadingState.Status = .idle
     var canAutoRead = true
     var speechState: ReaderSpeech.State = .idle
@@ -108,13 +109,14 @@ struct ReaderTopBar: View {
 
             HStack(spacing: 2) {
                 Button(action: onBookmark) {
-                    Image(systemName: "bookmark")
+                    Image(systemName: bookmarkActive ? "bookmark.fill" : "bookmark")
                         .font(.body.weight(.medium))
                         .frame(width: 42, height: 44)
                         .contentShape(Rectangle())
                 }
                 .disabled(!canBookmark || busy)
-                .accessibilityLabel(bookDockText("添加书签"))
+                .accessibilityLabel(bookDockText(bookmarkActive ? "移除书签" : "添加书签"))
+                .accessibilityAddTraits(bookmarkActive ? .isSelected : [])
 
                 Menu {
                     if let onSpeech {
@@ -234,18 +236,20 @@ struct ReaderHistoryPill: View {
 }
 
 struct ReaderBottomBar: View {
-    let hasChapters: Bool
+    let canOpenContents: Bool
     let onContents: () -> Void
     let onRecords: () -> Void
     let onAppearance: () -> Void
     var onAI: (() -> Void)? = nil
+    var searchPosition: String? = nil
+    var onResumeSearch: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 0) {
             tabButton(
                 systemImage: "list.bullet",
                 label: bookDockText("目录"),
-                disabled: !hasChapters,
+                disabled: !canOpenContents,
                 action: onContents
             )
 
@@ -273,6 +277,28 @@ struct ReaderBottomBar: View {
                 disabled: false,
                 action: onAppearance
             )
+
+            if let onResumeSearch {
+                Button(action: onResumeSearch) {
+                    ViewThatFits(in: .horizontal) {
+                        if let searchPosition {
+                            Label {
+                                Text(searchPosition).monospacedDigit()
+                            } icon: {
+                                Image(systemName: "magnifyingglass")
+                            }
+                            .font(.subheadline)
+                            .fixedSize()
+                        }
+                        Image(systemName: "magnifyingglass")
+                            .font(.title3)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel(bookDockText("继续搜索"))
+                .accessibilityValue(Text(searchPosition ?? ""))
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -300,6 +326,55 @@ struct ReaderBottomBar: View {
     }
 }
 
+struct ReaderSearchNavigationBar: View {
+    let index: Int
+    let count: Int
+    var navigating = false
+    let onPrevious: () -> Void
+    let onNext: () -> Void
+    let onResults: () -> Void
+    let onCollapse: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            button("chevron.up", label: "上一个搜索结果", action: onPrevious)
+                .disabled(count < 2 || navigating)
+            Button(action: onResults) {
+                Text("\(index + 1)/\(count)")
+                    .monospacedDigit()
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(bookDockText("搜索结果"))
+            .accessibilityValue(Text("\(index + 1)/\(count)"))
+            button("chevron.down", label: "下一个搜索结果", action: onNext)
+                .disabled(count < 2 || navigating)
+            Button(action: onCollapse) {
+                Text(bookDockText("收起搜索"))
+                    .font(.subheadline)
+                    .padding(.horizontal, 8)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .readerGlass(in: Capsule())
+        .padding(.bottom, 6)
+    }
+
+    private func button(_ icon: String, label: String.LocalizationValue, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(bookDockText(label))
+    }
+}
+
 private struct SelectionBubbleSizeKey: PreferenceKey {
     static var defaultValue: CGSize = .zero
     static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
@@ -316,8 +391,10 @@ struct ReaderSelectionBubble: View {
     let onDelete: (() -> Void)?
     let onNote: () -> Void
     let onCopy: () -> Void
+    let onSearch: (() -> Void)?
     let onTranslate: (() -> Void)?
     let onAskAI: (() -> Void)?
+    let onSpeak: (() -> Void)?
     let onReplace: (() -> Void)?
     let onShare: (() -> Void)?
 
@@ -346,8 +423,10 @@ struct ReaderSelectionBubble: View {
         onDelete: (() -> Void)? = nil,
         onNote: @escaping () -> Void,
         onCopy: @escaping () -> Void,
+        onSearch: (() -> Void)? = nil,
         onTranslate: (() -> Void)? = nil,
         onAskAI: (() -> Void)? = nil,
+        onSpeak: (() -> Void)? = nil,
         onReplace: (() -> Void)? = nil,
         onShare: (() -> Void)? = nil
     ) {
@@ -359,8 +438,10 @@ struct ReaderSelectionBubble: View {
         self.onDelete = onDelete
         self.onNote = onNote
         self.onCopy = onCopy
+        self.onSearch = onSearch
         self.onTranslate = onTranslate
         self.onAskAI = onAskAI
+        self.onSpeak = onSpeak
         self.onReplace = onReplace
         self.onShare = onShare
         let loaded = ReaderPreferencesStore.loadHighlightMemory()
@@ -407,112 +488,69 @@ struct ReaderSelectionBubble: View {
         }
     }
 
+    private func bubbleIconButton(
+        systemImage: String,
+        label: String.LocalizationValue,
+        tint: Color = .primary,
+        active: Bool = false,
+        role: ButtonRole? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(role: role, action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(width: 36, height: 36)
+                .background(active ? Color.primary.opacity(0.10) : Color.clear, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+        .accessibilityLabel(bookDockText(label))
+    }
+
     private var bubbleContent: some View {
-        HStack(spacing: 0) {
-            Button {
+        HStack(spacing: 2) {
+            bubbleIconButton(
+                systemImage: "highlighter",
+                label: "划线",
+                tint: showsStyleBar ? Color.accentColor : .primary,
+                active: showsStyleBar
+            ) {
                 if existingMark == nil {
                     showStyleBar = true
                 }
                 commitHighlight(style: selectedStyle, color: selectedColor)
-            } label: {
-                Text(bookDockText("划线"))
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(showsStyleBar ? Color.accentColor : Color.primary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-            }
-            .disabled(busy)
-
-            Divider()
-                .frame(height: 16)
-
-            Button(action: onNote) {
-                Text(bookDockText("想法"))
-                    .font(.subheadline.weight(.medium))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-            }
-            .disabled(busy)
-
-            Divider()
-                .frame(height: 16)
-
-            Button(action: onCopy) {
-                Text(bookDockText("复制"))
-                    .font(.subheadline.weight(.medium))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 10)
             }
 
+            bubbleIconButton(systemImage: "lightbulb", label: "想法", action: onNote)
+            bubbleIconButton(systemImage: "doc.on.doc", label: "复制", action: onCopy)
+
+            if let onSearch {
+                bubbleIconButton(systemImage: "magnifyingglass", label: "搜索", action: onSearch)
+            }
             if let onTranslate {
-                Divider()
-                    .frame(height: 16)
-
-                Button(action: onTranslate) {
-                    Text(bookDockText("翻译"))
-                        .font(.subheadline.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 10)
-                }
-                .disabled(busy)
+                bubbleIconButton(systemImage: "translate", label: "翻译", action: onTranslate)
             }
-
             if let onAskAI {
-                Divider()
-                    .frame(height: 16)
-
-                Button(action: onAskAI) {
-                    Text(bookDockText("AI"))
-                        .font(.subheadline.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 10)
-                }
-                .disabled(busy)
+                bubbleIconButton(systemImage: "sparkles", label: "AI", action: onAskAI)
             }
-
+            if let onSpeak {
+                bubbleIconButton(systemImage: "speaker.wave.2", label: "朗读", action: onSpeak)
+            }
             if let onShare {
-                Divider()
-                    .frame(height: 16)
-
-                Button(action: onShare) {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.subheadline.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 10)
-                }
-                .disabled(busy)
-                .accessibilityLabel(bookDockText("分享"))
+                bubbleIconButton(systemImage: "square.and.arrow.up", label: "分享", action: onShare)
             }
-
             if let onReplace {
-                Divider()
-                    .frame(height: 16)
-
-                Button(action: onReplace) {
-                    Text(bookDockText("替换"))
-                        .font(.subheadline.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 10)
-                }
-                .disabled(busy)
+                bubbleIconButton(systemImage: "arrow.left.arrow.right", label: "替换", action: onReplace)
             }
-
             if existingMark != nil, let onDelete {
-                Divider()
-                    .frame(height: 16)
-
-                Button(role: .destructive, action: onDelete) {
-                    Image(systemName: "trash")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.red)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 10)
-                }
-                .disabled(busy)
-                .accessibilityLabel(bookDockText("删除"))
+                bubbleIconButton(systemImage: "trash", label: "删除", tint: .red, role: .destructive, action: onDelete)
             }
         }
-        .foregroundStyle(.primary)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .fixedSize(horizontal: true, vertical: false)
         .readerGlass(in: Capsule())
     }
 
@@ -661,6 +699,11 @@ private struct SquigglyLineShape: Shape {
 }
 
 #if DEBUG
+#Preview("正文搜索导航") {
+    ReaderSearchNavigationBar(index: 2, count: 28, onPrevious: {}, onNext: {}, onResults: {}, onCollapse: {})
+        .padding()
+}
+
 #Preview("阅读器悬浮栏") {
     ZStack {
         Color(red: 0.98, green: 0.96, blue: 0.90)
@@ -684,6 +727,7 @@ private struct SquigglyLineShape: Shape {
             onHighlight: { _, _ in },
             onNote: {},
             onCopy: {},
+            onSearch: {},
             onTranslate: {},
             onAskAI: {},
             onReplace: {},
@@ -696,6 +740,7 @@ private struct SquigglyLineShape: Shape {
                 timerRunning: true,
                 timerLocked: false,
                 canBookmark: true,
+                bookmarkActive: true,
                 onClose: {},
                 onBookmark: {},
                 onToggleTimer: {},
@@ -738,7 +783,7 @@ private struct SquigglyLineShape: Shape {
             .padding(.trailing, 16)
 
             ReaderBottomBar(
-                hasChapters: true,
+                canOpenContents: true,
                 onContents: {},
                 onRecords: {},
                 onAppearance: {},

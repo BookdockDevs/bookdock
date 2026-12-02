@@ -86,7 +86,8 @@ enum DeviceHistoryImport {
             entries[key]?.marks.append(ReaderMark(id: markID, type: note == nil ? .highlight : .note,
                 cfiRange: nil, cfiAnchor: nil, text: text, note: note, chapter: string(row["chapterName"], limit: 500),
                 style: note == nil ? "highlight" : "underline", color: "yellow",
-                revisionId: nil, locationAvailable: false, createdAt: timestamp, updatedAt: timestamp))
+                revisionId: nil, locationAvailable: false, createdAt: timestamp, updatedAt: timestamp,
+                importChapterIndex: integer(row["chapterIndex"])))
         }
 
         for row in try rows("readRecord.json") {
@@ -155,13 +156,15 @@ enum DeviceHistoryImport {
         return changes
     }
 
-    static func clear(_ id: String, scope: ArchiveScope) throws {
+    static func clear(_ id: String, scope: ArchiveScope) throws -> Bool {
         var records = try entries()
-        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return false }
         if scope != .time { records[index].marks = [] }
         if scope != .notes { records[index].time = [:] }
-        if records[index].marks.isEmpty && records[index].time.isEmpty { records.remove(at: index) }
+        let remaining = !records[index].marks.isEmpty || !records[index].time.isEmpty
+        if !remaining { records.remove(at: index) }
         try write(records)
+        return remaining
     }
 
     private static func sorted(_ entries: [Entry]) -> [Entry] {

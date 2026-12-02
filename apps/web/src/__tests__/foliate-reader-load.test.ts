@@ -359,6 +359,12 @@ describe('createZipEntryMap', () => {
 })
 
 describe('transformEpubStylesheet', () => {
+  it('lets native layouts constrain fixed pixel widths against the live viewport', () => {
+    const transformed = transformEpubStylesheet('.plate { width: 720px; }', 0, 0, 1, { responsiveWidth: true })
+    expect(transformed).toContain('width: 720px;')
+    expect(transformed).toContain('max-width: var(--bd-available-width, 100%);')
+    expect(transformed).not.toContain('width: 100%;')
+  })
   it('clips oversized and nowrap book rules without touching safe rules', () => {
     const css = `
       body { width: 1400px; white-space: nowrap; }

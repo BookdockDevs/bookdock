@@ -38,6 +38,19 @@ export function cfiRangesIntersect(cfi: CfiModule, a: string, b: string): boolea
   return cfi.compare(startA, endB) <= 0 && cfi.compare(startB, endA) <= 0
 }
 
+export function findCurrentBookmark<T extends { cfiRange: string }>(
+  bookmarks: readonly T[], contentCfi: string, cfi?: CfiModule,
+): T | undefined {
+  return bookmarks.find((bookmark) => bookmark.cfiRange === contentCfi)
+    ?? (cfi && bookmarks.find((bookmark) => {
+      try {
+        return cfiRangesIntersect(cfi, bookmark.cfiRange, contentCfi)
+      } catch {
+        return false
+      }
+    }))
+}
+
 // Sort key for annotation lists: every CFI step/offset digit run compared
 // numerically (epubcfi.compare semantics without the async module load).
 // Takes the range start point, or the end point when `toEnd`: foliate emits

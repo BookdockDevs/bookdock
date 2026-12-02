@@ -524,6 +524,18 @@ struct LibraryView: View {
                         model.applyFilters()
                     }
                 }
+                if model.canSwitchCategoryScope {
+                    Menu {
+                        Picker(bookDockText("分类范围"), selection: $model.categoryDirectOnly) {
+                            Text(bookDockText("仅本分类")).tag(true)
+                            Text(bookDockText("含子分类")).tag(false)
+                        }
+                    } label: {
+                        Label(bookDockText(model.categoryDirectOnly ? "仅本分类" : "含子分类"), systemImage: "line.3.horizontal.decrease")
+                            .font(.subheadline)
+                    }
+                    .onChange(of: model.categoryDirectOnly) { _, _ in model.applyFilters() }
+                }
                 if let tag = model.selectedTag {
                     filterChip(title: tag.name, systemImage: "tag") {
                         model.selectedTag = nil

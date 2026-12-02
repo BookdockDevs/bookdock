@@ -1,8 +1,12 @@
 import './foliate-js/reader-entry.js'
+import * as CFI from './foliate-js/epubcfi.js'
 import { AutoReadingController, buildTxtFileMetadataSource, convertPublicationText, createHistoryAutoHide, createJumpHistory, getChineseConverter, getProgressRestoreTarget, indexEpubEntries, isLightCssColor, manualHighlightOptions, markEpubChapterTitle, openNativeReaderContent, prepareLocalTxt, publicationMetadata, resolveNativeAppearancePatch, resolveNativeReadingTheme, securePublicationMarkup } from './reader-core.js'
+import { bookmarkContext, BOOKMARK_CONTEXT_MAX_LENGTH, defaultBookmarkTitle, findCurrentBookmark } from './reader-core.js'
 import { createReaderAppearance } from './reader-appearance.js'
 import { ttsBoundaryRange } from './reader-core.js'
 import { applyReplacementsWithWorker, applyTitleReplacementsWithWorker } from './reader-core.js'
+import { transformEpubMarkup, transformEpubStylesheet } from './reader-core.js'
+import { READER_SEARCH_RESULT_LIMIT, createExcerptBuilder, findMatches, findUniqueQuoteRange, prepareSearchDocument, pushSearchTerm, readerSearchEventSchema, readerSearchRequestSchema } from './reader-core.js'
 
 const reader = document.querySelector('foliate-view')
 reader.setAttribute('touch-annotation-hit-area', '')
@@ -20,7 +24,7 @@ async function persist(kind, blob) {
 
 function chapters(items, depth = 0) {
   return (items ?? []).flatMap(item => [
-    ...(item.href ? [{ title: (item.label ?? '').trim(), href: item.href, depth }] : []),
+    ...(item.href || item.subitems?.length ? [{ title: (item.label ?? '').trim(), href: item.href ?? '', depth }] : []),
     ...chapters(item.subitems, depth + 1),
   ])
 }
@@ -41,11 +45,28 @@ function prepareInlineMedia(doc, section) {
     media.preload = 'metadata'
     if (media.localName === 'video') media.setAttribute('playsinline', '')
     if (!section?.loadHref || !doc.defaultView) continue
+    let nativeButton
     const hydrate = async element => {
       const href = element.getAttribute('data-bd-deferred-src')
       if (!href || !isMounted()) return false
       const url = await section.loadHref(href)
-      if (!isMounted() || !url?.startsWith('blob:')) return false
+      if (!isMounted() || !url) return false
+      const nativeIndex = /^bookdock-media:([0-9]+)$/.exec(url)?.[1]
+      if (nativeIndex !== undefined) {
+        if (nativeButton || (element.type && !media.canPlayType(element.type))) return false
+        nativeButton = doc.createElement('button')
+        nativeButton.type = 'button'
+        nativeButton.textContent = window.publicationInput.playMediaLabel
+        nativeButton.addEventListener('click', event => {
+          if (event.isTrusted) void send('open-publication-media', { index: Number(nativeIndex) }).catch(reportFailure)
+        })
+        media.after(nativeButton)
+        if (!media.getAttribute('poster')) media.hidden = true
+        media.controls = false
+        return true
+      }
+      if (!url.startsWith('blob:')) return false
+      if (nativeButton) return false
       element.setAttribute('src', url)
       element.removeAttribute('data-bd-deferred-src')
       return true
@@ -59,7 +80,7 @@ function prepareInlineMedia(doc, section) {
         void Promise.allSettled(sources.map(hydrate)).then(results => {
           if (!isMounted()) return
           const loaded = results.some(result => result.status === 'fulfilled' && result.value)
-          if (loaded && !media.hasAttribute('src')) media.load()
+          if (loaded && !nativeButton && !media.hasAttribute('src')) media.load()
           if (!loaded && !media.querySelector('source[src]') && !media.hasAttribute('src')) reportFailure()
         })
       }
@@ -75,7 +96,7 @@ function prepareInlineMedia(doc, section) {
     }
   }, true)
   doc.addEventListener('error', event => {
-    if (event.target?.matches?.('audio, video')) reportFailure()
+    if (event.target?.matches?.('audio, video') && event.target.currentSrc) reportFailure()
   }, true)
 }
 
@@ -96,6 +117,9 @@ function speechDetail(tts) {
 }
 let darkAnnotationTheme = false
 let searchGeneration = 0
+const searchHits = new Map()
+const searchHitsBySection = new Map()
+const paintedSearchHits = new Map()
 
 const appearance = createReaderAppearance(reader, send, window.publicationInput.theme, bg => {
   const dark = !isLightCssColor(bg)
@@ -106,22 +130,173 @@ const appearance = createReaderAppearance(reader, send, window.publicationInput.
   }
 })
 
-async function search({ query, generation }) {
-  searchGeneration = generation
-  const matches = []
-  try {
-    for await (const result of reader.search({ query })) {
-      if (generation !== searchGeneration) return
-      for (const hit of result.subitems ?? []) {
-        const { pre, match, post } = hit.excerpt
-        matches.push({ cfi: hit.cfi, title: result.label, text: pre + match + post })
-        if (matches.length === 150) break
-      }
-      if (matches.length === 150) break
+let activeSearchMark
+let searchHighlightsVisible = false
+let onlineSearchTerminal = false
+let searchTerm = ''
+let searchHistory = window.publicationInput.searchHistory
+
+function rememberSearchHit(hit) {
+  const { sectionIndex, start, end, excerpt } = hit
+  const cfi = `search-hit:${sectionIndex}:${start}:${end}`
+  searchHits.set(cfi, hit)
+  const sectionHits = searchHitsBySection.get(sectionIndex) ?? []
+  sectionHits.push(cfi)
+  searchHitsBySection.set(sectionIndex, sectionHits)
+  return { cfi, title: hit.chapter ?? reader.getProgressOf(sectionIndex)?.tocItem?.label, ...excerpt }
+}
+
+function resolveSearchRange(prepared, hit) {
+  const { start, end, excerpt } = hit
+  const quote = end - start > excerpt.match.length ? excerpt.match.slice(0, -1) : excerpt.match
+  const offsets = prepared.text.slice(start, start + quote.length) === quote
+    ? hit : findUniqueQuoteRange(prepared.text, quote)
+  return offsets ? prepared.toRange(offsets.start, offsets.end) : null
+}
+
+function paintSearchHits(changedSections) {
+  if (!searchHighlightsVisible) return
+  const contents = reader.renderer?.getContents?.() ?? []
+  const mounted = new Set(contents.map(content => content.overlayer))
+  for (const [overlayer, painted] of paintedSearchHits) {
+    if (mounted.has(overlayer)) continue
+    for (const key of painted) overlayer.remove(key)
+    paintedSearchHits.delete(overlayer)
+  }
+  for (const { doc, index, overlayer } of contents) {
+    if (!doc?.body || !overlayer || !changedSections.has(index)) continue
+    const hits = searchHitsBySection.get(index)
+    if (!hits?.length) continue
+    const painted = paintedSearchHits.get(overlayer) ?? new Set()
+    const prepared = prepareSearchDocument(doc)
+    for (const cfi of hits) {
+      const key = `foliate-search:${cfi}`
+      if (painted.has(key)) continue
+      const range = resolveSearchRange(prepared, searchHits.get(cfi))
+      if (!range) continue
+      overlayer.add(key, range, globalThis.FoliateReader.Overlayer.highlight, {
+        color: 'var(--bd-search-highlight, #facc15)', fillOpacity: 0.32,
+      })
+      painted.add(key)
     }
-    await send('search', { generation, matches })
+    paintedSearchHits.set(overlayer, painted)
+  }
+}
+
+async function finishSearch(generation, progress, matches, status, count) {
+  if (generation !== searchGeneration) return
+  if (count) searchHistory = pushSearchTerm(searchHistory, searchTerm)
+  await send('search', { generation, progress, matches, status, searchHistory })
+}
+
+function removePaintedSearchHits() {
+  for (const [overlayer, painted] of paintedSearchHits) {
+    for (const key of painted) overlayer.remove(key)
+  }
+  paintedSearchHits.clear()
+}
+
+async function setSearchHighlightsVisible(visible) {
+  if (visible === searchHighlightsVisible) return
+  searchHighlightsVisible = visible
+  if (visible) {
+    paintSearchHits(searchHitsBySection)
+    if (activeSearchMark) await reader.addAnnotation(activeSearchMark)
+  } else {
+    removePaintedSearchHits()
+    if (activeSearchMark) await reader.deleteAnnotation(activeSearchMark)
+  }
+}
+
+async function clearSearch(generation) {
+  searchGeneration = generation
+  searchHits.clear()
+  searchHitsBySection.clear()
+  removePaintedSearchHits()
+  onlineSearchTerminal = false
+  const previous = activeSearchMark
+  activeSearchMark = null
+  if (previous) await reader.deleteAnnotation(previous)
+}
+
+async function receiveSearchEvent(line, generation) {
+  if (generation !== searchGeneration) return
+  const event = readerSearchEventSchema.parse(JSON.parse(line))
+  if (event.revisionId !== window.publicationInput.revisionId) throw new Error('Search revision changed')
+  const progress = event.total ? event.scanned / event.total : 1
+  if (event.type === 'terminal') {
+    onlineSearchTerminal = true
+    await finishSearch(generation, progress, [], event.status, searchHits.size)
+    return
+  }
+  const matches = event.hits.map(rememberSearchHit)
+  if (matches.length) paintSearchHits(new Set(event.hits.map(hit => hit.sectionIndex)))
+  await send('search', { generation, progress, matches })
+}
+
+async function search({ query, generation }) {
+  query = query.replace(/\s+/g, ' ').trim()
+  await clearSearch(generation)
+  if (generation !== searchGeneration) return
+  searchTerm = query
+  try {
+    if (generation !== searchGeneration) return
+    if (window.publicationInput.serverSearch) {
+      const { chineseConversion, replacements, revisionId } = window.publicationInput
+      const parsed = readerSearchRequestSchema.safeParse({
+        query, revisionId, chineseConversion,
+        replacements: replacements.filter(rule => rule.effectiveEnabled ?? rule.enabled).map(rule => ({
+          ...rule,
+          pattern: rule.pattern ?? null,
+          replacement: rule.replacement ?? null,
+          spineHref: rule.spineHref ?? null,
+          textOffset: rule.textOffset ?? null,
+          originalText: rule.originalText ?? null,
+        })),
+      })
+      const streamed = parsed.success && await send('search-publication', { generation, parameters: parsed.data })
+      if (generation !== searchGeneration) return
+      if (streamed) {
+        if (!onlineSearchTerminal) await finishSearch(generation, undefined, [], 'partial', searchHits.size)
+        return
+      }
+    }
+    const sections = book.sections
+      .map((section, index) => ({ section, index }))
+      .filter(({ section }) => section.id && section.linear !== 'no' && section.createDocument)
+    let count = 0
+    let matches = []
+    let lastUpdate = performance.now()
+    let incomplete = false
+    for (const [done, { section, index }] of sections.entries()) {
+      if (generation !== searchGeneration) return
+      const doc = await section.createDocument().catch(() => null)
+      if (generation !== searchGeneration) return
+      if (!doc?.body) incomplete = true
+      const text = doc?.body ? prepareSearchDocument(doc).text : ''
+      const excerptFor = createExcerptBuilder(text)
+      const previousCount = count
+      const progress = (done + 1) / sections.length
+      for (const { start, end } of findMatches(text, query, { limit: READER_SEARCH_RESULT_LIMIT - count + 1 })) {
+        if (count === READER_SEARCH_RESULT_LIMIT) {
+          if (count > previousCount) paintSearchHits(new Set([index]))
+          await finishSearch(generation, progress, matches, 'truncated', count)
+          return
+        }
+        matches.push(rememberSearchHit({ sectionIndex: index, start, end, excerpt: excerptFor(start, end) }))
+        count++
+      }
+      if (count > previousCount) paintSearchHits(new Set([index]))
+      if (performance.now() - lastUpdate >= 80 || matches.length >= 50) {
+        await send('search', { generation, progress, matches })
+        matches = []
+        lastUpdate = performance.now()
+        await new Promise(resolve => setTimeout(resolve, 0))
+      }
+    }
+    await finishSearch(generation, 1, matches, incomplete ? 'partial' : 'complete', count)
   } catch {
-    await send('search', { generation, matches: [], failed: true })
+    await finishSearch(generation, undefined, [], 'partial', searchHits.size)
   }
 }
 
@@ -389,6 +564,74 @@ function createFootnoteOverlay(onJumpToHref) {
   }
 }
 
+function archiveSource(archive) {
+  return archive.getEntries().then(zipEntries => {
+    const entries = indexEpubEntries(zipEntries)
+    const read = async (name, writer) => {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 30_000)
+      try {
+        return await entries.get(name)?.getData(writer, { signal: controller.signal, checkSignature: true }) ?? null
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    return {
+      entries: [...entries.values()],
+      loadText: name => read(name, new TextWriter()),
+      loadBlob: (name, type) => read(name, new BlobWriter(type)),
+      getSize: name => entries.get(name)?.uncompressedSize ?? 0,
+    }
+  })
+}
+
+async function openOversizedArchive(size) {
+  const chunkSize = 1024 * 1024
+  class RangeUnavailable extends Error {}
+  class RangeReader extends BlobReader {
+    constructor() {
+      super(new Blob())
+      this.size = size
+    }
+
+    async readUint8Array(offset, length) {
+      const end = Math.min(offset + length, this.size)
+      const result = new Uint8Array(Math.max(0, end - offset))
+      for (let start = offset; start < end; start += chunkSize) {
+        const count = Math.min(chunkSize, end - start)
+        const response = await fetch(`publication-range?offset=${start}&length=${count}`)
+        if (response.status === 501) throw new RangeUnavailable()
+        if (!response.ok) throw new Error(`Publication range failed (HTTP ${response.status})`)
+        const bytes = new Uint8Array(await response.arrayBuffer())
+        if (bytes.length !== count) throw new Error('Incomplete publication range')
+        result.set(bytes, start - offset)
+      }
+      return result
+    }
+  }
+  configure({ useWebWorkers: false, chunkSize })
+  let archive = new ZipReader(new RangeReader())
+  try {
+    const source = await archiveSource(archive)
+    zip = archive
+    return source
+  } catch (error) {
+    await archive.close()
+    if (!(error instanceof RangeUnavailable)) throw error
+    const response = await fetch('publication-download')
+    if (!response.ok) throw new Error(`Publication download failed (HTTP ${response.status})`)
+    archive = new ZipReader(new BlobReader(await response.blob()))
+    try {
+      const source = await archiveSource(archive)
+      zip = archive
+      return source
+    } catch (error) {
+      await archive.close()
+      throw error
+    }
+  }
+}
+
 async function openArchive() {
   const response = await fetch('publication')
   if (!response.ok) throw new Error('Publication request failed')
@@ -409,35 +652,23 @@ async function openArchive() {
 
   configure({ useWebWorkers: false })
   zip = new ZipReader(new BlobReader(publication))
-  const entries = indexEpubEntries(await zip.getEntries())
-  const read = async (name, writer) => {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 30_000)
-    try {
-      return await entries.get(name)?.getData(writer, { signal: controller.signal, checkSignature: true }) ?? null
-    } finally {
-      clearTimeout(timer)
-    }
-  }
-  const source = {
-    entries: [...entries.values()],
-    loadText: name => read(name, new TextWriter()),
-    loadBlob: (name, type) => read(name, new BlobWriter(type)),
-    getSize: name => entries.get(name)?.uncompressedSize ?? 0,
-  }
-  return { source, sourceMetadata }
+  return { source: await archiveSource(zip), sourceMetadata }
 }
 
 async function loadPublication() {
   const { normalizeTitle, fileName, online, chineseConversion, active, replacements = [] } = window.publicationInput
   prefetchActive = active
-  const remote = online ? await openNativeReaderContent() : null
+  const remote = online ? await openNativeReaderContent(fetch, openOversizedArchive) : null
   const { source, sourceMetadata, conversionOnly } = remote ? { source: remote } : await openArchive()
   if (conversionOnly) {
     await send('validated', { metadata: {} })
     return
   }
   book = await new EPUB(source).init()
+  if (remote) book.transformTarget.addEventListener('load', ({ detail }) => {
+    const url = remote.nativeMediaTarget(detail.href)
+    if (url) detail.url = url
+  })
   const convert = chineseConversion === 'simplified' || chineseConversion === 'traditional'
     ? await getChineseConverter(chineseConversion) : null
   let workerURL
@@ -447,8 +678,16 @@ async function loadPublication() {
     window.addEventListener('pagehide', () => URL.revokeObjectURL(workerURL), { once: true })
   }
   const worker = () => new Worker(workerURL)
+  const reflowable = window.publicationInput.format === 'epub' && book.rendition?.layout !== 'pre-paginated'
+  function normalizeStyles(source, type) {
+    const options = { responsiveWidth: true, verticalWriting: /(?:-epub-)?writing-mode\s*:\s*vertical-(?:rl|lr)\b/i.test(source) }
+    return type === 'text/css'
+      ? transformEpubStylesheet(source, 0, 0, 1, options)
+      : transformEpubMarkup(source, 0, 0, 1, options)
+  }
   const rewrite = async (markup, type, href) => {
-    const safe = securePublicationMarkup(markup, type)
+    const secured = securePublicationMarkup(markup, type)
+    const safe = reflowable ? normalizeStyles(secured, type) : secured
     const replaced = replacements.length ? await applyReplacementsWithWorker(worker, safe, replacements, type, href) : safe
     if (!convert) return replaced
     const doc = new DOMParser().parseFromString(replaced, type)
@@ -492,9 +731,11 @@ async function loadPublication() {
   }
 
   book.transformTarget.addEventListener('data', ({ detail }) => {
-    if (!['application/xhtml+xml', 'text/html', 'image/svg+xml'].includes(detail.type)) return
+    if (!['application/xhtml+xml', 'text/html', 'image/svg+xml'].includes(detail.type)
+      && !(reflowable && detail.type === 'text/css')) return
     detail.data = Promise.resolve(detail.data).then(source => {
       if (typeof source !== 'string') return source
+      if (detail.type === 'text/css') return normalizeStyles(source, detail.type)
       if (detail.type === 'image/svg+xml') return securePublicationMarkup(source, detail.type)
       return rewrite(source, detail.type, detail.name)
     })
@@ -512,6 +753,21 @@ async function loadPublication() {
   let position
   let loaded = false
   let navigationKind
+  let bookmarks
+  let lastBookmarkState
+  function bookmarkState() {
+    const cfi = reader.lastLocation?.cfi
+    if (!bookmarks || !cfi) return null
+    const id = findCurrentBookmark(bookmarks, cfi, CFI)?.id ?? null
+    return { cfi, id, canToggle: !navigationKind }
+  }
+  function publishBookmarkState() {
+    const state = bookmarkState()
+    if (!state || (state.cfi === lastBookmarkState?.cfi && state.id === lastBookmarkState.id
+      && state.canToggle === lastBookmarkState.canToggle)) return
+    lastBookmarkState = state
+    void send('bookmark-state', state).catch(() => {})
+  }
   let gestureAt = -Infinity
   const autoEvents = new EventTarget()
   const publishAutoEvent = (event, detail) => autoEvents.dispatchEvent(new CustomEvent(event, { detail }))
@@ -546,10 +802,11 @@ async function loadPublication() {
     const jump = detail.reason === 'navigation' || (interactive && Math.abs(detail.fraction - position?.fraction) > jumpThreshold)
     const activity = navigationKind ?? (autoReading?.getSnapshot().status === 'running' && !interactive
       ? 'passive' : jump ? 'jump' : interactive ? 'continuous' : 'passive')
-    position = { position: detail.cfi, fraction: detail.fraction, chapter: detail.tocItem?.label,
+    position = { position: detail.cfi, fraction: detail.fraction, chapter: detail.tocItem?.label, chapterHref: detail.tocItem?.href,
       activity, atBookEnd: reader.renderer?.atEnd === true }
     if (loaded && position.position) {
       void send('position', position).catch(() => {})
+      publishBookmarkState()
       schedulePrefetch()
     }
   })
@@ -694,7 +951,9 @@ async function loadPublication() {
       annotationId,
     }).catch(() => {})
   })
-  reader.addEventListener('create-overlay', () => {
+  reader.addEventListener('create-overlay', ({ detail: { index } }) => {
+    paintSearchHits(new Set([index]))
+    if (searchHighlightsVisible && activeSearchMark) void reader.addAnnotation(activeSearchMark).catch(() => {})
     for (const mark of paintedMarks) void reader.addAnnotation(mark).catch(() => {})
     void appearance.refresh()
   })
@@ -708,15 +967,37 @@ async function loadPublication() {
     jumpHistory.clear()
     sendHistory()
   })
-  async function jumpToBookLink(href) {
+  async function jumpToBookLink(href, searchMatch = false) {
     const departure = reader.lastLocation?.cfi
-    const result = await navigate('jump', () => reader.goTo(href))
+    const hit = searchHits.get(href)
+    const generation = searchGeneration
+    let matchCFI = null
+    if (searchMatch && !hit) return false
+    const result = await navigate('jump', async () => {
+      if (!hit) return reader.goTo(href)
+      await reader.renderer.goTo({
+        index: hit.sectionIndex,
+        anchor: doc => {
+          const range = resolveSearchRange(prepareSearchDocument(doc), hit)
+          if (range) matchCFI = reader.getCFI(hit.sectionIndex, range)
+          return range ?? 0
+        },
+      })
+      return true
+    })
+    if (searchMatch && result && generation === searchGeneration) {
+      const previous = activeSearchMark
+      activeSearchMark = matchCFI ? { value: `foliate-search-active:${matchCFI}` } : null
+      if (previous) await reader.deleteAnnotation(previous)
+      if (searchHighlightsVisible && activeSearchMark) await reader.addAnnotation(activeSearchMark)
+    }
     const arrived = reader.lastLocation?.cfi
     if (result && departure && arrived && arrived !== departure) {
       jumpHistory.push(departure)
       historyAutoHide.reset()
       sendHistory()
     }
+    return !!result
   }
   footnoteOverlay = createFootnoteOverlay(jumpToBookLink)
   reader.addEventListener('link', footnoteOverlay.onLink)
@@ -735,11 +1016,13 @@ async function loadPublication() {
   if (!lastLocation && progress.fraction !== undefined) await reader.goToFraction(progress.fraction)
   if (!reader.lastLocation?.cfi) throw new Error('No readable page')
   nextSection = remote?.prefetchSections(book.sections)
+  let fixedScale = 1
 
   async function navigate(kind, operation) {
     if (navigationKind) return
     if (speechActive && kind !== 'passive') stopSpeech()
     navigationKind = kind
+    publishBookmarkState()
     if (kind !== 'passive') publishAutoEvent('userJump')
     publishAutoEvent('navigatePending', { pending: true })
     try {
@@ -749,6 +1032,7 @@ async function loadPublication() {
       if (kind === 'passive') throw error
     } finally {
       navigationKind = undefined
+      publishBookmarkState()
       publishAutoEvent('navigatePending', { pending: false })
     }
   }
@@ -772,9 +1056,42 @@ async function loadPublication() {
   autoReading.subscribe(() => void send('auto-reading-state', autoReading.getSnapshot()).catch(() => {}))
 
   window.bookdockReader = {
+    bookmarkAction: ({ cfi, id, label }) => {
+      const state = bookmarkState()
+      if (!state?.canToggle || state.cfi !== cfi || state.id !== id) return null
+      if (id) return { id }
+      const { range, tocItem } = reader.lastLocation
+      let contextText = ''
+      if (range) {
+        try { contextText = bookmarkContext(range, BOOKMARK_CONTEXT_MAX_LENGTH) } catch {}
+      }
+      return {
+        cfi,
+        text: defaultBookmarkTitle(contextText, tocItem?.label, label),
+        contextText: contextText || null,
+        chapter: tocItem?.label ?? null,
+        chapterHref: tocItem?.href?.length <= 2000 ? tocItem.href : null,
+      }
+    },
+    bookmarks: values => {
+      bookmarks = values
+      publishBookmarkState()
+    },
     previous: () => navigate('continuous', () => reader.prev()),
     next: () => navigate('continuous', () => reader.next()),
+    fixedLayoutZoom: (action, scale) => {
+      if (!reader.isFixedLayout || !Number.isFinite(scale)) return
+      const renderer = reader.renderer
+      const next = Math.max(1, Math.min(4, fixedScale * scale))
+      if (action === 'preview') renderer.pinchZoom(next / fixedScale)
+      else {
+        renderer.pinchEnd()
+        if (action === 'commit') fixedScale = next
+        renderer.setAttribute('scale-factor', String(fixedScale * 100))
+      }
+    },
     chapter: href => jumpToBookLink(href),
+    searchMatch: href => jumpToBookLink(href, true),
     fraction: value => navigate('jump', () => reader.goToFraction(value)),
     goBack: async () => {
       const target = jumpHistory.back(reader.lastLocation?.cfi ?? '')
@@ -915,7 +1232,13 @@ async function loadPublication() {
     themePatch: ({ source, systemDark, id, forBook }) => resolveNativeReadingTheme(source, systemDark, id, forBook).themePatch,
     appearancePatch: ({ source, systemDark, action, forBook }) => resolveNativeAppearancePatch(source, systemDark, action, forBook),
     search,
-    clearSearch: () => reader.clearSearch(),
+    receiveSearchEvent,
+    setSearchHighlightsVisible,
+    clearSearch: generation => {
+      void send('cancel-publication-search', { generation }).catch(() => {})
+      return clearSearch(generation)
+    },
+    clearSearchHistory: () => { searchHistory = [] },
     marks: async marks => {
       const previousMarks = paintedMarks
       paintedMarks = marks

@@ -69,7 +69,7 @@ private final class CoverImageCache {
         cache.setObject(image, forKey: key as NSString, cost: max(cost, 1))
     }
 
-    func load(cacheKey: String, bookID: String, server: BookDockServer, account: ServerAccount) async -> UIImage? {
+    func load(cacheKey: String, bookID: String, server: BookDockServer, account: ServerAccount, archive: Bool) async -> UIImage? {
         if let cached = image(for: cacheKey) { return cached }
         if let existing = inFlight[cacheKey] { return await existing.value }
 
@@ -78,7 +78,7 @@ private final class CoverImageCache {
                 self?.store(diskImage, for: cacheKey)
                 return diskImage
             }
-            guard server.account == account, let data = await server.coverData(for: bookID),
+            guard server.account == account, let data = await server.coverData(for: bookID, archive: archive),
                   server.account == account, let decoded = UIImage(data: data) else {
                 return nil
             }
@@ -100,8 +100,11 @@ struct BookCoverView: View {
     var dense = false
     var displayMode: CoverDisplayMode = .fullBottom
     var paletteOverride: String? = nil
+    var archiveCover = false
+    var importedCoverURL: URL? = nil
 
     @Environment(\.colorScheme) private var colorScheme
+    @State private var archiveDeviceCover: (id: UUID, image: UIImage)?
     @State private var loadedCover: (key: String, image: UIImage)?
 
     private var palette: MorandiPalette {
@@ -111,10 +114,17 @@ struct BookCoverView: View {
     private var coverCacheKey: String? {
         guard let bookID = book.coverBookID, let account = server?.account else { return nil }
         let coverKey = book.serverBook?.coverKey ?? ""
-        return "cover:" + ReadingContent.hash([account.instance.absoluteString, account.id, bookID, coverKey])
+        let namespace = archiveCover ? "archive-cover:" : "cover:"
+        return namespace + ReadingContent.hash([account.instance.absoluteString, account.id, bookID, coverKey])
+    }
+
+    private var archiveDeviceID: UUID? {
+        guard archiveCover, case .device(let device, _) = book else { return nil }
+        return device.id
     }
 
     private var displayedImage: UIImage? {
+        if let archiveDeviceID, archiveDeviceCover?.id == archiveDeviceID { return archiveDeviceCover?.image }
         guard let coverCacheKey else { return nil }
         if let loadedCover, loadedCover.key == coverCacheKey { return loadedCover.image }
         return CoverImageCache.shared.image(for: coverCacheKey)
@@ -150,6 +160,15 @@ struct BookCoverView: View {
                                     .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
                             )
                     }
+                } else if let url = importedCoverURL, url.scheme?.lowercased() == "https" {
+                    AsyncImage(url: url) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFit()
+                        } else {
+                            placeholderCover
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
                 } else {
                     placeholderCover
                         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
@@ -158,6 +177,12 @@ struct BookCoverView: View {
                                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
                         )
                 }
+            }
+            .task(id: archiveDeviceID) {
+                guard let id = archiveDeviceID else { return }
+                let bytes = await Task.detached(priority: .utility) { try? DeviceLibrary.coverData(id, archive: true) }.value
+                guard !Task.isCancelled, let bytes, let image = UIImage(data: bytes) else { return }
+                archiveDeviceCover = (id, image)
             }
             .task(id: coverCacheKey) {
                 await loadCoverIfNeeded()
@@ -212,7 +237,7 @@ struct BookCoverView: View {
 
     private func loadCoverIfNeeded() async {
         guard let bookID = book.coverBookID, let coverCacheKey, let server, let account = server.account else { return }
-        guard let image = await CoverImageCache.shared.load(cacheKey: coverCacheKey, bookID: bookID, server: server, account: account),
+        guard let image = await CoverImageCache.shared.load(cacheKey: coverCacheKey, bookID: bookID, server: server, account: account, archive: archiveCover),
               !Task.isCancelled, server.account == account else { return }
         loadedCover = (coverCacheKey, image)
     }

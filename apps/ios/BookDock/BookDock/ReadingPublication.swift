@@ -111,6 +111,7 @@ nonisolated struct ReadingPublication: Identifiable {
     var input: URL? = nil
     let content: ReadingContent
     var positionKey: String { content.positionKey }
+    var searchHistoryKey: String { "\(content.bookKey).searchHistory" }
     var conversion: DeviceBook? = nil
     var temporaryDirectory: URL? = nil
     var readStatus: ReaderReadStatus? = nil
@@ -131,6 +132,7 @@ nonisolated struct ServerPublicationManifest {
         let formatVersion: Int
         let bookId: String
         let revisionId: String
+        let size: Int
         let entries: [Entry]
     }
 
@@ -149,6 +151,7 @@ nonisolated struct ServerPublicationManifest {
 
     let data: Data
     let entries: [Entry]
+    let size: Int
 }
 
 nonisolated struct DevicePublicationImport {

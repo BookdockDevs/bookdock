@@ -3,7 +3,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 enum DeviceLibrary {
-    static func book(_ id: UUID) throws -> DeviceBook {
+    nonisolated static func book(_ id: UUID) throws -> DeviceBook {
         let file = DeviceBook.directory(for: id).appendingPathComponent("book.json")
         return try JSONDecoder().decode(DeviceBook.self, from: Data(contentsOf: file))
     }
@@ -137,9 +137,9 @@ enum DeviceLibrary {
         try save(current)
     }
 
-    static func coverData(_ id: UUID) throws -> Data? {
+    nonisolated static func coverData(_ id: UUID, archive: Bool = false) throws -> Data? {
         let current = try book(id)
-        guard current.catalogRemoved != true else { return nil }
+        guard archive ? current.removeReadingData != true : current.catalogRemoved != true else { return nil }
         let file = current.directory.appending(component: "cover.jpg")
         do { return try Data(contentsOf: file) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
@@ -178,10 +178,8 @@ enum DeviceLibrary {
             let file = book.directory.appendingPathComponent(name)
             if fm.fileExists(atPath: file.path) { try fm.removeItem(at: file) }
         }
-        for name in ["cover.jpg", "editions"] {
-            let file = book.directory.appendingPathComponent(name)
-            if fm.fileExists(atPath: file.path) { try fm.removeItem(at: file) }
-        }
+        let editions = book.directory.appendingPathComponent("editions")
+        if fm.fileExists(atPath: editions.path) { try fm.removeItem(at: editions) }
         try DeviceCatalogStore().removeMembership(book.id)
         UserDefaults.standard.removeObject(forKey: book.content.positionKey)
         UserDefaults.standard.removeObject(forKey: book.content.bookKey + ".appearance")

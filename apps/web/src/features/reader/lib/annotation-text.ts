@@ -111,6 +111,11 @@ export function bookmarkContext(range: Range, maxLength: number): string {
   return bounded.trimEnd() + '…'
 }
 
+export function defaultBookmarkTitle(context: string | undefined, chapter: string | undefined, label: string): string {
+  const firstLine = context?.split('\n').map((line) => line.trim()).find(Boolean)
+  return Array.from(firstLine || chapter || label).slice(0, 40).join('')
+}
+
 export function isCustomBookmarkTitle(
   annotation: { text?: string | null; contextText?: string | null; chapter?: string | null },
   defaultLabel?: string,

@@ -195,16 +195,18 @@ final class RemoteReadingStore: ObservableObject {
             let detail = try await server.detail(for: book.id)
             let content = try server.readingContent(for: detail, accountID: account.id)
             if let download = try state(book.id).download, download.book.revisionId == detail.revisionId,
-               let publication = downloadedPublication(download, offline: false) {
+               var publication = downloadedPublication(download, offline: false) {
                 try await refreshProgress(content, from: server, status: detail.readStatus ?? .reading)
+                publication.replacements = ReadingRules.cachedReplacements(for: content, server: server)
                 return publication
             }
             async let progress: Void = refreshProgress(content, from: server, status: detail.readStatus ?? .reading)
-            let publication = try await server.onlinePublication(for: detail, content: content)
+            var publication = try await server.onlinePublication(for: detail, content: content)
             do {
                 do { try await progress }
                 catch where BookDockServer.isTransportFailure(error) {}
                 try require(server)
+                publication.replacements = ReadingRules.cachedReplacements(for: content, server: server)
             } catch {
                 if let directory = publication.temporaryDirectory { try? FileManager.default.removeItem(at: directory) }
                 throw error
@@ -216,7 +218,8 @@ final class RemoteReadingStore: ObservableObject {
         } catch {
             guard BookDockServer.isTransportFailure(error),
                   let download = try state(book.id).download,
-                  let publication = downloadedPublication(download, offline: true) else { throw error }
+                  var publication = downloadedPublication(download, offline: true) else { throw error }
+            publication.replacements = ReadingRules.cachedReplacements(for: publication.content, server: server)
             return publication
         }
     }

@@ -69,3 +69,66 @@ it('keeps a revision failure distinct from a missing resource', async () => {
   await expect(source.loadText('one.xhtml')).rejects.toThrow('READER_REVISION_CHANGED')
   expect(fetch).toHaveBeenCalledTimes(2)
 })
+
+it('opens the ranged archive only when the oversized non-media entry is read', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json({
+    data: { ...manifest, entries: manifest.entries.map(entry => entry.path === 'image.png'
+      ? { ...entry, size: 33 * 1024 * 1024 }
+      : entry) },
+  }))
+  const image = new Blob(['image'], { type: 'image/png' })
+  const loadBlob = vi.fn().mockResolvedValue(image)
+  const openArchive = vi.fn().mockResolvedValue({ loadBlob })
+  const source = await openNativeReaderContent(fetch, openArchive)
+  expect(openArchive).not.toHaveBeenCalled()
+  expect(await source.loadBlob('IMAGE.PNG')).toBe(image)
+  expect(await source.loadBlob('image.png')).toBe(image)
+  expect(openArchive).toHaveBeenCalledExactlyOnceWith(manifest.size)
+  expect(loadBlob).toHaveBeenCalledWith('image.png', 'image/png')
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it('offers native playback for oversized media without loading the entry', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json({
+    data: { ...manifest, entries: manifest.entries.map(entry => entry.path === 'image.png'
+      ? { ...entry, path: 'chapter.mp4', mediaType: 'video/mp4', size: 33 * 1024 * 1024 }
+      : entry) },
+  }))
+  const source = await openNativeReaderContent(fetch)
+  expect(source.nativeMediaTarget('CHAPTER.MP4')).toBe('bookdock-media:3')
+  expect(source.nativeMediaTarget('one.xhtml')).toBeUndefined()
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it('gives slow prefetches a deadline before issuing a foreground request', async () => {
+  vi.useFakeTimers()
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ data: manifest }))
+    .mockImplementationOnce(() => new Promise(() => {}))
+    .mockResolvedValueOnce(new Response('chapter'))
+  const source = await openNativeReaderContent(fetch)
+  source.prefetchSections([{ id: 'one.xhtml' }, { id: 'two.xhtml' }]).schedule(0)
+  await vi.advanceTimersByTimeAsync(200)
+  const chapter = source.loadText('two.xhtml')
+  await vi.advanceTimersByTimeAsync(250)
+  expect(await chapter).toBe('chapter')
+  expect(fetch.mock.calls[1]?.[1]?.signal?.aborted).toBe(true)
+  expect(fetch.mock.calls[2]?.[0]).toBe('publication-entry?index=2')
+})
+
+it('shares foreground reads without letting one consumer cancel another', async () => {
+  let respond!: (response: Response) => void
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ data: manifest }))
+    .mockImplementationOnce(() => new Promise(resolve => { respond = resolve }))
+  const source = await openNativeReaderContent(fetch)
+  const controller = new AbortController()
+  const canceled = source.loadBlob('image.png', undefined, controller.signal)
+  const retained = source.loadBlob('image.png')
+  controller.abort()
+  await expect(canceled).rejects.toMatchObject({ name: 'AbortError' })
+  expect(fetch.mock.calls[1]?.[1]?.signal?.aborted).toBe(false)
+  respond(new Response('image'))
+  expect(await (await retained)?.text()).toBe('image')
+  expect(fetch).toHaveBeenCalledTimes(2)
+})

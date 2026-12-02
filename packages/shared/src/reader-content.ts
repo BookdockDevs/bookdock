@@ -139,6 +139,8 @@ export const readerSearchReplacementSchema = z.object({
   originalText: z.string().max(1000).nullable(),
 })
 
+export const READER_SEARCH_RESULT_LIMIT = 2000
+
 export const readerSearchRequestSchema = z.object({
   revisionId: z.string().min(1).max(200),
   query: z.string().min(1).max(1000),

@@ -51,12 +51,13 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
 
     static func systemVoices() -> [AVSpeechSynthesisVoice] { AVSpeechSynthesisVoice.speechVoices() }
 
-    func start(engine: Engine = .system(voiceID: nil), rate: Double = 1, title: String? = nil) {
+    func start(engine: Engine = .system(voiceID: nil), rate: Double = 1, title: String? = nil, fromCFI: String? = nil) {
         guard let controls, controls.ready, rate.isFinite, (0.5...2).contains(rate) else {
             fail(PlaybackError.unavailable)
             return
         }
-        let retrySegment = failedPosition?.anchor == controls.position ? failedPosition?.segment : nil
+        let initialSegment = fromCFI.map { Segment(text: "", cfi: $0, language: nil) }
+            ?? (failedPosition?.anchor == controls.position ? failedPosition?.segment : nil)
         stop()
         bookTitle = title
         let current = generation
@@ -70,7 +71,7 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
             do {
                 try audioSession.setCategory(.playback, mode: .spokenAudio)
                 try audioSession.setActive(true)
-                var candidate = try await controls.speechCommand("start", segment: retrySegment)
+                var candidate = try await controls.speechCommand("start", segment: initialSegment)
                 try Task.checkCancellation()
                 guard candidate != nil else { throw PlaybackError.noText }
                 while let currentSegment = candidate {

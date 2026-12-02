@@ -197,11 +197,12 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     let currentThemeState = { bg, fg, fontSize, lineHeight, fontWeight: layout.fontWeight, fontFamily, forceFont, letterSpacing: layout.letterSpacing, fontFacesCss: fontFaces.join('\n') }
     lastFootnoteAppearance = currentThemeState
     const styles = `${fontFaces.join('\n')}
-      html { background-color: ${background} !important; ${wallpaperCss} font-size: ${fontSize}px !important; --bd-font-size: ${fontSize}px; --bd-min-font-size: 8px; }
+      html { background-color: ${background} !important; ${wallpaperCss} font-size: ${fontSize}px !important;
+        --bd-font-size: ${fontSize}px; --bd-min-font-size: 8px; --bd-theme-text: ${fg}; --bd-font-weight: ${layout.fontWeight}; }
       body { background: transparent !important; color: ${fg} !important; font-size: ${fontSize}px !important; font-weight: ${layout.fontWeight};
         -webkit-text-size-adjust: none; text-size-adjust: none; }
-      body, p, li, blockquote { line-height: ${lineHeight} !important;
-        ${fontFamily ? `font-family: ${fontFamily};` : ''} }
+      body { line-height: ${lineHeight}; ${fontFamily ? `font-family: ${fontFamily};` : ''} }
+      ${forceLayout ? `p, li, blockquote { line-height: ${lineHeight} !important; }` : ''}
       ${isText ? `p, li, div, pre, dd { font-size: max(var(--bd-font-size, ${fontSize}px), var(--bd-min-font-size, 8px)) !important; }` : ''}
       font[size="1"] { font-size: 8px; }
       font[size="2"] { font-size: 12px; }
@@ -210,7 +211,6 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       font[size="5"] { font-size: ${Number((fontSize * 1.5).toFixed(2))}px; }
       font[size="6"] { font-size: ${Number((fontSize * 2).toFixed(2))}px; }
       font[size="7"] { font-size: ${Number((fontSize * 3).toFixed(2))}px; }
-      [style*="font-size: 16px"], [style*="font-size:16px"] { font-size: 1rem !important; }
       a:where(.duokan-footnote, [role~="doc-noteref"], [*|type~="noteref"], [epub\\:type~="noteref"]) { font-size: 0.9em; }
       :where(p.note, p.footnote, p.endnote, [role~="doc-footnote"], [role~="doc-endnote"], [*|type~="footnote"], [*|type~="endnote"]) { font-size: 0.9rem; }
       [data-bd-clean-hidden], [data-bd-footnote-marker] img { display: none !important; }

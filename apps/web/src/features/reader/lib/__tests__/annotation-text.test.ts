@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { ANNOTATION_MAX_TEXT_LENGTH, annotationCreateSchema } from '@bookdock/shared'
 
-import { bookmarkContext, extractAnnotationText, isCustomBookmarkTitle } from '../annotation-text'
+import { bookmarkContext, defaultBookmarkTitle, extractAnnotationText, isCustomBookmarkTitle } from '../annotation-text'
 
 function rangeFor(html: string): Range {
   document.body.innerHTML = html
@@ -47,6 +47,12 @@ describe('annotation text extraction', () => {
 })
 
 describe('bookmark context', () => {
+  it('uses the first nonempty excerpt line for the title and caps it by Unicode code point', () => {
+    expect(defaultBookmarkTitle(`\n ${'𠀀'.repeat(41)}\nSecond paragraph`, 'Chapter', 'Bookmark')).toBe('𠀀'.repeat(40))
+    expect(defaultBookmarkTitle('', 'Chapter', 'Bookmark')).toBe('Chapter')
+    expect(defaultBookmarkTitle(undefined, undefined, 'Bookmark')).toBe('Bookmark')
+  })
+
   it('includes nearby preceding text and following paragraphs around a point', () => {
     rangeFor('<p>前文。当前段落。</p><p>后续段落。</p>')
     const range = document.createRange()

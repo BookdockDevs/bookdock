@@ -38,7 +38,8 @@ import { createHistoryAutoHide, type HistoryAutoHide } from './history-auto-hide
 import { consumeEscFlag } from './lib/esc-consumed'
 import { createRestoreGate, type RestoreGate } from './lib/restore-gate'
 import { getProgressRestoreTarget } from './lib/progress-restoration'
-import { cfiRangesIntersect, loadCfiModule } from './lib/cfi-overlap'
+import { defaultBookmarkTitle } from './lib/annotation-text'
+import { findCurrentBookmark, loadCfiModule } from './lib/cfi-overlap'
 import { mergeProgressSaveCache } from './lib/progress-cache'
 import { buildRevisionContentUrl, prepareRevisionNavigation } from './lib/revision-navigation'
 import { clearPreparedReaderContentText, primeReaderContentText, ReaderContentError } from './lib/reader-content-client'
@@ -442,7 +443,7 @@ export default function Reader() {
       return () => { cancelled = true }
     }
 
-    const exact = bookmarks.find((bookmark) => bookmark.cfiRange === currentContentCfi)
+    const exact = findCurrentBookmark(bookmarks, currentContentCfi)
     if (exact) {
       setCurrentBookmarkId(exact.id)
       return () => { cancelled = true }
@@ -452,7 +453,7 @@ export default function Reader() {
     void loadCfiModule()
       .then((cfi) => {
         if (cancelled) return
-        const match = bookmarks.find((bookmark) => cfiRangesIntersect(cfi, bookmark.cfiRange, currentContentCfi))
+        const match = findCurrentBookmark(bookmarks, currentContentCfi, cfi)
         setCurrentBookmarkId(match?.id ?? null)
       })
       .catch(() => {
@@ -2158,7 +2159,7 @@ export default function Reader() {
         cfiAnchor: bookmarkCfi,
         type: 'bookmark',
         revisionId: displayedRevisionId ?? undefined,
-        text: Array.from(snippet?.split(/\n/).find((line) => line.trim())?.trim() || currentChapter || _('reader.bookmark')).slice(0, 40).join(''),
+        text: defaultBookmarkTitle(snippet, currentChapter ?? undefined, _('reader.bookmark')),
         contextText: snippet || undefined,
         chapter: currentChapter ?? undefined,
         ...(currentChapterHref ? { chapterHref: currentChapterHref } : {}),

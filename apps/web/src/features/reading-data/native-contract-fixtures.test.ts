@@ -106,5 +106,10 @@ describe('native handoff golden examples', () => {
     const highlight = annotationCreateSchema.parse({ type: 'highlight', revisionId: 'revision', cfiRange: fixtures.highlight.value, text: fixtures.highlight.quote.exact, color: 'yellow', style: 'underline' })
     expect(highlight.type).toBe('highlight')
     expect(annotationCreateSchema.parse({ ...highlight, type: 'note', note: 'A native idea' }).note).toBe('A native idea')
+    const bookmark = {
+      type: 'bookmark', revisionId: 'revision', cfiRange: fixtures.position.value, cfiAnchor: fixtures.position.value,
+      text: 'At the bridge', contextText: 'Second paragraph 0. A longer excerpt.', chapter: 'Chapter 2', chapterHref: 'chapter2.xhtml',
+    }
+    expect(annotationCreateSchema.parse(bookmark)).toMatchObject(bookmark)
   })
 })

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 // @ts-expect-error plain vendored ESM without type declarations
 import * as epubcfi from '../../public/foliate-js/epubcfi.js'
 
-import { compareCfiPosition, cfiRangesIntersect, cfiRangesOverlap, type CfiModule } from '../features/reader/lib/cfi-overlap'
+import { compareCfiPosition, cfiRangesIntersect, cfiRangesOverlap, findCurrentBookmark, type CfiModule } from '../features/reader/lib/cfi-overlap'
 
 const cfi = epubcfi as CfiModule
 
@@ -66,6 +66,22 @@ describe('cfiRangesIntersect', () => {
 
   it('still rejects ranges from different chapters', () => {
     expect(intersect(range(0, 10, 4), range(0, 10, 6))).toBe(false)
+  })
+})
+
+describe('findCurrentBookmark', () => {
+  const overlapBookmark = { id: 'overlap', cfiRange: range(5, 15) }
+  const exactBookmark = { id: 'exact', cfiRange: range(0, 10) }
+  const bookmarks = [overlapBookmark, exactBookmark]
+
+  it('prefers the exact bookmark over another intersecting the same page', () => {
+    expect(findCurrentBookmark(bookmarks, range(0, 10), cfi)?.id).toBe('exact')
+  })
+
+  it('finds the same bookmark after reflow and clears the match after leaving its visible range', () => {
+    expect(findCurrentBookmark(bookmarks, range(11, 20), cfi)?.id).toBe('overlap')
+    expect(findCurrentBookmark(bookmarks, range(16, 20), cfi)).toBeUndefined()
+    expect(findCurrentBookmark(bookmarks, range(0, 10, 6), cfi)).toBeUndefined()
   })
 })
 

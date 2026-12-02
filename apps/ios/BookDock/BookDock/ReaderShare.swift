@@ -207,7 +207,7 @@ struct ReaderShareSource {
             title: title,
             author: author,
             chapter: mark.chapter,
-            excerpt: mark.text,
+            excerpt: mark.type == .bookmark ? mark.contextText ?? mark.text : mark.text,
             note: mark.type == .note ? mark.note : nil,
             createdAt: mark.createdAt
         )

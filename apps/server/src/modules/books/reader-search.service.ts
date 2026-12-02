@@ -2,12 +2,11 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 
-import type { ReaderSearchError, ReaderSearchEvent, ReaderSearchRequest } from '@bookdock/shared'
+import { READER_SEARCH_RESULT_LIMIT, type ReaderSearchError, type ReaderSearchEvent, type ReaderSearchRequest } from '@bookdock/shared'
 
 import type { ReaderContentBook } from './reader-content.service'
 import { getReaderManifest, readReaderSearchEntry } from './reader-content.service'
 
-const RESULT_LIMIT = 2000
 const BATCH_LIMIT = 50
 // Regex keeps a tight cap so pathological patterns fail fast; plain contains
 // matching may legitimately need to parse and convert multi-MB chapters, so
@@ -85,9 +84,9 @@ export function createReaderSearchStream(
               }
             }
             const hits = result.matches ?? []
-            const remaining = RESULT_LIMIT - hitCount
-            for (let offset = 0; offset < hits.length && hitCount < RESULT_LIMIT; offset += BATCH_LIMIT) {
-              const batch = hits.slice(offset, offset + Math.min(BATCH_LIMIT, RESULT_LIMIT - hitCount))
+            const remaining = READER_SEARCH_RESULT_LIMIT - hitCount
+            for (let offset = 0; offset < hits.length && hitCount < READER_SEARCH_RESULT_LIMIT; offset += BATCH_LIMIT) {
+              const batch = hits.slice(offset, offset + Math.min(BATCH_LIMIT, READER_SEARCH_RESULT_LIMIT - hitCount))
               if (!batch.length) break
               hitCount += batch.length
               send({

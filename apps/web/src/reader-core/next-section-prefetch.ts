@@ -3,6 +3,8 @@ interface Section {
   linear?: string
 }
 
+const FOREGROUND_WAIT_MS = 250
+
 export function createNextSectionPrefetch(sections: Section[], loadText: (path: string, signal: AbortSignal) => Promise<unknown>) {
   let timer: ReturnType<typeof setTimeout> | null = null
   let controller: AbortController | null = null
@@ -41,15 +43,23 @@ export function createNextSectionPrefetch(sections: Section[], loadText: (path: 
     })
   }
   function waitFor(path: string, signal?: AbortSignal) {
-    if (target === path && timer !== null) start()
+    if (target === path && timer !== null) cancel()
     if (target !== path || controller?.signal === signal || !pending) return null
-    if (!signal) return pending
-    if (signal.aborted) return Promise.reject(new DOMException('Navigation aborted', 'AbortError'))
+    if (signal?.aborted) return Promise.reject(signal.reason)
     const request = pending
     return new Promise((resolve, reject) => {
-      const abort = () => { signal.removeEventListener('abort', abort); reject(new DOMException('Navigation aborted', 'AbortError')) }
-      signal.addEventListener('abort', abort, { once: true })
-      request.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+      const cleanup = () => {
+        clearTimeout(deadline)
+        signal?.removeEventListener('abort', abort)
+      }
+      const abort = () => { cleanup(); reject(signal?.reason) }
+      const deadline = setTimeout(() => {
+        if (pending === request) cancel()
+        cleanup()
+        resolve(null)
+      }, FOREGROUND_WAIT_MS)
+      signal?.addEventListener('abort', abort, { once: true })
+      request.then(value => { cleanup(); resolve(value) }, error => { cleanup(); reject(error) })
     })
   }
   return { schedule, cancel, dispose, waitFor }

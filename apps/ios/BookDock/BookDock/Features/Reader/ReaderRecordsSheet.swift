@@ -326,7 +326,7 @@ struct ReaderRecordsSheet: View {
                 ContentUnavailableView(
                     bookDockText("还没有笔记"),
                     systemImage: "highlighter",
-                    description: Text(bookDockText("长按正文即可划线、写想法或添加书签"))
+                    description: Text(bookDockText("长按正文划线或写想法，从阅读工具栏添加书签。"))
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(.systemGroupedBackground))
@@ -611,15 +611,20 @@ struct ReaderRecordsSheet: View {
                 VStack(alignment: .leading, spacing: 6) {
                     switch mark.type {
                     case .bookmark:
-                        HStack(spacing: 8) {
+                        let bookmark = mark.bookmarkText
+                        HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "bookmark.fill")
                                 .font(.subheadline)
                                 .foregroundStyle(.blue)
-                            Text(mark.text.isEmpty ? (mark.chapter ?? mark.type.label) : mark.text)
-                                .font(.subheadline)
-                                .foregroundStyle(.primary)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.leading)
+                            VStack(alignment: .leading, spacing: 4) {
+                                if let title = bookmark.title ?? (bookmark.excerpt == nil ? mark.chapter ?? mark.type.label : nil) {
+                                    Text(title).font(.subheadline).foregroundStyle(.primary).lineLimit(2)
+                                }
+                                if let excerpt = bookmark.excerpt {
+                                    Text(excerpt).font(.caption).foregroundStyle(.secondary).lineLimit(4)
+                                }
+                            }
+                            .multilineTextAlignment(.leading)
                         }
 
                     case .highlight:
@@ -690,9 +695,7 @@ struct ReaderRecordsSheet: View {
         .disabled(!isSelecting && cfi == nil)
         .contextMenu {
             if !isSelecting {
-                if let onShareMark,
-                   !mark.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                   mark.note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                if let onShareMark, copyableText(for: mark) != nil {
                     Button {
                         onShareMark(mark)
                     } label: {
@@ -752,6 +755,7 @@ struct ReaderRecordsSheet: View {
     }
 
     private func copyableText(for mark: ReaderMark) -> String? {
+        if mark.type == .bookmark { return mark.bookmarkText.copyText }
         let note = mark.note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let text = mark.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !note.isEmpty && !text.isEmpty {
@@ -828,7 +832,7 @@ private struct CoverageRingView: View {
             ReaderRecordsSheet(
                 records: ReaderDeviceRecords(
                     marks: [
-                        ReaderMark(id: "1", type: .bookmark, cfiRange: "epubcfi(/6/4!/4/2)", cfiAnchor: "epubcfi(/6/4!/4/2)", text: "", note: nil, chapter: "第一章 科学边界", style: "underline", color: "yellow", revisionId: "rev-1", locationAvailable: true, createdAt: nowMs - 7_200_000),
+                        ReaderMark(id: "1", type: .bookmark, cfiRange: "epubcfi(/6/4!/4/2)", cfiAnchor: "epubcfi(/6/4!/4/2)", text: "实验记录", note: nil, chapter: "第一章 科学边界", style: "underline", color: "yellow", revisionId: "rev-1", locationAvailable: true, createdAt: nowMs - 7_200_000, contextText: "窗外的灯熄了。她把今天的实验结果一条条抄进笔记。"),
                         ReaderMark(id: "2", type: .highlight, cfiRange: "epubcfi(/6/4!/4/6)", cfiAnchor: nil, text: "整个宇宙将为你闪烁。", note: nil, chapter: "第一章 科学边界", style: "highlight", color: "yellow", revisionId: "rev-1", locationAvailable: true, createdAt: nowMs - 5_400_000),
                         ReaderMark(id: "3", type: .highlight, cfiRange: "epubcfi(/6/4!/4/10)", cfiAnchor: nil, text: "物理学从来就没有存在过，将来也不会存在。", note: nil, chapter: "第二章 台球", style: "underline", color: "blue", revisionId: "rev-1", locationAvailable: true, createdAt: nowMs - 3_600_000),
                         ReaderMark(id: "4", type: .note, cfiRange: "epubcfi(/6/4!/4/14)", cfiAnchor: nil, text: "物理学还存在吗？", note: "全书的核心悬念起点，这里作者把科学危机具象化了。", chapter: "第二章 台球", style: "underline", color: "purple", revisionId: "rev-1", locationAvailable: true, createdAt: nowMs - 1_800_000),

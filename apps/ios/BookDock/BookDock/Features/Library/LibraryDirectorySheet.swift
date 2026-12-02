@@ -15,18 +15,23 @@ struct LibraryDirectorySheet: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
+    private var showsPersonalLibrary: Bool {
+        trimmedQuery.isEmpty || bookDockText("个人书库").lowercased().contains(trimmedQuery)
+    }
+
     private var filteredSharedLibraries: [ServerLibrary] {
         guard !trimmedQuery.isEmpty else { return model.sharedLibraries }
         return model.sharedLibraries.filter { $0.name.lowercased().contains(trimmedQuery) }
     }
 
     private var filteredShelves: [ServerShelf] {
-        guard model.activeLibrary == nil else { return [] }
+        guard model.isDirectoryModuleEnabled(.shelf), model.activeLibrary == nil else { return [] }
         guard !trimmedQuery.isEmpty else { return model.directoryShelves }
         return model.directoryShelves.filter { $0.name.lowercased().contains(trimmedQuery) }
     }
 
     private var filteredCategories: [ServerCategory] {
+        guard model.isDirectoryModuleEnabled(.category) else { return [] }
         guard !trimmedQuery.isEmpty else { return model.directoryCategories }
         return model.directoryCategories.filter {
             $0.name.lowercased().contains(trimmedQuery)
@@ -35,18 +40,20 @@ struct LibraryDirectorySheet: View {
     }
 
     private var filteredTags: [ServerTag] {
+        guard model.isDirectoryModuleEnabled(.tag) else { return [] }
         guard !trimmedQuery.isEmpty else { return model.directoryTags }
         return model.directoryTags.filter { $0.name.lowercased().contains(trimmedQuery) }
     }
 
     private var showsUncategorizedCategory: Bool {
-        trimmedQuery.isEmpty || bookDockText("未分类").lowercased().contains(trimmedQuery)
+        model.isDirectoryModuleEnabled(.category)
+            && (trimmedQuery.isEmpty || bookDockText("未分类").lowercased().contains(trimmedQuery))
     }
 
     var body: some View {
         NavigationStack {
             List {
-                librariesSection
+                if showsPersonalLibrary || !filteredSharedLibraries.isEmpty { librariesSection }
 
                 if model.isDirectoryModuleEnabled(.shelf) && model.activeLibrary == nil && (!filteredShelves.isEmpty || trimmedQuery.isEmpty) {
                     shelvesSection
@@ -60,7 +67,8 @@ struct LibraryDirectorySheet: View {
                     tagsSection
                 }
 
-                if filteredShelves.isEmpty && filteredCategories.isEmpty && filteredTags.isEmpty && !showsUncategorizedCategory {
+                if filteredShelves.isEmpty && filteredCategories.isEmpty && filteredTags.isEmpty && !showsUncategorizedCategory
+                    && (trimmedQuery.isEmpty || (!showsPersonalLibrary && filteredSharedLibraries.isEmpty)) {
                     Section {
                         Text(trimmedQuery.isEmpty
                              ? bookDockText("暂无书架、分类或标签")
@@ -172,21 +180,23 @@ struct LibraryDirectorySheet: View {
 
     private var librariesSection: some View {
         Section(bookDockText("书库")) {
-            Button {
-                model.switchLibrary(nil)
-                dismiss()
-            } label: {
-                HStack {
-                    Label(bookDockText("个人书库"), systemImage: "books.vertical")
-                        .foregroundStyle(.primary)
-                    Spacer()
-                    Text("\(model.personalLibraryCount)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if model.activeLibrary == nil && !model.viewingRecentlyDeleted {
-                        Image(systemName: "checkmark")
-                            .foregroundStyle(.tint)
-                            .fontWeight(.semibold)
+            if showsPersonalLibrary {
+                Button {
+                    model.switchLibrary(nil)
+                    dismiss()
+                } label: {
+                    HStack {
+                        Label(bookDockText("个人书库"), systemImage: "books.vertical")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text("\(model.personalLibraryCount)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if model.activeLibrary == nil && !model.viewingRecentlyDeleted {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(.tint)
+                                .fontWeight(.semibold)
+                        }
                     }
                 }
             }

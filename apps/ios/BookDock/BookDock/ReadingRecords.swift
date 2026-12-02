@@ -37,6 +37,29 @@ enum ReaderMarkType: String, Codable {
     }
 }
 
+struct BookmarkText {
+    let title: String?
+    let excerpt: String?
+
+    init(text: String, contextText: String?, chapter: String?) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let context = contextText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        excerpt = context.isEmpty ? nil : context
+        let normalizedTitle = text.filter { !$0.isWhitespace }
+        let generatedTitle = !context.isEmpty && (
+            ["书签", "bookmark", bookDockText("书签").lowercased()].contains(text.lowercased()) ||
+            text == chapter?.trimmingCharacters(in: .whitespacesAndNewlines) ||
+            context.filter { !$0.isWhitespace }.hasPrefix(normalizedTitle)
+        )
+        title = text.isEmpty || generatedTitle ? nil : text
+    }
+
+    var copyText: String? {
+        let parts = [title, excerpt].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+    }
+}
+
 struct ReaderMark: Codable, Identifiable, Equatable {
     var id: String
     let type: ReaderMarkType
@@ -53,6 +76,11 @@ struct ReaderMark: Codable, Identifiable, Equatable {
     var updatedAt: Int? = nil
     var visibility: ReaderVisibility? = nil
     var images: [ReaderContentImage]? = nil
+    var contextText: String? = nil
+    var chapterHref: String? = nil
+    var importChapterIndex: Int? = nil
+
+    var bookmarkText: BookmarkText { BookmarkText(text: text, contextText: contextText, chapter: chapter) }
 
     func navigation(in revision: String) -> String? {
         guard locationAvailable != false, revisionId == nil || revisionId == revision else { return nil }
@@ -97,7 +125,7 @@ struct ReaderTime: Codable, Identifiable {
         let seconds: Int
     }
 
-    static func dateString(_ milliseconds: Int, in zone: TimeZone) -> String {
+    nonisolated static func dateString(_ milliseconds: Int, in zone: TimeZone) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = zone

@@ -67,9 +67,9 @@ struct ArchiveTimeInput {
 }
 
 extension BookDockServer {
-    func archiveSessions(for content: ReadingContent, cursor: String? = nil, limit: Int = 50) async throws -> ReadingBookOverview.SessionsPage {
+    func archiveSessions(for content: ReadingContent, cursor: String? = nil, limit: Int = 50, dateScope: ArchiveDateScope = .init()) async throws -> ReadingBookOverview.SessionsPage {
         let scope = try readingScope(content)
-        var query = [URLQueryItem(name: "limit", value: String(limit))]
+        var query = dateScope.queryItems + [URLQueryItem(name: "limit", value: String(limit))]
         if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
         return try await get(["reading-records", "book", scope.book, "sessions"], query: query)
     }
@@ -115,9 +115,13 @@ extension BookDockServer {
         let _: Result = try await readingMutation("POST", ["reading-records", "book", scope.book, "round"], ["action": action.rawValue])
     }
 
-    func clearArchive(_ scope: ArchiveScope, for content: ReadingContent) async throws {
+    func clearArchive(_ scope: ArchiveScope, for content: ReadingContent) async throws -> Bool {
+        struct Receipt: Decodable { let remaining: Bool }
         let book = try readingScope(content).book
-        try await bookLifecycle("DELETE", ["archive", "books", book], query: [URLQueryItem(name: "scope", value: scope.rawValue)])
+        let receipt: Receipt = try await readingMutation("DELETE", ["archive", "books", book], [:],
+            query: [URLQueryItem(name: "scope", value: scope.rawValue)])
+        _ = try readingScope(content)
+        return receipt.remaining
     }
 }
 
@@ -207,13 +211,13 @@ enum ArchiveCommands {
         }
     }
 
-    static func clear(_ scope: ArchiveScope, content: ReadingContent, server: BookDockServer?) async throws {
+    static func clear(_ scope: ArchiveScope, content: ReadingContent, server: BookDockServer?) async throws -> Bool {
         if case .server = content {
             guard let server else { throw ServerError.status(401) }
-            try await server.clearArchive(scope, for: content)
-        } else {
-            _ = try DeviceReadingRecords(content: content).apply(.clear(scope))
+            return try await server.clearArchive(scope, for: content)
         }
+        let records = try DeviceReadingRecords(content: content).apply(.clear(scope))
+        return !records.sessions.isEmpty || !records.marks.isEmpty || records.review != nil
     }
 
     static func conflictDetails(from error: Error) -> ReadingRecordConflictDetails? {

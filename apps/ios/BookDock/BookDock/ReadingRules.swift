@@ -162,14 +162,25 @@ enum ReadingRules {
         return try JSONDecoder().decode(ServiceJSON.self, from: data)
     }
 
+    private static func replacementCache(for content: ReadingContent, account: ServerAccount) -> URL {
+        let key = ReadingContent.hash([account.instance.absoluteString, account.id, content.positionKey, "replacements"])
+        return URL.applicationSupportDirectory.appending(component: "BookDock/RuleCache").appending(component: key + ".json")
+    }
+
+    static func cachedReplacements(for content: ReadingContent, server: BookDockServer) -> [ReaderReplacementRule] {
+        guard let account = server.account, (try? server.readingScope(content)) != nil else { return [] }
+        let cache = replacementCache(for: content, account: account)
+        let rules = (try? JSONDecoder().decode([ReaderReplacementRule].self, from: Data(contentsOf: cache))) ?? []
+        return rules.filter { $0.matchType != "point" || $0.locationAvailable != false }
+    }
+
     static func replacements(for content: ReadingContent, server: BookDockServer?) async -> [ReaderReplacementRule] {
         let account = server?.account
         let accountRules: [ReaderReplacementRule]
         if case .device = content, let server {
             accountRules = (try? await server.globalReplacementRules()) ?? []
         } else if let server, let account {
-            let key = ReadingContent.hash([account.instance.absoluteString, account.id, content.positionKey, "replacements"])
-            let cache = URL.applicationSupportDirectory.appending(component: "BookDock/RuleCache").appending(component: key + ".json")
+            let cache = replacementCache(for: content, account: account)
             do {
                 let fetched = try await server.replacementRules(for: content)
                 guard server.account == account else { return [] }
@@ -177,7 +188,7 @@ enum ReadingRules {
                 try? JSONEncoder().encode(fetched).write(to: cache, options: .atomic)
                 accountRules = fetched
             } catch where BookDockServer.isTransportFailure(error) {
-                accountRules = (try? JSONDecoder().decode([ReaderReplacementRule].self, from: Data(contentsOf: cache))) ?? []
+                return cachedReplacements(for: content, server: server)
             } catch { accountRules = [] }
         } else { accountRules = [] }
         guard case .device(let id, _) = content else {
@@ -192,7 +203,7 @@ enum ReadingRules {
             return rule.bookId?.lowercased() == id.uuidString.lowercased()
                 && (rule.matchType != "point" || rule.revisionId == content.revisionID)
         }
-        let merged = mergedRules(device: local, accountRules: accountRules.filter { $0.matchType == "pattern" },
+        let merged = mergedRules(device: local, accountRules: accountRules.filter { $0.matchType == "pattern" && $0.bookId == nil },
                                  uploads: device.uploadedReplacements, account: account, id: \.id)
         return orderedRules(merged, resource: .replacements, account: account, id: \.id).map { rule in
             var result = rule
@@ -391,7 +402,7 @@ extension BookDockServer {
     }
 
     func globalReplacementRules() async throws -> [ReaderReplacementRule] {
-        try await accountRuleCatalog(.replacements)
+        try await accountRuleCatalog(.replacements).filter { $0.matchType == "pattern" && $0.bookId == nil }
     }
 
     func deleteReplacement(_ id: String) async throws {

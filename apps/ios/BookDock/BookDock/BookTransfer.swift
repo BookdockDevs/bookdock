@@ -171,10 +171,13 @@ final class BookTransfer {
                 var note: [String: Any] = ["id": mark.id, "kind": mark.type == .note ? "idea" : mark.type.rawValue,
                     "createdAt": mark.createdAt ?? created, "updatedAt": mark.updatedAt ?? created]
                 note["chapter"] = mark.chapter
+                note["href"] = mark.chapterHref
                 note["cfi"] = mark.cfiRange ?? mark.cfiAnchor
                 note["contentId"] = mark.revisionId ?? revision
-                if mark.type == .bookmark { note["context"] = String(mark.text.prefix(1_000)) }
-                else { note["text"] = mark.text }
+                if mark.type == .bookmark {
+                    note["title"] = String(decoding: mark.text.utf16.prefix(500), as: UTF16.self)
+                    note["context"] = mark.contextText
+                } else { note["text"] = mark.text }
                 if mark.type == .highlight { note["style"] = mark.style; note["color"] = mark.color }
                 if mark.type == .note {
                     note["body"] = mark.note

@@ -435,15 +435,17 @@ struct ArchiveBookRowView: View {
         if entry.ideas > 0 {
             parts.append(bookDockText("\(entry.ideas) 想法"))
         }
-        if entry.bookmarks > 0 && parts.count < 3 {
+        if entry.bookmarks > 0 {
             parts.append(bookDockText("\(entry.bookmarks) 书签"))
         }
-        return parts.isEmpty ? bookDockText("暂无统计") : parts.joined(separator: " · ")
+        if entry.reviews > 0 { parts.append(bookDockText("\(entry.reviews) 书评")) }
+        if entry.totalNotes == 0 { parts.append(bookDockText("暂无笔记")) }
+        return parts.joined(separator: " · ")
     }
 
     var body: some View {
         HStack(spacing: 14) {
-            BookCoverView(book: entry.previewLibraryItem, server: server, compact: true)
+            BookCoverView(book: entry.previewLibraryItem, server: server, compact: true, archiveCover: true, importedCoverURL: entry.coverURL)
                 .frame(width: 48)
                 .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
 

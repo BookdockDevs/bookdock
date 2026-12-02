@@ -1,3 +1,4 @@
+import AVKit
 import Combine
 import OSLog
 import SwiftUI
@@ -39,6 +40,14 @@ struct ReadingScreen: View {
     @State private var presetWrite: Task<Void, Never>?
     @State private var presetWriteVersion = 0
     @State private var query = ""
+    @State private var lastSubmittedQuery = ""
+    @State private var selectedSearchMatchID: String?
+    @State private var searchResultScrollPosition: String?
+    @State private var searchNavigatorVisible = false
+    @State private var searchNavigationPending = false
+    @State private var contentsTab: ReaderContentsSheet.Tab = .contents
+    @State private var collapsedChapters: Set<Int> = []
+    @State private var chapterScrollPosition: Int?
     @State private var busy = false
     @State private var draft: MarkDraft?
     @State private var queuedDraft: MarkDraft?
@@ -52,6 +61,7 @@ struct ReadingScreen: View {
     @State private var timeZone = TimeZone.current
     @State private var automaticTimer = AutomaticReadingTimer()
     @State private var readerVisible = false
+    @State private var mediaPlayback: MediaPlayback?
     @State private var timerClaimAt: Int?
     @State private var lastClaimRequestAt = 0
     @State private var leaseGeneration = 0
@@ -68,6 +78,17 @@ struct ReadingScreen: View {
 
     private var speechPlaying: Bool { speechState == .playing || speechState == .preparing }
 
+    private var selectedSearchResultIndex: Int? {
+        guard let selectedSearchMatchID else { return nil }
+        return controls.matches.firstIndex { $0.id == selectedSearchMatchID }
+    }
+
+    private var searchHighlightsVisible: Bool {
+        guard controls.ready else { return false }
+        if panel == .contents { return contentsTab == .search }
+        return searchNavigatorVisible
+    }
+
     private enum Panel: String, Identifiable {
         case contents, appearance, records, autoReading, replacements, speech, ai
         var id: String { rawValue }
@@ -78,6 +99,11 @@ struct ReadingScreen: View {
         let anchor: ReaderAnchor?
         let existing: ReaderMark?
         var text: String
+    }
+
+    private struct MediaPlayback: Identifiable {
+        let id = UUID()
+        let player: AVPlayer
     }
 
     private struct SelectionReplacementDraft: Identifiable {
@@ -129,6 +155,7 @@ struct ReadingScreen: View {
 
     private var deviceRecords: DeviceReadingRecords { DeviceReadingRecords(content: publication.content) }
     var annotationCommands: AnnotationCommands { AnnotationCommands(content: publication.content, remote: remoteStore) }
+    private var bookmarkActive: Bool { controls.ready && controls.bookmarkState?.id != nil }
 
     var completionSummary: ReadingCompletionSummary? {
         guard controls.atBookEnd else { return nil }
@@ -176,13 +203,19 @@ struct ReadingScreen: View {
                     controls: controls,
                     appearance: appearance,
                     progress: progress,
-                    pendingPosition: controls.conversionPosition ?? pendingPosition,
+                    pendingPosition: controls.conversionPosition ?? publication.startAnchor ?? pendingPosition,
                     theme: theme,
                     server: server,
                     onFailure: { failure = $0 },
                     onTapZone: handleTapZone,
                     onNavigationFailure: { notice = String(localized: "无法读取此章节，请重试。") },
                     onInlineMediaFailure: { notice = String(localized: "无法播放此音频或视频。") },
+                    onPlayMedia: { item in
+                        pauseAutomatic()
+                        controls.pauseAutoReading()
+                        controls.speech.stop()
+                        mediaPlayback = MediaPlayback(player: AVPlayer(playerItem: item))
+                    },
                     active: scenePhase == .active,
                     replacementRules: replacementRules
                 )
@@ -208,6 +241,7 @@ struct ReadingScreen: View {
             }
 
             if let selection = controls.selection {
+                let selectedSearchText = (selection.text ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
                 let existingMark = controls.selectedMarkID.flatMap { id in
                     records.marks.first { $0.id == id }
                 }
@@ -241,6 +275,12 @@ struct ReadingScreen: View {
                         UIPasteboard.general.string = selection.text
                         controls.clearSelection()
                     },
+                    onSearch: controls.ready && !selectedSearchText.isEmpty ? {
+                        controls.clearSelection()
+                        query = selectedSearchText
+                        search(selectedSearchText)
+                        openContents(.search)
+                    } : nil,
                     onTranslate: {
                         translationDraft = TranslationDraft(selection: selection)
                     },
@@ -248,6 +288,15 @@ struct ReadingScreen: View {
                         aiSelection = selection
                         panel = .ai
                     },
+                    onSpeak: controls.ready ? {
+                        controls.clearSelection()
+                        if startSpeech(fromCFI: selection.cfi) {
+                            panel = nil
+                            chromeVisible = false
+                        } else {
+                            panel = .speech
+                        }
+                    } : nil,
                     onReplace: {
                         selectionReplacementDraft = SelectionReplacementDraft(selection: selection)
                     },
@@ -286,7 +335,7 @@ struct ReadingScreen: View {
                         )
                     }
                     .padding(.trailing, 16)
-                    .padding(.bottom, chromeVisible ? 118 : 16)
+                    .padding(.bottom, chromeVisible ? 118 : (searchNavigatorVisible ? 70 : 16))
                 }
                 .transition(.opacity)
             }
@@ -313,7 +362,7 @@ struct ReadingScreen: View {
                         )
                     }
                     .padding(.trailing, 16)
-                    .padding(.bottom, chromeVisible ? 118 : 16)
+                    .padding(.bottom, chromeVisible ? 118 : (searchNavigatorVisible ? 70 : 16))
                 }
                 .transition(.opacity)
             }
@@ -332,6 +381,24 @@ struct ReadingScreen: View {
 
             if chromeVisible {
                 chromeOverlay
+            }
+
+            if searchNavigatorVisible, let index = selectedSearchResultIndex {
+                VStack {
+                    Spacer()
+                    ReaderSearchNavigationBar(
+                        index: index,
+                        count: controls.matches.count,
+                        navigating: searchNavigationPending,
+                        onPrevious: { moveSearchMatch(from: index, by: -1) },
+                        onNext: { moveSearchMatch(from: index, by: 1) },
+                        onResults: { openContents(.search) },
+                        onCollapse: {
+                            searchNavigatorVisible = false
+                            chromeVisible = true
+                        }
+                    )
+                }
             }
         }
     }
@@ -442,6 +509,19 @@ struct ReadingScreen: View {
             controls.clearSelection()
             draft = MarkDraft(anchor: anchor, existing: mark, text: mark.note ?? "")
         }
+        .onChange(of: controls.ready) { _, ready in
+            if !ready {
+                selectedSearchMatchID = nil
+                searchResultScrollPosition = nil
+                searchNavigatorVisible = false
+                lastSubmittedQuery = ""
+                chapterScrollPosition = nil
+                collapsedChapters = []
+            }
+        }
+        .onChange(of: searchHighlightsVisible) { _, visible in
+            controls.command("setSearchHighlightsVisible", visible)
+        }
         .onChange(of: controls.atBookEnd) { _, atEnd in
             if atEnd {
                 dismissedEndOfBook = false
@@ -470,6 +550,11 @@ struct ReadingScreen: View {
 
     var body: some View {
         readerLifecycle
+        .sheet(item: $mediaPlayback) { playback in
+            VideoPlayer(player: playback.player)
+                .onAppear { playback.player.play() }
+                .onDisappear { playback.player.replaceCurrentItem(with: nil) }
+        }
         .sheet(item: $panel, onDismiss: {
             if let queuedDraft {
                 draft = queuedDraft
@@ -587,16 +672,13 @@ struct ReadingScreen: View {
                 busy: busy,
                 timerRunning: timerStart != nil,
                 timerLocked: timerStart != nil || pendingTime != nil,
-                canBookmark: controls.position != nil,
+                canBookmark: controls.ready && controls.bookmarkState?.canToggle == true,
+                bookmarkActive: bookmarkActive,
                 autoReadingStatus: controls.autoReadingState?.status ?? .idle,
                 canAutoRead: controls.ready && !controls.atBookEnd,
                 speechState: speechState,
                 onClose: close,
-                onBookmark: {
-                    if let position = controls.position {
-                        addMark(.bookmark, at: position)
-                    }
-                },
+                onBookmark: toggleBookmark,
                 onToggleTimer: {
                     if timerStart != nil {
                         stopTimer()
@@ -638,17 +720,29 @@ struct ReadingScreen: View {
                 .padding(.trailing, 16)
             }
 
-            ReaderBottomBar(
-                hasChapters: !controls.chapters.isEmpty,
-                onContents: { panel = .contents },
-                onRecords: { panel = .records },
-                onAppearance: { panel = .appearance },
-                onAI: {
-                    aiSelection = nil
-                    panel = .ai
-                }
-            )
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            if searchNavigatorVisible {
+                Color.clear.frame(height: 62)
+            } else {
+                ReaderBottomBar(
+                    canOpenContents: controls.ready,
+                    onContents: { openContents(.contents) },
+                    onRecords: { panel = .records },
+                    onAppearance: { panel = .appearance },
+                    onAI: {
+                        aiSelection = nil
+                        panel = .ai
+                    },
+                    searchPosition: selectedSearchResultIndex.map { "\($0 + 1)/\(controls.matches.count)" },
+                    onResumeSearch: query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : {
+                        if selectedSearchResultIndex != nil {
+                            searchNavigatorVisible = true
+                        } else {
+                            openContents(.search)
+                        }
+                    }
+                )
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
     }
 
@@ -664,18 +758,32 @@ struct ReadingScreen: View {
                 progressFraction: controls.position?.fraction,
                 chapters: controls.chapters,
                 currentChapter: controls.position?.chapter,
+                currentChapterHref: controls.currentChapterHref,
+                collapsedChapters: $collapsedChapters,
+                chapterScrollPosition: $chapterScrollPosition,
+                tab: $contentsTab,
+                searchResultScrollPosition: $searchResultScrollPosition,
                 query: $query,
+                lastSubmittedQuery: lastSubmittedQuery,
                 matches: controls.matches,
                 searching: controls.searching,
+                searchProgress: controls.searchProgress,
                 searchFailed: controls.searchFailed,
-                searchGeneration: controls.searchGeneration,
-                onSearch: { _ in search() },
+                searchTruncated: controls.searchTruncated,
+                selectedMatchID: selectedSearchMatchID,
+                searchHistory: controls.searchHistory,
+                onClearSearchHistory: {
+                    controls.searchHistory = []
+                    UserDefaults.standard.removeObject(forKey: publication.searchHistoryKey)
+                    controls.command("clearSearchHistory", "")
+                },
+                onInvalidateSearch: invalidateSearch,
+                onSearch: search,
                 onSelectChapter: { chapter in
+                    searchNavigatorVisible = false
                     controls.navigate("chapter", chapter: chapter)
                 },
-                onSelectMatch: { match in
-                    controls.command("chapter", match.cfi)
-                }
+                onSelectMatch: { selectSearchMatch($0, opensNavigator: true) }
             )
         case .appearance:
             ReaderAppearanceSheet(
@@ -1128,13 +1236,13 @@ struct ReadingScreen: View {
         } catch {
             notice = error.localizedDescription
         }
-        if let anchor = publication.startAnchor { pendingPosition = anchor }
         theme = server?.cachedReaderTheme(for: publication.content) ?? ReaderTheme.device(for: publication.content)
         syncChineseConversionFromTheme(theme)
-        replacementRules = await ReadingRules.replacements(for: publication.content, server: server)
         initialized = true
         if let server {
             async let refreshTheme = server.readerTheme(for: publication.content)
+            let initialReplacementVersion = replacementVersion
+            async let refreshedReplacements = ReadingRules.replacements(for: publication.content, server: server)
             if isRemote && !publication.usingDownload {
                 do {
                     try await remoteStore?.refreshRecords(publication.content, from: server)
@@ -1146,6 +1254,10 @@ struct ReadingScreen: View {
             if let refreshed = await refreshTheme, !Task.isCancelled {
                 theme = refreshed
                 syncChineseConversionFromTheme(refreshed)
+            }
+            let rules = await refreshedReplacements
+            if !Task.isCancelled, readerVisible, initialReplacementVersion == replacementVersion {
+                applyReplacementRules(rules)
             }
         }
     }
@@ -1180,12 +1292,67 @@ struct ReadingScreen: View {
         return server
     }
 
-    private func search() {
-        controls.search(String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(250)))
+    private func openContents(_ tab: ReaderContentsSheet.Tab) {
+        contentsTab = tab
+        panel = .contents
+    }
+
+    private func search(_ term: String) {
+        guard controls.ready, !term.isEmpty,
+              term != lastSubmittedQuery || (!controls.searching && controls.searchFailed) else { return }
+        lastSubmittedQuery = term
+        selectedSearchMatchID = nil
+        searchResultScrollPosition = nil
+        searchNavigatorVisible = false
+        controls.search(term)
+    }
+
+    private func invalidateSearch() {
+        lastSubmittedQuery = ""
+        selectedSearchMatchID = nil
+        searchResultScrollPosition = nil
+        searchNavigatorVisible = false
+        controls.clearSearch()
+    }
+
+    private func selectSearchMatch(_ match: ReaderControls.SearchMatch, opensNavigator: Bool = false) {
+        guard !searchNavigationPending else { return }
+        searchNavigationPending = true
+        Task { @MainActor in
+            defer { searchNavigationPending = false }
+            if await controls.jumpToSearchMatch(match) {
+                selectedSearchMatchID = match.id
+                searchResultScrollPosition = match.id
+                if opensNavigator { searchNavigatorVisible = true }
+            }
+        }
+    }
+
+    private func moveSearchMatch(from index: Int, by offset: Int) {
+        let count = controls.matches.count
+        guard count > 1 else { return }
+        selectSearchMatch(controls.matches[(index + offset + count) % count])
     }
 
     private func showMarks() {
         controls.showMarks(records.marks, revision: publication.content.revisionID)
+    }
+
+    private func toggleBookmark() {
+        run {
+            guard let action = try await controls.bookmarkAction(), readerVisible else { return }
+            if let id = action.id {
+                guard let mark = records.marks.first(where: { $0.id == id && $0.type == .bookmark }) else { return }
+                try deleteMark(mark)
+            } else if let cfi = action.cfi, let title = action.text {
+                let mark = ReaderMark(id: UUID().uuidString, type: .bookmark, cfiRange: cfi, cfiAnchor: cfi,
+                    text: title, note: nil, chapter: action.chapter, style: "underline", color: "yellow",
+                    revisionId: publication.content.revisionID, locationAvailable: true,
+                    contextText: action.contextText, chapterHref: action.chapterHref)
+                try annotationCommands.saveMark(mark, creating: true)
+                try refreshAnnotations()
+            }
+        }
     }
 
     @discardableResult
@@ -1197,7 +1364,7 @@ struct ReadingScreen: View {
             let resolvedStyle = style ?? (type == .highlight ? "highlight" : "underline")
             let resolvedColor = color ?? "yellow"
             let initial = ReaderMark(id: markID, type: type, cfiRange: anchor.cfi,
-                cfiAnchor: type == .bookmark ? anchor.cfi : nil, text: anchor.text ?? "", note: note,
+                cfiAnchor: nil, text: anchor.text ?? "", note: note,
                 chapter: anchor.chapter, style: resolvedStyle,
                 color: resolvedColor, revisionId: publication.content.revisionID, locationAvailable: true,
                 visibility: isRemote && type == .note ? visibility : nil)
@@ -1239,23 +1406,25 @@ struct ReadingScreen: View {
     }
 
     private func delete(_ mark: ReaderMark) {
-        run {
-            let commands = annotationCommands
-            let deletion = try commands.delete(mark.id)
-            if commands.undoAvailability(for: mark) == .afterDeletion {
-                undoManager?.registerUndo(withTarget: controls) { _ in
-                    MainActor.assumeIsolated {
-                        do {
-                            try commands.undo(deletion)
-                            if readerVisible { try refreshAnnotations() }
-                        } catch {
-                            if readerVisible { notice = error.localizedDescription }
-                        }
+        run { try deleteMark(mark) }
+    }
+
+    private func deleteMark(_ mark: ReaderMark) throws {
+        let commands = annotationCommands
+        let deletion = try commands.delete(mark.id)
+        if commands.undoAvailability(for: mark) == .afterDeletion {
+            undoManager?.registerUndo(withTarget: controls) { _ in
+                MainActor.assumeIsolated {
+                    do {
+                        try commands.undo(deletion)
+                        if readerVisible { try refreshAnnotations() }
+                    } catch {
+                        if readerVisible { notice = error.localizedDescription }
                     }
                 }
             }
-            try refreshAnnotations()
         }
+        try refreshAnnotations()
     }
 
     private func refreshAnnotations() throws {
@@ -1453,6 +1622,10 @@ struct ReadingScreen: View {
     func refreshReplacementRules() async throws {
         let rules = await ReadingRules.replacements(for: publication.content, server: server)
         guard readerVisible, !Task.isCancelled else { throw CancellationError() }
+        applyReplacementRules(rules)
+    }
+
+    private func applyReplacementRules(_ rules: [ReaderReplacementRule]) {
         guard rules != (replacementRules ?? publication.replacements) else { return }
         pauseAutomatic()
         controls.speech.stop()
@@ -1502,7 +1675,7 @@ struct ReadingScreen: View {
         }
     }
 
-    private func startSpeech() -> Bool {
+    private func startSpeech(fromCFI: String? = nil) -> Bool {
         guard controls.ready else {
             controls.speech.fail(ReaderSpeech.PlaybackError.unavailable)
             return false
@@ -1525,7 +1698,7 @@ struct ReadingScreen: View {
             engine = .instance(server: server, account: account, serviceID: serviceID, voice: speechPrefs.voiceID)
         }
         controls.stopAutoReading()
-        controls.speech.start(engine: engine, rate: speechPrefs.rate, title: publication.title)
+        controls.speech.start(engine: engine, rate: speechPrefs.rate, title: publication.title, fromCFI: fromCFI)
         return controls.speech.state == .preparing
     }
 
@@ -1668,7 +1841,7 @@ struct ReadingScreen: View {
 
     private var automaticBodyVisible: Bool {
         automaticTimingEnabled && !speechPlaying && readerVisible && scenePhase == .active && controls.ready && failure == nil &&
-            panel == nil && draft == nil && timerStart == nil && pendingTime == nil && notice == nil
+            panel == nil && mediaPlayback == nil && draft == nil && timerStart == nil && pendingTime == nil && notice == nil
     }
 
     private func close() {

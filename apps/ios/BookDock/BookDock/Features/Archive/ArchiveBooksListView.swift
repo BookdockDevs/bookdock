@@ -4,146 +4,315 @@ struct ArchiveBooksListView: View {
     @Bindable var model: AppModel
     var isPreview = false
 
-    enum FilterType: String, CaseIterable, Identifiable {
-        case all, highlight, idea, bookmark
-        var id: String { rawValue }
-        var label: String {
-            switch self {
-            case .all: return bookDockText("全部")
-            case .highlight: return bookDockText("划线")
-            case .idea: return bookDockText("想法")
-            case .bookmark: return bookDockText("书签")
-            }
-        }
+    @State private var query: ArchiveBookQuery
+    @State private var entries: [ArchiveBookEntry] = []
+    @State private var loadedRequest: Request?
+    @State private var errorMessage: String?
+    @State private var retry = 0
+    @State private var showFilterPopover = false
+
+    private struct Request: Equatable {
+        let query: ArchiveBookQuery
+        let account: ServerAccount?
+        let archiveRevision: Int
+        let retry: Int
     }
 
-    enum SortMode: String, CaseIterable, Identifiable {
-        case recent, duration, notes, title
-        var id: String { rawValue }
-        var label: String {
-            switch self {
-            case .recent: return bookDockText("最近活跃")
-            case .duration: return bookDockText("阅读时长")
-            case .notes: return bookDockText("笔记最多")
-            case .title: return bookDockText("书名")
-            }
-        }
+    init(model: AppModel, isPreview: Bool = false, scope: ArchiveDateScope = .init()) {
+        self.model = model
+        self.isPreview = isPreview
+        _query = State(initialValue: ArchiveBookQuery(scope: scope))
     }
 
-    @State private var searchText = ""
-    @State private var filterType: FilterType = .all
-    @State private var sortMode: SortMode = .recent
+    private var request: Request {
+        Request(query: query, account: model.server?.account, archiveRevision: model.archiveRevision, retry: retry)
+    }
 
-    private var filteredEntries: [ArchiveBookEntry] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filtered = model.archiveBooks.filter { entry in
-            switch filterType {
-            case .all: break
-            case .highlight: if entry.highlights == 0 { return false }
-            case .idea: if entry.ideas == 0 { return false }
-            case .bookmark: if entry.bookmarks == 0 { return false }
-            }
-            if !query.isEmpty {
-                let matchTitle = entry.title.lowercased().contains(query)
-                let matchAuthor = (entry.author ?? "").lowercased().contains(query)
-                if !matchTitle && !matchAuthor { return false }
-            }
-            return true
+    private var hasActiveFilters: Bool {
+        !query.kinds.isEmpty || !query.statuses.isEmpty || query.tag != nil
+    }
+
+    private var displayedEntries: [ArchiveBookEntry] {
+        if isPreview {
+            return model.archiveBooks.filter {
+                (query.kinds.isEmpty || query.count($0) > 0) &&
+                    (query.trimmedSearch.isEmpty || $0.title.localizedCaseInsensitiveContains(query.trimmedSearch))
+            }.sorted(by: query.precedes)
         }
-        return filtered.sorted { lhs, rhs in
-            switch sortMode {
-            case .recent:
-                return (lhs.lastActivityAt ?? 0, lhs.durationSeconds, lhs.id) > (rhs.lastActivityAt ?? 0, rhs.durationSeconds, rhs.id)
-            case .duration:
-                return (lhs.durationSeconds, lhs.lastActivityAt ?? 0, lhs.id) > (rhs.durationSeconds, rhs.lastActivityAt ?? 0, rhs.id)
-            case .notes:
-                return (lhs.totalNotes, lhs.durationSeconds, lhs.id) > (rhs.totalNotes, rhs.durationSeconds, rhs.id)
-            case .title:
-                return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
-            }
-        }
+        return loadedRequest == request ? entries : []
     }
 
     var body: some View {
+        let activeRequest = request
+        let visible = displayedEntries
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(FilterType.allCases) { type in
-                            Button {
-                                filterType = type
-                            } label: {
-                                Text(type.label)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(filterType == type ? Color(.systemBackground) : .secondary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        filterType == type ? Color.primary : Color(.secondarySystemBackground),
-                                        in: Capsule()
-                                    )
-                            }
-                            .buttonStyle(.plain)
+                if query.scope.isBounded {
+                    Text([query.scope.from, query.scope.to == query.scope.from ? nil : query.scope.to]
+                        .compactMap { $0 }.joined(separator: " – "))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                if !isPreview && loadedRequest != activeRequest {
+                    ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
+                } else {
+                    if let errorMessage {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(errorMessage).font(.footnote).foregroundStyle(.secondary)
+                            Button(bookDockText("重试")) { retry += 1 }
                         }
                     }
-                }
-                .padding(.horizontal, -20)
-                .contentMargins(.horizontal, 20, for: .scrollContent)
-
-                if filteredEntries.isEmpty {
-                    ContentUnavailableView {
-                        Label(bookDockText("未找到匹配的档案"), systemImage: "text.book.closed")
-                    } description: {
-                        Text(bookDockText("可尝试切换筛选条件或调整搜索词。"))
-                    }
-                    .padding(.top, 40)
-                } else {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(filteredEntries.enumerated()), id: \.element.id) { index, entry in
-                            NavigationLink {
-                                BookArchiveView(model: model, entry: entry, allowOpenDetail: true, isPreview: isPreview)
-                            } label: {
-                                ArchiveBookRowView(entry: entry, server: model.server)
-                            }
-                            .buttonStyle(.plain)
-
-                            if index < filteredEntries.count - 1 {
-                                Divider()
-                                    .padding(.leading, 62)
+                    if visible.isEmpty && errorMessage == nil {
+                        ContentUnavailableView {
+                            Label(bookDockText("未找到匹配的档案"), systemImage: "text.book.closed")
+                        }
+                        .padding(.top, 40)
+                    } else {
+                        LazyVStack(spacing: 0) {
+                            ForEach(visible) { entry in
+                                NavigationLink {
+                                    BookArchiveView(model: model, entry: entry, isPreview: isPreview, scope: query.scope)
+                                } label: {
+                                    ArchiveBookRowView(entry: entry, server: model.server)
+                                }
+                                .buttonStyle(.plain)
+                                if entry.id != visible.last?.id { Divider().padding(.leading, 62) }
                             }
                         }
                     }
                 }
             }
             .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .padding(.bottom, 32)
+            .padding(.vertical, 12)
         }
         .background(Color(.systemBackground))
-        .searchable(text: $searchText, prompt: bookDockText("搜索书名或作者"))
+        .searchable(text: $query.search, prompt: bookDockText("搜索书名"))
         .navigationTitle(bookDockText("全部书籍档案"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    ForEach(SortMode.allCases) { mode in
+                Button {
+                    showFilterPopover.toggle()
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: hasActiveFilters
+                              ? "line.3.horizontal.decrease.circle.fill"
+                              : "line.3.horizontal.decrease.circle")
+                            .foregroundStyle(hasActiveFilters ? Color.accentColor : .primary)
+                    }
+                }
+                .accessibilityLabel(bookDockText("筛选与排序"))
+                .popover(isPresented: $showFilterPopover, arrowEdge: .top) {
+                    ArchiveBooksFilterPopover(
+                        query: $query,
+                        hasActiveFilters: hasActiveFilters
+                    )
+                    .presentationCompactAdaptation(.popover)
+                }
+            }
+        }
+        .task(id: activeRequest) {
+            guard !isPreview else { return }
+            await load(activeRequest)
+        }
+        .refreshable {
+            await load(activeRequest)
+        }
+        .tint(.primary)
+    }
+
+    private func load(_ active: Request) async {
+        var local: [ArchiveBookEntry] = []
+        do {
+            if !active.query.trimmedSearch.isEmpty { try await Task.sleep(for: .milliseconds(250)) }
+            local = try model.localArchiveBooks(matching: active.query)
+            let remote = try await model.accountArchiveBooks(matching: active.query)
+            guard !Task.isCancelled, request == active else { return }
+            entries = (local + remote).sorted(by: active.query.precedes)
+            errorMessage = nil
+        } catch {
+            guard !Task.isCancelled, request == active else { return }
+            entries = local.sorted(by: active.query.precedes)
+            errorMessage = error.localizedDescription
+        }
+        loadedRequest = active
+    }
+}
+
+private struct ArchiveBooksFilterPopover: View {
+    @Binding var query: ArchiveBookQuery
+    let hasActiveFilters: Bool
+
+    private enum SortDimension: CaseIterable, Identifiable {
+        case time, notes, duration, title
+        var id: Self { self }
+
+        var label: String {
+            switch self {
+            case .time: return bookDockText("记录时间")
+            case .notes: return bookDockText("笔记数")
+            case .duration: return bookDockText("阅读时长")
+            case .title: return bookDockText("书名")
+            }
+        }
+
+        var descSort: ArchiveBookSort {
+            switch self {
+            case .time: return .recent
+            case .notes: return .most
+            case .duration: return .duration
+            case .title: return .titleDescending
+            }
+        }
+
+        var ascSort: ArchiveBookSort {
+            switch self {
+            case .time: return .earliest
+            case .notes: return .fewest
+            case .duration: return .durationAscending
+            case .title: return .title
+            }
+        }
+
+        var defaultAscending: Bool { self == .title }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text(bookDockText("筛选"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                if hasActiveFilters {
+                    Button {
+                        query.kinds.removeAll()
+                        query.statuses.removeAll()
+                        query.tag = nil
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(bookDockText("清除筛选"))
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(bookDockText("排序"))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                    ForEach(SortDimension.allCases) { dim in
+                        let active = query.sort == dim.descSort || query.sort == dim.ascSort
+                        let isAsc = query.sort == dim.ascSort
                         Button {
-                            sortMode = mode
-                        } label: {
-                            if sortMode == mode {
-                                Label(mode.label, systemImage: "checkmark")
+                            if !active {
+                                query.sort = dim.defaultAscending ? dim.ascSort : dim.descSort
                             } else {
-                                Text(mode.label)
+                                query.sort = isAsc ? dim.descSort : dim.ascSort
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(dim.label)
+                                    .lineLimit(1)
+                                if active {
+                                    Image(systemName: isAsc ? "arrow.up" : "arrow.down")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                            }
+                            .font(.caption.weight(.medium))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 30)
+                            .foregroundStyle(active ? Color(.systemBackground) : .primary)
+                            .background(
+                                active ? Color.primary : Color(.secondarySystemBackground),
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(bookDockText("记录类型"))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    filterChip(title: bookDockText("全部"), active: query.kinds.isEmpty) {
+                        query.kinds.removeAll()
+                    }
+                    ForEach(ArchiveRecordKind.allCases) { kind in
+                        let active = query.kinds.contains(kind)
+                        filterChip(title: kind.label, active: active) {
+                            if active {
+                                query.kinds.remove(kind)
+                            } else {
+                                query.kinds.insert(kind)
+                                if query.kinds.count == ArchiveRecordKind.allCases.count {
+                                    query.kinds.removeAll()
+                                }
                             }
                         }
                     }
-                } label: {
-                    Image(systemName: "arrow.up.arrow.down")
                 }
-                .accessibilityLabel(bookDockText("排序"))
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(bookDockText("阅读状态"))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
+                    filterChip(title: bookDockText("全部"), active: query.statuses.isEmpty) {
+                        query.statuses.removeAll()
+                    }
+                    ForEach(ReaderReadStatus.allCases, id: \.self) { status in
+                        let active = query.statuses == [status]
+                        filterChip(title: status.label, active: active) {
+                            query.statuses = active ? [] : [status]
+                        }
+                    }
+                }
+            }
+
+            if let tag = query.tag {
+                HStack {
+                    Text("\(bookDockText("标签")): \(tag)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Button(bookDockText("清除")) {
+                        query.tag = nil
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
-        .tint(.primary)
+        .padding(14)
+        .frame(width: 288)
+    }
+
+    private func filterChip(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .frame(height: 30)
+                .foregroundStyle(active ? Color(.systemBackground) : .primary)
+                .background(
+                    active ? Color.primary : Color(.secondarySystemBackground),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+        }
+        .buttonStyle(.plain)
     }
 }
 

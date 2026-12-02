@@ -1,3 +1,4 @@
+import AVFoundation
 import Combine
 import OSLog
 import SwiftUI
@@ -47,7 +48,9 @@ final class ReaderControls: ObservableObject {
     struct SearchMatch: Decodable, Identifiable {
         let cfi: String
         let title: String?
-        let text: String
+        let pre: String
+        let match: String
+        let post: String
         var id: String { cfi }
     }
 
@@ -83,6 +86,22 @@ final class ReaderControls: ObservableObject {
     @Published var ready = false
     @Published var chapters: [Chapter] = []
     @Published var position: ReaderAnchor?
+    struct BookmarkState: Equatable {
+        let cfi: String
+        let id: String?
+        let canToggle: Bool
+    }
+
+    struct BookmarkAction: Decodable {
+        let id: String?
+        let cfi: String?
+        let text: String?
+        let contextText: String?
+        let chapter: String?
+        let chapterHref: String?
+    }
+
+    @Published fileprivate(set) var bookmarkState: BookmarkState?
     let readingActivity = PassthroughSubject<(ReaderAnchor, AutomaticReadingTimer.Activity), Never>()
     @Published var selection: ReaderAnchor?
     @Published var selectionRect: CGRect?
@@ -90,7 +109,12 @@ final class ReaderControls: ObservableObject {
     lazy var speech = ReaderSpeech(controls: self)
     @Published var matches: [SearchMatch] = []
     @Published var searching = false
+    @Published var searchProgress: Double?
     @Published var searchFailed = false
+    @Published var searchTruncated = false
+    @Published var searchHistory: [String] = []
+    @Published var currentChapterHref: String?
+    fileprivate var searchMatchIDs: Set<String> = []
     @Published fileprivate(set) var atBookEnd = false
     @Published fileprivate(set) var canGoBack = false
     @Published fileprivate(set) var canGoForward = false
@@ -121,6 +145,7 @@ final class ReaderControls: ObservableObject {
     func preparePublicationReload() {
         if let position { conversionPosition = position.cfi }
         ready = false
+        bookmarkState = nil
         atBookEnd = false
         canGoBack = false
         canGoForward = false
@@ -128,10 +153,8 @@ final class ReaderControls: ObservableObject {
         autoReadingState = nil
         selection = nil
         selectionRect = nil
-        searchGeneration += 1
-        matches = []
-        searching = false
-        searchFailed = false
+        currentChapterHref = nil
+        clearSearch()
     }
 
     func setChineseConversion(_ mode: ChineseConversion) {
@@ -236,6 +259,17 @@ final class ReaderControls: ObservableObject {
         view?.evaluateJavaScript("(([action, value]) => { void window.bookdockReader[action](value) })(\(json))")
     }
 
+    func bookmarkAction() async throws -> BookmarkAction? {
+        guard ready, let view, let expected = bookmarkState, expected.canToggle else { return nil }
+        let raw: Any = try await withCheckedThrowingContinuation { continuation in
+            view.callAsyncJavaScript("return window.bookdockReader.bookmarkAction({ cfi, id, label })",
+                arguments: ["cfi": expected.cfi, "id": expected.id as Any? ?? NSNull(), "label": bookDockText("书签")],
+                in: nil, in: .page, completionHandler: { continuation.resume(with: $0) })
+        }
+        guard ready, self.view === view, bookmarkState == expected, !Task.isCancelled, !(raw is NSNull) else { return nil }
+        return try JSONDecoder().decode(BookmarkAction.self, from: JSONSerialization.data(withJSONObject: raw))
+    }
+
     func applyAppearance(_ appearance: ReaderAppearance, theme: ReaderTheme?) {
         struct Update: Encodable {
             let appearance: ReaderAppearance
@@ -283,16 +317,40 @@ final class ReaderControls: ObservableObject {
             return ["value": cfi + "|" + mark.id, "color": mark.color, "style": mark.style]
         }
         command("marks", visible)
+        let bookmarks = marks.compactMap { mark -> [String: String]? in
+            guard mark.type == .bookmark, let cfi = mark.navigation(in: revision) else { return nil }
+            return ["id": mark.id, "cfiRange": cfi]
+        }
+        command("bookmarks", bookmarks)
     }
 
     func search(_ query: String) {
-        guard ready, !searching, !query.isEmpty else { return }
+        guard ready, !query.isEmpty else { return }
         struct Query: Encodable { let query: String; let generation: Int }
-        searchGeneration += 1
-        matches = []
-        searchFailed = false
+        clearSearch(cancelWork: false)
         searching = true
         command("search", Query(query: query, generation: searchGeneration))
+    }
+
+    func jumpToSearchMatch(_ match: SearchMatch) async -> Bool {
+        guard ready, let view else { return false }
+        let generation = searchGeneration
+        let result = try? await view.callAsyncJavaScript(
+            "return await window.bookdockReader.searchMatch(cfi)",
+            arguments: ["cfi": match.cfi], in: nil, contentWorld: .page
+        )
+        return generation == searchGeneration && (result as? Bool == true)
+    }
+
+    func clearSearch(cancelWork: Bool = true) {
+        searchGeneration += 1
+        matches = []
+        searchMatchIDs = []
+        searching = false
+        searchProgress = nil
+        searchFailed = false
+        searchTruncated = false
+        if cancelWork { command("clearSearch", searchGeneration) }
     }
 
 }
@@ -332,6 +390,7 @@ struct PublicationReader: UIViewRepresentable {
     var onTapZone: ((TapZone) -> Void)? = nil
     var onNavigationFailure: (() -> Void)? = nil
     var onInlineMediaFailure: (() -> Void)? = nil
+    var onPlayMedia: ((AVPlayerItem) -> Void)? = nil
     var active = true
     var replacementRules: [ReaderReplacementRule]? = nil
 
@@ -361,17 +420,26 @@ struct PublicationReader: UIViewRepresentable {
             let fileName: String?
             let normalizeTitle: Bool
             let online: Bool
+            let serverSearch: Bool
+            let searchHistory: [String]
+            let revisionId: String
+            let playMediaLabel: String
             let chineseConversion: ReaderControls.ChineseConversion
             let active: Bool
             let tocRule: DeviceTocSelection?
             let replacements: [ReaderReplacementRule]
             let conversionOnly: Bool
         }
+        let serverSearch = !publication.usingDownload && (try? server?.readingScope(publication.content)) != nil
         let input = Input(conversion: publication.conversion, title: publication.title, format: publication.format,
                           position: pendingPosition ?? UserDefaults.standard.string(forKey: publication.positionKey) ?? "",
                           appearance: appearance, progress: pendingPosition == nil ? progress : nil, theme: theme,
                           validatingImport: coordinator.importDirectory != nil, fileName: coordinator.importFileName,
                           normalizeTitle: publication.normalizeTitle, online: publication.manifest != nil,
+                          serverSearch: serverSearch,
+                          searchHistory: UserDefaults.standard.stringArray(forKey: publication.searchHistoryKey) ?? [],
+                          revisionId: publication.content.revisionID,
+                          playMediaLabel: bookDockText("播放媒体"),
                           chineseConversion: coordinator.importDirectory == nil ? controls.chineseConversion : .off, active: active,
                           tocRule: publication.tocRule, replacements: replacementRules ?? publication.replacements,
                           conversionOnly: publication.conversionOnly)
@@ -424,6 +492,10 @@ struct PublicationReader: UIViewRepresentable {
         view.isOpaque = false
         view.backgroundColor = .clear
         view.scrollView.backgroundColor = .clear
+        let pinch = UIPinchGestureRecognizer(target: coordinator, action: #selector(Coordinator.zoomFixedLayout(_:)))
+        pinch.delegate = coordinator
+        view.addGestureRecognizer(pinch)
+        view.scrollView.pinchGestureRecognizer?.require(toFail: pinch)
         view.navigationDelegate = coordinator
         controls.view = view
         WKContentRuleListStore.default().compileContentRuleList(
@@ -452,6 +524,7 @@ struct PublicationReader: UIViewRepresentable {
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
         coordinator.closed = true
         coordinator.cancelEntryRequests()
+        coordinator.searchRequest?.cancel()
         if coordinator.reader.controls.view === view {
             coordinator.reader.controls.speech.stop()
             coordinator.reader.controls.view = nil
@@ -483,7 +556,7 @@ struct PublicationReader: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithReply, WKNavigationDelegate, UIGestureRecognizerDelegate {
         let reader: PublicationReader
         let importDirectory: URL?
         let importFileName: String?
@@ -494,6 +567,7 @@ struct PublicationReader: UIViewRepresentable {
         private var ready = false
         private var written: [String: Int] = [:]
         private var entryRequests: [ObjectIdentifier: Task<Void, Never>] = [:]
+        var searchRequest: Task<Void, Never>?
         private let log = Logger(subsystem: "local.bookdock.BookDock", category: "Reader")
 
         init(reader: PublicationReader, importDirectory: URL? = nil, importFileName: String? = nil) {
@@ -502,6 +576,25 @@ struct PublicationReader: UIViewRepresentable {
             self.importFileName = importFileName
             chineseConversion = reader.controls.chineseConversion
             appearanceAccount = reader.server?.account
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            !closed && ready && reader.controls.layout?.values["fixed"] as? Bool == true
+        }
+
+        @objc func zoomFixedLayout(_ gesture: UIPinchGestureRecognizer) {
+            let action: String
+            switch gesture.state {
+            case .began, .changed: action = "preview"
+            case .ended: action = "commit"
+            case .cancelled, .failed: action = "cancel"
+            default: return
+            }
+            (gesture.view as? WKWebView)?.callAsyncJavaScript(
+                "window.bookdockReader?.fixedLayoutZoom(action, scale)",
+                arguments: ["action": action, "scale": gesture.scale], in: nil, in: .page,
+                completionHandler: nil
+            )
         }
 
         func finishValidation(_ result: Result<DeviceBookMetadata, any Error>) {
@@ -554,6 +647,25 @@ struct PublicationReader: UIViewRepresentable {
                     send(data: manifest.data, mime: "application/json", to: task, url: url)
                     return
                 }
+                if path == "publication-download",
+                   manifest.size <= ReadingPublication.maxFileSize,
+                   manifest.entries.contains(where: { $0.size > ServerPublicationManifest.Entry.entryLimit && !$0.isMedia }) {
+                    sendDownloadedArchive(task, url: url)
+                    return
+                }
+                if path == "publication-range",
+                   manifest.entries.contains(where: { $0.size > ServerPublicationManifest.Entry.entryLimit && !$0.isMedia }),
+                   let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                   let offset = query.first(where: { $0.name == "offset" })?.value.flatMap(Int.init),
+                   let length = query.first(where: { $0.name == "length" })?.value.flatMap(Int.init),
+                   offset >= 0, offset < manifest.size, length > 0,
+                   length <= min(1024 * 1024, manifest.size - offset) {
+                    requestResource(task, url: url) { server, content in
+                        let data = try await server.publicationRange(content: content, offset: offset, length: length, size: manifest.size)
+                        return (data, "application/octet-stream")
+                    }
+                    return
+                }
                 if path == "publication-entry",
                    let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
                    let index = query.first(where: { $0.name == "index" })?.value.flatMap(Int.init),
@@ -561,7 +673,9 @@ struct PublicationReader: UIViewRepresentable {
                     let entry = manifest.entries[index]
                     let prefetch = query.contains { $0.name == "prefetch" && $0.value == "1" }
                     if !prefetch || entry.size <= 256 * 1024 {
-                        requestEntry(entry, prefetch: prefetch, task: task, url: url)
+                        requestResource(task, url: url) { server, content in
+                            try await server.publicationEntry(entry, content: content)
+                        }
                         return
                     }
                 }
@@ -613,8 +727,8 @@ struct PublicationReader: UIViewRepresentable {
             task.didFinish()
         }
 
-        private func requestEntry(_ entry: ServerPublicationManifest.Entry, prefetch: Bool,
-                                  task: any WKURLSchemeTask, url: URL) {
+        private func requestResource(_ task: any WKURLSchemeTask, url: URL,
+                                     load: @escaping @MainActor (BookDockServer, ReadingContent) async throws -> (Data, String)) {
             guard let server = reader.server else {
                 task.didFailWithError(URLError(.userAuthenticationRequired))
                 return
@@ -624,7 +738,7 @@ struct PublicationReader: UIViewRepresentable {
                 guard let self else { return }
                 defer { entryRequests.removeValue(forKey: id) }
                 do {
-                    let (data, mime) = try await server.publicationEntry(entry, content: reader.publication.content, prefetch: prefetch)
+                    let (data, mime) = try await load(server, reader.publication.content)
                     guard !closed, !Task.isCancelled else { return }
                     send(data: data, mime: mime, to: task, url: url)
                 } catch let error as ServerError {
@@ -649,6 +763,36 @@ struct PublicationReader: UIViewRepresentable {
 
         func cancelEntryRequests() {
             for request in entryRequests.values { request.cancel() }
+        }
+
+        private func sendDownloadedArchive(_ task: any WKURLSchemeTask, url: URL) {
+            guard let server = reader.server else { task.didFailWithError(URLError(.userAuthenticationRequired)); return }
+            let id = ObjectIdentifier(task)
+            entryRequests[id] = Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { entryRequests.removeValue(forKey: id) }
+                do {
+                    let file = try await server.downloadPublicationFile(content: reader.publication.content)
+                    defer { try? FileManager.default.removeItem(at: file) }
+                    guard !closed, !Task.isCancelled else { return }
+                    let handle = try FileHandle(forReadingFrom: file)
+                    defer { try? handle.close() }
+                    let size = try handle.seekToEnd()
+                    try handle.seek(toOffset: 0)
+                    task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [
+                        "Content-Type": "application/epub+zip", "Content-Length": String(size),
+                        "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"
+                    ])!)
+                    while !closed, !Task.isCancelled,
+                          let data = try handle.read(upToCount: 512 * 1024), !data.isEmpty {
+                        task.didReceive(data)
+                        await Task.yield()
+                    }
+                    if !closed, !Task.isCancelled { task.didFinish() }
+                } catch {
+                    if !closed, !Task.isCancelled { task.didFailWithError(error) }
+                }
+            }
         }
 
         func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
@@ -691,6 +835,40 @@ struct PublicationReader: UIViewRepresentable {
                 }
                 return
             }
+            if type == "cancel-publication-search",
+               body["generation"] as? Int == reader.controls.searchGeneration {
+                searchRequest?.cancel()
+                replyHandler(nil, nil)
+                return
+            }
+            if type == "search-publication", ready, !reader.publication.usingDownload, let server = reader.server,
+               let generation = body["generation"] as? Int, generation == reader.controls.searchGeneration,
+               let webView = message.webView,
+               (try? server.readingScope(reader.publication.content)) != nil,
+               let parameters = body["parameters"] as? [String: Any] {
+                searchRequest?.cancel()
+                searchRequest = Task { @MainActor in
+                    do {
+                        let streamed = try await server.searchPublication(
+                            content: reader.publication.content, parameters: parameters
+                        ) { line in
+                            guard !self.closed, generation == self.reader.controls.searchGeneration else {
+                                throw CancellationError()
+                            }
+                            _ = try await webView.callAsyncJavaScript(
+                                "return await window.bookdockReader.receiveSearchEvent(line, generation)",
+                                arguments: ["line": line, "generation": generation],
+                                in: nil, contentWorld: .page
+                            )
+                        }
+                        guard !closed, !Task.isCancelled else { throw CancellationError() }
+                        replyHandler(streamed, nil)
+                    } catch {
+                        replyHandler(nil, "Publication search failed")
+                    }
+                }
+                return
+            }
             do {
                 switch type {
                 case "chunk": try receiveChunk(body)
@@ -713,6 +891,7 @@ struct PublicationReader: UIViewRepresentable {
                     reader.controls.layout = ReaderControls.Layout(body["layout"])
                     reader.controls.atBookEnd = body["atBookEnd"] as? Bool == true
                     reader.controls.conversionPosition = nil
+                    reader.controls.searchHistory = UserDefaults.standard.stringArray(forKey: reader.publication.searchHistoryKey) ?? []
                     reader.controls.ready = true
                     log.info("Publication ready")
                 case "position":
@@ -721,11 +900,17 @@ struct PublicationReader: UIViewRepresentable {
                     let fraction = body["fraction"] as? Double
                     let validFraction = fraction.flatMap { (0...1).contains($0) ? $0 : nil }
                     let anchor = ReaderAnchor(cfi: position, chapter: body["chapter"] as? String, fraction: validFraction)
+                    reader.controls.currentChapterHref = body["chapterHref"] as? String
                     reader.controls.position = anchor
                     reader.controls.atBookEnd = body["atBookEnd"] as? Bool == true
                     let activity = (body["activity"] as? String).flatMap(AutomaticReadingTimer.Activity.init(rawValue:)) ?? .passive
                     reader.controls.readingActivity.send((anchor, activity))
                     UserDefaults.standard.set(position, forKey: reader.publication.positionKey)
+                case "bookmark-state":
+                    guard ready, reader.controls.ready, let cfi = body["cfi"] as? String,
+                          cfi.hasPrefix("epubcfi("), cfi.count <= 16_384,
+                          let canToggle = body["canToggle"] as? Bool else { throw PublicationError.invalid }
+                    reader.controls.bookmarkState = ReaderControls.BookmarkState(cfi: cfi, id: body["id"] as? String, canToggle: canToggle)
                 case "selection":
                     if let cfi = body["cfi"] as? String, cfi.hasPrefix("epubcfi("), cfi.count <= 10_000,
                        let text = body["text"] as? String, !text.isEmpty, text.utf16.count <= 100_000 {
@@ -757,10 +942,19 @@ struct PublicationReader: UIViewRepresentable {
                     guard body["generation"] as? Int == reader.controls.searchGeneration else { break }
                     let results = try JSONSerialization.data(withJSONObject: body["matches"] ?? [])
                     let matches = try JSONDecoder().decode([ReaderControls.SearchMatch].self, from: results)
-                    var unique = Set<String>()
-                    reader.controls.matches = matches.filter { unique.insert($0.cfi).inserted }
-                    reader.controls.searchFailed = body["failed"] as? Bool ?? false
-                    reader.controls.searching = false
+                    let controls = reader.controls
+                    let unique = matches.filter { controls.searchMatchIDs.insert($0.cfi).inserted }
+                    if !unique.isEmpty { controls.matches.append(contentsOf: unique) }
+                    controls.searchProgress = (body["progress"] as? Double) ?? controls.searchProgress
+                    if let history = body["searchHistory"] as? [String] {
+                        controls.searchHistory = history
+                        UserDefaults.standard.set(history, forKey: reader.publication.searchHistoryKey)
+                    }
+                    if let status = body["status"] as? String {
+                        controls.searchFailed = status == "partial" || status == "canceled"
+                        controls.searchTruncated = status == "truncated"
+                        controls.searching = false
+                    }
                 case "appearance-layout":
                     reader.controls.layout = ReaderControls.Layout(body["layout"])
                 case "auto-reading-state":
@@ -768,6 +962,14 @@ struct PublicationReader: UIViewRepresentable {
                     reader.controls.autoReadingState = try JSONDecoder().decode(ReaderControls.AutoReadingState.self, from: data)
                 case "inline-media-failed":
                     if ready { reader.onInlineMediaFailure?() }
+                case "open-publication-media":
+                    if ready, let manifest = reader.publication.manifest, let server = reader.server,
+                       let index = body["index"] as? Int, manifest.entries.indices.contains(index) {
+                        let entry = manifest.entries[index]
+                        if entry.isMedia, entry.size > ServerPublicationManifest.Entry.entryLimit {
+                            reader.onPlayMedia?(try server.publicationPlayerItem(entry, content: reader.publication.content))
+                        }
+                    }
                 case "speech-interrupted":
                     if ready { reader.controls.speech.stop(clearReader: false) }
                 case "footnote-state":

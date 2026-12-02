@@ -225,13 +225,13 @@ enum ArchiveTransfer {
             group[key] = marks.filter { $0.type == kind }.map { mark -> [String: Any] in
                 var entry: [String: Any] = [
                     "id": mark.id, "chapter": mark.chapter.map { $0 as Any } ?? NSNull(),
-                    "chapterHref": NSNull(), "createdAt": mark.createdAt ?? fallbackDate,
+                    "chapterHref": mark.chapterHref.map { $0 as Any } ?? NSNull(), "createdAt": mark.createdAt ?? fallbackDate,
                     "updatedAt": mark.updatedAt ?? fallbackDate
                 ]
                 if kind == .bookmark {
                     entry["cfi"] = (mark.cfiAnchor ?? mark.cfiRange).map { $0 as Any } ?? NSNull()
-                    entry["contextText"] = mark.text
-                    entry["title"] = NSNull()
+                    entry["contextText"] = mark.contextText.map { $0 as Any } ?? NSNull()
+                    entry["title"] = mark.text
                 } else {
                     entry["cfiRange"] = mark.cfiRange.map { $0 as Any } ?? NSNull()
                     entry["cfiAnchor"] = mark.cfiAnchor.map { $0 as Any } ?? NSNull()

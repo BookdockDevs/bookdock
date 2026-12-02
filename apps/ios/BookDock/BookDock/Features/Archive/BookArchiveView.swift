@@ -9,7 +9,9 @@ struct BookArchiveView: View {
     var isPreview = false
     var previewDetail: ArchiveBookDetailData? = nil
     var initialSegment: Segment = .notes
+    let scope: ArchiveDateScope
 
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.undoManager) private var undoManager
 
     enum Segment: String, CaseIterable, Identifiable {
@@ -23,23 +25,40 @@ struct BookArchiveView: View {
         }
     }
 
-    enum NoteFilter: String, CaseIterable, Identifiable {
-        case all, highlight, idea, bookmark
-        var id: String { rawValue }
+    enum NoteSort: String, CaseIterable {
+        case chapter, chapterDescending, recent, earliest
+
+        var isChapter: Bool { self == .chapter || self == .chapterDescending }
+
         var label: String {
             switch self {
-            case .all: return bookDockText("全部")
-            case .highlight: return bookDockText("划线")
-            case .idea: return bookDockText("想法")
-            case .bookmark: return bookDockText("书签")
+            case .chapter: return bookDockText("按章节")
+            case .chapterDescending: return bookDockText("按章节倒序")
+            case .recent: return bookDockText("记录时间（新到旧）")
+            case .earliest: return bookDockText("记录时间（旧到新）")
             }
         }
     }
 
-    enum NoteSort: String, CaseIterable {
-        case chapter, recent
-        var label: String {
-            self == .chapter ? bookDockText("按章节") : bookDockText("按时间")
+    private enum NoteRow: Identifiable {
+        case mark(ArchiveMarkItem)
+        case deviceReview(DeviceBookReview)
+        case instanceReview(InstanceReview)
+
+        var id: String {
+            switch self {
+            case .mark(let item): return "mark:" + item.id
+            case .deviceReview: return "review:device"
+            case .instanceReview(let item): return "review:" + item.id
+            }
+        }
+
+        var createdAt: Int {
+            switch self {
+            case .mark(let item): return item.createdAt ?? 0
+            case .deviceReview(let item): return item.createdAt
+            case .instanceReview(let item): return item.createdAt
+            }
         }
     }
 
@@ -58,8 +77,20 @@ struct BookArchiveView: View {
         var id: String { monthKey }
     }
 
+    @State private var archiveAccount: ServerAccount?
     @State private var segment: Segment
-    @State private var noteFilter: NoteFilter = .all
+    @State private var noteFilter: ArchiveRecordKind?
+    @State private var colors: Set<ReaderHighlightColor> = []
+    @State private var styles: Set<ReaderHighlightStyle> = []
+    @State private var chapters: [ArchiveChapter] = []
+    @State private var showLocator = false
+    @State private var editingReview: ReviewEdit?
+    @State private var deletingReview: NoteRow?
+
+    private struct ReviewEdit: Identifiable {
+        let id = UUID()
+        let mode: BookReviewEditorSheet.Mode
+    }
     @State private var noteSort: NoteSort = .chapter
     @State private var detail: ArchiveBookDetailData?
     @State private var loading = false
@@ -96,7 +127,8 @@ struct BookArchiveView: View {
         allowOpenDetail: Bool = true,
         isPreview: Bool = false,
         previewDetail: ArchiveBookDetailData? = nil,
-        initialSegment: Segment = .notes
+        initialSegment: Segment = .notes,
+        scope: ArchiveDateScope = .init()
     ) {
         self.model = model
         self.entry = entry
@@ -104,7 +136,9 @@ struct BookArchiveView: View {
         self.isPreview = isPreview
         self.previewDetail = previewDetail
         self.initialSegment = initialSegment
+        self.scope = scope
         _segment = State(initialValue: initialSegment)
+        _archiveAccount = State(initialValue: entry.isDevice ? nil : model.server?.account)
     }
 
     private var libraryItem: LibraryBookItem? {
@@ -112,7 +146,8 @@ struct BookArchiveView: View {
     }
 
     private var archiveContent: ReadingContent? {
-        model.archiveReadingContent(for: entry)
+        guard entry.isDevice || model.server?.account == archiveAccount else { return nil }
+        return model.archiveReadingContent(for: entry)
     }
 
     private var effectiveContent: ReadingContent? {
@@ -137,37 +172,39 @@ struct BookArchiveView: View {
     }
 
     private var filteredMarks: [ArchiveMarkItem] {
-        let base = effectiveDetail.marks.filter { mark in
-            switch noteFilter {
-            case .all: return true
-            case .highlight: return mark.type == .highlight
-            case .idea: return mark.type == .note
-            case .bookmark: return mark.type == .bookmark
-            }
+        effectiveDetail.marks.filter { mark in
+            guard noteFilter == nil || noteFilter == ArchiveRecordKind(mark.type) else { return false }
+            guard noteFilter == .highlight else { return true }
+            return (colors.isEmpty || ReaderHighlightColor(rawValue: mark.color).map(colors.contains) == true)
+                && (styles.isEmpty || ReaderHighlightStyle(rawValue: mark.style).map(styles.contains) == true)
         }
-        if noteSort == .recent {
-            return base.sorted { ($0.createdAt ?? 0, $0.id) > ($1.createdAt ?? 0, $1.id) }
-        }
-        return base
     }
 
-    private var chapterGroups: [(chapter: String, items: [ArchiveMarkItem])] {
-        var order: [String] = []
-        var grouped: [String: [ArchiveMarkItem]] = [:]
-        for item in filteredMarks {
-            let key = item.chapter?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-                ? item.chapter!.trimmingCharacters(in: .whitespacesAndNewlines)
-                : bookDockText("未分章节")
-            if grouped[key] == nil { order.append(key) }
-            grouped[key, default: []].append(item)
+    private var reviewRows: [NoteRow] {
+        guard !selectingNotes, noteFilter == nil || noteFilter == .review else { return [] }
+        return effectiveDetail.instanceReviews.map(NoteRow.instanceReview)
+            + (effectiveDetail.deviceReview.map { [.deviceReview($0)] } ?? [])
+    }
+
+    private var timeRows: [NoteRow] {
+        (filteredMarks.map(NoteRow.mark) + reviewRows).sorted {
+            if $0.createdAt != $1.createdAt {
+                return noteSort == .earliest ? $0.createdAt < $1.createdAt : $0.createdAt > $1.createdAt
+            }
+            return $0.id < $1.id
         }
-        return order.map { ($0, grouped[$0] ?? []) }
+    }
+
+    private var chapterGroups: [ArchiveNoteChapter] {
+        ArchiveNoteChapter.groups(filteredMarks, chapters: chapters, reversed: noteSort == .chapterDescending)
     }
 
     private var monthHistoryGroups: [MonthHistoryGroup] {
-        let sessionsByDate = Dictionary(grouping: displayedSessions) { $0.buckets.first?.date ?? $0.date }
+        let sessionsByDate = Dictionary(grouping: displayedSessions) { session in
+            session.buckets.first { scope.contains(day: $0.date) }?.date ?? session.date
+        }
         var daySecondsMap = Dictionary(uniqueKeysWithValues: effectiveDetail.daily.map { ($0.date, $0.durationSeconds) })
-        for (date, sum) in ReaderTime.dailyTotals(displayedSessions) {
+        for (date, sum) in scope.dailyTotals(displayedSessions) {
             daySecondsMap[date] = max(daySecondsMap[date] ?? 0, sum)
         }
 
@@ -201,7 +238,7 @@ struct BookArchiveView: View {
         if let maxDaily = effectiveDetail.daily.filter({ $0.durationSeconds > 0 }).max(by: { $0.durationSeconds < $1.durationSeconds }) {
             return maxDaily
         }
-        let grouped = ReaderTime.dailyTotals(displayedSessions)
+        let grouped = scope.dailyTotals(displayedSessions)
         guard let best = grouped.max(by: { $0.value < $1.value }), best.value > 0 else { return nil }
         return BookDockServer.ReadingDailyItem(date: best.key, durationSeconds: best.value)
     }
@@ -212,9 +249,154 @@ struct BookArchiveView: View {
     }
 
     var body: some View {
+        archiveSheets
+            .alert(bookDockText("删除书评？"), isPresented: Binding(
+                get: { deletingReview != nil },
+                set: { if !$0 { deletingReview = nil } }
+            )) {
+                Button(bookDockText("删除"), role: .destructive) {
+                    if let row = deletingReview {
+                        deletingReview = nil
+                        Task { await deleteReview(row) }
+                    }
+                }
+            }
+            .alert(
+                bookDockText("删除这条想法？"),
+                isPresented: Binding(
+                    get: { deletingMark != nil },
+                    set: { if !$0 { deletingMark = nil } }
+                )
+            ) {
+                Button(bookDockText("删除"), role: .destructive) {
+                    if let mark = deletingMark {
+                        deletingMark = nil
+                        Task { await performDeleteMark(mark) }
+                    }
+                }
+                Button(bookDockText("取消"), role: .cancel) {
+                    deletingMark = nil
+                }
+            }
+            .alert(
+                bookDockText("删除这条阅读记录？"),
+                isPresented: Binding(
+                    get: { deletingSession != nil },
+                    set: { if !$0 { deletingSession = nil } }
+                )
+            ) {
+                Button(bookDockText("删除"), role: .destructive) {
+                    if let session = deletingSession {
+                        deletingSession = nil
+                        Task { await performDeleteSession(session) }
+                    }
+                }
+                Button(bookDockText("取消"), role: .cancel) {
+                    deletingSession = nil
+                }
+            }
+            .alert(
+                clearAlertTitle,
+                isPresented: Binding(
+                    get: { pendingClearScope != nil },
+                    set: { if !$0 { pendingClearScope = nil } }
+                )
+            ) {
+                Button(clearAlertConfirmLabel, role: .destructive) {
+                    if let scope = pendingClearScope {
+                        pendingClearScope = nil
+                        Task { await performClearArchive(scope) }
+                    }
+                }
+                Button(bookDockText("取消"), role: .cancel) {
+                    pendingClearScope = nil
+                }
+            } message: {
+                Text(clearAlertMessage)
+            }
+    }
+
+    private var archiveSheets: some View {
+        archiveScaffold
+            .sheet(isPresented: $showAddTimeSheet) {
+                if let content = effectiveContent {
+                    ArchiveTimeFormSheet(model: model, content: content, editing: nil) {
+                        await reloadAfterMutation()
+                    }
+                }
+            }
+            .sheet(item: $editingSession) { session in
+                if let content = effectiveContent {
+                    ArchiveTimeFormSheet(model: model, content: content, editing: session) {
+                        await reloadAfterMutation()
+                    }
+                }
+            }
+            .sheet(item: $editingMark) { mark in
+                if let content = effectiveContent {
+                    ArchiveNoteEditSheet(model: model, content: content, mark: mark) {
+                        await reloadAfterMutation()
+                    }
+                }
+            }
+            .sheet(item: $exportedShareFile) { item in
+                ArchiveActivityShareSheet(url: item.file.url) {
+                    try? FileManager.default.removeItem(at: item.file.url)
+                }
+            }
+            .sheet(item: $shareDraft) { item in
+                ReaderShareSheet(source: item.source)
+            }
+            .sheet(isPresented: $showLocator) {
+                if let server = model.server, let archiveID = entry.serverBookID {
+                    ArchiveLocatorSheet(server: server, archiveID: archiveID, title: entry.title) {
+                        await model.refreshArchive()
+                        dismiss()
+                    }
+                }
+            }
+            .sheet(item: $editingReview) { edit in
+                BookReviewEditorSheet(mode: edit.mode) { await reloadAfterMutation() }
+            }
+            .sheet(isPresented: $showExportArchiveSheet) {
+                ArchiveDataExportSheet(model: model, bookEntry: entry)
+            }
+    }
+
+    private var archiveScaffold: some View {
+        archiveScroll
+            .toolbar { archiveToolbar }
+            .safeAreaInset(edge: .bottom) { selectionBar }
+            .onChange(of: segment) { _, newSegment in
+                if newSegment != .notes {
+                    selectingNotes = false
+                    selectedNoteIDs.removeAll()
+                }
+            }
+            .onAppear {
+                seedDefaultExpandedMonthIfNeeded()
+            }
+            .onChange(of: monthHistoryGroups.first?.monthKey) { _, _ in
+                seedDefaultExpandedMonthIfNeeded()
+            }
+            .onChange(of: model.server?.account) { _, account in
+                if !entry.isDevice && account != archiveAccount { dismiss() }
+            }
+            .task(id: entry.id) {
+                guard !isPreview else { return }
+                await loadDetail()
+            }
+    }
+
+    private var archiveScroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 compactBookHeader
+                if scope.isBounded {
+                    Text([scope.from, scope.to == scope.from ? nil : scope.to].compactMap { $0 }.joined(separator: " – "))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
 
                 Picker("", selection: $segment) {
                     ForEach(Segment.allCases) { item in
@@ -254,103 +436,118 @@ struct BookArchiveView: View {
         .navigationTitle(bookDockText("阅读档案"))
         .navigationBarTitleDisplayMode(.inline)
         .tint(.primary)
-        .toolbar {
-            if selectingNotes && segment == .notes {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    let visibleIDs = filteredMarks.map(\.id)
-                    let allSelected = !visibleIDs.isEmpty && visibleIDs.allSatisfy { selectedNoteIDs.contains($0) }
-                    Button(allSelected ? bookDockText("取消全选") : bookDockText("全选")) {
-                        if allSelected {
-                            selectedNoteIDs.subtract(visibleIDs)
-                        } else {
-                            selectedNoteIDs.formUnion(visibleIDs)
-                        }
-                    }
-                    .disabled(visibleIDs.isEmpty || mutating)
+    }
 
-                    Button(bookDockText("完成")) {
-                        selectingNotes = false
-                        selectedNoteIDs.removeAll()
+    @ToolbarContentBuilder
+    private var archiveToolbar: some ToolbarContent {
+        if selectingNotes && segment == .notes {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                let visibleIDs = filteredMarks.map(\.id)
+                let allSelected = !visibleIDs.isEmpty && visibleIDs.allSatisfy { selectedNoteIDs.contains($0) }
+                Button(allSelected ? bookDockText("取消全选") : bookDockText("全选")) {
+                    if allSelected {
+                        selectedNoteIDs.subtract(visibleIDs)
+                    } else {
+                        selectedNoteIDs.formUnion(visibleIDs)
                     }
-                    .fontWeight(.semibold)
                 }
-            } else if effectiveContent != nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        if segment == .notes && !filteredMarks.isEmpty {
-                            Button {
-                                selectedNoteIDs.removeAll()
-                                selectingNotes = true
-                            } label: {
-                                Label(bookDockText("选择笔记"), systemImage: "checkmark.circle")
-                            }
-                        }
+                .disabled(visibleIDs.isEmpty || mutating)
 
-                        if effectiveDetail.sourceAvailable && !entry.isImported {
-                            Button {
-                                showAddTimeSheet = true
-                            } label: {
-                                Label(bookDockText("补录阅读时长"), systemImage: "plus.circle")
-                            }
+                Button(bookDockText("完成")) {
+                    selectingNotes = false
+                    selectedNoteIDs.removeAll()
+                }
+                .fontWeight(.semibold)
+            }
+        } else if effectiveContent != nil || (entry.isDevice && entry.isImported) {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    if segment == .notes && !filteredMarks.isEmpty {
+                        Button {
+                            selectedNoteIDs.removeAll()
+                            selectingNotes = true
+                        } label: {
+                            Label(bookDockText("选择笔记"), systemImage: "checkmark.circle")
+                        }
+                    }
+
+                    if effectiveDetail.sourceAvailable && !entry.isImported && effectiveContent != nil {
+                        Button {
+                            showAddTimeSheet = true
+                        } label: {
+                            Label(bookDockText("补录阅读时长"), systemImage: "plus.circle")
+                        }
+                    }
+
+                    Button {
+                        showExportArchiveSheet = true
+                    } label: {
+                        Label(bookDockText("导出本书档案"), systemImage: "square.and.arrow.up")
+                    }
+
+                    if (entry.isImported || detail?.sourceAvailable == false), entry.serverBookID != nil, model.server != nil {
+                        Button {
+                            showLocator = true
+                        } label: {
+                            Label(bookDockText("关联书籍"), systemImage: "link")
+                        }
+                    }
+
+                    Divider()
+
+                    Menu {
+                        Button {
+                            pendingClearScope = .time
+                        } label: {
+                            Text(bookDockText("仅清理时长"))
                         }
 
                         Button {
-                            showExportArchiveSheet = true
+                            pendingClearScope = .notes
                         } label: {
-                            Label(bookDockText("导出本书档案"), systemImage: "square.and.arrow.up")
+                            Text(bookDockText("仅清理笔记"))
                         }
 
-                        Divider()
-
-                        Menu {
-                            Button {
-                                pendingClearScope = .time
-                            } label: {
-                                Text(bookDockText("仅清理时长"))
-                            }
-
-                            Button {
-                                pendingClearScope = .notes
-                            } label: {
-                                Text(bookDockText("仅清理笔记"))
-                            }
-
-                            Button(role: .destructive) {
-                                pendingClearScope = .all
-                            } label: {
-                                Text(bookDockText("清理全部档案"))
-                            }
+                        Button(role: .destructive) {
+                            pendingClearScope = .all
                         } label: {
-                            Label(bookDockText("清理档案"), systemImage: "trash")
+                            Text(bookDockText("清理全部档案"))
                         }
                     } label: {
-                        Image(systemName: "ellipsis")
+                        Label(bookDockText("清理档案"), systemImage: "trash")
                     }
-                    .accessibilityLabel(bookDockText("更多操作"))
-                    .disabled(mutating)
+                } label: {
+                    Image(systemName: "ellipsis")
                 }
+                .accessibilityLabel(bookDockText("更多操作"))
+                .disabled(mutating)
             }
         }
-        .safeAreaInset(edge: .bottom) {
-            if selectingNotes && segment == .notes {
-                VStack(spacing: 0) {
-                    Divider()
-                    HStack(spacing: 14) {
-                        Text(bookDockText("已选 \(selectedNoteIDs.count) 条"))
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                        Spacer()
-                        Menu {
-                            Button("Markdown") { performBatchExportNotes(format: .markdown) }
-                            Button(bookDockText("纯文本")) { performBatchExportNotes(format: .text) }
-                            Button("JSON") { performBatchExportNotes(format: .json) }
-                        } label: {
-                            Label(bookDockText("导出"), systemImage: "square.and.arrow.up")
-                                .font(.subheadline.weight(.medium))
-                        }
-                        .disabled(selectedNoteIDs.isEmpty || mutating)
+    }
 
+    @ViewBuilder
+    private var selectionBar: some View {
+        if selectingNotes && segment == .notes {
+            VStack(spacing: 0) {
+                Divider()
+                HStack(spacing: 14) {
+                    Text(bookDockText("已选 \(selectedNoteIDs.count) 条"))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    Spacer()
+                    Menu {
+                        Button("Markdown") { performBatchExportNotes(format: .markdown) }
+                        Button(bookDockText("纯文本")) { performBatchExportNotes(format: .text) }
+                        Button("JSON") { performBatchExportNotes(format: .json) }
+                        Button("CSV") { performBatchExportNotes(format: .csv) }
+                    } label: {
+                        Label(bookDockText("导出"), systemImage: "square.and.arrow.up")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .disabled(selectedNoteIDs.isEmpty || mutating)
+
+                    if effectiveContent != nil {
                         Button(role: .destructive) {
                             confirmingBatchDeleteNotes = true
                         } label: {
@@ -369,112 +566,11 @@ struct BookArchiveView: View {
                             Button(bookDockText("取消"), role: .cancel) {}
                         }
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
-                    .background(.ultraThinMaterial)
                 }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .background(.ultraThinMaterial)
             }
-        }
-        .onChange(of: segment) { _, newSegment in
-            if newSegment != .notes {
-                selectingNotes = false
-                selectedNoteIDs.removeAll()
-            }
-        }
-        .onAppear {
-            seedDefaultExpandedMonthIfNeeded()
-        }
-        .onChange(of: monthHistoryGroups.first?.monthKey) { _, _ in
-            seedDefaultExpandedMonthIfNeeded()
-        }
-        .task(id: entry.id) {
-            guard !isPreview else { return }
-            await loadDetail()
-        }
-        .sheet(isPresented: $showAddTimeSheet) {
-            if let content = effectiveContent {
-                ArchiveTimeFormSheet(model: model, content: content, editing: nil) {
-                    await reloadAfterMutation()
-                }
-            }
-        }
-        .sheet(item: $editingSession) { session in
-            if let content = effectiveContent {
-                ArchiveTimeFormSheet(model: model, content: content, editing: session) {
-                    await reloadAfterMutation()
-                }
-            }
-        }
-        .sheet(item: $editingMark) { mark in
-            if let content = effectiveContent {
-                ArchiveNoteEditSheet(model: model, content: content, mark: mark) {
-                    await reloadAfterMutation()
-                }
-            }
-        }
-        .sheet(item: $exportedShareFile) { item in
-            ArchiveActivityShareSheet(url: item.file.url) {
-                try? FileManager.default.removeItem(at: item.file.url)
-            }
-        }
-        .sheet(item: $shareDraft) { item in
-            ReaderShareSheet(source: item.source)
-        }
-        .sheet(isPresented: $showExportArchiveSheet) {
-            ArchiveDataExportSheet(model: model, bookEntry: entry)
-        }
-        .alert(
-            bookDockText("删除这条想法？"),
-            isPresented: Binding(
-                get: { deletingMark != nil },
-                set: { if !$0 { deletingMark = nil } }
-            )
-        ) {
-            Button(bookDockText("删除"), role: .destructive) {
-                if let mark = deletingMark {
-                    deletingMark = nil
-                    Task { await performDeleteMark(mark) }
-                }
-            }
-            Button(bookDockText("取消"), role: .cancel) {
-                deletingMark = nil
-            }
-        }
-        .alert(
-            bookDockText("删除这条阅读记录？"),
-            isPresented: Binding(
-                get: { deletingSession != nil },
-                set: { if !$0 { deletingSession = nil } }
-            )
-        ) {
-            Button(bookDockText("删除"), role: .destructive) {
-                if let session = deletingSession {
-                    deletingSession = nil
-                    Task { await performDeleteSession(session) }
-                }
-            }
-            Button(bookDockText("取消"), role: .cancel) {
-                deletingSession = nil
-            }
-        }
-        .alert(
-            clearAlertTitle,
-            isPresented: Binding(
-                get: { pendingClearScope != nil },
-                set: { if !$0 { pendingClearScope = nil } }
-            )
-        ) {
-            Button(clearAlertConfirmLabel, role: .destructive) {
-                if let scope = pendingClearScope {
-                    pendingClearScope = nil
-                    Task { await performClearArchive(scope) }
-                }
-            }
-            Button(bookDockText("取消"), role: .cancel) {
-                pendingClearScope = nil
-            }
-        } message: {
-            Text(clearAlertMessage)
         }
     }
 
@@ -486,7 +582,7 @@ struct BookArchiveView: View {
 
     private var compactBookHeader: some View {
         let bookIdentity = HStack(spacing: 14) {
-            BookCoverView(book: entry.previewLibraryItem, server: model.server, compact: true)
+            BookCoverView(book: entry.previewLibraryItem, server: model.server, compact: true, archiveCover: true, importedCoverURL: entry.coverURL)
                 .frame(width: 50)
                 .shadow(color: .black.opacity(0.08), radius: 5, y: 2)
 
@@ -584,86 +680,212 @@ struct BookArchiveView: View {
             HStack(spacing: 8) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(NoteFilter.allCases) { filter in
-                            Button {
-                                noteFilter = filter
-                            } label: {
-                                Text(filter.label)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(noteFilter == filter ? Color(.systemBackground) : .secondary)
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 5)
-                                    .background(
-                                        noteFilter == filter ? Color.primary : Color(.secondarySystemGroupedBackground),
-                                        in: Capsule()
-                                    )
+                        noteFilterChip(title: bookDockText("全部"), active: noteFilter == nil) {
+                            noteFilter = nil
+                        }
+                        ForEach(ArchiveRecordKind.allCases) { kind in
+                            noteFilterChip(title: kind.label, active: noteFilter == kind) {
+                                noteFilter = noteFilter == kind ? nil : kind
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
 
-                Button {
-                    noteSort = noteSort == .chapter ? .recent : .chapter
+                if noteFilter == .highlight {
+                    let hasHighlightSubFilter = !colors.isEmpty || !styles.isEmpty
+                    Menu {
+                        Menu(bookDockText("颜色")) {
+                            ForEach(ReaderHighlightColor.allCases) { color in
+                                Toggle(color.label, isOn: Binding(
+                                    get: { colors.contains(color) },
+                                    set: { if $0 { colors.insert(color) } else { colors.remove(color) } }
+                                ))
+                            }
+                        }
+                        Menu(bookDockText("样式")) {
+                            ForEach(ReaderHighlightStyle.allCases) { style in
+                                Toggle(style.label, isOn: Binding(
+                                    get: { styles.contains(style) },
+                                    set: { if $0 { styles.insert(style) } else { styles.remove(style) } }
+                                ))
+                            }
+                        }
+                        if hasHighlightSubFilter {
+                            Divider()
+                            Button(role: .destructive) {
+                                colors.removeAll()
+                                styles.removeAll()
+                            } label: {
+                                Label(bookDockText("清除筛选"), systemImage: "xmark.circle")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: hasHighlightSubFilter
+                              ? "line.3.horizontal.decrease.circle.fill"
+                              : "line.3.horizontal.decrease.circle")
+                            .font(.subheadline)
+                            .foregroundStyle(hasHighlightSubFilter ? Color.accentColor : .secondary)
+                            .frame(width: 30, height: 30)
+                            .background(Color(.secondarySystemGroupedBackground), in: Circle())
+                    }
+                    .accessibilityLabel(bookDockText("筛选划线"))
+                }
+
+                Menu {
+                    Picker(bookDockText("排序"), selection: $noteSort) {
+                        ForEach(NoteSort.allCases, id: \.self) { sort in
+                            Text(sort.label).tag(sort)
+                        }
+                    }
                 } label: {
-                    HStack(spacing: 3) {
+                    HStack(spacing: 4) {
                         Image(systemName: "arrow.up.arrow.down")
-                            .font(.caption2)
+                            .font(.caption2.weight(.semibold))
                         Text(noteSort.label)
                             .font(.caption.weight(.medium))
+                            .lineLimit(1)
                     }
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
                     .background(Color(.secondarySystemGroupedBackground), in: Capsule())
                 }
-                .buttonStyle(.plain)
             }
+            .disabled(selectingNotes)
 
-            if filteredMarks.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "highlighter")
-                        .font(.title3)
-                        .foregroundStyle(.tertiary)
-                    Text(bookDockText("暂无笔记与书签"))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+            if filteredMarks.isEmpty && reviewRows.isEmpty {
+                ContentUnavailableView {
+                    Label(bookDockText("暂无笔记与书评"), systemImage: "highlighter")
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 40)
-            } else if noteSort == .chapter {
+            } else if noteSort.isChapter {
                 LazyVStack(alignment: .leading, spacing: 18, pinnedViews: .sectionHeaders) {
-                    ForEach(chapterGroups, id: \.chapter) { group in
+                    if noteSort == .chapter {
+                        ForEach(reviewRows) { noteRow($0) }
+                    }
+                    ForEach(chapterGroups, id: \.id) { group in
                         Section {
-                            VStack(alignment: .leading, spacing: 12) {
-                                ForEach(group.items) { mark in
-                                    markCard(mark)
-                                }
-                            }
+                            ForEach(group.items) { markCard($0) }
                         } header: {
-                            Text(group.chapter)
+                            Text(group.title)
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.vertical, 6)
-                                .background(Color(.systemGroupedBackground).opacity(0.95))
+                                .background(Color(.systemGroupedBackground))
                         }
+                    }
+                    if noteSort == .chapterDescending {
+                        ForEach(reviewRows) { noteRow($0) }
                     }
                 }
             } else {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    ForEach(filteredMarks) { mark in
-                        markCard(mark, showChapter: true)
-                    }
+                    ForEach(timeRows) { noteRow($0) }
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func noteRow(_ row: NoteRow) -> some View {
+        switch row {
+        case .mark(let mark):
+            markCard(mark, showChapter: true)
+        case .deviceReview(let review):
+            reviewCard(title: review.title, body: review.body, format: review.bodyFormat, rating: review.rating)
+                .contextMenu {
+                    if let content = archiveContent {
+                        Button(bookDockText("编辑")) {
+                            editingReview = ReviewEdit(mode: .device(content: content, existing: review))
+                        }
+                        Button(bookDockText("删除"), role: .destructive) { deletingReview = row }
+                    }
+                }
+        case .instanceReview(let review):
+            NavigationLink {
+                DiscussionDetailView(target: .review(id: review.id), server: model.server)
+            } label: {
+                reviewCard(title: review.title, body: review.body, format: review.bodyFormat, rating: review.rating)
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                if review.own, let server = model.server, let bookID = entry.serverBookID, effectiveDetail.sourceAvailable {
+                    Button(bookDockText("编辑")) {
+                        Task {
+                            do {
+                                let context = try await server.reviewContext(bookVersionID: bookID)
+                                guard model.server === server else { return }
+                                editingReview = ReviewEdit(mode: .server(
+                                    bookVersionID: bookID, composer: context.composer, existing: review, server: server
+                                ))
+                            } catch { model.alertMessage = error.localizedDescription }
+                        }
+                    }
+                }
+                if review.canDelete {
+                    Button(bookDockText("删除"), role: .destructive) { deletingReview = row }
+                }
+            }
+        }
+    }
+
+    private func reviewCard(title: String?, body: String?, format: ReviewBodyFormat, rating: Double?) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.flatMap { $0.isEmpty ? nil : $0 } ?? bookDockText("书评")).font(.headline)
+            if let rating { StarRatingView(rating: rating, starSize: 14) }
+            if let body, !body.isEmpty {
+                if format == .markdown, let markdown = try? AttributedString(markdown: body, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+                    Text(markdown).font(.subheadline)
+                } else {
+                    Text(body).font(.subheadline)
+                }
+            }
+        }
+        .foregroundStyle(.primary)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func deleteReview(_ row: NoteRow) async {
+        guard !mutating else { return }
+        mutating = true
+        defer { mutating = false }
+        do {
+            switch row {
+            case .mark: return
+            case .deviceReview(let review):
+                guard let content = archiveContent else { return }
+                _ = try DeviceReadingRecords(content: content).saveReview(nil, expected: review)
+            case .instanceReview(let review):
+                guard let server = model.server else { return }
+                try await server.deleteReview(review.id)
+            }
+            await reloadAfterMutation()
+        } catch { model.alertMessage = error.localizedDescription }
+    }
+
+    private func noteFilterChip(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(active ? Color(.systemBackground) : .secondary)
+                .padding(.horizontal, 11)
+                .frame(height: 30)
+                .background(
+                    active ? Color.primary : Color(.secondarySystemGroupedBackground),
+                    in: Capsule()
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     private func markCard(_ mark: ArchiveMarkItem, showChapter: Bool = false) -> some View {
         let canJump = !selectingNotes && !isPreview && libraryItem != nil && archiveContent.flatMap { mark.navigation(in: $0.revisionID) } != nil
         let canEdit = effectiveContent != nil && (mark.type == .note || mark.type == .bookmark)
         let isSelected = selectedNoteIDs.contains(mark.id)
+        let bookmark = mark.type == .bookmark ? mark.bookmarkText : nil
+        let title = bookmark == nil ? mark.text.trimmingCharacters(in: .whitespacesAndNewlines) : bookmark?.title
         let cardBody = HStack(alignment: .top, spacing: 12) {
             if selectingNotes {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
@@ -679,37 +901,64 @@ struct BookArchiveView: View {
                         .foregroundStyle(.tertiary)
                 }
 
-                HStack(alignment: .top, spacing: 10) {
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(markAccentColor(mark))
-                        .frame(width: 2.5)
+                if let bookmark {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "bookmark.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(.blue)
+                            .padding(.top, 2)
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        if !mark.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Text(mark.text.trimmingCharacters(in: .whitespacesAndNewlines))
-                                .font(.subheadline)
-                                .foregroundStyle(.primary)
-                                .lineSpacing(5)
-                                .fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: .leading, spacing: 5) {
+                            let heading = (bookmark.title?.isEmpty == false ? bookmark.title : nil)
+                                ?? (bookmark.excerpt == nil ? (mark.chapter ?? mark.type.label) : nil)
+                            if let heading {
+                                Text(heading)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
+                            }
+                            if let excerpt = bookmark.excerpt {
+                                Text(excerpt)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineSpacing(3)
+                                    .lineLimit(3)
+                            }
                         }
+                    }
+                } else {
+                    HStack(alignment: .top, spacing: 10) {
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(markAccentColor(mark))
+                            .frame(width: 2.5)
 
-                        if let note = mark.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
-                            Text(note)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .lineSpacing(4)
-                                .padding(10)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color(.systemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            if let title, !title.isEmpty {
+                                Text(title)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                                    .lineSpacing(5)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
 
-                        if let imgs = mark.images, !imgs.isEmpty, let content = effectiveContent {
-                            IdeaImageStripView(
-                                images: imgs,
-                                commands: AnnotationCommands(content: content, remote: model.remoteStore),
-                                server: model.server,
-                                thumbnailSize: 56
-                            )
+                            if let note = mark.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+                                Text(note)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineSpacing(4)
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color(.systemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+
+                            if let imgs = mark.images, !imgs.isEmpty, let content = effectiveContent {
+                                IdeaImageStripView(
+                                    images: imgs,
+                                    commands: AnnotationCommands(content: content, remote: model.remoteStore),
+                                    server: model.server,
+                                    thumbnailSize: 56
+                                )
+                            }
                         }
                     }
                 }
@@ -779,7 +1028,7 @@ struct BookArchiveView: View {
                 }
 
                 Button {
-                    let payload = [mark.text, mark.note]
+                    let payload = bookmark?.copyText ?? [mark.text, mark.note]
                         .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
                         .filter { !$0.isEmpty }
                         .joined(separator: "\n\n")
@@ -789,13 +1038,13 @@ struct BookArchiveView: View {
                     Label(bookDockText("复制"), systemImage: "doc.on.doc")
                 }
 
-                if !mark.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                if bookmark?.copyText != nil || !mark.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                    mark.note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
                     Button {
                         shareDraft = ShareArchiveDraft(source: ReaderShareSource(
                             title: entry.title,
                             chapter: mark.chapter,
-                            excerpt: mark.text,
+                            excerpt: bookmark?.excerpt ?? mark.text,
                             note: mark.type == .note ? mark.note : nil
                         ))
                     } label: {
@@ -837,8 +1086,8 @@ struct BookArchiveView: View {
         return VStack(alignment: .leading, spacing: 16) {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                 bookMetricTile(
-                    label: bookDockText("累计时长"),
-                    subtitle: startDateStr.map { bookDockText("\(formatMonthDayText($0))开始阅读") },
+                    label: scope.isBounded ? bookDockText("范围内时长") : bookDockText("累计时长"),
+                    subtitle: scope.isBounded ? nil : startDateStr.map { bookDockText("\(formatMonthDayText($0))开始阅读") },
                     badge: {
                         iconBadge("clock.fill", accent: ArchiveTheme.chartAccent)
                     },
@@ -879,26 +1128,34 @@ struct BookArchiveView: View {
                     }
                 )
 
-                bookMetricTile(
-                    label: bookDockText("阅读进度"),
-                    subtitle: progressSubtitle,
-                    badge: {
-                        miniProgressRingBadge(fraction: progressFraction ?? (entry.readStatus == .finished ? 1 : 0))
-                    },
-                    value: {
-                        if let fraction = progressFraction {
-                            numberUnitText("\(Int((fraction * 100).rounded()))", unit: "%")
-                        } else if entry.readStatus == .finished {
-                            Text(bookDockText("已读完"))
-                                .font(.system(size: 18, weight: .bold, design: .rounded))
-                                .foregroundStyle(.primary)
-                        } else {
-                            Text("—")
-                                .font(.system(size: 22, weight: .bold, design: .rounded))
-                                .foregroundStyle(.secondary)
+                if !scope.isBounded {
+                    bookMetricTile(
+                        label: bookDockText("阅读进度"),
+                        subtitle: progressSubtitle,
+                        badge: {
+                            miniProgressRingBadge(fraction: progressFraction ?? (entry.readStatus == .finished ? 1 : 0))
+                        },
+                        value: {
+                            if let fraction = progressFraction {
+                                numberUnitText("\(Int((fraction * 100).rounded()))", unit: "%")
+                            } else if entry.readStatus == .finished {
+                                Text(bookDockText("已读完"))
+                                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.primary)
+                            } else {
+                                Text("—")
+                                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                    }
-                )
+                    )
+                }
+            }
+
+            if effectiveDetail.referenceDurationSeconds > 0 {
+                Text(bookDockText("参考时长 \(formatArchiveDuration(effectiveDetail.referenceDurationSeconds))"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
 
             if recentDaily.contains(where: { $0.durationSeconds > 0 }) {
@@ -1395,24 +1652,29 @@ struct BookArchiveView: View {
         case .time:
             return bookDockText("确定永久删除本书的阅读时长与统计数据吗？笔记与阅读位置会保留，此操作无法撤销。")
         case .notes:
-            return bookDockText("确定永久删除本书的全部笔记吗？阅读时长与阅读位置会保留，此操作无法撤销。")
+            return bookDockText("确定永久删除本书所有时间的笔记与书评吗？阅读时长与阅读位置会保留，此操作无法撤销。")
         case .all, .none:
-            return bookDockText("确定永久删除本书的全部阅读时长、统计与笔记吗？书库书籍与阅读位置会保留，此操作无法撤销。")
+            return bookDockText("确定永久删除本书的全部阅读时长、统计、笔记与书评吗？书库书籍与阅读位置会保留，此操作无法撤销。")
         }
     }
 
     private func loadDetail() async {
+        guard entry.isDevice || model.server?.account == archiveAccount else { return }
         loading = true
         errorMessage = nil
         defer { loading = false }
         do {
-            let loaded = try await model.loadArchiveDetail(for: entry)
+            let loaded = try await model.loadArchiveDetail(for: entry, scope: scope)
+            guard !Task.isCancelled else { return }
             detail = loaded
             loadedSessions = loaded.sessions
             nextSessionCursor = loaded.nextSessionCursor
             loadMoreError = nil
+            if loaded.sourceAvailable, let id = entry.serverBookID, let server = model.server {
+                chapters = (try? await server.archiveChapters(bookID: id)) ?? []
+            }
         } catch {
-            errorMessage = error.localizedDescription
+            if !Task.isCancelled { errorMessage = error.localizedDescription }
         }
     }
 
@@ -1428,7 +1690,7 @@ struct BookArchiveView: View {
         loadMoreError = nil
         defer { loadingMoreSessions = false }
         do {
-            let page = try await server.archiveSessions(for: content, cursor: cursor)
+            let page = try await server.archiveSessions(for: content, cursor: cursor, dateScope: scope)
             let existingIDs = Set(loadedSessions.map(\.id))
             let appended = page.items.filter { !existingIDs.contains($0.id) }
             loadedSessions.append(contentsOf: appended)
@@ -1496,12 +1758,20 @@ struct BookArchiveView: View {
     }
 
     private func performClearArchive(_ scope: ArchiveScope) async {
-        guard let content = archiveContent, !mutating else { return }
+        guard !mutating else { return }
         mutating = true
         defer { mutating = false }
         do {
-            try await ArchiveCommands.clear(scope, content: content, server: model.server)
-            await reloadAfterMutation()
+            let remaining: Bool
+            if entry.isDevice && entry.isImported {
+                remaining = try model.clearDeviceHistory(entry, scope: scope)
+            } else if let content = archiveContent {
+                remaining = try await ArchiveCommands.clear(scope, content: content, server: model.server)
+            } else {
+                throw ReaderServiceError.unavailable
+            }
+            await model.refreshArchive()
+            if remaining { await loadDetail() } else { dismiss() }
         } catch {
             model.alertMessage = error.localizedDescription
         }
@@ -1571,7 +1841,9 @@ struct BookArchiveView: View {
                 locationAvailable: item.locationAvailable,
                 createdAt: item.createdAt,
                 updatedAt: item.createdAt,
-                images: item.images
+                images: item.images,
+                contextText: item.contextText,
+                chapterHref: item.chapterHref
             )
         }
         guard !selected.isEmpty else { return }
@@ -1644,6 +1916,13 @@ private struct ArchiveNoteEditSheet: View {
                     Section(bookDockText("书签名称")) {
                         TextField(bookDockText("输入书签名称"), text: $draftText)
                     }
+                    if let excerpt = mark.contextText, !excerpt.isEmpty {
+                        Section(bookDockText("原文摘录")) {
+                            Text(excerpt)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
 
                 if let errorMessage {
@@ -1691,7 +1970,9 @@ private struct ArchiveNoteEditSheet: View {
             locationAvailable: mark.locationAvailable,
             createdAt: mark.createdAt,
             updatedAt: AutomaticReadingTimer.now,
-            images: mark.images
+            images: mark.images,
+            contextText: mark.contextText,
+            chapterHref: mark.chapterHref
         )
         do {
             try await ArchiveCommands.editNote(updated, content: content, server: model.server)
@@ -2243,7 +2524,8 @@ private extension ArchiveBookDetailData {
                     note: nil,
                     chapter: "第七章 · 古筝行动",
                     color: "yellow",
-                    createdAt: nowMs - 172_800_000
+                    createdAt: nowMs - 172_800_000,
+                    contextText: "夜色落在运河上。船只已经驶出最后一道闸门，岸边的人还在等待信号。"
                 )
             ],
             sessions: [

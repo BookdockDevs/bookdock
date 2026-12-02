@@ -69,8 +69,10 @@ struct ArchiveStatsDetailView: View {
     @State private var taxonomyMode: TaxonomyMode = .category
     @State private var taxonomyChartStyle: TaxonomyChartStyle = .donut
     @State private var selectedTaxonomyID: String?
-    @State private var selectedDonutAngle: Double?
     @State private var snapshot: ArchiveStatsSnapshot?
+    @State private var loadedScopeKey: String?
+    @State private var daySnapshot: ArchiveStatsSnapshot?
+    @State private var loadedDayKey: String?
     @State private var cachedYearlyDaily: [BookDockServer.ReadingDailyItem] = []
     @State private var loading = false
     @State private var errorMessage: String?
@@ -96,6 +98,10 @@ struct ArchiveStatsDetailView: View {
             byCategory: [],
             byTag: []
         )
+    }
+
+    private var detailSnapshot: ArchiveStatsSnapshot {
+        selectedDay != nil ? (daySnapshot ?? effectiveSnapshot) : effectiveSnapshot
     }
 
     private var activeYearlyDaily: [BookDockServer.ReadingDailyItem] {
@@ -127,6 +133,18 @@ struct ArchiveStatsDetailView: View {
         case .all:
             return (nil, nil, bookDockText("全部时间"))
         }
+    }
+
+    private var selectedDay: String? {
+        selectedHeatmapDay?.dateString ?? (period == .week || period == .month ? selectedTrendBucket?.key : nil)
+    }
+
+    private var archiveScope: ArchiveDateScope {
+        if let selectedDay {
+            return ArchiveDateScope(from: selectedDay, to: selectedDay)
+        }
+        let range = dateRange
+        return ArchiveDateScope(from: range.from, to: range.to)
     }
 
     private var trendBuckets: [TrendBucket] {
@@ -216,32 +234,32 @@ struct ArchiveStatsDetailView: View {
     }
 
     private var scopedReadingDays: Int {
-        if let scope = effectiveSnapshot.summary?.scope { return scope.totalDays }
-        return effectiveSnapshot.daily.filter { $0.durationSeconds >= 60 }.count
+        if let scope = detailSnapshot.summary?.scope { return scope.totalDays }
+        return detailSnapshot.daily.filter { $0.durationSeconds >= 60 }.count
     }
 
     private var scopedBooksCount: Int {
-        if let scope = effectiveSnapshot.summary?.scope { return scope.totalBooks }
-        return effectiveSnapshot.byBook.count
+        if let scope = detailSnapshot.summary?.scope { return scope.totalBooks }
+        return detailSnapshot.byBook.count
     }
 
     private var scopedLongestStreak: Int {
-        if let scope = effectiveSnapshot.summary?.scope { return scope.longestStreak }
-        return effectiveSnapshot.summary?.longestStreak ?? effectiveSnapshot.summary?.currentStreak ?? 0
+        if let scope = detailSnapshot.summary?.scope { return scope.longestStreak }
+        return detailSnapshot.summary?.longestStreak ?? detailSnapshot.summary?.currentStreak ?? 0
     }
 
     private var scopedWordsRead: Int? {
-        if let scopeWords = effectiveSnapshot.summary?.scope?.totalWordsRead, scopeWords > 0 {
+        if let scopeWords = detailSnapshot.summary?.scope?.totalWordsRead, scopeWords > 0 {
             return scopeWords
         }
-        if period == .all, let totalWords = effectiveSnapshot.summary?.totalWordsRead, totalWords > 0 {
+        if period == .all && selectedDay == nil, let totalWords = detailSnapshot.summary?.totalWordsRead, totalWords > 0 {
             return totalWords
         }
         return nil
     }
 
     private var fullHourlySeries: [BookDockServer.ReadingHourlyItem] {
-        let map = Dictionary(uniqueKeysWithValues: effectiveSnapshot.hourly.map { ($0.hour, $0) })
+        let map = Dictionary(uniqueKeysWithValues: detailSnapshot.hourly.map { ($0.hour, $0) })
         return (0..<24).map { hour in
             map[hour] ?? BookDockServer.ReadingHourlyItem(hour: hour, durationSeconds: 0, days: 0)
         }
@@ -276,21 +294,29 @@ struct ArchiveStatsDetailView: View {
                 } else {
                     trendChartCard
                     metricsGridCard
-                    if period == .year || period == .all {
-                        heatmapCard
-                    }
+                    if period == .year || period == .all { heatmapCard }
                     hourlyDistributionCard
-                    if !effectiveSnapshot.byCategory.isEmpty || !effectiveSnapshot.byTag.isEmpty {
+                    if !detailSnapshot.byCategory.isEmpty || !detailSnapshot.byTag.isEmpty {
                         taxonomyCard
                     }
-                    if !effectiveSnapshot.byBook.isEmpty {
-                        topBooksCard
-                    }
+                    if !detailSnapshot.byBook.isEmpty { topBooksCard }
                 }
             }
             .padding(.horizontal, 20)
             .padding(.top, 12)
             .padding(.bottom, 36)
+            .background {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            selectedTrendKey = nil
+                            selectedHour = nil
+                            selectedHeatmapDay = nil
+                            selectedTaxonomyID = nil
+                        }
+                    }
+            }
         }
         .background(Color(.systemGroupedBackground))
         .navigationTitle(bookDockText("阅读统计"))
@@ -310,9 +336,25 @@ struct ArchiveStatsDetailView: View {
         .tint(.primary)
         .task(id: "\(period.rawValue)-\(periodOffset)") {
             guard !isPreview else { return }
+            let scopeKey = "\(period.rawValue)-\(periodOffset)"
+            guard loadedScopeKey != scopeKey || snapshot == nil else { return }
             selectedTrendKey = nil
             selectedHour = nil
-            await loadStats(includeYearly: cachedYearlyDaily.isEmpty)
+            selectedHeatmapDay = nil
+            snapshot = nil
+            daySnapshot = nil
+            loadedDayKey = nil
+            await loadStats(includeYearly: cachedYearlyDaily.isEmpty, scopeKey: scopeKey)
+        }
+        .task(id: selectedDay) {
+            guard !isPreview else { return }
+            guard let day = selectedDay else {
+                daySnapshot = nil
+                loadedDayKey = nil
+                return
+            }
+            guard loadedDayKey != day || daySnapshot == nil else { return }
+            await loadDayStats(day: day)
         }
     }
 
@@ -414,18 +456,26 @@ struct ArchiveStatsDetailView: View {
                     )
                     .cornerRadius(4)
                 }
-                .chartXSelection(value: $selectedTrendKey)
                 .chartOverlay { proxy in
                     GeometryReader { geometry in
                         Rectangle()
                             .fill(.clear)
                             .contentShape(Rectangle())
                             .onTapGesture { location in
-                                guard let plotFrame = proxy.plotFrame else { return }
-                                let xInPlot = location.x - geometry[plotFrame].origin.x
-                                if let key = proxy.value(atX: xInPlot, as: String.self) {
+                                guard let plotFrame = proxy.plotFrame else {
+                                    withAnimation(.easeInOut(duration: 0.16)) { selectedTrendKey = nil }
+                                    return
+                                }
+                                let frame = geometry[plotFrame]
+                                let xInPlot = location.x - frame.origin.x
+                                if xInPlot >= 0, xInPlot <= frame.width,
+                                   let key = proxy.value(atX: xInPlot, as: String.self) {
                                     withAnimation(.easeInOut(duration: 0.16)) {
                                         selectedTrendKey = selectedTrendKey == key ? nil : key
+                                    }
+                                } else if selectedTrendKey != nil {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        selectedTrendKey = nil
                                     }
                                 }
                             }
@@ -462,6 +512,14 @@ struct ArchiveStatsDetailView: View {
         }
         .padding(18)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if selectedTrendKey != nil {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    selectedTrendKey = nil
+                }
+            }
+        }
     }
 
     private var xAxisTickKeys: [String] {
@@ -645,6 +703,14 @@ struct ArchiveStatsDetailView: View {
         }
         .padding(18)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if selectedHeatmapDay != nil {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    selectedHeatmapDay = nil
+                }
+            }
+        }
     }
 
     private var hourlyDistributionCard: some View {
@@ -688,21 +754,31 @@ struct ArchiveStatsDetailView: View {
                     )
                     .cornerRadius(2.5)
                 }
-                .chartXSelection(value: $selectedHour)
                 .chartOverlay { proxy in
                     GeometryReader { geometry in
                         Rectangle()
                             .fill(.clear)
                             .contentShape(Rectangle())
                             .onTapGesture { location in
-                                guard let plotFrame = proxy.plotFrame else { return }
-                                let xInPlot = location.x - geometry[plotFrame].origin.x
-                                if let rawHour = proxy.value(atX: xInPlot, as: Double.self) {
+                                guard let plotFrame = proxy.plotFrame else {
+                                    withAnimation(.easeInOut(duration: 0.16)) { selectedHour = nil }
+                                    return
+                                }
+                                let frame = geometry[plotFrame]
+                                let xInPlot = location.x - frame.origin.x
+                                if xInPlot >= 0, xInPlot <= frame.width,
+                                   let rawHour = proxy.value(atX: xInPlot, as: Double.self) {
                                     let hour = Int(rawHour.rounded())
                                     if (0...23).contains(hour) {
                                         withAnimation(.easeInOut(duration: 0.16)) {
                                             selectedHour = selectedHour == hour ? nil : hour
                                         }
+                                        return
+                                    }
+                                }
+                                if selectedHour != nil {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        selectedHour = nil
                                     }
                                 }
                             }
@@ -726,19 +802,27 @@ struct ArchiveStatsDetailView: View {
         }
         .padding(18)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if selectedHour != nil {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    selectedHour = nil
+                }
+            }
+        }
     }
 
     private var taxonomyCard: some View {
-        let showPicker = !effectiveSnapshot.byCategory.isEmpty && !effectiveSnapshot.byTag.isEmpty
+        let showPicker = !detailSnapshot.byCategory.isEmpty && !detailSnapshot.byTag.isEmpty
         let effectiveMode: TaxonomyMode = {
-            if taxonomyMode == .category && effectiveSnapshot.byCategory.isEmpty { return .tag }
-            if taxonomyMode == .tag && effectiveSnapshot.byTag.isEmpty { return .category }
+            if taxonomyMode == .category && detailSnapshot.byCategory.isEmpty { return .tag }
+            if taxonomyMode == .tag && detailSnapshot.byTag.isEmpty { return .category }
             return taxonomyMode
         }()
 
         let rows: [(id: String, name: String, seconds: Int, bookCount: Int?)] = {
             if effectiveMode == .category {
-                return effectiveSnapshot.byCategory
+                return detailSnapshot.byCategory
                     .sorted { $0.durationSeconds > $1.durationSeconds }
                     .prefix(5)
                     .map { item in
@@ -746,7 +830,7 @@ struct ArchiveStatsDetailView: View {
                         return (item.id, title, item.durationSeconds, item.bookCount)
                     }
             } else {
-                return effectiveSnapshot.byTag
+                return detailSnapshot.byTag
                     .sorted { $0.durationSeconds > $1.durationSeconds }
                     .prefix(5)
                     .map { item in
@@ -780,7 +864,6 @@ struct ArchiveStatsDetailView: View {
                     .frame(width: 112)
                     .onChange(of: taxonomyMode) { _, _ in
                         selectedTaxonomyID = nil
-                        selectedDonutAngle = nil
                     }
                 }
                 Button {
@@ -811,7 +894,6 @@ struct ArchiveStatsDetailView: View {
                     .cornerRadius(4)
                     .foregroundStyle(segmentPalette[index % segmentPalette.count].opacity(isDimmed ? 0.28 : 0.92))
                 }
-                .chartAngleSelection(value: $selectedDonutAngle)
                 .chartOverlay { _ in
                     GeometryReader { geometry in
                         Rectangle()
@@ -824,10 +906,11 @@ struct ArchiveStatsDetailView: View {
                                 let dy = location.y - center.y
                                 let radius = min(size.width, size.height) / 2
                                 let distance = hypot(dx, dy)
-                                guard radius > 0, distance <= radius else { return }
-                                if distance < radius * 0.62 {
-                                    withAnimation(.easeInOut(duration: 0.16)) {
-                                        selectedTaxonomyID = nil
+                                guard radius > 0, distance <= radius, distance >= radius * 0.62 else {
+                                    if selectedTaxonomyID != nil {
+                                        withAnimation(.easeInOut(duration: 0.16)) {
+                                            selectedTaxonomyID = nil
+                                        }
                                     }
                                     return
                                 }
@@ -845,19 +928,6 @@ struct ArchiveStatsDetailView: View {
                                     }
                                 }
                             }
-                    }
-                }
-                .onChange(of: selectedDonutAngle) { _, newValue in
-                    guard let angle = newValue else { return }
-                    var cumulative = 0.0
-                    for row in rows {
-                        cumulative += Double(row.seconds)
-                        if angle <= cumulative {
-                            withAnimation(.easeInOut(duration: 0.16)) {
-                                selectedTaxonomyID = selectedTaxonomyID == row.id ? nil : row.id
-                            }
-                            break
-                        }
                     }
                 }
                 .chartBackground { _ in
@@ -951,10 +1021,18 @@ struct ArchiveStatsDetailView: View {
         }
         .padding(18)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if selectedTaxonomyID != nil {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    selectedTaxonomyID = nil
+                }
+            }
+        }
     }
 
     private var topBooksCard: some View {
-        let topBooks = Array(effectiveSnapshot.byBook.sorted { $0.durationSeconds > $1.durationSeconds }.prefix(5))
+        let topBooks = Array(detailSnapshot.byBook.sorted { $0.durationSeconds > $1.durationSeconds }.prefix(5))
 
         return VStack(alignment: .leading, spacing: 10) {
             Text(bookDockText("书籍时长排行"))
@@ -972,10 +1050,10 @@ struct ArchiveStatsDetailView: View {
                     }()
 
                     NavigationLink {
-                        BookArchiveView(model: model, entry: entry, allowOpenDetail: true, isPreview: isPreview)
+                        BookArchiveView(model: model, entry: entry, allowOpenDetail: true, isPreview: isPreview, scope: archiveScope)
                     } label: {
                         HStack(spacing: 12) {
-                            BookCoverView(book: entry.previewLibraryItem, server: model.server, compact: true)
+                            BookCoverView(book: entry.previewLibraryItem, server: model.server, compact: true, archiveCover: true, importedCoverURL: entry.coverURL)
                                 .frame(width: 38)
                                 .shadow(color: .black.opacity(0.08), radius: 3, y: 1.5)
 
@@ -1102,21 +1180,35 @@ struct ArchiveStatsDetailView: View {
         return bookDockText("\(m)分")
     }
 
-    private func loadStats(includeYearly: Bool) async {
+    private func loadStats(includeYearly: Bool, scopeKey: String? = nil) async {
         loading = true
         errorMessage = nil
         defer { loading = false }
         let range = dateRange
+        let resolvedScopeKey = scopeKey ?? "\(period.rawValue)-\(periodOffset)"
         do {
             let loaded = try await model.loadArchiveStats(from: range.from, to: range.to, includeYearlyHeatmap: includeYearly)
+            guard !Task.isCancelled else { return }
             snapshot = loaded
+            loadedScopeKey = resolvedScopeKey
             if !loaded.yearlyDaily.isEmpty {
                 cachedYearlyDaily = loaded.yearlyDaily
             }
         } catch let error as DecodingError {
             errorMessage = "\(error.localizedDescription) [\(Self.decodingErrorSummary(error))]"
         } catch {
-            errorMessage = error.localizedDescription
+            if !Task.isCancelled { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func loadDayStats(day: String) async {
+        do {
+            let loaded = try await model.loadArchiveStats(from: day, to: day, includeYearlyHeatmap: false)
+            guard !Task.isCancelled else { return }
+            daySnapshot = loaded
+            loadedDayKey = day
+        } catch {
+            if !Task.isCancelled { errorMessage = error.localizedDescription }
         }
     }
 

@@ -1,6 +1,10 @@
 import SwiftUI
 
 struct ReaderContentsSheet: View {
+    enum Tab: Hashable {
+        case contents, search
+    }
+
     let bookTitle: String
     let bookFormat: String
     var coverBook: LibraryBookItem? = nil
@@ -8,11 +12,22 @@ struct ReaderContentsSheet: View {
     let progressFraction: Double?
     let chapters: [ReaderControls.Chapter]
     let currentChapter: String?
+    let currentChapterHref: String?
+    @Binding var collapsedChapters: Set<Int>
+    @Binding var chapterScrollPosition: Int?
+    @Binding var tab: Tab
+    @Binding var searchResultScrollPosition: String?
     @Binding var query: String
+    let lastSubmittedQuery: String
     let matches: [ReaderControls.SearchMatch]
     let searching: Bool
+    let searchProgress: Double?
     let searchFailed: Bool
-    let searchGeneration: Int
+    let searchTruncated: Bool
+    let selectedMatchID: String?
+    let searchHistory: [String]
+    let onClearSearchHistory: () -> Void
+    let onInvalidateSearch: () -> Void
     let onSearch: (String) -> Void
     let onSelectChapter: (ReaderControls.Chapter) -> Void
     let onSelectMatch: (ReaderControls.SearchMatch) -> Void
@@ -20,21 +35,39 @@ struct ReaderContentsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var searchFocused: Bool
-    @State private var lastSubmittedQuery = ""
+    @State private var currentChapterVisible = true
 
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var hasNestedChapters: Bool {
-        chapters.contains { $0.depth > 0 }
+    private var parentIndices: Set<Int> {
+        Set(chapters.indices.dropLast().filter { chapters[$0 + 1].depth > chapters[$0].depth })
+    }
+
+    private var visibleChapterIndices: [Int] {
+        var collapsedDepth: Int?
+        return chapters.indices.filter { index in
+            let depth = chapters[index].depth
+            if let collapsedDepth, depth > collapsedDepth { return false }
+            collapsedDepth = collapsedChapters.contains(index) ? depth : nil
+            return true
+        }
     }
 
     private var currentChapterIndex: Int? {
-        guard let target = currentChapter?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !target.isEmpty else { return nil }
-        return chapters.firstIndex {
-            $0.title.trimmingCharacters(in: .whitespacesAndNewlines) == target
+        if let currentChapterHref, let index = chapters.firstIndex(where: { $0.href == currentChapterHref }) {
+            return index
+        }
+        let matching = chapters.indices.filter { chapters[$0].title == currentChapter }
+        return matching.count == 1 ? matching.first : nil
+    }
+
+    private func revealCurrentChapter(_ index: Int) {
+        var depth = chapters[index].depth
+        for ancestor in (0..<index).reversed() where chapters[ancestor].depth < depth {
+            collapsedChapters.remove(ancestor)
+            depth = chapters[ancestor].depth
         }
     }
 
@@ -53,26 +86,62 @@ struct ReaderContentsSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             pinnedHeader
+
+            Picker(bookDockText("阅读导航"), selection: $tab) {
+                Text(bookDockText("目录")).tag(Tab.contents)
+                Text(bookDockText("搜索")).tag(Tab.search)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 10)
+
+            if tab == .search {
+                searchBar
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 10)
+            }
+
             Divider()
-                .opacity(0.6)
+                .opacity(0.5)
 
             Group {
-                if trimmedQuery.isEmpty {
+                if tab == .contents {
                     chaptersList
-                } else {
+                } else if !trimmedQuery.isEmpty {
                     searchResultsList
+                } else if !searchHistory.isEmpty {
+                    searchHistoryList
+                } else {
+                    ContentUnavailableView(bookDockText("输入关键词搜索全书"), systemImage: "magnifyingglass")
                 }
             }
-            .listStyle(.plain)
             .scrollDismissesKeyboard(.interactively)
         }
         .background(Color(.systemBackground))
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            searchBar
+        .onChange(of: tab) { _, value in
+            if value == .contents {
+                searchFocused = false
+            } else if trimmedQuery.isEmpty || matches.isEmpty {
+                searchFocused = true
+            }
         }
-        .onChange(of: query) { _, newValue in
-            if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                lastSubmittedQuery = ""
+        .onAppear {
+            if tab == .search && trimmedQuery.isEmpty && matches.isEmpty {
+                searchFocused = true
+            }
+        }
+        .onChange(of: trimmedQuery) { _, term in
+            if term != lastSubmittedQuery { onInvalidateSearch() }
+        }
+        .task(id: tab == .search ? trimmedQuery : "") {
+            let term = trimmedQuery
+            guard tab == .search, !term.isEmpty, term != lastSubmittedQuery else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(400))
+                guard term == trimmedQuery, term != lastSubmittedQuery else { return }
+                onSearch(term)
+            } catch {
+                return
             }
         }
         .presentationDetents([.large])
@@ -129,6 +198,23 @@ struct ReaderContentsSheet: View {
 
             Spacer(minLength: 8)
 
+            if tab == .contents && !parentIndices.isEmpty {
+                let allCollapsed = parentIndices.isSubset(of: collapsedChapters)
+                Button {
+                    withAnimation(.snappy(duration: 0.22)) {
+                        collapsedChapters = allCollapsed ? [] : parentIndices
+                    }
+                } label: {
+                    Image(systemName: allCollapsed ? "rectangle.expand.vertical" : "rectangle.compress.vertical")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 32)
+                        .background(Color(.tertiarySystemFill), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(bookDockText(allCollapsed ? "展开全部" : "收起全部"))
+            }
+
             Button {
                 dismiss()
             } label: {
@@ -142,8 +228,8 @@ struct ReaderContentsSheet: View {
             .accessibilityLabel(bookDockText("关闭"))
         }
         .padding(.horizontal, 20)
-        .padding(.top, 20)
-        .padding(.bottom, 14)
+        .padding(.top, 18)
+        .padding(.bottom, 12)
     }
 
     private var searchBar: some View {
@@ -164,166 +250,351 @@ struct ReaderContentsSheet: View {
             if !query.isEmpty {
                 Button {
                     query = ""
-                    lastSubmittedQuery = ""
+                    onInvalidateSearch()
+                    searchFocused = true
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.subheadline)
                         .foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(bookDockText("清除"))
+                .accessibilityLabel(bookDockText("清空搜索"))
             }
         }
-        .padding(.horizontal, 14)
-        .frame(height: 44)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.06), radius: 10, y: 3)
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
+        .padding(.horizontal, 12)
+        .frame(height: 38)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+
+    private var searchHistoryList: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text(bookDockText("最近搜索"))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(bookDockText("清空")) {
+                        onClearSearchHistory()
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                }
+
+                DetailFlowLayout(spacing: 8, alignment: .leading) {
+                    ForEach(searchHistory, id: \.self) { term in
+                        Button {
+                            query = term
+                            searchFocused = false
+                            onSearch(term)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "clock")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                                Text(term)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Color(.secondarySystemBackground), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+        }
     }
 
     private var chaptersList: some View {
-        ScrollViewReader { proxy in
-            List {
+        let parents = parentIndices
+        let hasAnyParents = !parents.isEmpty
+        let currentIndex = currentChapterIndex
+        let visibleIndices = visibleChapterIndices
+        return ScrollViewReader { proxy in
+            ZStack(alignment: .bottom) {
                 if chapters.isEmpty {
-                    ContentUnavailableView(
-                        bookDockText("暂无目录"),
-                        systemImage: "list.bullet"
-                    )
-                    .listRowSeparator(.hidden)
+                    ContentUnavailableView(bookDockText("暂无目录"), systemImage: "list.bullet")
                 } else {
-                    ForEach(chapters.indices, id: \.self) { index in
-                        let chapter = chapters[index]
-                        let isCurrent = index == currentChapterIndex
-                        let indent = CGFloat(min(chapter.depth, 4)) * 18
-                        let isTopSection = hasNestedChapters && chapter.depth == 0
+                    ScrollView {
+                        LazyVStack(spacing: 2) {
+                            ForEach(Array(visibleIndices.enumerated()), id: \.element) { position, index in
+                                let isCurrent = index == currentIndex
+                                let nextIsCurrent = position + 1 < visibleIndices.count && visibleIndices[position + 1] == currentIndex
+                                chapterRow(
+                                    index,
+                                    current: isCurrent,
+                                    isParent: parents.contains(index),
+                                    reserveChevronSlot: hasAnyParents
+                                )
+                                .id(index)
+                                .onAppear {
+                                    if isCurrent { currentChapterVisible = true }
+                                }
+                                .onDisappear {
+                                    if isCurrent { currentChapterVisible = false }
+                                }
 
-                        Button {
-                            dismiss()
-                            onSelectChapter(chapter)
-                        } label: {
-                            HStack(spacing: 8) {
-                                Text(chapter.title)
-                                    .font(isTopSection ? .body.weight(.semibold) : .subheadline.weight(isCurrent ? .semibold : .regular))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
-                                Spacer(minLength: 0)
+                                if !isCurrent && !nextIsCurrent && position < visibleIndices.count - 1 {
+                                    let indent = CGFloat(min(chapters[index].depth, 4)) * 16
+                                    Divider()
+                                        .opacity(0.45)
+                                        .padding(.leading, 20 + indent + (hasAnyParents ? 26 : 0))
+                                        .padding(.trailing, 20)
+                                }
                             }
-                            .padding(.leading, indent)
-                            .padding(.vertical, 10)
-                            .padding(.horizontal, 12)
-                            .background(
-                                isCurrent
-                                    ? Color(.secondarySystemFill)
-                                    : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            )
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .id(index)
-                        .listRowInsets(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
-                        .listRowSeparator(isCurrent ? .hidden : .visible)
-                        .alignmentGuide(.listRowSeparatorLeading) { dimensions in
-                            dimensions[.leading] + 12 + indent
-                        }
+                        .padding(.vertical, 8)
+                        .padding(.bottom, currentIndex != nil && !currentChapterVisible ? 64 : 12)
+                        .scrollTargetLayout()
                     }
+                    .scrollPosition(id: $chapterScrollPosition)
+                }
+
+                if let currentIndex, !currentChapterVisible {
+                    Button {
+                        withAnimation(.snappy(duration: 0.24)) {
+                            revealCurrentChapter(currentIndex)
+                            chapterScrollPosition = currentIndex
+                        }
+                        Task { @MainActor in
+                            await Task.yield()
+                            withAnimation(.snappy(duration: 0.24)) {
+                                proxy.scrollTo(currentIndex, anchor: .center)
+                            }
+                        }
+                    } label: {
+                        Label(bookDockText("回到当前章"), systemImage: "scope")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(.regularMaterial, in: Capsule())
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                            )
+                            .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.bottom, 16)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            .animation(.snappy(duration: 0.2), value: currentChapterVisible)
             .onAppear {
-                if let currentChapterIndex {
-                    DispatchQueue.main.async {
-                        proxy.scrollTo(currentChapterIndex, anchor: .center)
-                    }
+                if chapterScrollPosition == nil, let initial = currentIndex ?? chapters.indices.first {
+                    collapsedChapters = parents
+                    revealCurrentChapter(initial)
+                    chapterScrollPosition = initial
                 }
             }
         }
     }
 
-    @ViewBuilder
-    private var searchResultsList: some View {
-        if searching {
-            VStack(spacing: 12) {
-                ProgressView()
-                Text(bookDockText("正在搜索…"))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if searchFailed {
-            ContentUnavailableView(
-                bookDockText("搜索失败"),
-                systemImage: "exclamationmark.triangle"
-            )
-        } else if matches.isEmpty && lastSubmittedQuery == trimmedQuery {
-            ContentUnavailableView(
-                bookDockText("未找到匹配"),
-                systemImage: "magnifyingglass"
-            )
-        } else {
-            List {
-                if lastSubmittedQuery != trimmedQuery {
+    private func chapterRow(_ index: Int, current: Bool, isParent: Bool, reserveChevronSlot: Bool) -> some View {
+        let chapter = chapters[index]
+        let collapsed = collapsedChapters.contains(index)
+        let indent = CGFloat(min(chapter.depth, 4)) * 16
+        let titleFont: Font = current
+            ? .subheadline.weight(.semibold)
+            : (chapter.depth == 0 ? .subheadline.weight(.medium) : .subheadline)
+        let titleColor: Color = current
+            ? .accentColor
+            : (chapter.depth <= 1 ? .primary : .primary.opacity(0.84))
+
+        return HStack(spacing: 4) {
+            if reserveChevronSlot {
+                if isParent {
                     Button {
-                        submitSearch()
+                        toggleChapter(index)
                     } label: {
-                        Label(String(format: bookDockText("搜索「%@」"), trimmedQuery), systemImage: "magnifyingglass")
+                        Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24, height: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(bookDockText(collapsed ? "展开章节" : "收起章节"))
+                } else {
+                    Color.clear
+                        .frame(width: 24, height: 1)
+                }
+            }
+
+            Button {
+                if chapter.href.isEmpty {
+                    toggleChapter(index)
+                } else {
+                    dismiss()
+                    onSelectChapter(chapter)
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text(chapter.title)
+                        .font(titleFont)
+                        .foregroundStyle(titleColor)
+                        .multilineTextAlignment(.leading)
+                    Spacer(minLength: 8)
+                    if current {
+                        Image(systemName: "checkmark")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.tint)
                     }
                 }
+                .padding(.vertical, 10)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(current ? .isSelected : [])
+        }
+        .padding(.leading, 14 + indent)
+        .padding(.trailing, 14)
+        .background(
+            current ? Color.accentColor.opacity(0.10) : .clear,
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .padding(.horizontal, 8)
+    }
 
-                ForEach(Array(matches.enumerated()), id: \.offset) { _, match in
+    private func toggleChapter(_ index: Int) {
+        withAnimation(.snappy(duration: 0.22)) {
+            if collapsedChapters.contains(index) { collapsedChapters.remove(index) }
+            else { collapsedChapters.insert(index) }
+        }
+    }
+
+    private var searchResultsList: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if searching {
+                    HStack(spacing: 10) {
+                        if let searchProgress {
+                            ProgressView(value: searchProgress) {
+                                Text(bookDockText("正在搜索…"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(bookDockText("正在搜索…"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+                }
+
+                if searchFailed {
+                    HStack(spacing: 8) {
+                        Label(bookDockText(matches.isEmpty ? "搜索失败" : "仅显示部分搜索结果"), systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button(bookDockText("重试")) { submitSearch() }
+                            .font(.caption.weight(.medium))
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 8)
+                } else if !matches.isEmpty {
+                    HStack {
+                        Text(searchTruncated
+                             ? String(format: bookDockText("仅显示前 %lld 条结果"), matches.count)
+                             : String(format: bookDockText("共 %lld 条结果"), matches.count))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 10)
+                    .padding(.bottom, 4)
+                } else if !searching && lastSubmittedQuery == trimmedQuery {
+                    ContentUnavailableView(bookDockText("未找到匹配"), systemImage: "magnifyingglass")
+                        .padding(.top, 32)
+                }
+
+                ForEach(Array(matches.enumerated()), id: \.element.id) { index, match in
+                    let isSelected = match.id == selectedMatchID
                     Button {
                         dismiss()
                         onSelectMatch(match)
                     } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            if let title = match.title, !title.isEmpty {
-                                Text(title)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                        HStack(alignment: .top, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                if let title = match.title, !title.isEmpty {
+                                    Text(title)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                                        .lineLimit(1)
+                                }
+                                (Text(match.pre) + Text(match.match).bold().foregroundColor(.accentColor) + Text(match.post))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(3)
+                                    .multilineTextAlignment(.leading)
                             }
-                            Text(highlightedExcerpt(match.text, query: lastSubmittedQuery.isEmpty ? trimmedQuery : lastSubmittedQuery))
-                                .font(.subheadline)
-                                .foregroundStyle(.primary)
-                                .lineLimit(3)
+                            Spacer(minLength: 0)
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.tint)
+                                    .padding(.top, 2)
+                            }
                         }
-                        .padding(.vertical, 4)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            isSelected ? Color.accentColor.opacity(0.08) : .clear,
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 8)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .id(match.id)
+
+                    if index < matches.count - 1 {
+                        Divider()
+                            .opacity(0.45)
+                            .padding(.horizontal, 20)
                     }
                 }
             }
+            .scrollTargetLayout()
+            .padding(.bottom, 16)
         }
-    }
-
-    private func highlightedExcerpt(_ text: String, query: String) -> AttributedString {
-        var attributed = AttributedString(text)
-        guard !query.isEmpty else { return attributed }
-        var searchStart = attributed.startIndex
-        while searchStart < attributed.endIndex,
-              let range = attributed[searchStart..<attributed.endIndex].range(of: query, options: .caseInsensitive) {
-            attributed[range].foregroundColor = .accentColor
-            attributed[range].font = .subheadline.weight(.semibold)
-            searchStart = range.upperBound
+        .scrollPosition(id: Binding(
+            get: { searchResultScrollPosition },
+            set: { if let position = $0 { searchResultScrollPosition = position } }
+        ))
+        .onAppear {
+            if searchResultScrollPosition == nil { searchResultScrollPosition = selectedMatchID }
         }
-        return attributed
     }
 
     private func submitSearch() {
         let trimmed = trimmedQuery
         guard !trimmed.isEmpty else { return }
         searchFocused = false
-        lastSubmittedQuery = trimmed
         onSearch(trimmed)
     }
 }
 
 #if DEBUG
-#Preview("目录") {
+#Preview("目录与搜索") {
+    @Previewable @State var tab = ReaderContentsSheet.Tab.contents
+    @Previewable @State var searchResultScrollPosition: String?
+    @Previewable @State var query = "生物"
+
     Color(red: 0.96, green: 0.96, blue: 0.96)
         .ignoresSafeArea()
         .sheet(isPresented: .constant(true)) {
@@ -342,11 +613,22 @@ struct ReaderContentsSheet: View {
                     .init(title: "死亡的末日", href: "#ch1-4", depth: 2),
                 ],
                 currentChapter: "生物贫困线",
-                query: .constant(""),
-                matches: [],
+                currentChapterHref: "#ch1-1",
+                collapsedChapters: .constant([]),
+                chapterScrollPosition: .constant(nil),
+                tab: $tab,
+                searchResultScrollPosition: $searchResultScrollPosition,
+                query: $query,
+                lastSubmittedQuery: "生物",
+                matches: [.init(cfi: "preview", title: "生物贫困线", pre: "不同的", match: "生物", post: "会以不同的方式适应环境。")],
                 searching: false,
+                searchProgress: nil,
                 searchFailed: false,
-                searchGeneration: 0,
+                searchTruncated: false,
+                selectedMatchID: nil,
+                searchHistory: [],
+                onClearSearchHistory: {},
+                onInvalidateSearch: {},
                 onSearch: { _ in },
                 onSelectChapter: { _ in },
                 onSelectMatch: { _ in }
