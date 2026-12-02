@@ -367,6 +367,9 @@ final class AppModel {
     private(set) var serverArchiveBooks: [BookDockServer.ServerArchiveBook] = []
     private(set) var deviceArchiveEntries: [ArchiveBookEntry] = []
     private(set) var recentDailyReading: [BookDockServer.ReadingDailyItem] = []
+    private var archiveDailyWeek: String?
+    private var archiveRemoteDaily: [BookDockServer.ReadingDailyItem] = []
+    private var archiveRefreshID: UUID?
     private(set) var archiveOfflineFallback = false
     private(set) var archiveRevision = 0
     private(set) var recentlyDeleted: [LibraryBookItem] = []
@@ -1219,31 +1222,59 @@ final class AppModel {
     }
 
     func refreshArchive() async {
-        defer { archiveRevision += 1 }
+        let requestID = UUID()
+        archiveRefreshID = requestID
+        defer { if archiveRefreshID == requestID { archiveRevision += 1 } }
         try? refreshReadingSummary()
         let weekRange = Self.currentWeekRange()
         let localDaily = localDailyReading(from: weekRange.from, to: weekRange.to)
-        recentDailyReading = localDaily
         guard let connection = server else {
+            recentDailyReading = localDaily
             archiveOfflineFallback = false
             return
         }
-        do {
-            async let homeTask: Void = refreshReadingHome()
-            async let booksTask = connection.archiveBooks()
-            async let dailyTask = connection.readingDaily(from: weekRange.from, to: weekRange.to)
-            let (_, fetched, daily) = try await (homeTask, booksTask, dailyTask)
-            guard server === connection, !Task.isCancelled else { return }
-            serverArchiveBooks = fetched
-            recentDailyReading = try deviceCatalog.mergeDailyReading(remote: daily,
-                device: localDailyReading(from: weekRange.from, to: weekRange.to))
-            archiveOfflineFallback = false
-        } catch where BookDockServer.isTransportFailure(error) {
-            guard server === connection else { return }
-            archiveOfflineFallback = true
-        } catch {
-            // The local projection is already visible while the instance is unavailable.
+        let account = connection.account
+        if archiveDailyWeek != weekRange.from { recentDailyReading = localDaily }
+        func isCurrent() -> Bool {
+            !Task.isCancelled && archiveRefreshID == requestID && server === connection && connection.account == account
         }
+
+        async let home: Void? = try? refreshReadingHome()
+        async let books = connection.archiveBooks()
+        async let daily = connection.readingDaily(from: weekRange.from, to: weekRange.to)
+        var offline = false
+        do {
+            let fetched = try await books
+            guard isCurrent() else { return }
+            serverArchiveBooks = fetched
+        } catch {
+            guard isCurrent() else { return }
+            if (error as? ServerError)?.deniesAccess == true { serverArchiveBooks = [] }
+            offline = BookDockServer.isTransportFailure(error)
+        }
+        do {
+            let fetched = try await daily
+            guard isCurrent() else { return }
+            archiveRemoteDaily = fetched
+            archiveDailyWeek = weekRange.from
+        } catch {
+            guard isCurrent() else { return }
+            if (error as? ServerError)?.deniesAccess == true {
+                archiveRemoteDaily = []
+                archiveDailyWeek = nil
+            }
+            offline = offline || BookDockServer.isTransportFailure(error)
+        }
+        let currentLocal = localDailyReading(from: weekRange.from, to: weekRange.to)
+        if archiveDailyWeek == weekRange.from {
+            if let merged = try? deviceCatalog.mergeDailyReading(remote: archiveRemoteDaily, device: currentLocal) {
+                recentDailyReading = merged
+            }
+        } else {
+            recentDailyReading = currentLocal
+        }
+        archiveOfflineFallback = offline
+        _ = await home
     }
 
     func loadArchiveStats(from: String?, to: String?, includeYearlyHeatmap: Bool) async throws -> ArchiveStatsSnapshot {
@@ -1992,6 +2023,7 @@ final class AppModel {
     }
 
     private func resetAccountState() {
+        self.server?.clearSessionReads()
         self.remoteStore?.stop()
         self.filterTask?.cancel()
         self.catalogRequest = nil
@@ -2020,6 +2052,10 @@ final class AppModel {
         self.serverRecentBooks = []
         self.serverReadingSummary = nil
         self.serverArchiveBooks = []
+        self.archiveRefreshID = nil
+        self.archiveDailyWeek = nil
+        self.archiveRemoteDaily = []
+        self.recentDailyReading = []
         self.archiveOfflineFallback = false
         self.recentlyDeleted = self.recentlyDeleted.filter(\.isDevice)
         try? self.reloadDeviceCatalog()
@@ -2031,7 +2067,12 @@ final class AppModel {
         async let libsTask = server.allLibraries()
         async let shelvesTask = server.shelves(showHidden: true)
         let libs = try await libsTask
-        let fetchedShelves = (try? await shelvesTask) ?? []
+        let fetchedShelves: [ServerShelf]?
+        do {
+            fetchedShelves = try await shelvesTask
+        } catch {
+            fetchedShelves = (error as? ServerError)?.deniesAccess == true ? [] : nil
+        }
         guard self.server === server, !Task.isCancelled else { return }
         privateLibrary = libs.privateLibrary
         sharedLibraries = libs.shared
@@ -2039,13 +2080,16 @@ final class AppModel {
            let data = try? JSONEncoder().encode(CachedLibraries(privateLibrary: libs.privateLibrary, sharedLibraries: libs.shared)) {
             UserDefaults.standard.set(data, forKey: cacheKey)
         }
-        shelves = fetchedShelves
+        if let fetchedShelves { shelves = fetchedShelves }
         try reloadDeviceCatalog()
 
         if let activeLibrary, !sharedLibraries.contains(where: { $0.id == activeLibrary.id }) {
             self.activeLibrary = nil
             self.serverBooks = []
             self.serverBookListing = .none
+            self.categories = []
+            self.tags = []
+            self.loadedDirectoryID = nil
         }
 
         try await reloadActiveContext(using: server)
@@ -2088,22 +2132,21 @@ final class AppModel {
             }
         }()
 
-        async let categoriesTask: [ServerCategory] = {
-            guard loadDirectory, let targetLibraryID else { return [] }
-            return (try? await server.categories(in: targetLibraryID)) ?? []
+        async let categoriesTask: [ServerCategory]? = {
+            guard loadDirectory, let targetLibraryID else { return nil }
+            return try await server.categories(in: targetLibraryID)
         }()
 
-        async let tagsTask: [ServerTag] = {
-            guard loadDirectory else { return [] }
+        async let tagsTask: [ServerTag]? = {
+            guard loadDirectory else { return nil }
             if let activeLib {
-                return (try? await server.tags(in: activeLib.id)) ?? []
+                return try await server.tags(in: activeLib.id)
             }
-            return (try? await server.tags()) ?? []
+            return try await server.tags()
         }()
 
         do {
             let entries = try await mirrorTask
-            let (fetchedCategories, fetchedTags) = await (categoriesTask, tagsTask)
             guard isCurrent() else { return }
             if let entries, let targetLibraryID,
                currentQueryFilter.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -2126,9 +2169,22 @@ final class AppModel {
                 }
             }
             if loadDirectory {
-                categories = fetchedCategories
-                tags = fetchedTags
-                loadedDirectoryID = targetLibraryID
+                var complete = true
+                do {
+                    if let fetched = try await categoriesTask, isCurrent() { categories = fetched }
+                } catch {
+                    guard isCurrent() else { return }
+                    if (error as? ServerError)?.deniesAccess == true { categories = [] }
+                    complete = false
+                }
+                do {
+                    if let fetched = try await tagsTask, isCurrent() { tags = fetched }
+                } catch {
+                    guard isCurrent() else { return }
+                    if (error as? ServerError)?.deniesAccess == true { tags = [] }
+                    complete = false
+                }
+                if isCurrent() { loadedDirectoryID = complete ? targetLibraryID : nil }
             }
         } catch {
             if isCurrent() { throw error }
@@ -2240,22 +2296,16 @@ final class AppModel {
     func openBook(_ item: LibraryBookItem, archiveMark: ArchiveMarkItem?) {
         switch item {
         case .device(let book, _):
-            Task {
-                let connection = server
-                guard let fresh = try? DeviceLibrary.book(book.id), fresh.deletedAt == nil, fresh.catalogRemoved != true else { return }
-                let replacements = await ReadingRules.replacements(for: fresh.content, server: nil)
-                guard self.server === connection else { return }
-                let anchor = archiveMark?.navigation(in: fresh.content.revisionID)
-                if archiveMark != nil && anchor == nil { alertMessage = bookDockText("此位置已不可用。"); return }
-                open(ReadingPublication(
-                    title: fresh.title,
-                    input: fresh.activePublicationDirectory.appendingPathComponent("book.epub"),
-                    content: fresh.content,
-                    format: fresh.format,
-                    replacements: replacements,
-                    startAnchor: anchor
-                ))
-            }
+            guard let fresh = try? DeviceLibrary.book(book.id), fresh.deletedAt == nil, fresh.catalogRemoved != true else { return }
+            let anchor = archiveMark?.navigation(in: fresh.content.revisionID)
+            if archiveMark != nil && anchor == nil { alertMessage = bookDockText("此位置已不可用。"); return }
+            open(ReadingPublication(
+                title: fresh.title,
+                input: fresh.activePublicationDirectory.appendingPathComponent("book.epub"),
+                content: fresh.content,
+                format: fresh.format,
+                startAnchor: anchor
+            ))
         case .server(let book, _):
             guard let server, let remoteStore else { return }
             Task {
@@ -2525,6 +2575,7 @@ final class AppModel {
 
     private func activate(_ connection: BookDockServer) throws {
         guard let account = connection.account else { throw ServerError.status(401) }
+        if server != nil, server !== connection { resetAccountState() }
         remoteStore?.stop()
         filterTask?.cancel()
         catalogRequest = nil

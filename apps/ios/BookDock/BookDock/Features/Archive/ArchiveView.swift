@@ -179,6 +179,9 @@ struct ArchiveView: View {
                 let sign = weekSeconds > prevWeekSeconds ? "+" : "-"
                 return bookDockText("较上周 \(sign)\(formatArchiveDuration(delta))")
             }
+            if weekSeconds > 0 {
+                return bookDockText("今日尚未开始阅读")
+            }
             return bookDockText("本周尚未开始阅读")
         }()
 
@@ -509,6 +512,7 @@ struct ArchiveModuleSettingsSheet: View {
                         }
                     }
                 }
+                .tint(nil as Color?)
             }
             .listStyle(.insetGrouped)
             .navigationTitle(bookDockText("自定义模块"))

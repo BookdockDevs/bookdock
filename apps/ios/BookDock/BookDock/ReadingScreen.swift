@@ -192,10 +192,11 @@ struct ReadingScreen: View {
             : appearance.palette.swatchColor
     }
 
+    @ViewBuilder
     private var readingContent: some View {
+        let background = controls.layout?.background ?? fallbackBackgroundColor
         ZStack {
-            (controls.layout?.background ?? fallbackBackgroundColor)
-                .ignoresSafeArea()
+            background.ignoresSafeArea()
 
             if initialized {
                 PublicationReader(
@@ -221,6 +222,15 @@ struct ReadingScreen: View {
                 )
                 .id("\(controls.chineseConversion.rawValue):\(replacementVersion)")
                 .ignoresSafeArea(edges: .horizontal)
+                .allowsHitTesting(controls.ready)
+                .accessibilityHidden(!controls.ready)
+            }
+
+            // WebKit can paint its default canvas before Foliate applies the theme.
+            if initialized && !controls.ready {
+                background
+                    .ignoresSafeArea()
+                    .transition(.identity)
             }
 
             if let failure {
@@ -591,7 +601,7 @@ struct ReadingScreen: View {
             )
         }
         .sheet(item: $shareDraft) { item in
-            ReaderShareSheet(source: item.source)
+            ReaderShareSheet(source: item.source, server: server)
         }
         .alert(
             bookDockText("删除想法？"),
@@ -1236,14 +1246,28 @@ struct ReadingScreen: View {
         } catch {
             notice = error.localizedDescription
         }
+        if !isRemote {
+            replacementRules = ReadingRules.cachedDeviceReplacements(for: publication.content, server: server)
+        }
         theme = server?.cachedReaderTheme(for: publication.content) ?? ReaderTheme.device(for: publication.content)
         syncChineseConversionFromTheme(theme)
         initialized = true
         if let server {
+            let initialTheme = theme
             async let refreshTheme = server.readerTheme(for: publication.content)
+            if !isRemote {
+                // Keep the device publication's text transforms stable while refreshing the account caches for its next open.
+                async let refreshRules = try? server.globalReplacementRules()
+                if let refreshed = await refreshTheme, !Task.isCancelled,
+                   theme == initialTheme, refreshed.chineseConversion == controls.chineseConversion {
+                    theme = refreshed
+                }
+                _ = await refreshRules
+                return
+            }
             let initialReplacementVersion = replacementVersion
             async let refreshedReplacements = ReadingRules.replacements(for: publication.content, server: server)
-            if isRemote && !publication.usingDownload {
+            if !publication.usingDownload {
                 do {
                     try await remoteStore?.refreshRecords(publication.content, from: server)
                 } catch where BookDockServer.isTransportFailure(error) || error is CancellationError {

@@ -106,6 +106,28 @@ struct LibraryDirectorySheet: View {
             .navigationTitle(bookDockText("藏书"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        Section(bookDockText("显示模块")) {
+                            let enabledModules = model.enabledDirectoryModules
+                            ForEach(DirectoryKind.allCases, id: \.self) { kind in
+                                let isEnabled = model.isDirectoryModuleEnabled(kind)
+                                Button {
+                                    model.setDirectoryModule(kind, enabled: !isEnabled)
+                                } label: {
+                                    if isEnabled {
+                                        Label(kindTitle(kind), systemImage: "checkmark")
+                                    } else {
+                                        Text(kindTitle(kind))
+                                    }
+                                }
+                                .disabled(isEnabled && enabledModules.count <= 1)
+                            }
+                        }
+                    } label: {
+                        Label(bookDockText("显示模块"), systemImage: "ellipsis.circle")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         dismiss()
@@ -330,12 +352,12 @@ struct LibraryDirectorySheet: View {
                 }
             }
         } header: {
-            Text(bookDockText("书架"))
+            directorySectionHeader(.shelf)
         }
     }
 
     private var categoriesSection: some View {
-        Section(bookDockText("分类")) {
+        Section {
             if model.selectedCategory != nil {
                 Button(bookDockText("全部分类")) {
                     model.selectedCategory = nil
@@ -391,11 +413,13 @@ struct LibraryDirectorySheet: View {
                     }
                 }
             }
+        } header: {
+            directorySectionHeader(.category)
         }
     }
 
     private var tagsSection: some View {
-        Section(bookDockText("标签")) {
+        Section {
             if model.selectedTag != nil {
                 Button(bookDockText("全部标签")) {
                     model.selectedTag = nil
@@ -424,7 +448,81 @@ struct LibraryDirectorySheet: View {
                     }
                 }
             }
+        } header: {
+            directorySectionHeader(.tag)
         }
+    }
+
+    private func directorySectionHeader(_ kind: DirectoryKind) -> some View {
+        let current = model.directorySort(kind)
+        return HStack {
+            Text(kindTitle(kind))
+            Spacer()
+            Menu {
+                ForEach(DirectorySortPreference.Mode.allCases, id: \.self) { mode in
+                    let isSelected = current.mode == mode
+                    Button {
+                        let nextDir: DirectorySortPreference.Direction?
+                        if mode == .manual {
+                            nextDir = nil
+                        } else if isSelected {
+                            let currentDir = current.dir ?? defaultDirection(for: mode)
+                            nextDir = currentDir == .asc ? .desc : .asc
+                        } else {
+                            nextDir = defaultDirection(for: mode)
+                        }
+                        model.setDirectorySort(DirectorySortPreference(mode: mode, dir: nextDir), kind: kind)
+                    } label: {
+                        if isSelected {
+                            let dirSuffix = mode == .manual ? "" : ((current.dir ?? defaultDirection(for: mode)) == .asc ? " ↑" : " ↓")
+                            Label(modeTitle(mode) + dirSuffix, systemImage: "checkmark")
+                        } else {
+                            Text(modeTitle(mode))
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(sortSummary(current))
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.caption2)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textCase(nil)
+            }
+        }
+    }
+
+    private func kindTitle(_ kind: DirectoryKind) -> String {
+        switch kind {
+        case .shelf: bookDockText("书架")
+        case .category: bookDockText("分类")
+        case .tag: bookDockText("标签")
+        }
+    }
+
+    private func modeTitle(_ mode: DirectorySortPreference.Mode) -> String {
+        switch mode {
+        case .manual: bookDockText("手动")
+        case .name: bookDockText("名称")
+        case .bookCount: bookDockText("书籍数量")
+        case .recentlyAdded: bookDockText("添加时间")
+        case .recentlyUpdated: bookDockText("更新时间")
+        }
+    }
+
+    private func defaultDirection(for mode: DirectorySortPreference.Mode) -> DirectorySortPreference.Direction {
+        switch mode {
+        case .manual, .name: .asc
+        case .bookCount, .recentlyAdded, .recentlyUpdated: .desc
+        }
+    }
+
+    private func sortSummary(_ pref: DirectorySortPreference) -> String {
+        if pref.mode == .manual { return modeTitle(.manual) }
+        let dir = pref.dir ?? defaultDirection(for: pref.mode)
+        return modeTitle(pref.mode) + (dir == .asc ? " ↑" : " ↓")
     }
 }
 

@@ -77,7 +77,7 @@ struct ReaderAIChatSheet: View {
         if let activeConversation {
             return options.first { $0.destination == activeConversation.destination }
         }
-        return selectedOption
+        return options.first { $0.destination == selectedOption?.destination }
     }
 
     private var canSend: Bool {
@@ -93,15 +93,8 @@ struct ReaderAIChatSheet: View {
     }
 
     private var filteredCommands: [CommandChoiceItem] {
-        let hasSelection = attachedSelection != nil
-        return commands
-            .filter { item in
-                guard item.command.enabled else { return false }
-                if hasSelection {
-                    return item.command.scope == .selection || item.command.scope == .both
-                }
-                return item.command.scope == .reading || item.command.scope == .both
-            }
+        commands
+            .filter { $0.command.enabled }
             .sorted { ($0.command.order ?? 0) < ($1.command.order ?? 0) }
     }
 
@@ -195,10 +188,11 @@ struct ReaderAIChatSheet: View {
         .presentationDragIndicator(.visible)
         .sheet(isPresented: $showSettings, onDismiss: {
             guard previewSeed == nil else { return }
-            Task { await reloadCapabilities() }
+            Task { await reloadCapabilities(force: true) }
         }) {
             NavigationStack {
                 AISettingsView(server: server)
+                    .id(server.map(ObjectIdentifier.init))
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button(bookDockText("完成")) {
@@ -625,18 +619,34 @@ struct ReaderAIChatSheet: View {
         }
     }
 
-    private func reloadCapabilities() async {
+    private func reloadCapabilities(force: Bool = false) async {
         loadingCapabilities = true
         defer { loadingCapabilities = false }
         let deviceOpts = (try? ReaderAI.shared.deviceOptions()) ?? []
+        let account = server?.account
+        let cached = server?.cachedAIStatus
+        applyCapabilities(deviceOpts: deviceOpts, status: cached, account: account)
+        guard let server, let account else { return }
+
+        do {
+            let status = try await server.readerAIStatus(force: force)
+            guard !Task.isCancelled, server.account == account else { return }
+            instanceStatusFailed = false
+            applyCapabilities(deviceOpts: deviceOpts, status: status, account: account)
+        } catch {
+            guard !Task.isCancelled, server.account == account, !(error is CancellationError) else { return }
+            instanceStatusFailed = true
+            if (error as? ServerError)?.deniesAccess == true {
+                applyCapabilities(deviceOpts: deviceOpts, status: nil, account: account)
+            }
+        }
+    }
+
+    private func applyCapabilities(deviceOpts: [ReaderAIOption], status: InstanceAIStatus?, account: ServerAccount?) {
         var instanceOpts: [ReaderAIOption] = []
         var loadedCommands: [CommandChoiceItem] = []
 
         var lastInstanceModel: String?
-        let account = server?.account
-        let status = if let server, account != nil { try? await server.aiStatus() } else { nil as InstanceAIStatus? }
-        guard !Task.isCancelled, server?.account == account else { return }
-        instanceStatusFailed = account != nil && status == nil
         if let account, let status {
             instanceOpts = ReaderAI.shared.instanceOptions(status: status, account: account)
             lastInstanceModel = status.lastUsedModelId
@@ -652,8 +662,7 @@ struct ReaderAIChatSheet: View {
         options = deviceOpts + instanceOpts
         commands = loadedCommands
 
-        if !explicitlySelected || !options.contains(where: { $0.destination == selectedOption?.destination }) {
-            explicitlySelected = false
+        if !explicitlySelected {
             selectedOption = try? ReaderAI.shared.defaultOption(
                 device: deviceOpts,
                 instance: instanceOpts,
@@ -822,7 +831,7 @@ struct ReaderAIChatSheet: View {
     private func retryConnection() {
         guard previewSeed == nil else { return }
         Task {
-            await reloadCapabilities()
+            await reloadCapabilities(force: true)
             if let activeConversation, activeConversation.pending != nil {
                 await resumePending(activeConversation)
             }

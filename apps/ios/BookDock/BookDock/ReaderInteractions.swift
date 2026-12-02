@@ -4,7 +4,7 @@ enum ReaderVisibility: String, Codable {
     case `private`, shared
 }
 
-struct InteractionAuthor: Decodable, Identifiable {
+nonisolated struct InteractionAuthor: Decodable, Identifiable, Sendable {
     let id: String
     let name: String
     let avatarKey: String?
@@ -59,13 +59,15 @@ struct IdeaComposer: Decodable {
     let revisionId: String?
 }
 
-struct InteractionPage<Entry: Decodable>: Decodable {
+nonisolated struct InteractionPage<Entry: Decodable>: Decodable {
     let entries: [Entry]
     let page: Int
     let hasMore: Bool
 }
 
-struct ReaderNotification: Decodable, Identifiable {
+extension InteractionPage: Sendable where Entry: Sendable {}
+
+nonisolated struct ReaderNotification: Decodable, Identifiable, Sendable {
     let id: String
     let domain: String
     let event: String
@@ -177,13 +179,16 @@ extension BookDockServer {
 
     func setNotificationRead(_ id: String, read: Bool) async throws {
         let _: ServiceJSON = try await interactionWrite("PUT", ["notifications", id, "read"], ["read": read])
+        invalidateNotificationInbox()
     }
 
     func markAllNotificationsRead() async throws {
         let _: ServiceJSON = try await interactionWrite("PUT", ["notifications", "read-all"], [:])
+        invalidateNotificationInbox()
     }
 
     func deleteNotification(_ id: String) async throws {
         try await interactionDelete(["notifications", id])
+        invalidateNotificationInbox()
     }
 }

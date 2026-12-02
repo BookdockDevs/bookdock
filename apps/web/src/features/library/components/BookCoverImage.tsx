@@ -44,6 +44,10 @@ export interface BookCoverProps {
    * artwork, not a post-effect over someone else's.
    */
   spine?: boolean
+  /** Override the global coverFit store preference (e.g. 'full' on detail hero). */
+  coverFit?: 'cover' | 'full'
+  /** When true and cover artwork is loaded in 'full' mode, omit the fixed aspect box so border/shadow hug the image. */
+  frameless?: boolean
 }
 
 const EXT_RE = /\.(epub|txt|pdf|mobi|azw3?|fb2)$/i
@@ -54,7 +58,7 @@ function displayTitle(title: string): string {
   return trimmed.replace(EXT_RE, '') || trimmed
 }
 
-export default function BookCoverImage({ book, size = 'md', showFormat = true, className, coverSrc, coverPaletteId, spine = true }: BookCoverProps) {
+export default function BookCoverImage({ book, size = 'md', showFormat = true, className, coverSrc, coverPaletteId, spine = true, coverFit: coverFitOverride, frameless = false }: BookCoverProps) {
   const source = coverSrc === undefined
     ? (book.coverKey || book.format === 'epub'
       ? `/api/v1/books/${book.id}/cover?v=${encodeURIComponent(book.coverKey ?? 'auto')}`
@@ -64,7 +68,8 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
   const isCached = Boolean(source && loadedCoverCache.has(source))
   const [error, setError] = useState(false)
   const [loaded, setLoaded] = useState(isCached)
-  const coverFit = useUiStore((s) => s.coverFit)
+  const storeCoverFit = useUiStore((s) => s.coverFit)
+  const coverFit = coverFitOverride ?? storeCoverFit
   const coverRatio = useUiStore((s) => s.coverRatio)
   // Hash by stable content identity, not a library work/card id or title:
   // moving a version between libraries and renaming it must not repaint it.
@@ -72,6 +77,7 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
   const isSm = size === 'sm'
   const isCard = size === 'card'
   const hasCover = Boolean(source) && !error
+  const isFramelessArtwork = frameless && coverFit === 'full' && hasCover && loaded
   const showPlaceholderText = !hasCover || !loaded
 
   useEffect(() => {
@@ -90,16 +96,19 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
   return (
     <div
       className={cn(
-        'relative overflow-hidden border border-stone-200/80 shadow-xs dark:border-stone-700/60 dark:ring-1 dark:ring-inset dark:ring-white/10',
+        'relative overflow-hidden',
+        !isFramelessArtwork && 'border border-stone-200/80 shadow-xs dark:border-stone-700/60 dark:ring-1 dark:ring-inset dark:ring-white/10',
         isSm || isCard ? 'rounded-lg' : 'rounded-xl',
-        isSm
-          ? 'flex h-16 w-12 shrink-0 items-center justify-center'
-          : isCard
-            ? 'flex h-20 w-14 shrink-0 select-none flex-col'
-            : coverRatio === '3:4'
-              ? 'flex aspect-[3/4] w-full select-none flex-col'
-              : 'flex aspect-[2/3] w-full select-none flex-col',
-        palette.className,
+        isFramelessArtwork
+          ? 'w-full select-none'
+          : isSm
+            ? 'flex h-16 w-12 shrink-0 items-center justify-center'
+            : isCard
+              ? 'flex h-20 w-14 shrink-0 select-none flex-col'
+              : coverRatio === '3:4'
+                ? 'flex aspect-[3/4] w-full select-none flex-col'
+                : 'flex aspect-[2/3] w-full select-none flex-col',
+        !isFramelessArtwork && palette.className,
         className,
       )}
     >
@@ -126,7 +135,7 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
           </div>
           {showPlaceholderText && showFormat && book.format && <span className="pb-1 text-center font-mono text-[8px] font-medium uppercase tracking-widest opacity-40">{book.format}</span>}
         </>
-      ) : (
+      ) : !isFramelessArtwork ? (
         <>
           {/* Surface matte sheen */}
           <span className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/10 via-transparent to-black/10 dark:from-white/5 dark:via-transparent dark:to-black/25" />
@@ -143,7 +152,7 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
           </div>
           {showPlaceholderText && showFormat && book.format && <span className="pb-2 text-center font-mono text-[9px] font-medium uppercase tracking-widest opacity-40">{book.format}</span>}
         </>
-      )}
+      ) : null}
 
       {/* Keep the placeholder visible while the artwork is loading; its text is
           hidden after load so transparent covers do not show duplicate titles.
@@ -162,12 +171,17 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
           decoding={isLocalBlob ? 'sync' : 'async'}
           onLoad={markLoaded}
           className={cn(
-            'absolute inset-0 block h-full w-full text-transparent',
+            'block w-full text-transparent',
+            isFramelessArtwork
+              ? 'h-auto rounded-xl border border-stone-200/80 shadow-xs dark:border-stone-700/60'
+              : 'absolute inset-0 h-full',
             isCached || isLocalBlob ? undefined : 'transition-opacity duration-300',
             loaded ? 'opacity-100' : 'opacity-0',
-            coverFit === 'full'
-              ? 'bg-stone-100 object-contain p-1 dark:bg-stone-800'
-              : 'object-cover',
+            isFramelessArtwork
+              ? undefined
+              : coverFit === 'full'
+                ? 'bg-stone-100 object-contain p-1 dark:bg-stone-800'
+                : 'object-cover',
           )}
           onError={() => {
             if (source) loadedCoverCache.delete(source)

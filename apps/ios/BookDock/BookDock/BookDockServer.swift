@@ -715,6 +715,11 @@ final class BookDockServer {
     private let redirectGuard: RedirectGuard
     private let cookies: HTTPCookieStorage?
     private var persistedToken: String?
+    private let aiConfigCache = SessionReadCache<InstanceAIConfiguration>(maxAge: .seconds(60))
+    private let aiStatusCache = SessionReadCache<InstanceAIStatus>(maxAge: .seconds(30))
+    private let aiProvidersCache = SessionReadCache<[InstanceReaderServiceProvider]>(maxAge: .seconds(300))
+    private let notificationsCache = SessionReadCache<InteractionPage<ReaderNotification>>(maxAge: .seconds(30))
+    private var readerEntryProgress: (key: String, cache: SessionReadCache<ReaderProgress?>)?
     private let publicationEntries: NSCache<NSString, CachedPublicationEntry> = {
         let cache = NSCache<NSString, CachedPublicationEntry>()
         cache.totalCostLimit = 32 * 1024 * 1024
@@ -784,6 +789,7 @@ final class BookDockServer {
         publicationEntries.removeAllObjects()
         accountID = nil
         accountInfo = nil
+        clearSessionReads()
         defer { session.invalidateAndCancel() }
         var request = try request(["auth", "logout"])
         request.httpMethod = "POST"
@@ -809,6 +815,7 @@ final class BookDockServer {
         publicationEntries.removeAllObjects()
         accountID = nil
         accountInfo = nil
+        clearSessionReads()
         session.invalidateAndCancel()
         if let saved = try ServerSession.load(), saved.account == account, saved.token == token {
             try ServerSession.clear()
@@ -1626,6 +1633,22 @@ final class BookDockServer {
         return try await get(["progress", scope.book], query: [URLQueryItem(name: "expectedUserId", value: accountID)])
     }
 
+    func prefetchReaderProgress(for book: ServerBook) async {
+        guard let account, let content = try? readingContent(for: book, accountID: account.id) else { return }
+        let key = content.positionKey
+        if readerEntryProgress?.key != key {
+            readerEntryProgress = (key, SessionReadCache(maxAge: .seconds(10)))
+        }
+        _ = try? await readerOpeningProgress(content)
+    }
+
+    func readerOpeningProgress(_ content: ReadingContent) async throws -> ReaderProgress? {
+        if let entry = readerEntryProgress, entry.key == content.positionKey {
+            return try await sessionRead(entry.cache, force: false) { try await self.readingProgress(content) }
+        }
+        return try await readingProgress(content)
+    }
+
     func createMark(_ mark: ReaderMark, content: ReadingContent, requestID: String? = nil,
                     images: IdeaImageAssociation? = nil) async throws -> ReaderMark {
         let scope = try readingScope(content)
@@ -1675,12 +1698,14 @@ final class BookDockServer {
     func saveProgress(_ anchor: ReaderAnchor, content: ReadingContent, expectedUpdatedAt: Int?, requestID: String) async throws -> ReaderProgress {
         let scope = try readingScope(content)
         guard let accountID, let fraction = anchor.fraction else { throw ServerError.invalidResponse }
-        return try await readingMutation("PUT", ["progress", scope.book], [
+        let progress: ReaderProgress = try await readingMutation("PUT", ["progress", scope.book], [
             "expectedUserId": accountID, "revisionId": scope.revision, "cfi": anchor.cfi,
             "expectedUpdatedAt": expectedUpdatedAt.map { $0 as Any } ?? NSNull(), "requestId": requestID,
             "contentCfi": anchor.cfi, "fraction": fraction, "percent": fraction * 100,
             "chapter": anchor.chapter ?? ""
         ])
+        if readerEntryProgress?.key == content.positionKey { readerEntryProgress = nil }
+        return progress
     }
 
     func setReadStatus(_ status: ReaderReadStatus, content: ReadingContent) async throws {
@@ -1904,6 +1929,8 @@ enum ServerError: LocalizedError {
         return nil
     }
 
+    var deniesAccess: Bool { httpStatus == 401 || httpStatus == 403 }
+
     var detailsData: Data? {
         if case .api(_, _, _, let details) = self { return details }
         return nil
@@ -2033,9 +2060,62 @@ extension BookDockServer {
 
     func aiStatus() async throws -> InstanceAIStatus { try await get(["ai", "status"]) }
 
-    func aiConfiguration() async throws -> InstanceAIConfiguration { try await get(["ai", "config"]) }
+    @MainActor var cachedAIConfiguration: InstanceAIConfiguration? { account == nil ? nil : aiConfigCache.value }
+    @MainActor var cachedAIStatus: InstanceAIStatus? { account == nil ? nil : aiStatusCache.value }
+    @MainActor var cachedNotifications: InteractionPage<ReaderNotification>? { account == nil ? nil : notificationsCache.value }
 
-    func aiProviders() async throws -> [InstanceReaderServiceProvider] { try await get(["ai", "providers"]) }
+    @MainActor
+    func aiConfiguration(force: Bool = false) async throws -> InstanceAIConfiguration {
+        try await sessionRead(aiConfigCache, force: force) { try await self.get(["ai", "config"]) }
+    }
+
+    @MainActor
+    func readerAIStatus(force: Bool = false) async throws -> InstanceAIStatus {
+        try await sessionRead(aiStatusCache, force: force) { try await self.aiStatus() }
+    }
+
+    @MainActor
+    func aiProviders(force: Bool = false) async throws -> [InstanceReaderServiceProvider] {
+        try await sessionRead(aiProvidersCache, force: force) { try await self.get(["ai", "providers"]) }
+    }
+
+    @MainActor
+    func notificationInbox(force: Bool = false) async throws -> InteractionPage<ReaderNotification> {
+        try await sessionRead(notificationsCache, force: force) { try await self.notifications() }
+    }
+
+    @MainActor
+    private func sessionRead<Value>(_ cache: SessionReadCache<Value>, force: Bool,
+                                    fetch: @escaping @MainActor () async throws -> Value) async throws -> Value {
+        guard let account else { throw ServerError.status(401) }
+        let result = try await cache.read(force: force) {
+            let result = try await fetch()
+            guard self.account == account else { throw CancellationError() }
+            return result
+        }
+        guard self.account == account, !Task.isCancelled else { throw CancellationError() }
+        return result
+    }
+
+    @MainActor
+    func clearSessionReads() {
+        invalidateAIReads(discard: true)
+        aiProvidersCache.invalidate(discard: true)
+        invalidateNotificationInbox()
+        readerEntryProgress?.cache.invalidate(discard: true)
+        readerEntryProgress = nil
+    }
+
+    @MainActor
+    private func invalidateAIReads(discard: Bool = false) {
+        aiConfigCache.invalidate(discard: discard)
+        aiStatusCache.invalidate(discard: discard)
+    }
+
+    @MainActor
+    func invalidateNotificationInbox() {
+        notificationsCache.invalidate(discard: true)
+    }
 
     func createAIJob(conversation: ReaderAIConversation, pending: ReaderAIPending, content: ReadingContent) async throws -> InstanceAIJob {
         guard let account, case let .instance(boundAccount, modelID, destinationID) = conversation.destination,
@@ -2116,6 +2196,11 @@ extension BookDockServer {
         guard let account else { throw ServerError.status(401) }
         let value: Value = try await readingMutation(method, resource.route + path, body)
         guard self.account == account else { throw ServerError.status(403) }
+        switch resource {
+        case .aiConnections, .aiModels, .aiConnectionModels, .aiPrompts:
+            if method != "GET" { invalidateAIReads() }
+        default: break
+        }
         return value
     }
 
@@ -2146,7 +2231,9 @@ extension BookDockServer {
     func discoverAIConnectionModels(_ id: String, kind: AIModelKind? = nil) async throws -> [InstanceAIModel] {
         var fields: [String: Any] = [:]
         fields["kind"] = kind?.rawValue
-        return try await readingMutation("POST", ["ai", "connections", id, "discover"], fields)
+        let models: [InstanceAIModel] = try await readingMutation("POST", ["ai", "connections", id, "discover"], fields)
+        invalidateAIReads()
+        return models
     }
 
     func testAIModel(_ id: String) async throws -> InstanceAIModelTest {

@@ -1169,12 +1169,14 @@ private struct ReaderFontSettingsView: View {
                     get: { snapshot.isBoldText },
                     set: { onUpdateFields(["fontWeight": $0 ? 600 : 400]) }
                 ))
+                .tint(nil as Color?)
 
                 if snapshot.isReflowableEPUB {
                     Toggle(bookDockText("覆盖书籍字体"), isOn: Binding(
                         get: { snapshot.overrideBookFont },
                         set: { onUpdateFields(["overrideBookFont": $0]) }
                     ))
+                    .tint(nil as Color?)
                 }
             }
 
@@ -1183,6 +1185,7 @@ private struct ReaderFontSettingsView: View {
                     get: { isBookOverride },
                     set: { onToggleBookOverride($0) }
                 ))
+                .tint(nil as Color?)
             }
         }
         .listStyle(.insetGrouped)
@@ -1407,6 +1410,7 @@ private struct ReaderLayoutSettingsView: View {
                     get: { snapshot.textAlignJustify },
                     set: { onUpdateFields(["textAlignJustify": $0]) }
                 ))
+                .tint(nil as Color?)
             }
 
             Section(bookDockText("页面")) {
@@ -1472,6 +1476,7 @@ private struct ReaderLayoutSettingsView: View {
                         get: { snapshot.overrideBookLayout },
                         set: { onUpdateFields(["overrideBookLayout": $0]) }
                     ))
+                    .tint(nil as Color?)
                 }
             }
 
@@ -1480,6 +1485,7 @@ private struct ReaderLayoutSettingsView: View {
                     get: { isBookOverride },
                     set: { onToggleBookOverride($0) }
                 ))
+                .tint(nil as Color?)
             }
         }
         .listStyle(.insetGrouped)
@@ -1640,6 +1646,7 @@ private struct ReaderDisplaySettingsView: View {
                     get: { snapshot.showHeader },
                     set: { onUpdateFields(["showHeader": $0]) }
                 ))
+                .tint(nil as Color?)
 
                 if snapshot.showHeader {
                     // Intentional iOS adaptation: uses two-char row labels ("左侧/居中/右侧")
@@ -1661,6 +1668,7 @@ private struct ReaderDisplaySettingsView: View {
                     get: { snapshot.showFooter },
                     set: { onUpdateFields(["showFooter": $0]) }
                 ))
+                .tint(nil as Color?)
 
                 if snapshot.showFooter {
                     marginalPicker(bookDockText("左侧"), selection: snapshot.footerLeft) {
@@ -1691,6 +1699,7 @@ private struct ReaderDisplaySettingsView: View {
                     get: { isBookOverride },
                     set: { onToggleBookOverride($0) }
                 ))
+                .tint(nil as Color?)
             }
         }
         .listStyle(.insetGrouped)
@@ -1852,6 +1861,7 @@ private struct ReaderThemeSettingsView: View {
                             get: { snapshot.effectiveHighlightIds.contains(rule.id) },
                             set: { _ in onToggleHighlight(rule.id) }
                         ))
+                        .tint(nil as Color?)
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             if let scope {
                                 Button(bookDockText("删除"), role: .destructive) {
@@ -1868,6 +1878,7 @@ private struct ReaderThemeSettingsView: View {
                     get: { isBookOverride },
                     set: { onToggleBookOverride($0) }
                 ))
+                .tint(nil as Color?)
             }
         }
         .listStyle(.insetGrouped)

@@ -1,3 +1,4 @@
+import CoreText
 import SwiftUI
 
 enum ShareCardTemplate: String, CaseIterable, Identifiable, Codable {
@@ -102,24 +103,79 @@ enum ShareCardBackground: String, CaseIterable, Identifiable, Codable {
     }
 }
 
-enum ShareCardFontStyle: String, CaseIterable, Identifiable, Codable {
-    case serif, sans, rounded
-    var id: String { rawValue }
+struct ShareCardFontOption: Identifiable, Equatable {
+    let id: String
+    let name: String
+}
 
-    var label: String {
-        switch self {
-        case .serif: return bookDockText("衬线")
-        case .sans: return bookDockText("黑体")
-        case .rounded: return bookDockText("圆体")
-        }
+enum ShareCardFontResolver {
+    @MainActor private static var registeredNames: [String: String] = [:]
+
+    static let defaultOptions: [ShareCardFontOption] = ReaderFontOption.systemFonts.map {
+        ShareCardFontOption(id: $0.id, name: $0.name)
     }
 
-    var design: Font.Design {
-        switch self {
-        case .serif: return .serif
-        case .sans: return .default
-        case .rounded: return .rounded
+    @MainActor
+    static func loadOptions(server: BookDockServer?) -> [ShareCardFontOption] {
+        var fonts = ReaderFontOption.systemFonts
+        var existingIDs = Set(fonts.map(\.id))
+
+        let deviceFonts = (try? ReadingResources.deviceFonts()) ?? []
+        for font in deviceFonts where !existingIDs.contains(font.id) {
+            fonts.append(ReaderFontOption(id: font.id, name: font.name, isLatin: false, isServer: true))
+            existingIDs.insert(font.id)
         }
+
+        var fontOrder = ReaderTheme.deviceFontOrder
+        if let account = server?.account, let cached = server?.cachedReaderTheme(account: account) {
+            fontOrder = cached.fontOrder ?? fontOrder
+            let names = cached.availableFontNames ?? [:]
+            for id in cached.availableFonts where !existingIDs.contains(id) && cached.fontAliases?[id] == nil {
+                fonts.append(ReaderFontOption(id: id, name: names[id] ?? id, isLatin: false, isServer: true))
+                existingIDs.insert(id)
+            }
+        }
+
+        let byID = Dictionary(fonts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let ordered = ReaderTheme.orderedFontIDs(fonts.map(\.id), using: fontOrder).compactMap { byID[$0] }
+        return ordered.map { ShareCardFontOption(id: $0.id, name: $0.name) }
+    }
+
+    static func systemDesign(for fontID: String) -> Font.Design {
+        fontID == "serif-en" ? .serif : .default
+    }
+
+    @MainActor
+    static func resolveCustomFontName(for fontID: String, server: BookDockServer?) async -> String? {
+        if ReaderFontOption.systemFonts.contains(where: { $0.id == fontID }) {
+            return nil
+        }
+        let account = server?.account
+        let scopeKey = account.map { ReadingContent.hash([$0.instance.absoluteString, $0.id, fontID]) } ?? "device:" + fontID
+        if let cached = registeredNames[scopeKey] {
+            return cached
+        }
+        let resource: ReaderThemeResource?
+        if let local = try? ReadingResources.resource(kind: "font", id: fontID) {
+            resource = local
+        } else if let server {
+            resource = try? await server.readerThemeResource(kind: "font", id: fontID)
+        } else {
+            resource = nil
+        }
+        guard let resource, !Task.isCancelled, server?.account == account else { return nil }
+        let mime = resource.mime.lowercased()
+        guard !mime.contains("woff"),
+              let provider = CGDataProvider(data: resource.data as CFData),
+              let cgFont = CGFont(provider),
+              let postScriptName = cgFont.postScriptName as String? else {
+            return nil
+        }
+        if UIFont(name: postScriptName, size: 14) == nil {
+            CTFontManagerRegisterGraphicsFont(cgFont, nil)
+        }
+        registeredNames[scopeKey] = postScriptName
+        return postScriptName
     }
 }
 
@@ -155,8 +211,46 @@ struct ShareCardPalette {
 struct ShareCardPrefs: Codable, Equatable {
     var template: ShareCardTemplate = .classic
     var background: ShareCardBackground = .cream
-    var fontStyle: ShareCardFontStyle = .serif
+    var fontId: String = "sans-serif"
     var brand: ShareCardBrand = .en
+
+    private enum CodingKeys: String, CodingKey {
+        case template, background, fontId, fontStyle, brand
+    }
+
+    init(
+        template: ShareCardTemplate = .classic,
+        background: ShareCardBackground = .cream,
+        fontId: String = "sans-serif",
+        brand: ShareCardBrand = .en
+    ) {
+        self.template = template
+        self.background = background
+        self.fontId = fontId
+        self.brand = brand
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        template = try container.decodeIfPresent(ShareCardTemplate.self, forKey: .template) ?? .classic
+        background = try container.decodeIfPresent(ShareCardBackground.self, forKey: .background) ?? .cream
+        brand = try container.decodeIfPresent(ShareCardBrand.self, forKey: .brand) ?? .en
+        if let decodedFontId = try container.decodeIfPresent(String.self, forKey: .fontId), !decodedFontId.isEmpty {
+            fontId = decodedFontId
+        } else if let legacyStyle = try container.decodeIfPresent(String.self, forKey: .fontStyle) {
+            fontId = legacyStyle == "serif" ? "serif-en" : "sans-serif"
+        } else {
+            fontId = "sans-serif"
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(template, forKey: .template)
+        try container.encode(background, forKey: .background)
+        try container.encode(fontId, forKey: .fontId)
+        try container.encode(brand, forKey: .brand)
+    }
 
     private static let storageKey = "bd-share-card-prefs"
 
@@ -244,13 +338,14 @@ private extension Color {
 struct ShareCardCanvas: View {
     let source: ReaderShareSource
     let prefs: ShareCardPrefs
+    var resolvedFontName: String? = nil
 
     private var palette: ShareCardPalette {
         prefs.background.palette
     }
 
     private var model: ShareCardRenderModel {
-        ShareCardRenderModel(source: source, prefs: prefs)
+        ShareCardRenderModel(source: source, prefs: prefs, resolvedFontName: resolvedFontName)
     }
 
     var body: some View {
@@ -276,6 +371,7 @@ struct ShareCardCanvas: View {
 private struct ShareCardRenderModel {
     let source: ReaderShareSource
     let prefs: ShareCardPrefs
+    let resolvedFontName: String?
     let palette: ShareCardPalette
     let isIdea: Bool
     let bodyText: String
@@ -284,9 +380,10 @@ private struct ShareCardRenderModel {
     let writtenAtText: String?
     let writtenAtCnText: String?
 
-    init(source: ReaderShareSource, prefs: ShareCardPrefs) {
+    init(source: ReaderShareSource, prefs: ShareCardPrefs, resolvedFontName: String? = nil) {
         self.source = source
         self.prefs = prefs
+        self.resolvedFontName = resolvedFontName
         self.palette = prefs.background.palette
 
         let trimmedNote = source.note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -319,6 +416,17 @@ private struct ShareCardRenderModel {
             self.writtenAtText = nil
             self.writtenAtCnText = nil
         }
+    }
+
+    var fontDesign: Font.Design {
+        ShareCardFontResolver.systemDesign(for: prefs.fontId)
+    }
+
+    func font(size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        if let resolvedFontName {
+            return .custom(resolvedFontName, size: size).weight(weight)
+        }
+        return .system(size: size, weight: weight, design: fontDesign)
     }
 
     private static func formatChineseDate(_ date: Date) -> String {
@@ -400,17 +508,17 @@ private struct CalendarShareCard: View {
                 .padding(.bottom, 22)
 
             Text(day)
-                .font(.system(size: 86, weight: .semibold, design: model.prefs.fontStyle.design))
+                .font(model.font(size: 86, weight: .semibold))
                 .monospacedDigit()
                 .lineLimit(1)
 
             Text(monthYear)
-                .font(.system(size: 18, weight: .bold, design: model.prefs.fontStyle.design))
+                .font(model.font(size: 18, weight: .bold))
                 .tracking(4.5)
                 .padding(.top, 8)
 
             Text(weekday)
-                .font(.system(size: 11, weight: .medium, design: model.prefs.fontStyle.design))
+                .font(model.font(size: 11, weight: .medium))
                 .tracking(2.5)
                 .foregroundStyle(model.palette.sub.opacity(0.8))
                 .padding(.top, 6)
@@ -471,7 +579,7 @@ private struct InkShareCard: View {
                     .padding(.top, 20)
             } else if let chapter = model.source.chapter, !chapter.isEmpty {
                 Text(chapter)
-                    .font(.system(size: 12, design: model.prefs.fontStyle.design))
+                    .font(model.font(size: 12))
                     .foregroundStyle(model.palette.sub.opacity(0.8))
                     .padding(.top, 18)
             }
@@ -581,7 +689,7 @@ private struct BrocadeShareCard: View {
 
             if let chapter = model.source.chapter, !chapter.isEmpty {
                 Text(chapter)
-                    .font(.system(size: 12, design: model.prefs.fontStyle.design))
+                    .font(model.font(size: 12))
                     .foregroundStyle(model.palette.sub.opacity(0.8))
                     .padding(.top, 18)
             }
@@ -608,7 +716,7 @@ private struct ShareBodyText: View {
 
     var body: some View {
         Text(model.bodyText)
-            .font(.system(size: model.bodyFontSize, design: model.prefs.fontStyle.design))
+            .font(model.font(size: model.bodyFontSize))
             .lineSpacing(model.bodyFontSize * 0.52)
             .multilineTextAlignment(centered ? .center : .leading)
             .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
@@ -627,7 +735,7 @@ private struct ShareQuoteBlock: View {
                 .foregroundStyle(model.palette.watermark)
 
             Text(quote)
-                .font(.system(size: 14.5, design: model.prefs.fontStyle.design))
+                .font(model.font(size: 14.5))
                 .lineSpacing(6)
                 .foregroundStyle(model.palette.sub)
                 .multilineTextAlignment(centered ? .center : .leading)
@@ -644,16 +752,16 @@ private struct ShareAttributionBlock: View {
         VStack(alignment: centered ? .center : .leading, spacing: 4) {
             HStack(spacing: 4) {
                 Text(model.source.title)
-                    .font(.system(size: 13.5, weight: .semibold, design: model.prefs.fontStyle.design))
+                    .font(model.font(size: 13.5, weight: .semibold))
                 if let chapter = model.source.chapter, !chapter.isEmpty {
                     Text("· \(chapter)")
-                        .font(.system(size: 12, design: model.prefs.fontStyle.design))
+                        .font(model.font(size: 12))
                         .foregroundStyle(model.palette.sub.opacity(0.75))
                 }
             }
             if let author = model.source.author, !author.isEmpty {
                 Text(author)
-                    .font(.system(size: 12, design: model.prefs.fontStyle.design))
+                    .font(model.font(size: 12))
                     .foregroundStyle(model.palette.sub.opacity(0.85))
             }
         }
@@ -683,10 +791,10 @@ private struct ShareIdentityHeader: View {
             VStack(alignment: .leading, spacing: 10) {
                 if showAvatar { avatarBadge }
                 Text(name)
-                    .font(.system(size: 17, weight: .semibold, design: model.prefs.fontStyle.design))
+                    .font(model.font(size: 17, weight: .semibold))
                 if let dateLabel {
                     Text(dateLabel)
-                        .font(.system(size: 12.5, design: model.prefs.fontStyle.design))
+                        .font(model.font(size: 12.5))
                         .foregroundStyle(model.palette.sub.opacity(0.8))
                 }
             }
@@ -695,10 +803,10 @@ private struct ShareIdentityHeader: View {
                 if showAvatar { avatarBadge }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(name)
-                        .font(.system(size: 16, weight: .semibold, design: model.prefs.fontStyle.design))
+                        .font(model.font(size: 16, weight: .semibold))
                     if let dateLabel {
                         Text(dateLabel)
-                            .font(.system(size: 12, design: model.prefs.fontStyle.design))
+                            .font(model.font(size: 12))
                             .foregroundStyle(model.palette.sub.opacity(0.8))
                     }
                 }
@@ -709,7 +817,7 @@ private struct ShareIdentityHeader: View {
     private var avatarBadge: some View {
         let initial = name.first.map(String.init) ?? "书"
         return Text(initial)
-            .font(.system(size: 16, weight: .medium, design: model.prefs.fontStyle.design))
+            .font(model.font(size: 16, weight: .medium))
             .foregroundStyle(model.palette.text)
             .frame(width: 38, height: 38)
             .background(model.palette.watermark.opacity(0.24), in: Circle())
@@ -724,9 +832,7 @@ private struct ShareVerticalHeader: View {
         HStack(alignment: .top, spacing: 14) {
             VerticalTextColumn(
                 text: model.source.title,
-                fontSize: 22,
-                weight: .semibold,
-                design: model.prefs.fontStyle.design,
+                font: model.font(size: 22, weight: .semibold),
                 color: model.palette.text
             )
 
@@ -735,9 +841,7 @@ private struct ShareVerticalHeader: View {
                     if let author = model.source.author, !author.isEmpty {
                         VerticalTextColumn(
                             text: author,
-                            fontSize: 13,
-                            weight: .regular,
-                            design: model.prefs.fontStyle.design,
+                            font: model.font(size: 13, weight: .regular),
                             color: model.palette.sub.opacity(0.85)
                         )
                     }
@@ -754,9 +858,7 @@ private struct ShareVerticalHeader: View {
         let sealText = String(raw.prefix(2))
         return VerticalTextColumn(
             text: sealText,
-            fontSize: 10,
-            weight: .medium,
-            design: .serif,
+            font: .system(size: 10, weight: .medium, design: .serif),
             color: Color(red: 1.0, green: 0.98, blue: 0.94)
         )
         .padding(.horizontal, 4)
@@ -823,9 +925,7 @@ private struct ShareBrandMark: View {
 
 private struct VerticalTextColumn: View {
     let text: String
-    let fontSize: CGFloat
-    let weight: Font.Weight
-    let design: Font.Design
+    let font: Font
     let color: Color
 
     private var columns: [[Character]] {
@@ -843,7 +943,7 @@ private struct VerticalTextColumn: View {
                 VStack(spacing: 2) {
                     ForEach(Array(col.enumerated()), id: \.offset) { _, ch in
                         Text(String(ch))
-                            .font(.system(size: fontSize, weight: weight, design: design))
+                            .font(font)
                             .foregroundStyle(color)
                     }
                 }

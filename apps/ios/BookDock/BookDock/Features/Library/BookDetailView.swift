@@ -312,6 +312,11 @@ struct BookDetailView: View {
             sharedDetailMetadata = nil
             await loadServerDetailIfNeeded()
         }
+        .task(id: [book.id, book.serverBook?.revisionId], priority: .utility) {
+            if let server = model.server, let serverBook = book.serverBook {
+                await server.prefetchReaderProgress(for: serverBook)
+            }
+        }
     }
 
     @ViewBuilder
@@ -535,11 +540,16 @@ struct BookDetailView: View {
 
     private var heroSection: some View {
         VStack(spacing: 0) {
-            BookCoverView(book: book, server: model.server)
-                .frame(width: 116)
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.45 : 0.16), radius: 16, y: 10)
-                .shadow(color: .black.opacity(0.06), radius: 3, y: 2)
-                .padding(.top, 10)
+            BookCoverView(
+                book: book,
+                server: model.server,
+                displayMode: .fullBottom,
+                cornerRadius: 12
+            )
+                .frame(width: 144)
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.45 : 0.14), radius: 18, y: 10)
+                .shadow(color: .black.opacity(0.05), radius: 3, y: 2)
+                .padding(.top, 12)
 
                 VStack(spacing: 4) {
                     if let seriesBadge, let series = effectiveMetadata.series, !series.isEmpty {
@@ -597,13 +607,13 @@ struct BookDetailView: View {
                             .padding(.top, 4)
                     }
                 }
-                .padding(.top, 18)
+                .padding(.top, 20)
                 .padding(.horizontal, 12)
 
                 heroActionRow
-                .padding(.top, 20)
+                .padding(.top, 18)
                 .padding(.horizontal, 20)
-                .padding(.bottom, 16)
+                .padding(.bottom, 18)
             }
             .frame(maxWidth: .infinity)
             .overlay(alignment: .bottom) {

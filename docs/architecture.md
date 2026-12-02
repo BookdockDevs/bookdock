@@ -2369,6 +2369,10 @@ Online iOS full-book search uses the revision-bound server search stream, includ
 
 ### iOS settings ownership
 
+Account-backed iOS screens distinguish an unresolved read, a successful empty result, and a failed refresh. Lightweight AI settings and notification snapshots live in the active connection's memory. Screens can render a previous successful result while revalidating it. Requests for the same resource share in-flight work, and a successful write invalidates the affected reads. Session changes and access-denied responses discard affected snapshots. Cached AI configuration never changes the destination of an existing conversation or a settings write.
+
+The iOS book-detail screen can warm the current revision's reading progress in the active connection. Reader entry still checks the current publication and compares the progress response with local changes before applying it.
+
 Device preferences persist through sign-in, sign-out, and account switches. Examples include the default import destination, current reading layout, and automatic timer switch. The timer switch governs capture on the device. Captured time follows book identity.
 
 Preferences that support both standalone and connected use share one control per task. Title cleanup and trash retention use device values when signed out and the current account's values when signed in. Signing out restores the previous standalone value. An edit writes only to the active scope. Reads during a temporary disconnect can use the current account's cache, scoped by instance and account. A failed write preserves the previous value and provides feedback.

@@ -78,18 +78,6 @@ struct BookGridCard: View {
 
                 Spacer(minLength: 4)
 
-                if book.isDevice {
-                    Image(systemName: "iphone")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel(bookDockText("本机"))
-                } else if !book.isDownloaded && model.isConnected {
-                    Image(systemName: "icloud")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel(bookDockText("云端"))
-                }
-
                 if !isSelecting {
                     Menu {
                         BookContextMenuContent(
@@ -142,7 +130,12 @@ struct BookListRow: View {
                             .foregroundStyle(isSelected ? Color.primary : Color.secondary.opacity(0.6))
                     }
 
-                    BookCoverView(book: book, server: model.server, compact: true)
+                    BookCoverView(
+                        book: book,
+                        server: model.server,
+                        compact: true,
+                        displayMode: model.appPreferences.coverDisplayMode
+                    )
                         .frame(width: 54)
                         .opacity(book.isHidden ? 0.65 : 1)
                         .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
@@ -180,18 +173,6 @@ struct BookListRow: View {
                             }
 
                             Spacer(minLength: 4)
-
-                            if book.isDevice {
-                                Image(systemName: "iphone")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .accessibilityLabel(bookDockText("本机"))
-                            } else if !book.isDownloaded && model.isConnected {
-                                Image(systemName: "icloud")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .accessibilityLabel(bookDockText("云端"))
-                            }
                         }
                         .padding(.top, 2)
                     }

@@ -163,6 +163,7 @@ struct ReaderBookReplacementsSheet: View {
                 set: { next in runBusy { try await onToggleBookRule(rule, next) } }
             ))
             .labelsHidden()
+            .tint(nil as Color?)
             .disabled(!canEditBookRules || busy)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -230,6 +231,7 @@ struct ReaderBookReplacementsSheet: View {
                 set: { next in runBusy { try await onToggleOverride(rule, next) } }
             ))
             .labelsHidden()
+            .tint(nil as Color?)
             .disabled(busy)
         }
     }
@@ -392,6 +394,7 @@ struct ReaderSelectionReplacementSheet: View {
 
                     if mode != .point {
                         Toggle(bookDockText("使用正则表达式"), isOn: $isRegex)
+                            .tint(nil as Color?)
                         Picker(bookDockText("作用范围"), selection: $applyTo) {
                             Text(bookDockText("正文")).tag("content")
                             Text(bookDockText("标题")).tag("title")

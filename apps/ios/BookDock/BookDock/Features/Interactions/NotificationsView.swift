@@ -8,6 +8,8 @@ struct NotificationsView: View {
     @State private var page = 1
     @State private var hasMore = false
     @State private var loading = false
+    @State private var loaded = false
+    @State private var reloadID = UUID()
     @State private var loadingMore = false
     @State private var mutating = false
     @State private var errorMessage: String?
@@ -19,6 +21,12 @@ struct NotificationsView: View {
         self.previewEntries = previewEntries
         if let previewEntries {
             _entries = State(initialValue: previewEntries)
+            _loaded = State(initialValue: true)
+        } else if let cached = model.server?.cachedNotifications {
+            _entries = State(initialValue: cached.entries)
+            _page = State(initialValue: cached.page)
+            _hasMore = State(initialValue: cached.hasMore)
+            _loaded = State(initialValue: true)
         }
     }
 
@@ -36,10 +44,10 @@ struct NotificationsView: View {
 
     var body: some View {
         Group {
-            if loading && entries.isEmpty {
+            if !loaded && errorMessage == nil {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if entries.isEmpty && errorMessage == nil {
+            } else if loaded && entries.isEmpty && errorMessage == nil {
                 ContentUnavailableView(
                     bookDockText("暂无消息通知"),
                     systemImage: "bell.slash"
@@ -90,6 +98,8 @@ struct NotificationsView: View {
                             Text(errorMessage)
                                 .font(.footnote)
                                 .foregroundStyle(.red)
+                            Button(bookDockText("重试")) { Task { await reload(force: true) } }
+                                .disabled(loading)
                         }
                     }
                 }
@@ -127,7 +137,7 @@ struct NotificationsView: View {
         }
         .refreshable {
             guard previewEntries == nil else { return }
-            await reload()
+            await reload(force: true)
         }
     }
 
@@ -186,32 +196,45 @@ struct NotificationsView: View {
         return date.formatted(.dateTime.month().day().hour().minute())
     }
 
-    private func reload() async {
+    private func reload(force: Bool = false) async {
         guard let server = model.server else { return }
+        let id = UUID()
+        reloadID = id
         loading = true
-        errorMessage = nil
-        defer { loading = false }
+        defer { if reloadID == id { loading = false } }
         do {
-            let result = try await server.notifications(page: 1, unreadOnly: false)
+            let result = try await server.notificationInbox(force: force)
+            guard reloadID == id, model.server === server, !Task.isCancelled else { return }
             entries = result.entries
             page = result.page
             hasMore = result.hasMore
+            loaded = true
+            errorMessage = nil
             await model.refreshUnreadNotifications()
         } catch {
+            guard reloadID == id, model.server === server, !Task.isCancelled, !(error is CancellationError) else { return }
+            if (error as? ServerError)?.deniesAccess == true {
+                entries = []
+                loaded = false
+                hasMore = false
+            }
             errorMessage = error.localizedDescription
         }
     }
 
     private func loadNextPage() async {
-        guard let server = model.server, hasMore, !loadingMore else { return }
+        guard let server = model.server, hasMore, !loading, !loadingMore else { return }
+        let id = reloadID
         loadingMore = true
         defer { loadingMore = false }
         do {
             let result = try await server.notifications(page: page + 1, unreadOnly: false)
+            guard reloadID == id, model.server === server, !Task.isCancelled else { return }
             entries.append(contentsOf: result.entries)
             page = result.page
             hasMore = result.hasMore
         } catch {
+            guard reloadID == id, model.server === server, !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -223,9 +246,10 @@ struct NotificationsView: View {
             defer { mutating = false }
             do {
                 let target = try await server.notificationTarget(entry.id)
-                if entry.readAt == nil {
-                    try? await server.setNotificationRead(entry.id, read: true)
+                guard model.server === server else { return }
+                if entry.readAt == nil, let _ = try? await server.setNotificationRead(entry.id, read: true) {
                     await model.refreshUnreadNotifications()
+                    guard model.server === server else { return }
                     if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
                         let old = entries[idx]
                         entries[idx] = ReaderNotification(
@@ -267,6 +291,7 @@ struct NotificationsView: View {
             defer { mutating = false }
             do {
                 try await server.setNotificationRead(entry.id, read: entry.readAt == nil)
+                guard model.server === server else { return }
                 await reload()
             } catch {
                 errorMessage = error.localizedDescription
@@ -281,6 +306,7 @@ struct NotificationsView: View {
             defer { mutating = false }
             do {
                 try await server.deleteNotification(entry.id)
+                guard model.server === server else { return }
                 entries.removeAll { $0.id == entry.id }
                 await model.refreshUnreadNotifications()
             } catch {
@@ -296,6 +322,7 @@ struct NotificationsView: View {
             defer { mutating = false }
             do {
                 try await server.markAllNotificationsRead()
+                guard model.server === server else { return }
                 await reload()
             } catch {
                 errorMessage = error.localizedDescription

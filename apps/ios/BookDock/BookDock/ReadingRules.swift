@@ -191,9 +191,19 @@ enum ReadingRules {
                 return cachedReplacements(for: content, server: server)
             } catch { accountRules = [] }
         } else { accountRules = [] }
-        guard case .device(let id, _) = content else {
+        guard case .device = content else {
             return accountRules.filter { $0.matchType != "point" || $0.locationAvailable != false }
         }
+        return deviceReplacements(for: content, accountRules: accountRules, account: account)
+    }
+
+    static func cachedDeviceReplacements(for content: ReadingContent, server: BookDockServer?) -> [ReaderReplacementRule] {
+        deviceReplacements(for: content, accountRules: server?.cachedGlobalReplacementRules() ?? [], account: server?.account)
+    }
+
+    private static func deviceReplacements(for content: ReadingContent, accountRules: [ReaderReplacementRule],
+                                           account: ServerAccount?) -> [ReaderReplacementRule] {
+        guard case .device(let id, _) = content else { return [] }
         let device = (try? deviceRules()) ?? DeviceRules()
         let overrides = device.overrides[content.bookKey] ?? [:]
         let local = device.replacements.filter { rule in
@@ -403,6 +413,11 @@ extension BookDockServer {
 
     func globalReplacementRules() async throws -> [ReaderReplacementRule] {
         try await accountRuleCatalog(.replacements).filter { $0.matchType == "pattern" && $0.bookId == nil }
+    }
+
+    func cachedGlobalReplacementRules() -> [ReaderReplacementRule] {
+        guard let account, let rules: [ReaderReplacementRule] = cachedRuleCatalog(.replacements, account: account) else { return [] }
+        return rules.filter { $0.matchType == "pattern" && $0.bookId == nil }
     }
 
     func deleteReplacement(_ id: String) async throws {

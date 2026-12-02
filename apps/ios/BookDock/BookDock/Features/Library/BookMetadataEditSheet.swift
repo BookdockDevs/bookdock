@@ -1076,6 +1076,7 @@ private struct MetadataLookupDetailView: View {
 
             if candidate.coverURL != nil {
                 Toggle(bookDockText("应用封面"), isOn: $applyCover)
+                    .tint(nil as Color?)
             }
         }
     }
@@ -1134,6 +1135,7 @@ private struct MetadataLookupDetailView: View {
                 }
             }
         }
+        .tint(nil as Color?)
     }
 
     private var applySection: some View {

@@ -89,6 +89,8 @@ export default function BookCoverEditor({
           coverSrc={coverRemovalPending ? null : pendingCoverFile ? coverPreviewUrl : coverSrc}
           coverPaletteId={coverPaletteId}
           spine={false}
+          coverFit="full"
+          frameless
         />
         {toolbarVisible && <div
           className={cn(

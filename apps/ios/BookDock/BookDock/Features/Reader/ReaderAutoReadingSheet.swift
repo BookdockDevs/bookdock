@@ -227,6 +227,7 @@ struct ReaderAutoReadingSheet: View {
                                 preferences.showProgressBar = next
                             }
                         ))
+                        .tint(nil as Color?)
                     }
                 }
 

@@ -102,6 +102,7 @@ struct BookCoverView: View {
     var paletteOverride: String? = nil
     var archiveCover = false
     var importedCoverURL: URL? = nil
+    var cornerRadius: CGFloat? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var archiveDeviceCover: (id: UUID, image: UIImage)?
@@ -131,13 +132,13 @@ struct BookCoverView: View {
     }
 
     var body: some View {
-        let radius: CGFloat = compact ? 6 : 10
+        let radius: CGFloat = cornerRadius ?? (compact ? 6 : 10)
         let ratio: CGFloat = compact ? (2.0 / 3.0) : displayMode.aspectRatio
         Color.clear
             .aspectRatio(ratio, contentMode: .fit)
             .overlay(alignment: .bottom) {
                 if let displayedImage {
-                    if !compact && displayMode.cropsToFill {
+                    if displayMode.cropsToFill {
                         GeometryReader { geo in
                             Image(uiImage: displayedImage)
                                 .resizable()

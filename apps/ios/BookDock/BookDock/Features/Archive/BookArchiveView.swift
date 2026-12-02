@@ -345,7 +345,7 @@ struct BookArchiveView: View {
                 }
             }
             .sheet(item: $shareDraft) { item in
-                ReaderShareSheet(source: item.source)
+                ReaderShareSheet(source: item.source, server: model.server)
             }
             .sheet(isPresented: $showLocator) {
                 if let server = model.server, let archiveID = entry.serverBookID {
@@ -405,11 +405,7 @@ struct BookArchiveView: View {
                 }
                 .pickerStyle(.segmented)
 
-                if loading && detail == nil && previewDetail == nil {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 36)
-                } else if let errorMessage, detail == nil && previewDetail == nil {
+                if let errorMessage, detail == nil && previewDetail == nil {
                     VStack(spacing: 10) {
                         Text(errorMessage)
                             .font(.subheadline)
@@ -422,6 +418,10 @@ struct BookArchiveView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 32)
+                } else if detail == nil && !isPreview {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 36)
                 } else if segment == .notes {
                     notesContent
                 } else {
@@ -435,6 +435,7 @@ struct BookArchiveView: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle(bookDockText("阅读档案"))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarRole(.editor)
         .tint(.primary)
     }
 
@@ -1665,16 +1666,26 @@ struct BookArchiveView: View {
         defer { loading = false }
         do {
             let loaded = try await model.loadArchiveDetail(for: entry, scope: scope)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, entry.isDevice || model.server?.account == archiveAccount else { return }
             detail = loaded
             loadedSessions = loaded.sessions
             nextSessionCursor = loaded.nextSessionCursor
             loadMoreError = nil
             if loaded.sourceAvailable, let id = entry.serverBookID, let server = model.server {
-                chapters = (try? await server.archiveChapters(bookID: id)) ?? []
+                if let fetched = try? await server.archiveChapters(bookID: id),
+                   model.server === server, server.account == archiveAccount, !Task.isCancelled {
+                    chapters = fetched
+                }
             }
         } catch {
-            if !Task.isCancelled { errorMessage = error.localizedDescription }
+            guard !Task.isCancelled, entry.isDevice || model.server?.account == archiveAccount else { return }
+            if (error as? ServerError)?.deniesAccess == true {
+                detail = nil
+                loadedSessions = []
+                nextSessionCursor = nil
+                chapters = []
+            }
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -2212,6 +2223,7 @@ struct ArchiveTimeFormSheet: View {
                         displayedComponents: recordStartTime ? [.date, .hourAndMinute] : .date
                     )
                     Toggle(bookDockText("记录开始时间"), isOn: $recordStartTime.animation(.easeInOut(duration: 0.2)))
+                        .tint(nil as Color?)
                 }
 
                 Section(bookDockText("阅读进度")) {
@@ -2261,6 +2273,7 @@ struct ArchiveTimeFormSheet: View {
 
                     if isArchiveCreate {
                         Toggle(bookDockText("同时标记为已读完"), isOn: $markFinished)
+                            .tint(nil as Color?)
                     }
                 }
 

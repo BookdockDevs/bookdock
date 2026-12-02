@@ -45,6 +45,15 @@
 "已下载" = "Downloaded";
 "已下载《%@》供离线阅读" = "Downloaded “%@” for offline reading";
 "离线书籍" = "Offline Books";
+"存储管理" = "Storage";
+"清空离线" = "Clear Offline";
+"暂无本地与离线书籍" = "No Local or Offline Books";
+"本机导入的书籍与已下载的离线书籍会显示在这里。" = "Imported local books and downloaded offline books appear here.";
+"移除离线缓存仅删除本机副本，云端书库不受影响。" = "Removing offline cache only deletes local copies. Your cloud library is unaffected.";
+"删除本机书籍会将其移入「最近删除」。" = "Deleting a local book moves it to Recently Deleted.";
+"移入「最近删除」？" = "Move to Recently Deleted?";
+"移至最近删除" = "Move to Recently Deleted";
+"《%@》将移入「最近删除」，可在保留期内恢复。" = "“%@” will be moved to Recently Deleted and can be restored during the retention period.";
 "共 %lld 本" = "%lld books";
 "清空" = "Clear All";
 "移除全部离线书籍" = "Remove All Offline Books";
@@ -164,7 +173,6 @@
 "高亮" = "Highlight";
 "默认添加位置" = "Default import destination";
 
-"外观与语言" = "Appearance and language";
 "外观" = "Appearance";
 "语言" = "Language";
 "同步状态" = "Sync status";
@@ -426,6 +434,7 @@
 "今日 %@ · 较上周 +%@" = "Today %@ · +%@ vs last wk";
 "较上周 %@%@" = "%@%@ vs last wk";
 "本周尚未开始阅读" = "No reading yet this week";
+"今日尚未开始阅读" = "No reading yet today";
 "累计 %@" = "Total %@";
 "%lld 条笔记" = "%lld notes";
 "0分钟" = "0m";
@@ -894,7 +903,6 @@
 "显示名称" = "Display Name";
 "模型 ID" = "Model ID";
 "指令名称" = "Command Name";
-"适用场景" = "Scope";
 "通用" = "General";
 "划词" = "Selection";
 "提示词" = "Prompt";
@@ -1025,9 +1033,9 @@
 "写下你的想法…" = "Write your thought…";
 "写于 %@" = "Written on %@";
 "写于 %@年%@月%@日" = "Written on %@/%@/%@";
+"书摘" = "Excerpt";
 "分享" = "Share";
 "删除 (%lld)" = "Delete (%lld)";
-"圆体" = "Rounded";
 "墨黑" = "Ink Black";
 "多选" = "Select Multiple";
 "字体与水印" = "Font and Watermark";
@@ -1080,7 +1088,6 @@
 "经典" = "Classic";
 "编辑信息" = "Edit Details";
 "自动分章" = "Automatic Chapter Splitting";
-"藏书目录" = "Library Directory";
 "补录" = "Add Record";
 "衬线" = "Serif";
 "还没有阅读数据" = "No reading data yet";

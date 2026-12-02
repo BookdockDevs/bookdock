@@ -84,6 +84,7 @@ struct TocRulesSettingsView: View {
                             set: { next in toggleRule(rule, enabled: next) }
                         ))
                         .labelsHidden()
+                        .tint(nil as Color?)
                     }
                     .swipeActions(edge: .leading, allowsFullSwipe: false) {
                         if rule.account == nil, let server = model.server {
@@ -502,6 +503,7 @@ struct TocRuleEditorSheet: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                         Toggle(bookDockText("启用此层级"), isOn: $drafts[index].enabled)
+                            .tint(nil as Color?)
                     } header: {
                         HStack {
                             Text(String(format: bookDockText("第 %lld 级标题"), index + 1))
@@ -725,6 +727,7 @@ struct ReplacementsSettingsView: View {
                             set: { next in toggleRule(row, enabled: next) }
                         ))
                         .labelsHidden()
+                        .tint(nil as Color?)
                     }
                     .swipeActions(edge: .leading, allowsFullSwipe: false) {
                         if row.account == nil, let server = model.server {
@@ -1085,6 +1088,7 @@ struct ReplacementRuleEditorSheet: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     Toggle(bookDockText("使用正则表达式"), isOn: $isRegex)
+                        .tint(nil as Color?)
                     Picker(bookDockText("作用范围"), selection: $applyTo) {
                         Text(bookDockText("正文")).tag("content")
                         Text(bookDockText("标题")).tag("title")
@@ -1094,6 +1098,7 @@ struct ReplacementRuleEditorSheet: View {
 
                 Section {
                     Toggle(bookDockText("启用规则"), isOn: $enabled)
+                        .tint(nil as Color?)
                 }
 
                 if let errorMessage {

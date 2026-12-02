@@ -228,7 +228,7 @@ final class RemoteReadingStore: ObservableObject {
         try require(server)
         let bookID = try bookID(for: content)
         let previousVersion = try state(bookID).snapshot?.progress?.updatedAt
-        let progress = try await server.readingProgress(content)
+        let progress = try await server.readerOpeningProgress(content)
         try require(server)
         var book = try state(bookID)
         let observed = book.snapshot?.progress

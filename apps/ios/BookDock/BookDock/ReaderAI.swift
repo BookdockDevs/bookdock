@@ -386,7 +386,7 @@ final class ReaderAI {
                 guard server.account == account else { throw ReaderServiceError.unavailable }
                 if conversation.destination.source == .instance { instancePromptID = id }
             }
-            guard let definition, definition.scope != .selection || !context.selection.isEmpty else { throw ReaderServiceError.unavailable }
+            guard let definition else { throw ReaderServiceError.unavailable }
             text = definition.prompt
         }
         guard !text.isEmpty, text.utf16.count <= 50_000 else { throw ReaderServiceError.invalidInput }

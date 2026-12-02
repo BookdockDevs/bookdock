@@ -33,6 +33,11 @@ struct SettingsView: View {
             .task {
                 try? await model.refreshSettingsData()
             }
+            .task(id: model.server.map(ObjectIdentifier.init), priority: .utility) {
+                if let server = model.server, server.account != nil {
+                    _ = try? await server.aiConfiguration()
+                }
+            }
             .alert(bookDockText("退出当前实例？"), isPresented: $confirmingLogout) {
                 Button(bookDockText("退出登录"), role: .destructive) {
                     Task { await model.logout() }
@@ -78,6 +83,7 @@ struct SettingsView: View {
 
                 NavigationLink {
                     NotificationsView(model: model)
+                        .id(model.server.map(ObjectIdentifier.init))
                 } label: {
                     HStack {
                         Label(bookDockText("消息通知"), systemImage: "bell")
@@ -157,7 +163,7 @@ struct SettingsView: View {
     }
 
     private var appearanceAndLanguageSection: some View {
-        Section(bookDockText("外观与语言")) {
+        Section(bookDockText("通用")) {
             Picker(bookDockText("外观"), selection: $model.appPreferences.appearance) {
                 Text(bookDockText("跟随系统")).tag(AppPreferences.Appearance.automatic)
                 Text(bookDockText("浅色")).tag(AppPreferences.Appearance.light)
@@ -205,12 +211,6 @@ struct SettingsView: View {
                 )
             )
 
-            NavigationLink {
-                DirectorySortSettingsView(model: model)
-            } label: {
-                Text(bookDockText("藏书目录"))
-            }
-
             Picker(
                 bookDockText("回收站自动清理"),
                 selection: Binding(
@@ -234,6 +234,7 @@ struct SettingsView: View {
             if model.isConnected && model.server != nil {
                 NavigationLink {
                     ThirdPartyServicesSettingsView(model: model)
+                        .id(model.server.map(ObjectIdentifier.init))
                 } label: {
                     Text(bookDockText("三方服务"))
                 }
@@ -259,6 +260,7 @@ struct SettingsView: View {
 
             NavigationLink {
                 AISettingsView(server: model.server)
+                    .id(model.server.map(ObjectIdentifier.init))
             } label: {
                 Text(bookDockText("AI 助手"))
             }
@@ -267,18 +269,15 @@ struct SettingsView: View {
 
     private var storageSection: some View {
         let usage = currentStorageUsage
+        let totalCount = model.deviceBooks.count + usage.downloads.count
+        let totalBytes = usage.deviceBytes + usage.downloadedBytes
         return Section(bookDockText("存储与离线")) {
-            LabeledContent(
-                bookDockText("本机书籍"),
-                value: "\(model.deviceBooks.count) · \(formatBytes(usage.deviceBytes))"
-            )
-
             NavigationLink {
                 OfflineDownloadsView(model: model)
             } label: {
                 LabeledContent(
-                    bookDockText("离线书籍"),
-                    value: "\(usage.downloads.count) · \(formatBytes(usage.downloadedBytes))"
+                    bookDockText("存储管理"),
+                    value: "\(totalCount) · \(formatBytes(totalBytes))"
                 )
             }
         }
@@ -372,6 +371,8 @@ struct ThirdPartyServicesSettingsView: View {
     @State private var personalSources: [PersonalMetadataSource] = []
     @State private var sourceIcons: [String: UIImage] = [:]
     @State private var loading = false
+    @State private var sourcesLoaded = false
+    @State private var sourcesLoadError: String?
     @State private var editingService: ServiceDescriptor?
     @State private var showGitHubInstall = false
     @State private var githubURLText = ""
@@ -413,6 +414,7 @@ struct ThirdPartyServicesSettingsView: View {
         self.isPreviewSeeded = true
         _config = State(initialValue: previewConfig)
         _personalSources = State(initialValue: previewSources)
+        _sourcesLoaded = State(initialValue: true)
     }
 
     var body: some View {
@@ -537,13 +539,13 @@ struct ThirdPartyServicesSettingsView: View {
 
     private var sourcesSection: some View {
         Section {
-            if loading && personalSources.isEmpty {
+            if !sourcesLoaded && sourcesLoadError == nil {
                 HStack {
                     Spacer()
                     ProgressView()
                     Spacer()
                 }
-            } else if personalSources.isEmpty {
+            } else if sourcesLoaded && personalSources.isEmpty && sourcesLoadError == nil {
                 Text(bookDockText("暂无已安装的个人刮削源"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -588,6 +590,15 @@ struct ThirdPartyServicesSettingsView: View {
                     }
                 }
             }
+            if let sourcesLoadError {
+                HStack {
+                    Text(sourcesLoadError).font(.footnote).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(bookDockText("重试")) { Task { await loadData() } }
+                        .buttonStyle(.borderless)
+                        .disabled(loading)
+                }
+            }
         } header: {
             Text(bookDockText("刮削源"))
         }
@@ -626,24 +637,42 @@ struct ThirdPartyServicesSettingsView: View {
     }
 
     private func loadData() async {
-        guard let server = model.server else { return }
+        guard let server = model.server, !loading else { return }
         loading = true
         defer { loading = false }
 
+        async let cfg = server.metadataConfiguration()
+        async let list = server.metadataSources()
         do {
-            async let cfg = server.metadataConfiguration()
-            async let list = server.metadataSources()
-            config = try await cfg
-            personalSources = try await list
+            let sources = try await list
+            guard model.server === server, !Task.isCancelled else { return }
+            personalSources = sources
+            sourcesLoaded = true
+            sourcesLoadError = nil
             for source in personalSources where source.hasIcon {
                 Task {
                     if let data = try? await server.metadataSourceIcon(source.sourceId),
+                       model.server === server, personalSources.contains(where: { $0.sourceId == source.sourceId }),
                        let image = UIImage(data: data) {
                         sourceIcons[source.sourceId] = image
                     }
                 }
             }
         } catch {
+            guard model.server === server, !Task.isCancelled else { return }
+            if (error as? ServerError)?.deniesAccess == true {
+                personalSources = []
+                sourceIcons = [:]
+                sourcesLoaded = false
+            }
+            sourcesLoadError = error.localizedDescription
+        }
+        do {
+            let configuration = try await cfg
+            if model.server === server, !Task.isCancelled { config = configuration }
+        } catch {
+            guard model.server === server, !Task.isCancelled else { return }
+            if (error as? ServerError)?.deniesAccess == true { config = nil }
             errorMessage = error.localizedDescription
         }
     }

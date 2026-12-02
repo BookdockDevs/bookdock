@@ -36,22 +36,25 @@ struct AISettingsPreviewState {
     var serverModels: [InstanceAIModel] = []
     var serverCommands: [ReaderAICommand] = []
     var usingServerCommands = false
+    var awaitingConfiguration = false
 }
 
 struct AISettingsView: View {
     let server: BookDockServer?
     private let previewState: AISettingsPreviewState?
+    private let account: ServerAccount?
 
     @State private var deviceConnections: [DeviceAIConnection] = []
     @State private var deviceModels: [DeviceAIModel] = []
     @State private var deviceCommands: [ReaderAICommand] = []
-    @State private var serverConnections: [InstanceAIConnection] = []
-    @State private var serverModels: [InstanceAIModel] = []
-    @State private var serverCommands: [ReaderAICommand] = []
+    @State private var cloudConfiguration: InstanceAIConfiguration?
     @State private var providerPresets: [AIProviderPreset] = AIProviderPreset.catalog
-    @State private var usingServerCommands = false
+    @State private var localLoaded = false
+    @State private var localLoadError: String?
+    @State private var cloudLoadError: String?
     @State private var missingLocalBuiltIns = false
     @State private var loading = false
+    @State private var loadID = UUID()
     @State private var busy = false
 
     @State private var creatingPreset: AIProviderPreset?
@@ -63,26 +66,37 @@ struct AISettingsView: View {
     init(server: BookDockServer?, previewState: AISettingsPreviewState? = nil) {
         self.server = server
         self.previewState = previewState
+        account = server?.account
+        _cloudConfiguration = State(initialValue: server?.cachedAIConfiguration)
         if let previewState {
             _deviceConnections = State(initialValue: previewState.deviceConnections)
             _deviceModels = State(initialValue: previewState.deviceModels)
             _deviceCommands = State(initialValue: previewState.deviceCommands)
-            _serverConnections = State(initialValue: previewState.serverConnections)
-            _serverModels = State(initialValue: previewState.serverModels)
-            _serverCommands = State(initialValue: previewState.serverCommands)
-            _usingServerCommands = State(initialValue: previewState.usingServerCommands)
+            _localLoaded = State(initialValue: !previewState.awaitingConfiguration)
+            if !previewState.awaitingConfiguration {
+                _cloudConfiguration = State(initialValue: .init(
+                    connections: previewState.serverConnections, models: previewState.serverModels, prompts: previewState.serverCommands
+                ))
+            }
         }
     }
 
     private var isLoggedIn: Bool {
-        server?.account != nil
+        account != nil && server?.account == account
     }
+
+    private var usingServerCommands: Bool { previewState?.usingServerCommands ?? isLoggedIn }
+    private var serverConnections: [InstanceAIConnection] { cloudConfiguration?.connections ?? [] }
+    private var serverModels: [InstanceAIModel] { cloudConfiguration?.models ?? [] }
+    private var serverCommands: [ReaderAICommand] { cloudConfiguration?.prompts ?? [] }
+    private var commandsLoaded: Bool { usingServerCommands ? cloudConfiguration != nil : localLoaded }
 
     private var activeCommands: [ReaderAICommand] {
         usingServerCommands ? serverCommands : deviceCommands
     }
 
     private var showRestoreCommandsButton: Bool {
+        guard commandsLoaded else { return false }
         if usingServerCommands {
             return serverCommands.filter { $0.builtIn == true }.count < ReaderAI.builtInCommands.count
         }
@@ -107,6 +121,24 @@ struct AISettingsView: View {
         .task {
             guard previewState == nil else { return }
             await reload()
+        }
+        .task {
+            guard previewState == nil, isLoggedIn, let server,
+                  let providers = try? await server.aiProviders(), !providers.isEmpty else { return }
+            providerPresets = providers.map { remote in
+                let fallback = AIProviderPreset.preset(for: remote.id)
+                return AIProviderPreset(
+                    id: remote.id,
+                    name: remote.name ?? fallback?.name ?? remote.id,
+                    dialect: fallback?.dialect ?? DeviceAIConnection.Dialect.fromServerKind(remote.kind),
+                    defaultBaseURL: remote.defaultBaseUrl ?? fallback?.defaultBaseURL ?? "https://api.openai.com/v1",
+                    requiresAPIKey: remote.requiresApiKey ?? fallback?.requiresAPIKey ?? true
+                )
+            }
+        }
+        .refreshable {
+            guard previewState == nil else { return }
+            await reload(force: true)
         }
         .sheet(item: $creatingPreset) { preset in
             AIConnectionCreateSheet(
@@ -157,7 +189,8 @@ struct AISettingsView: View {
 
     private var connectionsSection: some View {
         Section {
-            if serverConnections.isEmpty && deviceConnections.isEmpty {
+            if serverConnections.isEmpty && deviceConnections.isEmpty && localLoaded
+                && (!isLoggedIn || cloudConfiguration != nil) && localLoadError == nil && cloudLoadError == nil {
                 Text(bookDockText("暂无 AI 供应商"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -234,6 +267,12 @@ struct AISettingsView: View {
                 }
             }
 
+            if let error = cloudLoadError ?? localLoadError {
+                loadFailure(error)
+            } else if !localLoaded || (isLoggedIn && cloudConfiguration == nil) {
+                ProgressView()
+            }
+
             Menu {
                 ForEach(providerPresets) { preset in
                     Button {
@@ -275,7 +314,11 @@ struct AISettingsView: View {
 
     private var commandsSection: some View {
         Section {
-            if activeCommands.isEmpty {
+            if !commandsLoaded {
+                if (usingServerCommands ? cloudLoadError : localLoadError) == nil {
+                    ProgressView()
+                }
+            } else if activeCommands.isEmpty {
                 Text(bookDockText("暂无快捷指令"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -294,6 +337,7 @@ struct AISettingsView: View {
             } label: {
                 Label(bookDockText("新建快捷指令"), systemImage: "plus")
             }
+            .disabled(!commandsLoaded || busy)
 
             if showRestoreCommandsButton {
                 Button {
@@ -331,7 +375,8 @@ struct AISettingsView: View {
                     get: { command.enabled },
                     set: { next in
                         runBusy {
-                            if isServer, let server {
+                            if isServer {
+                                guard let server else { throw ServerError.status(401) }
                                 let _: ServiceJSON? = try await server.manageReaderService(
                                     .aiPrompts,
                                     method: "PATCH",
@@ -348,13 +393,15 @@ struct AISettingsView: View {
                     }
                 ))
                 .labelsHidden()
+                .tint(nil as Color?)
             }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if editable {
                 Button(bookDockText("删除"), role: .destructive) {
                     runBusy {
-                        if isServer, let server {
+                        if isServer {
+                            guard let server else { throw ServerError.status(401) }
                             let _: ServiceJSON? = try await server.manageReaderService(
                                 .aiPrompts,
                                 method: "DELETE",
@@ -385,7 +432,8 @@ struct AISettingsView: View {
 
     private func restoreDefaultCommands() {
         runBusy {
-            if usingServerCommands, let server {
+            if usingServerCommands {
+                guard let server else { throw ServerError.status(401) }
                 let existingIDs = Set(serverCommands.map(\.id))
                 let restored: [ReaderAICommand] = try await server.manageReaderService(
                     .aiPrompts,
@@ -403,43 +451,45 @@ struct AISettingsView: View {
         }
     }
 
-    private func reload() async {
-        loading = true
-        defer { loading = false }
+    private func loadFailure(_ message: String) -> some View {
+        HStack {
+            Text(message).font(.footnote).foregroundStyle(.secondary)
+            Spacer()
+            Button(bookDockText("重试")) { Task { await reload(force: true) } }
+                .buttonStyle(.borderless)
+                .disabled(loading)
+        }
+    }
 
-        if let local = try? ReaderAI.shared.deviceConfiguration() {
+    private func reload(force: Bool = false) async {
+        let requestID = UUID()
+        loadID = requestID
+        loading = true
+        defer { if loadID == requestID { loading = false } }
+
+        do {
+            let local = try ReaderAI.shared.deviceConfiguration()
             deviceConnections = local.connections
             deviceModels = local.models
             deviceCommands = local.commands
-        }
-        missingLocalBuiltIns = (try? ReaderAI.shared.hasMissingBuiltInCommands()) ?? false
-
-        if let server, server.account != nil {
-            if let remoteProviders = try? await server.aiProviders(), !remoteProviders.isEmpty {
-                providerPresets = remoteProviders.map { remote in
-                    let fallback = AIProviderPreset.preset(for: remote.id)
-                    return AIProviderPreset(
-                        id: remote.id,
-                        name: remote.name ?? fallback?.name ?? remote.id,
-                        dialect: fallback?.dialect ?? DeviceAIConnection.Dialect.fromServerKind(remote.kind),
-                        defaultBaseURL: remote.defaultBaseUrl ?? fallback?.defaultBaseURL ?? "https://api.openai.com/v1",
-                        requiresAPIKey: remote.requiresApiKey ?? fallback?.requiresAPIKey ?? true
-                    )
-                }
-            }
-            if let remote = try? await server.aiConfiguration() {
-                serverConnections = remote.connections
-                serverModels = remote.models
-                serverCommands = remote.prompts
-                usingServerCommands = true
-                return
-            }
+            missingLocalBuiltIns = try ReaderAI.shared.hasMissingBuiltInCommands()
+            localLoaded = true
+            localLoadError = nil
+        } catch {
+            localLoadError = error.localizedDescription
         }
 
-        serverConnections = []
-        serverModels = []
-        serverCommands = []
-        usingServerCommands = false
+        guard let server, isLoggedIn else { return }
+        do {
+            let remote = try await server.aiConfiguration(force: force)
+            guard loadID == requestID, isLoggedIn, !Task.isCancelled else { return }
+            cloudConfiguration = remote
+            cloudLoadError = nil
+        } catch {
+            guard loadID == requestID, isLoggedIn, !Task.isCancelled, !(error is CancellationError) else { return }
+            if (error as? ServerError)?.deniesAccess == true { cloudConfiguration = nil }
+            cloudLoadError = error.localizedDescription
+        }
     }
 
     private func runBusy(_ work: @escaping () async throws -> Void) {
@@ -591,7 +641,8 @@ struct AIConnectionCreateSheet: View {
         Task { @MainActor in
             defer { saving = false }
             do {
-                if saveToServer, let server {
+                if saveToServer {
+                    guard let server else { throw ServerError.status(401) }
                     var body: [String: Any] = [
                         "name": trimmedName,
                         "provider": selectedPreset.id,
@@ -883,6 +934,7 @@ struct AIConnectionDetailView: View {
                 }
             ))
             .labelsHidden()
+            .tint(nil as Color?)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(bookDockText("删除"), role: .destructive) {
@@ -941,6 +993,7 @@ struct AIConnectionDetailView: View {
                     }
                 ))
                 .labelsHidden()
+                .tint(nil as Color?)
             }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -1197,7 +1250,6 @@ struct AICommandEditorSheet: View {
 
     @State private var name: String
     @State private var prompt: String
-    @State private var scope: ReaderAICommand.Scope
     @State private var enabled: Bool
     @State private var saving = false
     @State private var errorMessage: String?
@@ -1216,7 +1268,6 @@ struct AICommandEditorSheet: View {
         self.onSaved = onSaved
         _name = State(initialValue: initial?.name ?? "")
         _prompt = State(initialValue: initial?.prompt ?? "")
-        _scope = State(initialValue: initial?.scope ?? .both)
         _enabled = State(initialValue: initial?.enabled ?? true)
     }
 
@@ -1225,11 +1276,6 @@ struct AICommandEditorSheet: View {
             Form {
                 Section {
                     TextField(bookDockText("指令名称"), text: $name)
-                    Picker(bookDockText("适用场景"), selection: $scope) {
-                        Text(bookDockText("通用")).tag(ReaderAICommand.Scope.both)
-                        Text(bookDockText("划词")).tag(ReaderAICommand.Scope.selection)
-                        Text(bookDockText("阅读")).tag(ReaderAICommand.Scope.reading)
-                    }
                 }
 
                 Section {
@@ -1262,6 +1308,7 @@ struct AICommandEditorSheet: View {
 
                 Section {
                     Toggle(bookDockText("启用指令"), isOn: $enabled)
+                        .tint(nil as Color?)
                 }
 
                 if let errorMessage {
@@ -1296,11 +1343,13 @@ struct AICommandEditorSheet: View {
         Task { @MainActor in
             defer { saving = false }
             do {
-                if saveToServer, let server {
+                if saveToServer {
+                    guard let server else { throw ServerError.status(401) }
+                    let resolvedScope = initial?.scope ?? .both
                     let body: [String: Any] = [
                         "name": trimmedName,
                         "prompt": trimmedPrompt,
-                        "scope": scope.rawValue,
+                        "scope": resolvedScope.rawValue,
                         "enabled": enabled,
                     ]
                     if let initial {
@@ -1322,7 +1371,7 @@ struct AICommandEditorSheet: View {
                         id: initial?.id ?? UUID().uuidString,
                         name: trimmedName,
                         prompt: trimmedPrompt,
-                        scope: scope,
+                        scope: initial?.scope ?? .both,
                         enabled: enabled,
                         builtIn: initial?.builtIn
                     )
@@ -1334,6 +1383,12 @@ struct AICommandEditorSheet: View {
                 errorMessage = error.localizedDescription
             }
         }
+    }
+}
+
+#Preview("AI Settings - Loading") {
+    NavigationStack {
+        AISettingsView(server: nil, previewState: .init(usingServerCommands: true, awaitingConfiguration: true))
     }
 }
 

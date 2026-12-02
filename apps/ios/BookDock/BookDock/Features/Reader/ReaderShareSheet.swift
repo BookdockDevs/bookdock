@@ -3,16 +3,36 @@ import UIKit
 
 struct ReaderShareSheet: View {
     let source: ReaderShareSource
+    let server: BookDockServer?
 
     @Environment(\.dismiss) private var dismiss
     @State private var prefs = ShareCardPrefs.load()
+    @State private var fontOptions: [ShareCardFontOption] = ShareCardFontResolver.defaultOptions
+    @State private var resolvedFontName: String?
+    @State private var cardHeight: CGFloat = 0
+    @State private var dockHeight: CGFloat = 0
     @State private var sharingURL: ShareableURL?
     @State private var errorMessage: String?
     @State private var copiedText = false
 
-    init(source: ReaderShareSource, previewImage: UIImage? = nil) {
+    init(source: ReaderShareSource, server: BookDockServer? = nil, previewImage: UIImage? = nil) {
         self.source = source
+        self.server = server
         _ = previewImage
+    }
+
+    private var selectedFontLabel: String {
+        fontOptions.first(where: { $0.id == prefs.fontId })?.name ?? bookDockText("黑体")
+    }
+
+    private var fittedDetentHeight: CGFloat {
+        guard cardHeight > 0, dockHeight > 0 else { return 0 }
+        let navBarHeight: CGFloat = 56
+        let previewVerticalPadding: CGFloat = 40
+        let errorHeight: CGFloat = errorMessage == nil ? 0 : 28
+        let raw = navBarHeight + cardHeight + previewVerticalPadding + errorHeight + dockHeight
+        let maxSheetHeight = max(460, UIScreen.main.bounds.height - 88)
+        return min(max(raw, 380), maxSheetHeight)
     }
 
     var body: some View {
@@ -23,7 +43,7 @@ struct ReaderShareSheet: View {
                 controlDock
             }
             .background(Color(.systemGroupedBackground))
-            .navigationTitle(bookDockText("分享"))
+            .navigationTitle(bookDockText("书摘"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -36,7 +56,19 @@ struct ReaderShareSheet: View {
             .onChange(of: prefs) { _, updated in
                 updated.save()
             }
+            .task {
+                let loaded = ShareCardFontResolver.loadOptions(server: server)
+                fontOptions = loaded
+                if !loaded.contains(where: { $0.id == prefs.fontId }), let first = loaded.first {
+                    prefs.fontId = first.id
+                }
+            }
+            .task(id: prefs.fontId) {
+                resolvedFontName = await ShareCardFontResolver.resolveCustomFontName(for: prefs.fontId, server: server)
+            }
         }
+        .presentationDetents(fittedDetentHeight > 0 ? [.height(fittedDetentHeight)] : [.medium, .large])
+        .animation(.snappy(duration: 0.22), value: fittedDetentHeight)
         .sheet(item: $sharingURL, onDismiss: {
             if let url = sharingURL?.url {
                 try? FileManager.default.removeItem(at: url)
@@ -51,10 +83,17 @@ struct ReaderShareSheet: View {
 
     private var previewScroll: some View {
         ScrollView {
-            ShareCardCanvas(source: source, prefs: prefs)
+            ShareCardCanvas(source: source, prefs: prefs, resolvedFontName: resolvedFontName)
                 .frame(maxWidth: 360)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .shadow(color: .black.opacity(0.10), radius: 16, y: 6)
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.height
+                } action: { height in
+                    if abs(height - cardHeight) > 1 {
+                        cardHeight = height
+                    }
+                }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 20)
                 .frame(maxWidth: .infinity)
@@ -84,6 +123,13 @@ struct ReaderShareSheet: View {
         .background(.bar)
         .overlay(alignment: .top) {
             Divider()
+        }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { height in
+            if abs(height - dockHeight) > 1 {
+                dockHeight = height
+            }
         }
     }
 
@@ -160,11 +206,11 @@ struct ReaderShareSheet: View {
     private var typographyAndBrandMenu: some View {
         Menu {
             Section(bookDockText("字体")) {
-                ForEach(ShareCardFontStyle.allCases) { style in
+                ForEach(fontOptions) { option in
                     Button {
-                        prefs.fontStyle = style
+                        prefs.fontId = option.id
                     } label: {
-                        Label(style.label, systemImage: prefs.fontStyle == style ? "checkmark" : "")
+                        Label(option.name, systemImage: prefs.fontId == option.id ? "checkmark" : "")
                     }
                 }
             }
@@ -182,8 +228,9 @@ struct ReaderShareSheet: View {
             HStack(spacing: 4) {
                 Image(systemName: "textformat")
                     .font(.subheadline.weight(.medium))
-                Text(prefs.fontStyle.label)
+                Text(selectedFontLabel)
                     .font(.caption.weight(.medium))
+                    .lineLimit(1)
             }
             .foregroundStyle(.primary)
             .padding(.horizontal, 10)
@@ -227,7 +274,7 @@ struct ReaderShareSheet: View {
     @MainActor
     private func exportAndShareImage() {
         errorMessage = nil
-        let exportView = ShareCardCanvas(source: source, prefs: prefs)
+        let exportView = ShareCardCanvas(source: source, prefs: prefs, resolvedFontName: resolvedFontName)
             .frame(width: 440)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         let renderer = ImageRenderer(content: exportView)
