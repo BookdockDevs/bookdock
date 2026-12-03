@@ -55,4 +55,42 @@ describe('batch download file preparation', () => {
 
     await expect(preparing).rejects.toMatchObject({ name: 'AbortError' })
   })
+
+  it('streams response body and reports waiting and downloading progress with Content-Length', async () => {
+    const encoder = new TextEncoder()
+    const chunk1 = encoder.encode('hello ')
+    const chunk2 = encoder.encode('world')
+    const total = chunk1.byteLength + chunk2.byteLength
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(chunk1)
+        controller.enqueue(chunk2)
+        controller.close()
+      },
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(stream, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Content-Length': String(total),
+        'Content-Disposition': "attachment; filename*=UTF-8''Streamed.txt",
+      },
+    })))
+
+    const events: Array<{ phase: string; loaded: number; total: number | null }> = []
+    const result = await prepareBookFile(
+      { id: 'stream', title: 'Streamed', sourceFormat: 'txt', format: 'txt', edited: false },
+      undefined,
+      (p) => events.push(p),
+    )
+
+    expect(result.filename).toBe('Streamed.txt')
+    expect(await result.blob.text()).toBe('hello world')
+    expect(events).toEqual([
+      { phase: 'waiting', loaded: 0, total: null },
+      { phase: 'downloading', loaded: 0, total },
+      { phase: 'downloading', loaded: chunk1.byteLength, total },
+      { phase: 'downloading', loaded: total, total },
+    ])
+  })
 })

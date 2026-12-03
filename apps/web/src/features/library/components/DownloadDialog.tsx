@@ -1,4 +1,3 @@
-import { localLibraryRepository } from '@/features/local-library/repository'
 import { useEffect, useRef, useState } from 'react'
 import { useQueries } from '@tanstack/react-query'
 
@@ -7,13 +6,14 @@ import { clientScopeKey, type BookFormat, type ClientBookRef } from '@bookdock/s
 import { apiGet } from '@/api/client'
 import { Button } from '@/components/ui/Button'
 import Modal from '@/components/ui/Modal'
+import { localLibraryRepository } from '@/features/local-library/repository'
+import { isDeviceBook } from '@/features/reading-data/book-source'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getUserErrorMessage } from '@/lib/error-message'
+import { formatBytes } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth.store'
 
-import { isDeviceBook } from '@/features/reading-data/book-source'
-
-import { createBooksArchive, deliverBlob, prepareBookFile, type BookDownloadRequest, type PreparedBookFile } from '../download'
+import { createBooksArchive, deliverBlob, prepareBookFile, type BookDownloadProgress, type BookDownloadRequest, type PreparedBookFile } from '../download'
 
 interface DownloadBookTarget {
   ref?: ClientBookRef
@@ -30,6 +30,10 @@ interface DownloadDialogProps {
 }
 
 type DownloadChoice = { format: 'keep' | 'epub' | 'txt'; edited: boolean }
+type DownloadActivity =
+  | { stage: 'waiting' }
+  | { stage: 'downloading'; loaded: number; total: number | null }
+  | { stage: 'archiving'; completed: number; total: number }
 type ReplacementResponse = { data: Array<{ enabled: boolean; effectiveEnabled?: boolean; locationAvailable?: boolean }> }
 
 function savedChoice(userId: string, batch: boolean): DownloadChoice {
@@ -72,6 +76,8 @@ export default function DownloadDialog({ books, userId, onClose }: DownloadDialo
   const supportsEdited = books.some((book, index) => hasRules[index] && (book.format === 'txt' || effectiveFormat(book) === 'txt'))
   const edited = choice.edited && supportsEdited
   const [preparing, setPreparing] = useState(false)
+  const [activity, setActivity] = useState<DownloadActivity | null>(null)
+  const [waitingSeconds, setWaitingSeconds] = useState(0)
   const [error, setError] = useState('')
   const [progress, setProgress] = useState(0)
   const [failedIds, setFailedIds] = useState<string[]>([])
@@ -81,6 +87,16 @@ export default function DownloadDialog({ books, userId, onClose }: DownloadDialo
   const pending = useRef(false)
   const controller = useRef<AbortController | null>(null)
   const userAtStart = useRef(userId)
+
+  useEffect(() => {
+    if (!preparing || activity?.stage !== 'waiting') {
+      setWaitingSeconds(0)
+      return
+    }
+    setWaitingSeconds(0)
+    const timer = window.setInterval(() => setWaitingSeconds((s) => s + 1), 1000)
+    return () => window.clearInterval(timer)
+  }, [preparing, activity?.stage])
 
   useEffect(() => () => {
     controller.current?.abort()
@@ -103,7 +119,11 @@ export default function DownloadDialog({ books, userId, onClose }: DownloadDialo
   async function deliver(prepared: Record<string, PreparedBookFile>, signal?: AbortSignal) {
     if (!currentUser()) return
     if (batch) {
-      const archive = await createBooksArchive(Object.values(prepared), signal)
+      const preparedList = Object.values(prepared)
+      setActivity({ stage: 'archiving', completed: 0, total: preparedList.length })
+      const archive = await createBooksArchive(preparedList, signal, (completedCount, archiveTotal) => {
+        setActivity({ stage: 'archiving', completed: completedCount, total: archiveTotal })
+      })
       if (signal?.aborted || !currentUser()) return
       const now = new Date()
       const date = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
@@ -157,7 +177,13 @@ export default function DownloadDialog({ books, userId, onClose }: DownloadDialo
             format: effectiveFormat(book),
             edited: edited && Boolean(hasRules[bookIndex]) && (book.format === 'txt' || effectiveFormat(book) === 'txt'),
           }
-          nextFiles[id] = await prepareBookFile(request, abortController.signal)
+          const handleProgress = (next: BookDownloadProgress) => {
+            if (abortController.signal.aborted) return
+            setActivity(next.phase === 'waiting'
+              ? { stage: 'waiting' }
+              : { stage: 'downloading', loaded: next.loaded, total: next.total })
+          }
+          nextFiles[id] = await prepareBookFile(request, abortController.signal, handleProgress)
         } catch (err) {
           if (abortController.signal.aborted) return
           failed.push(id)
@@ -177,6 +203,7 @@ export default function DownloadDialog({ books, userId, onClose }: DownloadDialo
       if (controller.current === abortController) controller.current = null
       pending.current = false
       setPreparing(false)
+      setActivity(null)
     }
   }
 
@@ -195,6 +222,7 @@ export default function DownloadDialog({ books, userId, onClose }: DownloadDialo
       if (controller.current === abortController) controller.current = null
       pending.current = false
       setPreparing(false)
+      setActivity(null)
     }
   }
 
@@ -210,6 +238,30 @@ export default function DownloadDialog({ books, userId, onClose }: DownloadDialo
     ? _('library.downloadSelectedTitle', { count: books.length })
     : _('library.downloadTitle', { title: books[0]?.title ?? '' })
 
+  const downloadPercent = activity?.stage === 'downloading' && activity.total && activity.total > 0
+    ? Math.min(100, Math.round((activity.loaded / activity.total) * 100))
+    : activity?.stage === 'archiving' && activity.total > 0
+      ? Math.min(100, Math.round((activity.completed / activity.total) * 100))
+      : null
+
+  const activityLabel = activity?.stage === 'waiting'
+    ? (waitingSeconds >= 2 ? _('library.downloadGeneratingElapsed', { seconds: waitingSeconds }) : _('library.downloadGenerating'))
+    : activity?.stage === 'downloading'
+      ? (batch ? _('library.downloadTransferringBatch', { current: Math.min(progress + 1, total), total }) : _('library.downloadTransferring'))
+      : activity?.stage === 'archiving'
+        ? _('library.downloadArchiving')
+        : null
+
+  const activityDetail = activity?.stage === 'downloading'
+    ? (activity.total && activity.total > 0
+      ? `${formatBytes(activity.loaded)} / ${formatBytes(activity.total)} · ${downloadPercent}%`
+      : activity.loaded > 0
+        ? _('library.downloadDownloadedSize', { size: formatBytes(activity.loaded) })
+        : null)
+    : activity?.stage === 'archiving'
+      ? `${activity.completed}/${activity.total}`
+      : null
+
   return (
     <Modal title={title} size="sm" onClose={close} footer={
       <div className="flex w-full justify-end gap-2">
@@ -218,6 +270,12 @@ export default function DownloadDialog({ books, userId, onClose }: DownloadDialo
           <Button variant="secondary" disabled={preparing} onClick={() => void deliverSuccessful()}>{_('library.downloadSuccessCount', { count: successCount })}</Button>
         )}
         <Button disabled={preparing || ruleLookupPending} onClick={() => void (failureCount === 0 && successCount === total && successCount > 0 ? deliverSuccessful() : prepare(idsToPrepare))}>
+          {preparing && (
+            <svg aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin" viewBox="0 0 24 24" fill="none">
+              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
+              <path className="opacity-85" fill="currentColor" d="M4 12a8 8 0 0 1 8-8v3a5 5 0 0 0-5 5H4Z" />
+            </svg>
+          )}
           {preparing ? (batch ? _('library.downloadProgress', { current: progress, total }) : _('library.downloadPreparing')) : failureCount > 0 ? _('library.retryFailedCount', { count: failureCount }) : _('library.download')}
         </Button>
       </div>
@@ -256,6 +314,32 @@ export default function DownloadDialog({ books, userId, onClose }: DownloadDialo
           <p>{_('library.downloadRulesFailed')}</p>
           <button type="button" onClick={() => { for (const query of ruleQueries) void query.refetch() }} className="underline">{_('common.retry')}</button>
         </div>}
+        {preparing && activity && activityLabel && (
+          <div role="status" aria-live="polite" className="space-y-2 rounded-xl border border-stone-200/90 bg-stone-50/80 p-3 dark:border-stone-800 dark:bg-stone-900/70">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="flex min-w-0 items-center gap-2 font-medium text-stone-700 dark:text-stone-200">
+                <svg aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin text-stone-500 dark:text-stone-400" viewBox="0 0 24 24" fill="none">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
+                  <path className="opacity-85" fill="currentColor" d="M4 12a8 8 0 0 1 8-8v3a5 5 0 0 0-5 5H4Z" />
+                </svg>
+                <span className="truncate">{activityLabel}</span>
+              </span>
+              {activityDetail && (
+                <span className="shrink-0 tabular-nums text-stone-500 dark:text-stone-400">{activityDetail}</span>
+              )}
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-stone-200/80 dark:bg-stone-800">
+              {downloadPercent !== null ? (
+                <div
+                  className="h-full rounded-full bg-stone-800 transition-[width] duration-150 ease-out dark:bg-stone-200"
+                  style={{ width: `${downloadPercent}%` }}
+                />
+              ) : (
+                <div className="h-full w-full animate-pulse rounded-full bg-stone-400/70 dark:bg-stone-500/70" />
+              )}
+            </div>
+          </div>
+        )}
         {failureCount > 0 && <p role="status" className="text-sm text-stone-600 dark:text-stone-300">{_('library.downloadBatchResult', { succeeded: successCount, failed: failureCount })}</p>}
         {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
       </div>

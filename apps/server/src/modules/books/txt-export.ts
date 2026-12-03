@@ -151,6 +151,32 @@ export async function exportTxtBook(
   return { text, title: book.title, edited: rules.some((r) => r.effectiveEnabled) }
 }
 
+const PLAIN_EPUB_CACHE_MAX_ENTRIES = 6
+const PLAIN_EPUB_CACHE_MAX_BYTES = 48 * 1024 * 1024
+const plainEpubCache = new Map<string, Buffer>()
+let plainEpubCacheBytes = 0
+
+function cachePlainEpub(key: string, buffer: Buffer) {
+  if (buffer.byteLength > PLAIN_EPUB_CACHE_MAX_BYTES) return
+  const existing = plainEpubCache.get(key)
+  if (existing) {
+    plainEpubCacheBytes -= existing.byteLength
+    plainEpubCache.delete(key)
+  }
+  while (
+    plainEpubCache.size >= PLAIN_EPUB_CACHE_MAX_ENTRIES
+    || plainEpubCacheBytes + buffer.byteLength > PLAIN_EPUB_CACHE_MAX_BYTES
+  ) {
+    const oldestKey = plainEpubCache.keys().next().value
+    if (!oldestKey) break
+    const oldest = plainEpubCache.get(oldestKey)!
+    plainEpubCacheBytes -= oldest.byteLength
+    plainEpubCache.delete(oldestKey)
+  }
+  plainEpubCache.set(key, buffer)
+  plainEpubCacheBytes += buffer.byteLength
+}
+
 // TXT-source EPUBs are regenerated with current metadata and cover; uploaded
 // EPUBs must keep their package structure and use the stored-file endpoint.
 export async function exportEpubBook(
@@ -159,8 +185,20 @@ export async function exportEpubBook(
   plain = false,
   opts?: { showHidden?: boolean },
 ): Promise<{ buffer: Buffer; title: string; edited: boolean }> {
-  await getExportableTxtBook(userId, bookId, opts)
-  const { book, rules, buffer } = await loadExportInput(userId, bookId, plain, opts)
+  const book = await getExportableTxtBook(userId, bookId, opts)
+  const rules: ExportRule[] = plain ? [] : await loadEffectiveBookReplacementRules(userId, bookId)
+  const cacheKey = rules.length === 0
+    ? `${book.id}:${book.revisionId ?? ''}:${book.updatedAt}:${book.title}:${book.author}:${(book.authors ?? []).join(',')}:${book.coverKey ?? ''}:${(book.tags ?? []).join(',')}`
+    : null
+  if (cacheKey) {
+    const cached = plainEpubCache.get(cacheKey)
+    if (cached) {
+      plainEpubCache.delete(cacheKey)
+      plainEpubCache.set(cacheKey, cached)
+      return { buffer: cached, title: book.title, edited: false }
+    }
+  }
+  const buffer = await readExportFile(book.filePath)
   const chapters = await extractReplacedChapters(buffer, rules)
 
   let cover: TxtToEpubCover | undefined
@@ -185,5 +223,6 @@ export async function exportEpubBook(
     (i) => chapters[i]!.paragraphs.join('\n\n'),
     cover,
   )
+  if (cacheKey) cachePlainEpub(cacheKey, epub)
   return { buffer: epub, title: book.title, edited: rules.some((r) => r.effectiveEnabled) }
 }

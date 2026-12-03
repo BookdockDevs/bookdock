@@ -372,8 +372,10 @@ booksRoutes.get('/:id/export.txt', async (c) => {
   const plain = c.req.query('plain') === '1'
   const { text, title, edited } = await exportTxtBook(user.id, id, plain, { showHidden: requestShowHidden(c) })
   const fileName = plain || !edited ? `${safeFileBase(title)}.txt` : `${safeFileBase(title)}.校订版.txt`
-  return c.newResponse(new TextEncoder().encode(text), 200, {
+  const body = new TextEncoder().encode(text)
+  return c.newResponse(body, 200, {
     'Content-Type': 'text/plain; charset=utf-8',
+    'Content-Length': String(body.byteLength),
     'Cache-Control': 'private, no-store',
     'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`,
   })
@@ -393,8 +395,10 @@ booksRoutes.get('/:id/export.epub', async (c) => {
   const plain = c.req.query('plain') === '1'
   const { buffer, title, edited } = await exportEpubBook(user.id, id, plain, { showHidden: requestShowHidden(c) })
   const fileName = plain || !edited ? `${safeFileBase(title)}.epub` : `${safeFileBase(title)}-校订版.epub`
-  return c.newResponse(new Uint8Array(buffer), 200, {
+  const body = new Uint8Array(buffer)
+  return c.newResponse(body, 200, {
     'Content-Type': 'application/epub+zip',
+    'Content-Length': String(body.byteLength),
     'Cache-Control': 'private, no-store',
     'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`,
   })

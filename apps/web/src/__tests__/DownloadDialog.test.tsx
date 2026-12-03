@@ -145,7 +145,7 @@ describe('DownloadDialog', () => {
     expect(prepareBookFile).toHaveBeenCalledOnce()
     expect(prepareBookFile).toHaveBeenCalledWith({
       id: 'ready', title: 'Ready', sourceFormat: 'txt', format: 'txt', edited: true,
-    }, expect.any(AbortSignal))
+    }, expect.any(AbortSignal), expect.any(Function))
     expect(screen.getByRole('button', { name: '重试失败的 1 本' })).toBeEnabled()
   })
 
@@ -167,10 +167,10 @@ describe('DownloadDialog', () => {
     await screen.findByText('成功 1 本，失败 1 本')
     expect(prepareBookFile).toHaveBeenNthCalledWith(1, {
       id: 'epub', title: 'Epub', sourceFormat: 'epub', format: 'epub', edited: false,
-    }, expect.any(AbortSignal))
+    }, expect.any(AbortSignal), expect.any(Function))
     expect(prepareBookFile).toHaveBeenNthCalledWith(2, {
       id: 'txt', title: 'Text', sourceFormat: 'txt', format: 'txt', edited: true,
-    }, expect.any(AbortSignal))
+    }, expect.any(AbortSignal), expect.any(Function))
     vi.mocked(prepareBookFile).mockResolvedValueOnce({ blob: new Blob(['retry']), filename: 'Epub.epub' })
     fireEvent.click(screen.getByRole('button', { name: '重试失败的 1 本' }))
     await waitFor(() => expect(createBooksArchive).toHaveBeenCalledOnce())
@@ -204,5 +204,25 @@ describe('DownloadDialog', () => {
     useAuthStore.setState({ user: null })
     useDownloadStore.getState().open({ id: 'book', title: 'Book', format: 'epub' })
     expect(useDownloadStore.getState().target).toBeNull()
+  })
+
+  it('shows waiting and streaming download progress in the dialog', async () => {
+    let reportProgress!: (p: { phase: 'waiting' | 'downloading'; loaded: number; total: number | null }) => void
+    let resolveFile!: (file: { blob: Blob; filename: string }) => void
+    vi.mocked(prepareBookFile).mockImplementationOnce((_book, _signal, onProgress) => {
+      reportProgress = onProgress!
+      onProgress?.({ phase: 'waiting', loaded: 0, total: null })
+      return new Promise((resolve) => { resolveFile = resolve })
+    })
+    renderDialog(<DownloadDialog books={[{ id: 'book', title: 'Book', format: 'epub' }]} userId="download-user" onClose={vi.fn()} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: '下载' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: '下载' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('正在生成文件…')
+    act(() => reportProgress({ phase: 'downloading', loaded: 512 * 1024, total: 1024 * 1024 }))
+    expect(screen.getByRole('status')).toHaveTextContent('正在下载…')
+    expect(screen.getByRole('status')).toHaveTextContent('50%')
+
+    await act(async () => resolveFile({ blob: new Blob(['ok']), filename: 'Book.epub' }))
   })
 })

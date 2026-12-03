@@ -784,6 +784,12 @@
     "moreActions": "更多操作",
     "downloadPreparing": "正在准备…",
     "downloadProgress": "正在准备 {{current}}/{{total}}",
+    "downloadGenerating": "正在生成文件…",
+    "downloadGeneratingElapsed": "正在生成文件（已等待 {{seconds}} 秒）…",
+    "downloadTransferring": "正在下载…",
+    "downloadTransferringBatch": "正在下载（{{current}}/{{total}}）…",
+    "downloadDownloadedSize": "已下载 {{size}}",
+    "downloadArchiving": "正在打包 ZIP…",
     "bookShare": {
       "action": "分享",
       "title": "分享《{{title}}》",

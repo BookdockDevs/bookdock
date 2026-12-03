@@ -792,6 +792,12 @@
     "moreActions": "More Actions",
     "downloadPreparing": "Preparing…",
     "downloadProgress": "Preparing {{current}}/{{total}}",
+    "downloadGenerating": "Generating file…",
+    "downloadGeneratingElapsed": "Generating file ({{seconds}}s)…",
+    "downloadTransferring": "Downloading…",
+    "downloadTransferringBatch": "Downloading ({{current}}/{{total}})…",
+    "downloadDownloadedSize": "{{size}} downloaded",
+    "downloadArchiving": "Creating ZIP archive…",
     "bookShare": {
       "action": "Share",
       "title": "Share {{title}}",

@@ -11,6 +11,12 @@ export interface PreparedBookFile {
   filename: string
 }
 
+export interface BookDownloadProgress {
+  phase: 'waiting' | 'downloading'
+  loaded: number
+  total: number | null
+}
+
 export interface BookDownloadRequest {
   ref?: ClientBookRef
   id: string
@@ -28,17 +34,49 @@ export function safeDownloadFileName(value: string) {
   return sanitized.replace(/[. ]+$/g, '') || 'book'
 }
 
-async function fetchBookFile(book: BookDownloadRequest, signal?: AbortSignal): Promise<PreparedBookFile> {
+async function fetchBookFile(
+  book: BookDownloadRequest,
+  signal?: AbortSignal,
+  onProgress?: (progress: BookDownloadProgress) => void,
+): Promise<PreparedBookFile> {
   const rawEpub = book.format === 'epub' && book.sourceFormat === 'epub'
   const endpoint = rawEpub
     ? `${BASE_URL}/books/${book.id}/file`
     : `${BASE_URL}/books/${book.id}/export.${book.format}${book.edited ? '' : '?plain=1'}`
+  onProgress?.({ phase: 'waiting', loaded: 0, total: null })
   const res = await fetch(withReveal(endpoint), { signal })
   if (!res.ok) {
     const body = await res.json().catch(() => null)
     throw new ApiError(body?.error?.code ?? (res.status === 404 ? 'BOOK_NOT_FOUND' : 'DOWNLOAD_FAILED'), body?.error?.message ?? 'Book download failed')
   }
-  const blob = await res.blob()
+  const rawLength = res.headers.get('Content-Length')
+  const parsedLength = rawLength ? Number(rawLength) : NaN
+  const total = Number.isFinite(parsedLength) && parsedLength > 0 ? parsedLength : null
+  const contentType = res.headers.get('Content-Type') || undefined
+
+  let blob: Blob
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader()
+    const chunks: Uint8Array<ArrayBuffer>[] = []
+    let loaded = 0
+    onProgress?.({ phase: 'downloading', loaded: 0, total })
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        chunks.push(value)
+        loaded += value.byteLength
+        onProgress?.({ phase: 'downloading', loaded, total })
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    blob = new Blob(chunks, contentType ? { type: contentType } : undefined)
+  } else {
+    blob = await res.blob()
+    onProgress?.({ phase: 'downloading', loaded: blob.size, total: total ?? (blob.size || null) })
+  }
+
   const dispositionName = res.headers.get('Content-Disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
   let filename = `${safeDownloadFileName(book.title)}.${book.format}`
   if (dispositionName && !rawEpub) {
@@ -47,12 +85,20 @@ async function fetchBookFile(book: BookDownloadRequest, signal?: AbortSignal): P
   return { blob, filename }
 }
 
-export function prepareBookFile(book: BookDownloadRequest, signal?: AbortSignal) {
+export function prepareBookFile(
+  book: BookDownloadRequest,
+  signal?: AbortSignal,
+  onProgress?: (progress: BookDownloadProgress) => void,
+) {
   if (isDeviceBook(book.ref)) {
     if (book.ref.bookId !== book.id) return Promise.reject(new Error('Download identity does not match its source'))
-    return prepareLocalBookFile(book.ref, book.format, book.edited, signal).then((blob) => ({ blob, filename: `${safeDownloadFileName(book.title)}.${book.format}` }))
+    onProgress?.({ phase: 'waiting', loaded: 0, total: null })
+    return prepareLocalBookFile(book.ref, book.format, book.edited, signal).then((blob) => {
+      onProgress?.({ phase: 'downloading', loaded: blob.size, total: blob.size || null })
+      return { blob, filename: `${safeDownloadFileName(book.title)}.${book.format}` }
+    })
   }
-  return fetchBookFile(book, signal)
+  return fetchBookFile(book, signal, onProgress)
 }
 
 function uniqueArchiveName(filename: string, used: Set<string>) {
@@ -67,17 +113,23 @@ function uniqueArchiveName(filename: string, used: Set<string>) {
   return candidate
 }
 
-export async function createBooksArchive(files: PreparedBookFile[], signal?: AbortSignal) {
+export async function createBooksArchive(
+  files: PreparedBookFile[],
+  signal?: AbortSignal,
+  onProgress?: (completed: number, total: number) => void,
+) {
   const output = new BlobWriter('application/zip')
   const zip = new ZipWriter(output, { useWebWorkers: false })
   const used = new Set<string>()
   try {
-    for (const file of files) {
+    for (let index = 0; index < files.length; index++) {
+      const file = files[index]!
       signal?.throwIfAborted()
       await zip.add(uniqueArchiveName(file.filename, used), new BlobReader(file.blob), {
         level: file.blob.type.includes('epub') ? 0 : 6,
         signal,
       })
+      onProgress?.(index + 1, files.length)
     }
     signal?.throwIfAborted()
     await zip.close()
