@@ -22,7 +22,7 @@ struct ReaderShareSheet: View {
     }
 
     private var selectedFontLabel: String {
-        fontOptions.first(where: { $0.id == prefs.fontId })?.name ?? bookDockText("黑体")
+        fontOptions.first(where: { $0.id == prefs.fontId })?.name ?? bookDockText("系统字体")
     }
 
     private var fittedDetentHeight: CGFloat {

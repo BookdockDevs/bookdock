@@ -76,9 +76,14 @@ struct BookShelfMenu: View {
 struct BookCategoryDraftPickerView: View {
     @Bindable var model: AppModel
     @Binding var categoryPath: [String]?
+    var availableCategories: [ServerCategory]? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    @State private var creatingCategory = false
+    @State private var createdCategory: [String]?
+
+    private var categories: [ServerCategory] { availableCategories ?? model.directoryCategories }
 
     private var parsedCustomPath: [String]? {
         let parts = query
@@ -91,8 +96,8 @@ struct BookCategoryDraftPickerView: View {
 
     private var filteredCategories: [ServerCategory] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !trimmed.isEmpty else { return model.directoryCategories }
-        return model.directoryCategories.filter {
+        guard !trimmed.isEmpty else { return categories }
+        return categories.filter {
             $0.name.lowercased().contains(trimmed)
                 || $0.path.joined(separator: " / ").lowercased().contains(trimmed)
         }
@@ -100,7 +105,7 @@ struct BookCategoryDraftPickerView: View {
 
     private var exactMatchExists: Bool {
         guard let custom = parsedCustomPath else { return true }
-        return model.directoryCategories.contains { $0.path == custom }
+        return categories.contains { $0.path == custom }
     }
 
     var body: some View {
@@ -155,24 +160,44 @@ struct BookCategoryDraftPickerView: View {
                     }
                 }
             }
+            Section {
+                Button {
+                    creatingCategory = true
+                } label: {
+                    Label(bookDockText("新建分类"), systemImage: "plus")
+                }
+            }
         }
         .listStyle(.insetGrouped)
         .searchable(text: $query, prompt: bookDockText("搜索或输入新分类（支持 一级 / 二级）"))
         .navigationTitle(bookDockText("分类"))
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $creatingCategory, onDismiss: {
+            if let createdCategory {
+                categoryPath = createdCategory
+                dismiss()
+            }
+        }) {
+            DirectoryValueEditor(title: bookDockText("新建分类"), fieldLabel: bookDockText("分类名称"),
+                                 parentOptions: categories.filter { $0.path.count == 1 },
+                                 indicatesSave: false, name: "") { name, parent in
+                createdCategory = (parent ?? []) + [name]
+            }
+        }
     }
 }
 
 struct BookTagDraftPickerView: View {
     @Bindable var model: AppModel
     @Binding var selectedTags: [String]
+    var availableTags: [ServerTag]? = nil
 
     @State private var newTagInput = ""
 
     private var allAvailableTags: [String] {
         var result: [String] = []
         var seen = Set<String>()
-        for name in selectedTags + model.directoryTags.map(\.name) {
+        for name in selectedTags + (availableTags ?? model.directoryTags).map(\.name) {
             if seen.insert(name).inserted {
                 result.append(name)
             }

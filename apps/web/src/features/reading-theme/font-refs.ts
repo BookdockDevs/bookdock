@@ -70,7 +70,6 @@ export function themeFontReference(option: FontOption): string {
 }
 
 function faceCssFor(option: FontOption, deviceUrls: Record<string, string>): string {
-  if (option.builtin) return builtinImportCss(option.builtin.cssUrl)
   if (option.uploaded) return uploadedFaceCss(option.uploaded)
   // A device face needs its pooled blob URL: absent means the file is not on
   // this device (or not read yet) and the reference simply falls back.
@@ -78,7 +77,7 @@ function faceCssFor(option: FontOption, deviceUrls: Record<string, string>): str
     const url = deviceUrls[option.device.id] ?? deviceUrls[option.id]
     return url ? deviceFaceCss(option.device, url) : ''
   }
-  return ''
+  return option.builtin ? builtinImportCss(option.builtin.cssUrl) : ''
 }
 
 /** Resolve each available reference to one family. The rest of the declaration

@@ -587,112 +587,178 @@ struct ReaderRecordsSheet: View {
         let accent = markColor(mark)
         let isSelected = selectedIDs.contains(mark.id)
         let timestampText = formattedTimestamp(mark.createdAt ?? mark.updatedAt)
+        let canViewIdeaDetail = !isSelecting && mark.type == .note
 
-        return Button {
+        let rowContent = HStack(alignment: .top, spacing: 12) {
             if isSelecting {
-                if isSelected {
-                    selectedIDs.remove(mark.id)
-                } else {
-                    selectedIDs.insert(mark.id)
-                }
-            } else if let cfi {
-                dismiss()
-                onJump(cfi)
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .padding(.top, 2)
             }
-        } label: {
-            HStack(alignment: .top, spacing: 12) {
-                if isSelecting {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                        .padding(.top, 2)
-                }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    switch mark.type {
-                    case .bookmark:
-                        let bookmark = mark.bookmarkText
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "bookmark.fill")
-                                .font(.subheadline)
-                                .foregroundStyle(.blue)
-                            VStack(alignment: .leading, spacing: 4) {
-                                if let title = bookmark.title ?? (bookmark.excerpt == nil ? mark.chapter ?? mark.type.label : nil) {
-                                    Text(title).font(.subheadline).foregroundStyle(.primary).lineLimit(2)
-                                }
-                                if let excerpt = bookmark.excerpt {
-                                    Text(excerpt).font(.caption).foregroundStyle(.secondary).lineLimit(4)
-                                }
+            VStack(alignment: .leading, spacing: 6) {
+                switch mark.type {
+                case .bookmark:
+                    let bookmark = mark.bookmarkText
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "bookmark.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(.blue)
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let title = bookmark.title ?? (bookmark.excerpt == nil ? mark.chapter ?? mark.type.label : nil) {
+                                Text(title).font(.subheadline).foregroundStyle(.primary).lineLimit(2)
                             }
+                            if let excerpt = bookmark.excerpt {
+                                Text(excerpt).font(.caption).foregroundStyle(.secondary).lineLimit(4)
+                            }
+                        }
+                        .multilineTextAlignment(.leading)
+                    }
+
+                case .highlight:
+                    HStack(alignment: .top, spacing: 9) {
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(accent)
+                            .frame(width: 3)
+                        Text(mark.text.isEmpty ? (mark.chapter ?? mark.type.label) : mark.text)
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(4)
                             .multilineTextAlignment(.leading)
-                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
 
-                    case .highlight:
-                        HStack(alignment: .top, spacing: 9) {
-                            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                                .fill(accent)
-                                .frame(width: 3)
-                            Text(mark.text.isEmpty ? (mark.chapter ?? mark.type.label) : mark.text)
-                                .font(.subheadline)
-                                .foregroundStyle(.primary)
-                                .lineLimit(4)
-                                .multilineTextAlignment(.leading)
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    case .note:
+                case .note:
+                    let ideaBody = VStack(alignment: .leading, spacing: 6) {
                         if let note = mark.note, !note.isEmpty {
                             Text(note)
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(.primary)
                                 .multilineTextAlignment(.leading)
                         }
-
-                        let snippet = mark.text.isEmpty ? (mark.chapter ?? mark.type.label) : mark.text
-                        HStack(alignment: .top, spacing: 9) {
-                            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                                .fill(accent.opacity(0.8))
-                                .frame(width: 3)
-                            Text(snippet)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(3)
-                                .multilineTextAlignment(.leading)
+                        if let imgs = mark.images, !imgs.isEmpty, let annotationCommands {
+                            IdeaImageStripView(
+                                images: imgs,
+                                commands: annotationCommands,
+                                server: server,
+                                thumbnailSize: 56
+                            )
                         }
-                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+
+                    if canViewIdeaDetail {
+                        NavigationLink {
+                            DiscussionDetailView(
+                                target: server != nil
+                                    ? .idea(id: mark.id, revisionID: revisionID)
+                                    : .localIdea(mark),
+                                server: server,
+                                annotationCommands: annotationCommands,
+                                onEditIdea: {
+                                    dismiss()
+                                    onEditMark(mark)
+                                },
+                                onShareIdea: onShareMark.map { share in
+                                    {
+                                        dismiss()
+                                        share(mark)
+                                    }
+                                },
+                                onDeleteIdea: {
+                                    dismiss()
+                                    onDeleteMark(mark)
+                                }
+                            )
+                        } label: {
+                            ideaBody
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        ideaBody
                     }
 
-                    if let imgs = mark.images, !imgs.isEmpty, let annotationCommands {
-                        IdeaImageStripView(
-                            images: imgs,
-                            commands: annotationCommands,
-                            server: server,
-                            thumbnailSize: 56
-                        )
+                    let snippet = mark.text.isEmpty ? (mark.chapter ?? mark.type.label) : mark.text
+                    let snippetView = HStack(alignment: .top, spacing: 9) {
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(accent.opacity(0.8))
+                            .frame(width: 3)
+                        Text(snippet)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(3)
+                            .multilineTextAlignment(.leading)
                     }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
 
-                    if timestampText != nil || cfi == nil {
-                        HStack(spacing: 8) {
-                            if let timestampText {
-                                Text(timestampText)
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                            }
-                            if cfi == nil {
-                                Text(bookDockText("定位不可用"))
-                                    .font(.caption2)
-                                    .foregroundStyle(.orange)
-                            }
+                    if canViewIdeaDetail, let cfi {
+                        Button {
+                            dismiss()
+                            onJump(cfi)
+                        } label: {
+                            snippetView
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        snippetView
+                    }
+                }
+
+                if mark.type != .note, let imgs = mark.images, !imgs.isEmpty, let annotationCommands {
+                    IdeaImageStripView(
+                        images: imgs,
+                        commands: annotationCommands,
+                        server: server,
+                        thumbnailSize: 56
+                    )
+                }
+
+                if timestampText != nil || cfi == nil {
+                    HStack(spacing: 8) {
+                        if let timestampText {
+                            Text(timestampText)
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                        if cfi == nil {
+                            Text(bookDockText("定位不可用"))
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
                         }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
             }
-            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .disabled(!isSelecting && cfi == nil)
+        .padding(.vertical, 4)
+
+        return Group {
+            if canViewIdeaDetail {
+                rowContent
+            } else {
+                Button {
+                    if isSelecting {
+                        if isSelected {
+                            selectedIDs.remove(mark.id)
+                        } else {
+                            selectedIDs.insert(mark.id)
+                        }
+                    } else if let cfi {
+                        dismiss()
+                        onJump(cfi)
+                    }
+                } label: {
+                    rowContent
+                }
+                .buttonStyle(.plain)
+                .disabled(!isSelecting && cfi == nil)
+            }
+        }
         .contextMenu {
             if !isSelecting {
                 if let onShareMark, copyableText(for: mark) != nil {

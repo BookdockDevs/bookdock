@@ -65,10 +65,12 @@ struct ReaderTheme: Codable, Equatable {
         }
         theme.fontAliases = aliases
         theme.fontOrder = Self.deviceFontOrder
-        let all = slots + accountFonts + aliases.keys.sorted()
+        let builtinFonts = BuiltinReadingFont.catalog
+        let all = slots + builtinFonts.map(\.id) + accountFonts + aliases.keys.sorted()
         theme.availableFonts = Self.orderedFontIDs(all, using: slots)
         var names = (theme.availableFontNames ?? [:]).filter { !$0.key.hasPrefix("device-") }
         for font in fonts where font.accountResource == nil { names[font.id] = font.name }
+        for font in builtinFonts { names[font.id] = font.name }
         theme.availableFontNames = names
         return theme
     }

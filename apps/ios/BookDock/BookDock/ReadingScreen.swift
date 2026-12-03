@@ -50,6 +50,7 @@ struct ReadingScreen: View {
     @State private var chapterScrollPosition: Int?
     @State private var busy = false
     @State private var draft: MarkDraft?
+    @State private var viewingIdea: ReaderMark?
     @State private var queuedDraft: MarkDraft?
     @State private var timerStart: Date?
     @State private var timerUptime: TimeInterval?
@@ -515,9 +516,8 @@ struct ReadingScreen: View {
             guard let markID,
                   let mark = records.marks.first(where: { $0.id == markID }),
                   mark.type == .note else { return }
-            let anchor = controls.selection
             controls.clearSelection()
-            draft = MarkDraft(anchor: anchor, existing: mark, text: mark.note ?? "")
+            viewingIdea = mark
         }
         .onChange(of: controls.ready) { _, ready in
             if !ready {
@@ -599,6 +599,42 @@ struct ReadingScreen: View {
                     self.draft = nil
                 }
             )
+        }
+        .sheet(item: $viewingIdea) { mark in
+            NavigationStack {
+                DiscussionDetailView(
+                    target: isRemote ? .idea(id: mark.id, revisionID: publication.content.revisionID) : .localIdea(mark),
+                    server: isRemote ? server : nil,
+                    annotationCommands: annotationCommands,
+                    onEditIdea: {
+                        viewingIdea = nil
+                        draft = MarkDraft(anchor: nil, existing: mark, text: mark.note ?? "")
+                    },
+                    onShareIdea: {
+                        viewingIdea = nil
+                        shareDraft = ShareDraft(source: ReaderShareSource(
+                            title: publication.title,
+                            chapter: mark.chapter,
+                            excerpt: mark.text,
+                            note: mark.note
+                        ))
+                    },
+                    onDeleteIdea: {
+                        viewingIdea = nil
+                        requestDelete(mark)
+                    }
+                )
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            viewingIdea = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                        }
+                        .accessibilityLabel(String(localized: "关闭"))
+                    }
+                }
+            }
         }
         .sheet(item: $shareDraft) { item in
             ReaderShareSheet(source: item.source, server: server)

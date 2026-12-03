@@ -24,7 +24,7 @@ import { markEscConsumed } from '../../lib/esc-consumed'
 import { useReaderState } from '../../state/reader-state'
 import { useDeviceFontStore } from '@/features/device-fonts/store'
 import { ensureDeviceFontFace, releaseDeviceFontFace } from '../../fonts'
-import { buildFontOptions, ensureBuiltinFontLoaded, resolveDualFont, useFontLoaderStore, waitForCardFont, type FontOption } from '../../fonts'
+import { buildFontOptions, ensureBuiltinFontLoaded, isRetiredLatinFont, resolveDualFont, useFontLoaderStore, waitForCardFont, type FontOption } from '../../fonts'
 import { CloseIcon, CopyIcon, DownloadIcon, SpinnerIcon } from '../annotation-icons'
 import ShareCard, { SHARE_CARD_WIDTH } from './ShareCard'
 import { BACKGROUND_OPTIONS, BRAND_OPTIONS, SHARE_CARD_TEMPLATES, loadShareCardPrefs, saveShareCardPrefs, type ShareCardPrefs } from './card-prefs'
@@ -113,7 +113,7 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
     const primaryFallback = enabledFontOptions[0]
     const cjkFallback = enabledCjkOptions[0] ?? primaryFallback
     const patch: Partial<ShareCardPrefs> = {}
-    if (!enabledFontOptions.some((option) => option.id === prefs.font) && primaryFallback) patch.font = primaryFallback.id
+    if (!enabledFontOptions.some((option) => option.id === prefs.font) && !isRetiredLatinFont(prefs.font) && primaryFallback) patch.font = primaryFallback.id
     if (!enabledCjkOptions.some((option) => option.id === prefs.cjkFont) && cjkFallback) patch.cjkFont = cjkFallback.id
     if (Object.keys(patch).length > 0) setPrefs((current) => ({ ...current, ...patch }))
   }, [enabledFontOptions, enabledCjkOptions, prefs.font, prefs.cjkFont, shareTarget, fontsPending, fontsError, deviceFontStatus])
@@ -207,8 +207,7 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
 
   const fileName = shareFileName(title)
   const fontStack = resolvedFont.stack
-  const selectedPrimaryFont = enabledFontOptions.find((opt) => opt.id === prefs.font)
-  const showCjkFontPicker = selectedPrimaryFont?.latin ?? false
+  const showCjkFontPicker = resolvedFont.primary.latin
 
   function patchPrefs(patch: Partial<ShareCardPrefs>) {
     setPrefs((prev) => {
@@ -360,7 +359,7 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
                 className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar py-1 px-0.5"
               >
                 {enabledFontOptions.map((opt) => {
-                  const active = prefs.font === opt.id
+                  const active = prefs.font === opt.id || (isRetiredLatinFont(prefs.font) && opt.stack === resolvedFont.primary.stack)
                   return (
                     <button
                       key={opt.id}
@@ -374,11 +373,6 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
                       }`}
                     >
                       <span>{opt.name}</span>
-                      {opt.status === 'idle' && (
-                        <span className={active ? 'text-stone-300 dark:text-stone-600' : 'text-stone-400 dark:text-stone-500'}>
-                          <DownloadIcon size={12} />
-                        </span>
-                      )}
                       {opt.status === 'loading' && <SpinnerIcon size={12} />}
                     </button>
                   )
@@ -411,11 +405,6 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
                         }`}
                       >
                         <span>{opt.name}</span>
-                        {opt.status === 'idle' && (
-                          <span className={active ? 'text-stone-300 dark:text-stone-600' : 'text-stone-400 dark:text-stone-500'}>
-                            <DownloadIcon size={12} />
-                          </span>
-                        )}
                         {opt.status === 'loading' && <SpinnerIcon size={12} />}
                       </button>
                     )

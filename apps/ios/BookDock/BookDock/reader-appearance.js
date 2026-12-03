@@ -5,6 +5,7 @@ import {
 } from './reader-core.js'
 
 const systemFonts = new Map(FONT_OPTIONS.map(font => [font.id, font.value]))
+const retiredFontIds = new Set(['serif-en', 'sans-en', 'literata'])
 
 export function createReaderAppearance(reader, request, source, onThemeBackground) {
   const resourceURLs = new Map()
@@ -127,7 +128,8 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     if (theme.wallpaperAssetId) images.add(theme.wallpaperAssetId)
 
     const allowedFonts = new Set(source?.availableFonts)
-    const fonts = [...new Set([layout.fontFamily, layout.cjkFontFamily, ...collectThemeFontRefs(css)])]
+    const primaryFontId = retiredFontIds.has(layout.fontFamily) ? 'sans-serif' : layout.fontFamily
+    const fonts = [...new Set([primaryFontId, ...collectThemeFontRefs(css)])]
       .filter(id => allowedFonts.has(id))
     const nextRules = theme.highlightRules ?? []
     const worker = nextRules.some(rule => rule.isRegex) && !workerURL
@@ -176,8 +178,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     const wallpaperCss = wallpaper
       ? `background-image:linear-gradient(${background}${alpha(1 - opacity)},${background}${alpha(1 - opacity)}),url("${wallpaper}");background-size:cover;background-position:center;`
       : ''
-    const fontFamily = [...new Set([layout.fontFamily, layout.cjkFontFamily])].map(id =>
-      fontStacks.get(id) ?? systemFonts.get(id) ?? '').filter(Boolean).join(', ')
+    const fontFamily = fontStacks.get(primaryFontId) ?? systemFonts.get(primaryFontId) ?? ''
     const isText = window.publicationInput.format === 'txt'
     const forceFont = isText || layout.overrideBookFont
     const forceLayout = isText || layout.overrideBookLayout

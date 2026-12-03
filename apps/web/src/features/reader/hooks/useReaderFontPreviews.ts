@@ -16,14 +16,15 @@ export function useReaderFontPreviews(enabled = true) {
 
   const request = useCallback((fonts: readonly FontOption[], retry = false) => {
     for (const font of fonts) {
-      const existing = entries.current.get(font.id)
-      if (font.source === 'system' || (existing && !(retry && existing.failed && !existing.device))) continue
+      const id = font.device?.id ?? font.id
+      const existing = entries.current.get(id)
+      if (font.source === 'system' || (font.source === 'builtin' && !font.device && !retry) || (existing && !(retry && existing.failed && !existing.device))) continue
       const entry = { device: Boolean(font.device), failed: false }
-      entries.current.set(font.id, entry)
+      entries.current.set(id, entry)
       const load = async () => {
         if (font.device) {
           const url = await ensureDeviceFontFace(font.device)
-          if (!url || entries.current.get(font.id) !== entry) return false
+          if (!url || entries.current.get(id) !== entry) return false
           if (typeof document.fonts?.load !== 'function') return false
           const faces = await document.fonts.load(`400 16px ${stackFirstFamily(font.stack)}`, font.name)
           return faces.length > 0
@@ -31,7 +32,7 @@ export function useReaderFontPreviews(enabled = true) {
         return waitForCardFont(font, font.name, [400])
       }
       void load().then((loaded) => {
-        if (entries.current.get(font.id) !== entry) return
+        if (entries.current.get(id) !== entry) return
         entry.failed = !loaded
       }).catch(() => { entry.failed = true })
     }

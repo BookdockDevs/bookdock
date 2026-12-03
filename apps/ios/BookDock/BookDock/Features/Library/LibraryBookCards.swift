@@ -9,6 +9,7 @@ struct BookGridCard: View {
     var onShowDetail: ((LibraryBookItem) -> Void)? = nil
     var onMoveToShelf: ((LibraryBookItem) -> Void)? = nil
     var onUploadToServer: ((LibraryBookItem) -> Void)? = nil
+    var onPurgeFromTrash: ((LibraryBookItem) -> Void)? = nil
     var onTap: (() -> Void)? = nil
 
     private var progressText: String? {
@@ -17,6 +18,7 @@ struct BookGridCard: View {
     }
 
     var body: some View {
+        let hidden = book.isHidden || (book.serverBook.map(model.isServerBookHidden) ?? false)
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 onTap?()
@@ -27,7 +29,7 @@ struct BookGridCard: View {
                     dense: dense,
                     displayMode: model.appPreferences.coverDisplayMode
                 )
-                    .opacity(book.isHidden ? 0.65 : 1)
+                    .opacity(hidden ? 0.65 : 1)
                     .shadow(color: .black.opacity(0.08), radius: 6, y: 3)
                     .overlay(alignment: .topTrailing) {
                         if isSelecting {
@@ -50,26 +52,34 @@ struct BookGridCard: View {
                         model: model,
                         onShowDetail: onShowDetail,
                         onMoveToShelf: onMoveToShelf,
-                        onUploadToServer: onUploadToServer
+                        onUploadToServer: onUploadToServer,
+                        onPurgeFromTrash: onPurgeFromTrash
                     )
                 }
             }
 
+            if model.viewingRecentlyDeleted {
+                Text(book.title)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+            }
             HStack(spacing: 6) {
-                if let progressText {
+                if model.viewingRecentlyDeleted {
+                    TrashBookInfo(book: book, model: model)
+                } else if let progressText {
                     Text(progressText)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
 
-                if book.isPinned {
+                if !model.viewingRecentlyDeleted && book.isPinned {
                     Image(systemName: "pin.fill")
                         .font(.caption2)
                         .foregroundStyle(.orange)
                         .accessibilityLabel(bookDockText("置顶"))
                 }
 
-                if book.isHidden {
+                if !model.viewingRecentlyDeleted && hidden {
                     Image(systemName: "eye.slash")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -85,7 +95,8 @@ struct BookGridCard: View {
                             model: model,
                             onShowDetail: onShowDetail,
                             onMoveToShelf: onMoveToShelf,
-                            onUploadToServer: onUploadToServer
+                            onUploadToServer: onUploadToServer,
+                            onPurgeFromTrash: onPurgeFromTrash
                         )
                     } label: {
                         Image(systemName: "ellipsis")
@@ -111,6 +122,7 @@ struct BookListRow: View {
     var onShowDetail: ((LibraryBookItem) -> Void)? = nil
     var onMoveToShelf: ((LibraryBookItem) -> Void)? = nil
     var onUploadToServer: ((LibraryBookItem) -> Void)? = nil
+    var onPurgeFromTrash: ((LibraryBookItem) -> Void)? = nil
     var onTap: (() -> Void)? = nil
 
     private var progressText: String? {
@@ -119,6 +131,7 @@ struct BookListRow: View {
     }
 
     var body: some View {
+        let hidden = book.isHidden || (book.serverBook.map(model.isServerBookHidden) ?? false)
         HStack(spacing: 12) {
             Button {
                 onTap?()
@@ -137,7 +150,7 @@ struct BookListRow: View {
                         displayMode: model.appPreferences.coverDisplayMode
                     )
                         .frame(width: 54)
-                        .opacity(book.isHidden ? 0.65 : 1)
+                        .opacity(hidden ? 0.65 : 1)
                         .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
 
                     VStack(alignment: .leading, spacing: 4) {
@@ -151,30 +164,19 @@ struct BookListRow: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
 
-                        HStack(spacing: 8) {
-                            if let progressText {
-                                Text(progressText)
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                        if model.viewingRecentlyDeleted {
+                            HStack(spacing: 8) {
+                                TrashBookInfo(book: book, model: model)
+                                if model.isConnected {
+                                    Text(bookDockText(book.isDevice ? "本机" : "服务器"))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
-
-                            if book.isPinned {
-                                Image(systemName: "pin.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(.orange)
-                                    .accessibilityLabel(bookDockText("置顶"))
-                            }
-
-                            if book.isHidden {
-                                Image(systemName: "eye.slash")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .accessibilityLabel(bookDockText("隐藏"))
-                            }
-
-                            Spacer(minLength: 4)
+                            .padding(.top, 2)
+                        } else {
+                            statusRow(hidden: hidden)
                         }
-                        .padding(.top, 2)
                     }
                 }
                 .contentShape(Rectangle())
@@ -187,7 +189,8 @@ struct BookListRow: View {
                         model: model,
                         onShowDetail: onShowDetail,
                         onMoveToShelf: onMoveToShelf,
-                        onUploadToServer: onUploadToServer
+                        onUploadToServer: onUploadToServer,
+                        onPurgeFromTrash: onPurgeFromTrash
                     )
                 }
             }
@@ -199,7 +202,8 @@ struct BookListRow: View {
                         model: model,
                         onShowDetail: onShowDetail,
                         onMoveToShelf: onMoveToShelf,
-                        onUploadToServer: onUploadToServer
+                        onUploadToServer: onUploadToServer,
+                        onPurgeFromTrash: onPurgeFromTrash
                     )
                 } label: {
                     Image(systemName: "ellipsis")
@@ -213,6 +217,30 @@ struct BookListRow: View {
         }
         .padding(.vertical, 6)
     }
+
+    private func statusRow(hidden: Bool) -> some View {
+        HStack(spacing: 8) {
+            if let progressText {
+                Text(progressText)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            if book.isPinned {
+                Image(systemName: "pin.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .accessibilityLabel(bookDockText("置顶"))
+            }
+            if hidden {
+                Image(systemName: "eye.slash")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(bookDockText("隐藏"))
+            }
+            Spacer(minLength: 4)
+        }
+        .padding(.top, 2)
+    }
 }
 
 struct BookContextMenuContent: View {
@@ -221,6 +249,7 @@ struct BookContextMenuContent: View {
     var onShowDetail: ((LibraryBookItem) -> Void)? = nil
     var onMoveToShelf: ((LibraryBookItem) -> Void)? = nil
     var onUploadToServer: ((LibraryBookItem) -> Void)? = nil
+    var onPurgeFromTrash: ((LibraryBookItem) -> Void)? = nil
     @Environment(\.undoManager) private var undoManager
 
     var body: some View {
@@ -237,16 +266,12 @@ struct BookContextMenuContent: View {
                 Label(bookDockText("恢复"), systemImage: "arrow.uturn.backward")
             }
 
-            Button(role: .destructive) {
-                Task {
-                    do {
-                        try await model.permanentlyDeleteFromTrash(book)
-                    } catch {
-                        model.alertMessage = error.localizedDescription
-                    }
+            if let onPurgeFromTrash {
+                Button(role: .destructive) {
+                    onPurgeFromTrash(book)
+                } label: {
+                    Label(bookDockText("彻底删除"), systemImage: "trash.slash")
                 }
-            } label: {
-                Label(bookDockText("彻底删除"), systemImage: "trash.slash")
             }
         } else {
             Button {

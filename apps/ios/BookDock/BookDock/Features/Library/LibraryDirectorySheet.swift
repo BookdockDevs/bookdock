@@ -1,22 +1,49 @@
 import SwiftUI
 
 struct LibraryDirectorySheet: View {
+    private struct PersonalLibraryRename: Identifiable {
+        let id = UUID()
+        let name: String
+        let connection: BookDockServer?
+    }
+
+    private struct ClassificationEdit: Identifiable {
+        let row: DirectoryRow
+        let parents: [ServerCategory]?
+        let parent: [String]?
+        let scope: DirectoryManagementScope
+        var id: Data { row.id }
+    }
+
+    private struct DirectoryManagement: Identifiable {
+        let id = UUID()
+        let kind: DirectoryKind
+        let ordersItems: Bool
+        let scope: DirectoryManagementScope
+    }
+
     @Bindable var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    @State private var personalLibraryRename: PersonalLibraryRename?
     @State private var showCreateShelfAlert = false
     @State private var newShelfName = ""
     @State private var renamingShelf: ServerShelf?
     @State private var renameShelfName = ""
     @State private var deletingShelf: ServerShelf?
     @State private var shelfError: String?
+    @State private var classificationEdit: ClassificationEdit?
+    @State private var clearingClassification: DirectoryRow?
+    @State private var clearingScope: DirectoryManagementScope?
+    @State private var management: DirectoryManagement?
+    @State private var changingClassification = false
 
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     private var showsPersonalLibrary: Bool {
-        trimmedQuery.isEmpty || bookDockText("个人书库").lowercased().contains(trimmedQuery)
+        trimmedQuery.isEmpty || model.personalLibraryTitle.lowercased().contains(trimmedQuery)
     }
 
     private var filteredSharedLibraries: [ServerLibrary] {
@@ -63,7 +90,7 @@ struct LibraryDirectorySheet: View {
                     categoriesSection
                 }
 
-                if model.isDirectoryModuleEnabled(.tag) && !filteredTags.isEmpty {
+                if model.isDirectoryModuleEnabled(.tag) && (!filteredTags.isEmpty || (trimmedQuery.isEmpty && model.hasManageableDirectoryTags)) {
                     tagsSection
                 }
 
@@ -102,7 +129,7 @@ struct LibraryDirectorySheet: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .searchable(text: $query, prompt: bookDockText("筛选书库、书架、分类或标签"))
+            .searchable(text: $query, prompt: bookDockText("搜索目录"))
             .navigationTitle(bookDockText("藏书"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -136,6 +163,38 @@ struct LibraryDirectorySheet: View {
                     }
                 }
             }
+            .sheet(item: $personalLibraryRename) { rename in
+                PersonalLibraryRenameSheet(name: rename.name) { name in
+                    try await model.renamePersonalLibrary(to: name, using: rename.connection)
+                }
+            }
+            .sheet(item: $management) { request in
+                DirectoryManagementSheet(model: model, kind: request.kind, title: kindTitle(request.kind),
+                                         ordersItems: request.ordersItems, scope: request.scope)
+            }
+            .sheet(item: $classificationEdit) { edit in
+                let category = edit.row.kind == .category
+                DirectoryValueEditor(title: bookDockText(category ? "编辑分类" : "重命名标签"),
+                                     fieldLabel: bookDockText(category ? "分类名称" : "标签名称"),
+                                     parentOptions: edit.parents, name: edit.row.name, parent: edit.parent) { name, parent in
+                    let parentChange: AppModel.FieldUpdate<[String]?> = edit.parents != nil && parent != edit.parent ? .set(parent) : .unchanged
+                    if name != edit.row.name || parent != edit.parent {
+                        try await model.changeDirectoryRows([edit.row], change: .edit(name: name, parentPath: parentChange), scope: edit.scope)
+                    }
+                }
+            }
+            .alert(bookDockText("清除「\(clearingClassification?.title ?? "")」？"),
+                   isPresented: Binding(get: { clearingClassification != nil }, set: { if !$0 { clearingClassification = nil } }),
+                   presenting: clearingClassification) { row in
+                Button(bookDockText("清除"), role: .destructive) {
+                    if let clearingScope { changeClassification(row, .clear, scope: clearingScope) }
+                }
+                Button(bookDockText("取消"), role: .cancel) {}
+            } message: { row in
+                Text(bookDockText(row.kind == .category
+                                  ? "受影响的书籍会变为未分类。清除一级分类会清除其整个分支。"
+                                  : "会从所有相关书籍中移除该标签。"))
+            }
             .alert(bookDockText("新建书架"), isPresented: $showCreateShelfAlert) {
                 TextField(bookDockText("书架名称"), text: $newShelfName)
                 Button(bookDockText("创建")) {
@@ -143,7 +202,7 @@ struct LibraryDirectorySheet: View {
                     guard !name.isEmpty else { return }
                     Task {
                         do {
-                            _ = try await model.createShelf(name: name, forceDevice: !model.isConnected)
+                            _ = try await model.createShelf(name: name, forceDevice: model.createShelfOnDevice)
                         } catch {
                             shelfError = error.localizedDescription
                         }
@@ -208,7 +267,7 @@ struct LibraryDirectorySheet: View {
                     dismiss()
                 } label: {
                     HStack {
-                        Label(bookDockText("个人书库"), systemImage: "books.vertical")
+                        Label(model.personalLibraryTitle, systemImage: "books.vertical")
                             .foregroundStyle(.primary)
                         Spacer()
                         Text("\(model.personalLibraryCount)")
@@ -218,6 +277,15 @@ struct LibraryDirectorySheet: View {
                             Image(systemName: "checkmark")
                                 .foregroundStyle(.tint)
                                 .fontWeight(.semibold)
+                        }
+                    }
+                }
+                .contextMenu {
+                    if model.canRenamePersonalLibrary {
+                        Button {
+                            personalLibraryRename = PersonalLibraryRename(name: model.personalLibraryTitle, connection: model.server)
+                        } label: {
+                            Label(bookDockText("重命名"), systemImage: "pencil")
                         }
                     }
                 }
@@ -289,20 +357,6 @@ struct LibraryDirectorySheet: View {
                                 .fontWeight(.semibold)
                         }
                     }
-                }
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    Button(role: .destructive) {
-                        deletingShelf = shelf
-                    } label: {
-                        Label(bookDockText("删除"), systemImage: "trash")
-                    }
-                    Button {
-                        renameShelfName = shelf.name
-                        renamingShelf = shelf
-                    } label: {
-                        Label(bookDockText("重命名"), systemImage: "pencil")
-                    }
-                    .tint(.secondary)
                 }
                 .contextMenu {
                     Button {
@@ -401,6 +455,18 @@ struct LibraryDirectorySheet: View {
                         Label(category.name, systemImage: category.path.count > 1 ? "folder" : "folder.fill")
                             .foregroundStyle(.primary)
                             .padding(.leading, CGFloat(max(0, category.path.count - 1)) * 16)
+                        if category.pinned {
+                            Image(systemName: "pin.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel(bookDockText("置顶"))
+                        }
+                        if category.hidden {
+                            Image(systemName: "eye.slash")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel(bookDockText("隐藏"))
+                        }
                         Spacer()
                         Text("\(category.subtreeBookCount)")
                             .font(.caption)
@@ -412,6 +478,7 @@ struct LibraryDirectorySheet: View {
                         }
                     }
                 }
+                .contextMenu { classificationMenu(.category(category)) }
             }
         } header: {
             directorySectionHeader(.category)
@@ -436,6 +503,18 @@ struct LibraryDirectorySheet: View {
                     HStack {
                         Label(tag.name, systemImage: "tag")
                             .foregroundStyle(.primary)
+                        if tag.pinned {
+                            Image(systemName: "pin.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel(bookDockText("置顶"))
+                        }
+                        if tag.hidden {
+                            Image(systemName: "eye.slash")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel(bookDockText("隐藏"))
+                        }
                         Spacer()
                         Text("\(tag.bookCount)")
                             .font(.caption)
@@ -447,50 +526,135 @@ struct LibraryDirectorySheet: View {
                         }
                     }
                 }
+                .contextMenu { classificationMenu(.tag(tag)) }
             }
         } header: {
             directorySectionHeader(.tag)
         }
     }
 
+    @ViewBuilder
+    private func classificationMenu(_ row: DirectoryRow) -> some View {
+        if model.canManageClassification && !changingClassification {
+            Button {
+                changeClassification(row, .pin(!row.pinned), scope: model.directoryManagementScope)
+            } label: {
+                Label(bookDockText(row.pinned ? "取消置顶" : "置顶"), systemImage: row.pinned ? "pin.slash" : "pin")
+            }
+            Button {
+                changeClassification(row, .hide(!row.hidden), scope: model.directoryManagementScope)
+            } label: {
+                Label(bookDockText(row.hidden ? "取消隐藏" : "隐藏"), systemImage: row.hidden ? "eye" : "eye.slash")
+            }
+            Divider()
+            Button {
+                editClassification(row)
+            } label: {
+                Label(bookDockText(row.kind == .category ? "编辑分类" : "重命名"), systemImage: "pencil")
+            }
+            Button(role: .destructive) {
+                clearingScope = model.directoryManagementScope
+                clearingClassification = row
+            } label: {
+                Label(bookDockText(row.kind == .category ? "清除分类" : "清除标签"), systemImage: "trash")
+            }
+        }
+    }
+
+    private func editClassification(_ row: DirectoryRow) {
+        var parents: [ServerCategory]?
+        var parent: [String]?
+        if case .category(let category) = row {
+            do {
+                let categories = try model.directoryManagementRows(.category)
+                if category.parentId != nil || !categories.contains(where: { $0.parent == category.id }) {
+                    parents = categories.compactMap { candidate in
+                        guard case .category(let root) = candidate, root.parentId == nil, candidate.id != row.id else { return nil }
+                        return root
+                    }
+                    parent = category.path.count == 2 ? Array(category.path.prefix(1)) : nil
+                }
+            } catch {
+                shelfError = error.localizedDescription
+                return
+            }
+        }
+        classificationEdit = ClassificationEdit(row: row, parents: parents, parent: parent, scope: model.directoryManagementScope)
+    }
+
+    private func changeClassification(_ row: DirectoryRow, _ change: DirectoryValueChange, scope: DirectoryManagementScope) {
+        changingClassification = true
+        Task {
+            defer { changingClassification = false }
+            do { try await model.changeDirectoryRows([row], change: change, scope: scope) }
+            catch is CancellationError {}
+            catch { shelfError = error.localizedDescription }
+        }
+    }
+
     private func directorySectionHeader(_ kind: DirectoryKind) -> some View {
         let current = model.directorySort(kind)
+        let direction = current.dir ?? defaultDirection(for: current.mode)
         return HStack {
             Text(kindTitle(kind))
             Spacer()
             Menu {
-                ForEach(DirectorySortPreference.Mode.allCases, id: \.self) { mode in
-                    let isSelected = current.mode == mode
-                    Button {
-                        let nextDir: DirectorySortPreference.Direction?
-                        if mode == .manual {
-                            nextDir = nil
-                        } else if isSelected {
-                            let currentDir = current.dir ?? defaultDirection(for: mode)
-                            nextDir = currentDir == .asc ? .desc : .asc
-                        } else {
-                            nextDir = defaultDirection(for: mode)
+                Section(bookDockText("排序方式")) {
+                    ForEach(DirectorySortPreference.Mode.allCases, id: \.self) { mode in
+                        Button {
+                            guard mode != current.mode else { return }
+                            let nextDirection = mode == .manual ? nil : defaultDirection(for: mode)
+                            model.setDirectorySort(DirectorySortPreference(mode: mode, dir: nextDirection), kind: kind)
+                        } label: {
+                            if current.mode == mode {
+                                Label(modeTitle(mode), systemImage: "checkmark")
+                            } else {
+                                Text(modeTitle(mode))
+                            }
                         }
-                        model.setDirectorySort(DirectorySortPreference(mode: mode, dir: nextDir), kind: kind)
-                    } label: {
-                        if isSelected {
-                            let dirSuffix = mode == .manual ? "" : ((current.dir ?? defaultDirection(for: mode)) == .asc ? " ↑" : " ↓")
-                            Label(modeTitle(mode) + dirSuffix, systemImage: "checkmark")
-                        } else {
-                            Text(modeTitle(mode))
+                    }
+                }
+                if current.mode != .manual {
+                    Section {
+                        ForEach(DirectorySortPreference.Direction.allCases, id: \.self) { choice in
+                            Button {
+                                model.setDirectorySort(DirectorySortPreference(mode: current.mode, dir: choice), kind: kind)
+                            } label: {
+                                if direction == choice {
+                                    Label(directionTitle(choice), systemImage: "checkmark")
+                                } else {
+                                    Text(directionTitle(choice))
+                                }
+                            }
+                        }
+                    }
+                }
+                if kind == .shelf || model.canManageClassification {
+                    Section {
+                        Button {
+                            management = DirectoryManagement(kind: kind, ordersItems: true, scope: model.directoryManagementScope)
+                        } label: {
+                            Label(bookDockText("手动排序"), systemImage: "line.3.horizontal")
+                        }
+                        Button {
+                            management = DirectoryManagement(kind: kind, ordersItems: false, scope: model.directoryManagementScope)
+                        } label: {
+                            Label(bookDockText("批量管理"), systemImage: "checkmark.circle")
                         }
                     }
                 }
             } label: {
                 HStack(spacing: 3) {
-                    Text(sortSummary(current))
-                    Image(systemName: "arrow.up.arrow.down")
+                    Text(modeTitle(current.mode))
+                    Image(systemName: current.mode == .manual ? "chevron.down" : (direction == .asc ? "arrow.up" : "arrow.down"))
                         .font(.caption2)
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .textCase(nil)
             }
+            .accessibilityLabel(bookDockText("排序方式"))
+            .accessibilityValue(current.mode == .manual ? modeTitle(.manual) : "\(modeTitle(current.mode)), \(directionTitle(direction))")
         }
     }
 
@@ -519,10 +683,8 @@ struct LibraryDirectorySheet: View {
         }
     }
 
-    private func sortSummary(_ pref: DirectorySortPreference) -> String {
-        if pref.mode == .manual { return modeTitle(.manual) }
-        let dir = pref.dir ?? defaultDirection(for: pref.mode)
-        return modeTitle(pref.mode) + (dir == .asc ? " ↑" : " ↓")
+    private func directionTitle(_ direction: DirectorySortPreference.Direction) -> String {
+        direction == .asc ? bookDockText("升序") : bookDockText("降序")
     }
 }
 

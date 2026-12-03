@@ -10,6 +10,15 @@ nonisolated struct CatalogUploadPart: Sendable {
 extension BookDockServer {
     func uploadCatalogForm<Value: Decodable>(_ path: [String], jsonField: String? = nil,
         values: [String: Any] = [:], textFields: [String: String] = [:], query: [URLQueryItem] = [], files: [CatalogUploadPart]) async throws -> Value {
+        let receipt: CatalogReceipt<Value> = try await uploadCatalogFormReceipt(
+            path, jsonField: jsonField, values: values, textFields: textFields, query: query, files: files
+        )
+        return receipt.data
+    }
+
+    func uploadCatalogFormReceipt<Value: Decodable>(_ path: [String], jsonField: String? = nil,
+        values: [String: Any] = [:], textFields: [String: String] = [:], query: [URLQueryItem] = [],
+        files: [CatalogUploadPart]) async throws -> CatalogReceipt<Value> {
         guard let account else { throw ServerError.status(401) }
         let json = try jsonField.map { _ in try JSONSerialization.data(withJSONObject: values) }
         let boundary = UUID().uuidString
@@ -25,7 +34,7 @@ extension BookDockServer {
         let (data, response) = try await session.upload(for: request, fromFile: temporary)
         try check(response, data: data)
         guard self.account == account else { throw ServerError.status(403) }
-        return try JSONDecoder().decode(CatalogReceipt<Value>.self, from: data).data
+        return try JSONDecoder().decode(CatalogReceipt<Value>.self, from: data)
     }
 
     private nonisolated static func multipartFile(boundary: String, field: String?, json: Data?,

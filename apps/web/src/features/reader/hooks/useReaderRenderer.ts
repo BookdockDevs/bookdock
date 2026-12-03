@@ -14,7 +14,7 @@ import { themeFontSources } from '@/features/reading-theme/font-refs'
 import { collectThemeFontRefs, validateUiCss } from '@/lib/theme-css-guard'
 import { notify } from '@/lib/notifications'
 import { FoliateReader } from '../renderers/FoliateReader'
-import { buildFontOptions, resolveDualFont, useFontLoaderStore } from '../fonts'
+import { buildFontOptions, isRetiredLatinFont, resolveDualFont, useFontLoaderStore } from '../fonts'
 import type { BookReader, ClickAreaMode, MarginalField, RendererEvents } from '../types'
 import type { BookDeviceFontSelection } from '../lib/book-device-fonts'
 import type { EffectiveReadingSettings } from '../lib/view-settings'
@@ -312,7 +312,7 @@ export function useReaderRenderer({
   // the top slot while their bytes are gone.
   const [unresolvableFontIds, setUnresolvableFontIds] = useState<ReadonlySet<string>>(() => new Set())
   const pickAvailableFont = (...candidates: Array<string | null | undefined>): string =>
-    candidates.find((id): id is string => !!id && availableFontIds.has(id) && !unresolvableFontIds.has(id))
+    candidates.find((id): id is string => !!id && (availableFontIds.has(id) || isRetiredLatinFont(id)) && !unresolvableFontIds.has(id))
       ?? candidates.find((id): id is string => !!id) ?? 'sans-serif'
   const effectiveFontFamily = pickAvailableFont(bookDeviceFonts?.primary, bookFonts?.fontFamily, deviceSelection.primary, storeFontFamily)
   const effectiveCjkFontFamily = pickAvailableFont(bookDeviceFonts?.cjk, bookFonts?.cjkFontFamily, deviceSelection.cjk, storeCjkFontFamily)
@@ -345,7 +345,9 @@ export function useReaderRenderer({
     if (missingDeviceFonts.length === 0) return
     setUnresolvableFontIds((current) => {
       const next = new Set(current)
-      for (const id of missingDeviceFonts) next.add(id)
+      for (const id of missingDeviceFonts) {
+        if (id.startsWith('device-')) next.add(id)
+      }
       return next.size === current.size ? current : next
     })
     useDeviceFontStore.getState().clearSelectionFor(missingDeviceFonts)

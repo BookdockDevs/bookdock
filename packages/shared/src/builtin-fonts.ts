@@ -1,3 +1,5 @@
+import downloads from './builtin-font-downloads.json'
+
 /** Registry of the builtin CDN fonts, shared by the web reader (which renders
  *  them) and the server (which proxies their bytes and locks the upstream
  *  paths it is willing to fetch). The web layer composes the final CSS stack
@@ -70,3 +72,5 @@ export const BUILTIN_FONTS: BuiltinFont[] = [
 export function findBuiltinFont(id: string, version: string): BuiltinFont | undefined {
   return BUILTIN_FONTS.find((font) => font.id === id && font.version === version)
 }
+
+export const BUILTIN_FONT_DOWNLOADS = downloads

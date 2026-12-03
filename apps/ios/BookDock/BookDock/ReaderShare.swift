@@ -122,8 +122,13 @@ enum ShareCardFontResolver {
 
         let deviceFonts = (try? ReadingResources.deviceFonts()) ?? []
         for font in deviceFonts where !existingIDs.contains(font.id) {
-            fonts.append(ReaderFontOption(id: font.id, name: font.name, isLatin: false, isServer: true))
+            fonts.append(ReaderFontOption(id: font.id, name: font.name, isServer: true))
             existingIDs.insert(font.id)
+        }
+
+        for builtin in BuiltinReadingFont.catalog where builtin.isDownloaded && !existingIDs.contains(builtin.id) {
+            fonts.append(ReaderFontOption(id: builtin.id, name: builtin.name, isServer: false))
+            existingIDs.insert(builtin.id)
         }
 
         var fontOrder = ReaderTheme.deviceFontOrder
@@ -131,7 +136,7 @@ enum ShareCardFontResolver {
             fontOrder = cached.fontOrder ?? fontOrder
             let names = cached.availableFontNames ?? [:]
             for id in cached.availableFonts where !existingIDs.contains(id) && cached.fontAliases?[id] == nil {
-                fonts.append(ReaderFontOption(id: id, name: names[id] ?? id, isLatin: false, isServer: true))
+                fonts.append(ReaderFontOption(id: id, name: names[id] ?? id, isServer: true))
                 existingIDs.insert(id)
             }
         }
@@ -139,10 +144,6 @@ enum ShareCardFontResolver {
         let byID = Dictionary(fonts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let ordered = ReaderTheme.orderedFontIDs(fonts.map(\.id), using: fontOrder).compactMap { byID[$0] }
         return ordered.map { ShareCardFontOption(id: $0.id, name: $0.name) }
-    }
-
-    static func systemDesign(for fontID: String) -> Font.Design {
-        fontID == "serif-en" ? .serif : .default
     }
 
     @MainActor
@@ -156,7 +157,9 @@ enum ShareCardFontResolver {
             return cached
         }
         let resource: ReaderThemeResource?
-        if let local = try? ReadingResources.resource(kind: "font", id: fontID) {
+        if let builtin = BuiltinReadingFont.catalog.first(where: { $0.id == fontID }), builtin.isDownloaded {
+            resource = try? await builtin.resource(cacheOnly: true)
+        } else if let local = try? ReadingResources.resource(kind: "font", id: fontID) {
             resource = local
         } else if let server {
             resource = try? await server.readerThemeResource(kind: "font", id: fontID)
@@ -215,7 +218,7 @@ struct ShareCardPrefs: Codable, Equatable {
     var brand: ShareCardBrand = .en
 
     private enum CodingKeys: String, CodingKey {
-        case template, background, fontId, fontStyle, brand
+        case template, background, fontId, brand
     }
 
     init(
@@ -236,9 +239,7 @@ struct ShareCardPrefs: Codable, Equatable {
         background = try container.decodeIfPresent(ShareCardBackground.self, forKey: .background) ?? .cream
         brand = try container.decodeIfPresent(ShareCardBrand.self, forKey: .brand) ?? .en
         if let decodedFontId = try container.decodeIfPresent(String.self, forKey: .fontId), !decodedFontId.isEmpty {
-            fontId = decodedFontId
-        } else if let legacyStyle = try container.decodeIfPresent(String.self, forKey: .fontStyle) {
-            fontId = legacyStyle == "serif" ? "serif-en" : "sans-serif"
+            fontId = ReaderFontOption.resolvedID(decodedFontId)
         } else {
             fontId = "sans-serif"
         }
@@ -418,15 +419,11 @@ private struct ShareCardRenderModel {
         }
     }
 
-    var fontDesign: Font.Design {
-        ShareCardFontResolver.systemDesign(for: prefs.fontId)
-    }
-
     func font(size: CGFloat, weight: Font.Weight = .regular) -> Font {
         if let resolvedFontName {
             return .custom(resolvedFontName, size: size).weight(weight)
         }
-        return .system(size: size, weight: weight, design: fontDesign)
+        return .system(size: size, weight: weight)
     }
 
     private static func formatChineseDate(_ date: Date) -> String {

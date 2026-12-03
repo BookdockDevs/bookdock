@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 
-import { BUILTIN_FONTS as SHARED_BUILTIN_FONTS } from '@bookdock/shared'
+import { BUILTIN_FONT_DOWNLOADS, BUILTIN_FONTS as SHARED_BUILTIN_FONTS } from '@bookdock/shared'
 import type { BuiltinFont as SharedBuiltinFont, FontListItem, FontPreferences } from '@bookdock/shared'
 
 import { BASE_URL } from '@/api/client'
@@ -11,11 +11,17 @@ import i18n from '@/i18n/i18n'
 
 import { FONT_OPTIONS, READER_GLYPH_FALLBACK } from './types'
 
-export interface BuiltinFont extends SharedBuiltinFont {
+export interface BuiltinFont {
+  id: string
+  name: string
+  latin?: boolean
+  generic: SharedBuiltinFont['generic']
+  license: SharedBuiltinFont['license']
+  downloadSizeMB: number
+  direct: boolean
   /** CSS family stack: the upstream face + CJK glyph fallback + generic */
   family: string
-  /** Absolute URL of the server-proxied stylesheet (the foliate iframe is a
-   *  blob document, so relative URLs would not resolve back to this origin) */
+  /** Absolute URL for the online stylesheet, reusable inside the reader iframe. */
   cssUrl: string
 }
 
@@ -25,11 +31,19 @@ export function builtinFontCssUrl(font: Pick<SharedBuiltinFont, 'id' | 'version'
   return `${window.location.origin}${BASE_URL}/fonts/builtin/${font.id}/${font.version}/css`
 }
 
-export const BUILTIN_FONTS: BuiltinFont[] = SHARED_BUILTIN_FONTS.map((font) => ({
-  ...font,
-  family: `"${font.familyName}", ${READER_GLYPH_FALLBACK}, ${font.generic}`,
-  cssUrl: builtinFontCssUrl(font),
-}))
+export const BUILTIN_FONTS: BuiltinFont[] = BUILTIN_FONT_DOWNLOADS.map((download) => {
+  const proxied = SHARED_BUILTIN_FONTS.find((font) => font.id === download.id)
+  const generic = proxied?.generic ?? (download.generic === 'sans-serif' ? 'sans-serif' : 'serif')
+  return {
+    ...download,
+    generic,
+    license: proxied?.license ?? { name: download.licenseName ?? 'OFL-1.1', url: download.licenseUrl! },
+    family: `"${proxied?.familyName ?? download.webFamily}", "bd-preview-${download.id}", ${READER_GLYPH_FALLBACK}, ${generic}`,
+    cssUrl: download.webCssUrl ?? builtinFontCssUrl(proxied!),
+    direct: Boolean(download.webCssUrl),
+    downloadSizeMB: download.approximatelyMB,
+  }
+})
 
 export interface ResolvedFont {
   name: string
@@ -68,7 +82,8 @@ export function resolveFont(
   builtinDownloadsAllowed = true,
 ): ResolvedFont {
   const options = buildFontOptions(uploaded, useFontLoaderStore.getState(), preferences, fontOrder, device, builtinDownloadsAllowed)
-  const candidates = options.filter((option) => option.id === id)
+  const resolvedId = isRetiredLatinFont(id) ? 'sans-serif' : id
+  const candidates = options.filter((option) => option.id === resolvedId && (option.onlineAvailable !== false || option.device))
   const selected = candidates.find((option) => option.source === 'system')
     ?? candidates.find((option) => option.source === 'builtin')
     ?? candidates.find((option) => option.source === 'device')
@@ -82,7 +97,7 @@ export function resolveFont(
     name: option.name,
     stack: option.stack,
     latin: option.latin,
-    builtin: option.builtin,
+    builtin: option.device ? undefined : option.builtin,
     uploaded: option.uploaded,
     device: option.device,
   }
@@ -115,7 +130,7 @@ export function resolveCjkFont(
   builtinDownloadsAllowed = true,
 ): ResolvedFont {
   const options = buildFontOptions(uploaded, useFontLoaderStore.getState(), preferences, fontOrder, device, builtinDownloadsAllowed)
-  const cjk = options.filter((option) => !option.latin)
+  const cjk = options.filter((option) => !option.latin && (option.onlineAvailable !== false || option.device))
   const selected = cjk.find((option) => option.id === id && option.enabled)
     ?? cjk.find((option) => option.enabled)
     ?? options.find((option) => option.enabled)
@@ -124,7 +139,7 @@ export function resolveCjkFont(
     name: selected.name,
     stack: selected.stack,
     latin: selected.latin,
-    builtin: selected.builtin,
+    builtin: selected.device ? undefined : selected.builtin,
     uploaded: selected.uploaded,
     device: selected.device,
   }
@@ -196,13 +211,12 @@ export function builtinImportCss(cssUrl: string): string {
  *  '' for system stacks which need no loading, and for device fonts whose
  *  pooled blob URL is not (yet) held by the caller */
 export function fontCssFor(resolved: ResolvedFont, deviceUrls: Record<string, string> = {}): string {
-  if (resolved.builtin) return builtinImportCss(resolved.builtin.cssUrl)
   if (resolved.uploaded) return uploadedFaceCss(resolved.uploaded)
   if (resolved.device) {
     const url = deviceUrls[resolved.device.id]
     return url ? deviceFaceCss(resolved.device, url) : ''
   }
-  return ''
+  return resolved.builtin ? builtinImportCss(resolved.builtin.cssUrl) : ''
 }
 
 const BUILTIN_LOADED_KEY = 'bd-builtin-fonts-loaded-v2'
@@ -252,6 +266,7 @@ const BUILTIN_FONT_TIMEOUT_MS = 10_000
  *  marker is written only after the browser font-loading API confirms that the
  *  font face itself is available; a stylesheet load alone is not enough. */
 export function ensureBuiltinFontLoaded(id: string): void {
+  if (deviceFontCatalogSnapshot().fonts.some((entry) => entry.builtinId === id)) return
   const font = BUILTIN_FONTS.find((f) => f.id === id)
   if (!font) return
   if (injectedBuiltinIds.has(id)) {
@@ -537,6 +552,7 @@ export interface FontOption {
   source: FontOptionSource
   status: FontOptionStatus
   enabled: boolean
+  onlineAvailable?: boolean
   /** Latin-first entries pair with a CJK companion instead of covering CJK */
   latin: boolean
   builtin?: BuiltinFont
@@ -568,6 +584,10 @@ export function localizedFontName(localNames?: Record<string, string> | null): s
   return null
 }
 
+export function isRetiredLatinFont(id: string): boolean {
+  return id === 'serif-en' || id === 'sans-en' || id === 'literata'
+}
+
 function fontPresentation(id: string, fallbackName: string, preferences: FontPreferences) {
   const preference = preferences[id]
   const i18nKey = `reader.fontNames.${id}`
@@ -584,21 +604,24 @@ export const DEFAULT_FONT_ORDER: string[] = [
   'noto-serif-sc',
   'noto-sans-sc',
   'lxgw-wenkai',
+  'zhuque-fangsong',
+  'chill-kai',
+  'yozai',
+  'chill-round-gothic',
+  'chill-jinshu-song-gb',
+  'kinghwa-old-song',
+  'huiwen-mincho',
+  'huiwen-zhengkai',
   'kaiti',
   'fangsong',
-  'literata',
-  'serif-en',
-  'sans-en',
 ]
 
 /** Single ordered list shared by the settings page and both font pickers.
  *  The loader snapshot is an explicit parameter so callers can memoize on it
  *  (default: current store state). Device fonts trail the synced list in
  *  their own device-local order — they never enter the synced fontOrder. */
-/** When member resource uploads are disabled (and the viewer is not the
- *  owner), builtin fonts that were never downloaded stay invisible: showing
- *  them would let the viewer trigger an upstream fetch the instance policy
- *  forbids. Already-loaded entries remain usable. */
+/** Existing instance-proxied fonts still respect the instance's online loading
+ *  policy. Public direct fonts and full local copies are always usable. */
 export function buildFontOptions(
   uploaded: FontListItem[] = [],
   loader: Pick<FontLoaderState, 'loadedIds' | 'loadingIds'> & { latinIds?: string[] } = useFontLoaderStore.getState(),
@@ -606,11 +629,12 @@ export function buildFontOptions(
   fontOrder: string[] = [],
   device: DeviceFontCatalog = deviceFontCatalogSnapshot(),
   builtinDownloadsAllowed = true,
+  includeUnavailableBuiltins = false,
 ): FontOption[] {
   const { loadedIds, loadingIds } = loader
   const latinIds = loader.latinIds ?? []
-  const visibleBuiltins = builtinDownloadsAllowed ? BUILTIN_FONTS : BUILTIN_FONTS.filter((f) => loadedIds.includes(f.id))
-  const deviceOptions = [...device.fonts].map((f) => ({
+  const downloaded = new Map(device.fonts.filter((font) => font.builtinId).map((font) => [font.builtinId, font]))
+  const deviceOptions = device.fonts.filter((font) => !font.builtinId).map((f) => ({
       id: f.id,
       ...fontPresentation(f.id, localizedFontName(f.localNames) ?? f.family, device.preferences),
       stack: `"${uploadedFontAlias(f.id)}", ${READER_GLYPH_FALLBACK}, serif`,
@@ -626,21 +650,22 @@ export function buildFontOptions(
       stack: f.value,
       source: 'system' as const,
       status: 'ready' as const,
-      latin: f.latin ?? false,
+      latin: false,
     })),
-    ...visibleBuiltins.map((f) => ({
-      id: f.id,
-      ...fontPresentation(f.id, f.name, preferences),
-      stack: f.family,
-      source: 'builtin' as const,
-      status: loadingIds.includes(f.id)
-        ? ('loading' as const)
-        : loadedIds.includes(f.id)
-          ? ('ready' as const)
-          : ('idle' as const),
-      latin: f.latin ?? false,
-      builtin: f,
-    })),
+    ...BUILTIN_FONTS.filter((f) => includeUnavailableBuiltins || builtinDownloadsAllowed || f.direct || loadedIds.includes(f.id) || downloaded.has(f.id)).map((f): FontOption => {
+      const file = downloaded.get(f.id)
+      return {
+        id: f.id,
+        ...fontPresentation(f.id, f.name, preferences),
+        stack: file ? `"${uploadedFontAlias(file.id)}", ${READER_GLYPH_FALLBACK}, ${f.generic}` : f.family,
+        source: 'builtin',
+        status: file ? 'ready' : loadingIds.includes(f.id) ? 'loading' : loadedIds.includes(f.id) ? 'ready' : 'idle',
+        latin: false,
+        builtin: f,
+        device: file,
+        onlineAvailable: builtinDownloadsAllowed || f.direct || loadedIds.includes(f.id),
+      }
+    }),
     ...uploaded.map((f) => ({
       id: f.id,
       ...fontPresentation(f.id, localizedFontName(f.localNames) ?? f.family, preferences),

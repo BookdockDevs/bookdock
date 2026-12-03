@@ -39,9 +39,157 @@ enum ServiceJSON: Codable {
     }
 }
 
+enum DirectoryRow: Identifiable {
+    case shelf(ServerShelf)
+    case category(ServerCategory)
+    case tag(ServerTag)
+
+    var kind: DirectoryKind {
+        switch self {
+        case .shelf: .shelf
+        case .category: .category
+        case .tag: .tag
+        }
+    }
+
+    var key: String {
+        switch self {
+        case .shelf(let shelf): shelf.id
+        case .category(let category): category.id
+        case .tag(let tag): tag.name
+        }
+    }
+
+    var id: Data { Data(key.utf8) }
+
+    var name: String {
+        switch self {
+        case .shelf(let shelf): shelf.name
+        case .category(let category): category.name
+        case .tag(let tag): tag.name
+        }
+    }
+
+    var title: String {
+        if case .category(let category) = self { return category.path.joined(separator: " / ") }
+        return name
+    }
+
+    var pinned: Bool {
+        switch self {
+        case .shelf(let shelf): shelf.pinned
+        case .category(let category): category.pinned
+        case .tag(let tag): tag.pinned
+        }
+    }
+
+    var hidden: Bool {
+        switch self {
+        case .shelf(let shelf): shelf.hidden
+        case .category(let category): category.hidden
+        case .tag(let tag): tag.hidden
+        }
+    }
+
+    var parent: String? {
+        if case .category(let category) = self { return category.parentId }
+        return nil
+    }
+}
+
+enum DirectoryValueChange {
+    case edit(name: String, parentPath: AppModel.FieldUpdate<[String]?> = .unchanged)
+    case pin(Bool)
+    case hide(Bool)
+    case clear
+
+    var deviceFields: [String: ServiceJSON] {
+        switch self {
+        case .edit(let name, let parentPath):
+            var fields: [String: ServiceJSON] = ["name": .string(name)]
+            if case .set(let path) = parentPath {
+                fields["parentPath"] = path.map { .array($0.map(ServiceJSON.string)) } ?? .null
+            }
+            return fields
+        case .pin(let value): return ["pinned": .boolean(value)]
+        case .hide(let value): return ["hidden": .boolean(value)]
+        case .clear: return ["clear": .boolean(true)]
+        }
+    }
+}
+
+struct DirectoryManagementScope {
+    let connection: BookDockServer?
+    let account: ServerAccount?
+    let libraryID: String?
+    let source: LibrarySourceFilter
+}
+
+struct DirectoryOrderGroup: Identifiable {
+    let id = UUID()
+    let title: String?
+    let onDevice: Bool
+    var rows: [DirectoryRow]
+}
+
+struct DirectoryManagementError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+extension BookDockServer {
+    func changeDirectoryValue(_ row: DirectoryRow, change: DirectoryValueChange, libraryID: String) async throws {
+        var fields = change.deviceFields
+        let route: [String]
+        switch row {
+        case .category(let category):
+            route = ["libraries", libraryID, "categories"]
+            fields["path"] = .array(category.path.map(ServiceJSON.string))
+        case .tag(let tag):
+            route = ["libraries", libraryID, "tags"]
+            fields["renamedTo"] = fields["name"]
+            fields["name"] = .string(tag.name)
+        case .shelf:
+            throw ServerError.invalidResponse
+        }
+        let clear = fields.removeValue(forKey: "clear") != nil
+        let _: ServiceJSON = try await readingMutation(clear ? "POST" : "PATCH", clear ? route + ["clear"] : route, fields.mapValues(\.json))
+    }
+
+    func reorderDirectory(_ kind: DirectoryKind, keys: [String], libraryID: String?) async throws {
+        let route: [String]
+        let field: String
+        switch kind {
+        case .shelf:
+            route = ["shelves", "order"]
+            field = "shelfIds"
+        case .category, .tag:
+            guard let libraryID else { throw ServerError.invalidResponse }
+            route = ["libraries", libraryID, kind == .category ? "categories" : "tags", "order"]
+            field = kind == .category ? "keys" : "names"
+        }
+        let _: ServiceJSON = try await readingMutation("PUT", route, [field: keys])
+    }
+}
+
 struct CatalogUndo: Codable {
     let token: String
     let expiresAt: Int?
+}
+
+struct SharedBookEditContext {
+    let connection: BookDockServer
+    let account: ServerAccount
+    let libraryID: String
+    let work: BookDockServer.CatalogPage.Work
+    let version: BookDockServer.CatalogPage.Version
+    let categories: [ServerCategory]
+    let tags: [ServerTag]
+}
+
+struct SharedBookRemoval: Decodable {
+    let trashed: Bool?
+    let workDeleted: Bool?
 }
 
 struct CatalogReceipt<Value: Decodable>: Decodable {
@@ -111,6 +259,44 @@ struct PersonalMetadataSource: Decodable, Identifiable {
 }
 
 extension BookDockServer {
+    func saveSharedWork(libraryID: String, workID: String, work: [String: Any] = [:],
+                        versionID: String? = nil, version: [String: Any] = [:],
+                        cover: BookCoverChange = .unchanged) async throws -> CatalogReceipt<CatalogPage.Work> {
+        let path = ["libraries", libraryID, "books", workID, "save"]
+        var payload: [String: Any] = [:]
+        if !work.isEmpty { payload["work"] = work }
+        var files: [CatalogUploadPart] = []
+        if let versionID {
+            var item: [String: Any] = ["id": versionID]
+            if !version.isEmpty { item["patch"] = version }
+            switch cover {
+            case .unchanged: break
+            case .remove: item["cover"] = "remove"
+            case .set(let file):
+                let access = file.startAccessingSecurityScopedResource()
+                defer { if access { file.stopAccessingSecurityScopedResource() } }
+                guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+                      let identifier = CGImageSourceGetType(source), let type = UTType(identifier as String),
+                      [.jpeg, .png, .webP].contains(type), let mime = type.preferredMIMEType else {
+                    throw ReaderServiceError.invalidInput
+                }
+                item["cover"] = "replace"
+                files.append(CatalogUploadPart(name: "cover:\(versionID)", file: file, mime: mime))
+            }
+            if item.count > 1 { payload["versions"] = [item] }
+        }
+        if !files.isEmpty {
+            return try await uploadCatalogFormReceipt(path, jsonField: "payload", values: payload, files: files)
+        }
+        return try await catalogMutation("POST", path, payload)
+    }
+
+    func deleteSharedBook(libraryID: String, workID: String, versionID: String?) async throws -> CatalogReceipt<SharedBookRemoval> {
+        var path = ["libraries", libraryID, "books", workID]
+        if let versionID { path += ["versions", versionID] }
+        return try await catalogMutation("DELETE", path, [:])
+    }
+
     func catalogMutation<Value: Decodable>(_ method: String, _ path: [String],
                                             _ body: [String: Any]) async throws -> CatalogReceipt<Value> {
         guard let account else { throw ServerError.status(401) }
@@ -145,6 +331,12 @@ extension BookDockServer {
         var body = fields.mapValues(\.json)
         body["ids"] = ids
         return try await catalogMutation("PATCH", ["books", "batch", "organize"], body)
+    }
+
+    func updateBookSelection(ids: [String], fields: [String: Bool]) async throws -> CatalogReceipt<CatalogBatchResult> {
+        var body: [String: Any] = fields
+        body["ids"] = ids
+        return try await catalogMutation("PATCH", ["books", "batch", "update"], body)
     }
 
     func trashBooks(ids: [String], deleteReadingData: Bool = false) async throws -> CatalogReceipt<CatalogBatchResult> {
@@ -258,6 +450,25 @@ extension BookDockServer {
 }
 
 enum CatalogCommands {
+    enum SelectionAction {
+        case pin(Bool), hide(Bool), readStatus(ReaderReadStatus), trash, restore, purge
+
+        var visibility: [String: Bool] {
+            switch self {
+            case .pin(let value): ["pinned": value]
+            case .hide(let value): ["hidden": value]
+            default: [:]
+            }
+        }
+
+        var isTrashAction: Bool {
+            switch self {
+            case .restore, .purge: true
+            default: false
+            }
+        }
+    }
+
     static func exportOriginal(_ item: LibraryBookItem, server: BookDockServer?) async throws -> CatalogFile {
         if let book = item.deviceBook {
             let current = try DeviceLibrary.book(book.id)

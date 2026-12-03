@@ -32,10 +32,10 @@ struct BookArchiveView: View {
 
         var label: String {
             switch self {
-            case .chapter: return bookDockText("按章节")
-            case .chapterDescending: return bookDockText("按章节倒序")
-            case .recent: return bookDockText("记录时间（新到旧）")
-            case .earliest: return bookDockText("记录时间（旧到新）")
+            case .chapter: return bookDockText("按章节（正序）")
+            case .chapterDescending: return bookDockText("按章节（倒序）")
+            case .recent: return bookDockText("按时间（新到旧）")
+            case .earliest: return bookDockText("按时间（旧到新）")
             }
         }
     }
@@ -883,10 +883,29 @@ struct BookArchiveView: View {
 
     private func markCard(_ mark: ArchiveMarkItem, showChapter: Bool = false) -> some View {
         let canJump = !selectingNotes && !isPreview && libraryItem != nil && archiveContent.flatMap { mark.navigation(in: $0.revisionID) } != nil
+        let canViewIdeaDetail = !selectingNotes && !isPreview && mark.type == .note
         let canEdit = effectiveContent != nil && (mark.type == .note || mark.type == .bookmark)
         let isSelected = selectedNoteIDs.contains(mark.id)
         let bookmark = mark.type == .bookmark ? mark.bookmarkText : nil
         let title = bookmark == nil ? mark.text.trimmingCharacters(in: .whitespacesAndNewlines) : bookmark?.title
+        let ideaDetailContent = Group {
+            if let note = mark.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+                Text(note)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineSpacing(4)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let imgs = mark.images, !imgs.isEmpty, let content = effectiveContent {
+                IdeaImageStripView(
+                    images: imgs,
+                    commands: AnnotationCommands(content: content, remote: model.remoteStore),
+                    server: model.server,
+                    thumbnailSize: 56
+                )
+            }
+        }
         let cardBody = HStack(alignment: .top, spacing: 12) {
             if selectingNotes {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
@@ -927,6 +946,59 @@ struct BookArchiveView: View {
                             }
                         }
                     }
+                } else if mark.type == .note {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if canViewIdeaDetail {
+                            NavigationLink {
+                                DiscussionDetailView(
+                                    target: (!entry.isDevice && model.server != nil)
+                                        ? .idea(id: mark.id, revisionID: archiveContent?.revisionID)
+                                        : .localIdea(mark.asReaderMark),
+                                    server: !entry.isDevice ? model.server : nil,
+                                    annotationCommands: effectiveContent.map { AnnotationCommands(content: $0, remote: model.remoteStore) }
+                                )
+                            } label: {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    ideaDetailContent
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            ideaDetailContent
+                        }
+
+                        if let title, !title.isEmpty {
+                            let excerptView = HStack(alignment: .top, spacing: 8) {
+                                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                    .fill(markAccentColor(mark))
+                                    .frame(width: 2.5)
+                                Text(title)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineSpacing(4)
+                                    .lineLimit(3)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color(.systemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(Rectangle())
+
+                            if canViewIdeaDetail && canJump {
+                                Button {
+                                    if let book = libraryItem {
+                                        model.openBook(book, archiveMark: mark)
+                                    }
+                                } label: {
+                                    excerptView
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                excerptView
+                            }
+                        }
+                    }
                 } else {
                     HStack(alignment: .top, spacing: 10) {
                         RoundedRectangle(cornerRadius: 1.5, style: .continuous)
@@ -941,25 +1013,7 @@ struct BookArchiveView: View {
                                     .lineSpacing(5)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
-
-                            if let note = mark.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
-                                Text(note)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .lineSpacing(4)
-                                    .padding(10)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(Color(.systemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            }
-
-                            if let imgs = mark.images, !imgs.isEmpty, let content = effectiveContent {
-                                IdeaImageStripView(
-                                    images: imgs,
-                                    commands: AnnotationCommands(content: content, remote: model.remoteStore),
-                                    server: model.server,
-                                    thumbnailSize: 56
-                                )
-                            }
+                            ideaDetailContent
                         }
                     }
                 }
@@ -1003,7 +1057,7 @@ struct BookArchiveView: View {
                     cardBody
                 }
                 .buttonStyle(.plain)
-            } else if canJump {
+            } else if canJump && !canViewIdeaDetail {
                 Button {
                     if let book = libraryItem {
                         model.openBook(book, archiveMark: mark)

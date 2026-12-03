@@ -223,6 +223,26 @@ struct DeviceCatalogStore {
         try saveOrganization(snapshot.organization, expectedVersion: snapshot.organization.version)
     }
 
+    func updateValue(kind: DirectoryKind, value: ServiceJSON, change: DirectoryValueChange) throws {
+        struct Result: Decodable {
+            let snapshot: Snapshot?
+            let conflict: Bool?
+        }
+        let current = try load()
+        let now = Int(Date().timeIntervalSince1970 * 1_000)
+        let result: Result = try call("updateDeviceValue", current, kind.rawValue, value, change.deviceFields, now)
+        if result.conflict == true { throw CatalogError.nameConflict }
+        guard let updated = result.snapshot else { throw CatalogError.invalidInput }
+        try save(updated)
+    }
+
+    func reorderDirectory(_ kind: DirectoryKind, ids: [String]) throws {
+        let current = try load()
+        let now = Int(Date().timeIntervalSince1970 * 1_000)
+        let updated: DeviceCatalogOrganization = try call("reorderDeviceDirectory", current.organization, kind.rawValue, ids, now)
+        try saveOrganization(updated, expectedVersion: current.organization.version)
+    }
+
     func saveOrganization(_ organization: DeviceCatalogOrganization, expectedVersion: Int) throws {
         var snapshot = try load()
         guard snapshot.organization.version == expectedVersion else { throw CatalogError.conflict }
@@ -259,7 +279,7 @@ struct DeviceCatalogStore {
     }
 
     private enum CatalogError: LocalizedError {
-        case unavailable, invalidInput, unknownShelf, conflict
+        case unavailable, invalidInput, unknownShelf, conflict, nameConflict
 
         var errorDescription: String? {
             switch self {
@@ -267,6 +287,7 @@ struct DeviceCatalogStore {
             case .invalidInput: return bookDockText("目录内容不符合 BookDock 的格式要求。")
             case .unknownShelf: return bookDockText("所选书架已不存在。")
             case .conflict: return bookDockText("目录已更改，请刷新后再试。")
+            case .nameConflict: return bookDockText("目标名称已存在。")
             }
         }
     }

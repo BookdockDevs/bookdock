@@ -3,7 +3,7 @@ export { metadataConfigUpdateSchema, metadataConnectionTestSchema, metadataCover
 export type { MetadataCandidate, MetadataConfiguration, MetadataProvider, MetadataProviderId, MetadataSearchResponse, WeReadSearchScope } from './metadata-lookup'
 export { personalMetadataCandidateSchema, personalMetadataFieldsSchema, personalSourceGitHubInstallSchema, personalMetadataSourceManifestSchema, personalSourceVariableSchema, personalSourceVariablesUpdateSchema } from './personal-metadata-source'
 export type { PersonalMetadataCandidate, PersonalMetadataFields, PersonalMetadataSourceManifest, PersonalMetadataSourceView, PersonalSourceVariable, PersonalSourceVariablesRes } from './personal-metadata-source'
-export { BUILTIN_FONTS, findBuiltinFont } from './builtin-fonts'
+export { BUILTIN_FONT_DOWNLOADS, BUILTIN_FONTS, findBuiltinFont } from './builtin-fonts'
 export type { BuiltinFont } from './builtin-fonts'
 export { BOOKDOCK_BUILD_INFO } from './build-info'
 export { isAppliedAnnotationDelete, readingSyncRejection, type ReadingSyncRejection } from './reading-sync'

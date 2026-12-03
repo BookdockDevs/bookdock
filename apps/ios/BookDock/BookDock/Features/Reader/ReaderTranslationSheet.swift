@@ -246,7 +246,7 @@ struct ReaderTranslationSheet: View {
                 Button {
                     showSystemPopup = true
                 } label: {
-                    Label(bookDockText("打开系统翻译"), systemImage: "translate")
+                    Label(bookDockText("打开系统翻译"), systemImage: "character.bubble")
                         .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .disabled(sourceText.isEmpty)

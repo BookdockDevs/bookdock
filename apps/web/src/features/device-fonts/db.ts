@@ -11,8 +11,9 @@ export const DEVICE_FONT_MAX_BYTES = 100 * 1024 * 1024
 export type DeviceFontFormat = 'ttf' | 'otf' | 'woff' | 'woff2'
 
 export interface DeviceFontMeta {
-  /** `device-` prefixed, so it can never collide with a server font nanoid */
+  /** Imported IDs and public download storage keys occupy separate namespaces. */
   id: string
+  builtinId?: string
   /** Cross-language sfnt family (TTF/OTF/WOFF1), the file base name otherwise */
   family: string
   /** Windows LANGID (hex key, e.g. `804` = zh-CN) → localized display name;
@@ -111,7 +112,7 @@ export class DeviceFontStore {
 
   /** Validate + store one font file. Dedupes on content hash like the server
    *  (unique per file, re-import returns the existing entry). */
-  async import(file: File): Promise<{ font: DeviceFontMeta; duplicate: boolean }> {
+  async import(file: File, builtinId?: string): Promise<{ font: DeviceFontMeta; duplicate: boolean }> {
     if (file.size === 0) throw new DeviceFontError('empty', 'The font file is empty')
     if (file.size > DEVICE_FONT_MAX_BYTES) throw new DeviceFontError('too-large', 'The font file exceeds the 100 MB limit')
     const bytes = new Uint8Array(await file.arrayBuffer())
@@ -129,13 +130,14 @@ export class DeviceFontStore {
       }
     }
     const contentHash = await computeSha256(bytes)
-    const existing = (await this.list()).find((meta) => meta.contentHash === contentHash)
+    const existing = (await this.list()).find((meta) => meta.builtinId === builtinId && meta.contentHash === contentHash)
     if (existing) return { font: existing, duplicate: true }
     // ttf/otf parse directly, woff1 inflates its name table, woff2 (Brotli)
     // is not parsed and falls back to the file name
     const names = await parseDeviceFontNames(bytes)
     const font: DeviceFontMeta = {
-      id: `device-${localRecordId()}`,
+      id: builtinId ? `offline-${builtinId}` : `device-${localRecordId()}`,
+      ...(builtinId ? { builtinId } : {}),
       family: names.family ?? fileBaseName(file.name),
       localNames: names.localNames,
       fileName: file.name,

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
 import type { FontListItem } from '@bookdock/shared'
 
@@ -9,7 +9,9 @@ import { webcrypto } from 'node:crypto'
 
 import { useFonts, useDeleteFont, useUpdateFontScope, useUploadFont } from '@/api/hooks/useFonts'
 import { useDeviceFontStore } from '../features/device-fonts/store'
-import type { DeviceFontMeta } from '../features/device-fonts/db'
+import { DeviceFontStore, type DeviceFontMeta } from '../features/device-fonts/db'
+import { BUILTIN_FONTS, resolveDualFont } from '../features/reader/fonts'
+import { FONT_OPTIONS } from '../features/reader/types'
 import i18n from '../i18n/i18n'
 import { notify } from '@/lib/notifications'
 import FontsSettingsSection from '../features/settings/components/FontsSettingsSection'
@@ -78,7 +80,7 @@ describe('FontsSettingsSection', () => {
     ])
     expect(screen.queryAllByRole('button', { name: '调整字体顺序' })).toHaveLength(0)
     fireEvent.click(screen.getByRole('button', { name: '进入编辑模式' }))
-    expect(screen.getAllByRole('button', { name: '调整字体顺序' })).toHaveLength(12)
+    expect(screen.getAllByRole('button', { name: '调整字体顺序' })).toHaveLength(FONT_OPTIONS.length + BUILTIN_FONTS.length + fonts.length)
     fireEvent.click(screen.getByRole('button', { name: '退出编辑模式' }))
     expect(screen.queryAllByRole('button', { name: '调整字体顺序' })).toHaveLength(0)
   })
@@ -148,9 +150,7 @@ describe('FontsSettingsSection', () => {
     useDeviceFontStore.setState({ status: 'ready', fonts: [deviceFont], preferences: { [deviceFont.id]: { displayName: '手写体' } }, order: [], selection: { primary: null, cjk: null } })
     render(<FontsSettingsSection canUploadResources={false} />)
 
-    // The server failure degrades to an inline error, not a blocked list;
-    // guests on a restricted instance see only loaded/server/device fonts,
-    // so the never-fetched builtin stays hidden
+    // The server query can fail without blocking the browser's fonts.
     expect(screen.getByText('宋体')).toBeInTheDocument()
     expect(screen.getByText('手写体')).toBeInTheDocument()
     expect(screen.getByText('本机')).toBeInTheDocument()
@@ -160,13 +160,36 @@ describe('FontsSettingsSection', () => {
     expect(screen.queryByText('添加到服务器')).not.toBeInTheDocument()
   })
 
-  it('hides never-fetched builtins from members when resource uploads are off', () => {
+  it('downloads one offline copy as a guest and preserves its built-in selection', async () => {
+    useAuthStore.setState({ user: null })
+    const response = new Response(Uint8Array.from([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))
+    const fetchFont = vi.fn().mockResolvedValue(response)
+    vi.stubGlobal('fetch', fetchFont)
     render(<FontsSettingsSection canUploadResources={false} />)
 
-    // No builtin is loaded in this environment: all of them stay hidden
-    expect(screen.queryByText('霞鹜文楷')).not.toBeInTheDocument()
-    expect(screen.queryAllByText('在线')).toHaveLength(0)
-    expect(screen.getByText('宋体')).toBeInTheDocument()
+    const row = within(screen.getByText('霞鹜文楷').closest('li')!)
+    expect(fetchFont).not.toHaveBeenCalled()
+    fireEvent.click(row.getByRole('button', { name: '下载到本机' }))
+    await waitFor(() => {
+      expect(row.queryByRole('button', { name: '下载到本机' })).not.toBeInTheDocument()
+      expect(row.queryByRole('button', { name: '取消' })).not.toBeInTheDocument()
+    })
+    expect(fetchFont).toHaveBeenCalledTimes(1)
+    const fonts = await new DeviceFontStore().list()
+    const stored = fonts.find((font) => font.builtinId === 'lxgw-wenkai')!
+    expect(await new DeviceFontStore().getBlob(stored.id)).not.toBeNull()
+    const local = resolveDualFont('lxgw-wenkai', 'sans-serif', [], {}, [], { fonts, preferences: {}, order: [] },
+      { [stored.id]: 'blob:local-font' }, false)
+    expect(local.css).toContain('blob:local-font')
+    expect(local.css).not.toContain('@import')
+    expect(local.primary.builtin).toBeUndefined()
+
+    fireEvent.click(screen.getByRole('button', { name: '进入编辑模式' }))
+    fireEvent.click(row.getByRole('button', { name: '移除下载' }))
+    const confirmation = await screen.findByRole('alertdialog')
+    fireEvent.click(within(confirmation).getByRole('button', { name: '移除下载' }))
+    await waitFor(() => expect(row.queryByRole('button', { name: '移除下载' })).not.toBeInTheDocument())
+    expect(await new DeviceFontStore().getBlob(stored.id)).toBeNull()
   })
 
   it('routes device renames to the device store instead of the synced preferences', async () => {

@@ -11,7 +11,7 @@ import QueryErrorState from '@/components/ui/QueryErrorState'
 import SmartMenu, { menuItemClass } from '@/components/ui/SmartMenu'
 import { DeviceFontError, DeviceFontStore } from '@/features/device-fonts/db'
 import { useDeviceFontStore } from '@/features/device-fonts/store'
-import { buildFontOptions, ensureBuiltinFontLoaded, ensureDeviceFontFace, ensureUploadedFontLoaded, releaseDeviceFontFace, useFontLoaderStore, type FontOption } from '@/features/reader/fonts'
+import { buildFontOptions, ensureDeviceFontFace, ensureUploadedFontLoaded, releaseDeviceFontFace, useFontLoaderStore, type FontOption } from '@/features/reader/fonts'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useMenuAnchor } from '@/hooks/useMenuAnchor'
 import { downloadBlob, timestampSuffix } from '@/lib/download'
@@ -88,11 +88,14 @@ export default function FontsSettingsSection({ canUploadResources = true }: Font
   // Rebuild the catalog when the UI language changes: localized font names
   const uiLanguage = i18n.language
   const fonts = useMemo(
-    () => buildFontOptions(uploadedFonts, { loadedIds: fontLoadedIds, loadingIds: fontLoadingIds }, fontPreferences, fontOrder, deviceCatalog, canUploadResources),
+    () => buildFontOptions(uploadedFonts, { loadedIds: fontLoadedIds, loadingIds: fontLoadingIds }, fontPreferences, fontOrder, deviceCatalog, canUploadResources, true),
     // uiLanguage: buildFontOptions resolves localized names per UI language
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [uploadedFonts, fontLoadedIds, fontLoadingIds, fontPreferences, fontOrder, deviceCatalog, canUploadResources, uiLanguage],
   )
+  const [downloadControllers, setDownloadControllers] = useState<Record<string, AbortController>>({})
+  const [downloadProgress, setDownloadProgress] = useState<Record<string, number>>({})
+  const isDownloadingAny = Object.keys(downloadControllers).length > 0
   const [sorting, setSorting] = useState(false)
   const [draftFonts, setDraftFonts] = useState<FontOption[] | null>(null)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
@@ -125,12 +128,39 @@ export default function FontsSettingsSection({ canUploadResources = true }: Font
     uploadedFonts.forEach((font) => void ensureUploadedFontLoaded(font))
   }, [uploadedFonts])
 
-  // Preload only the builtin faces the viewer is allowed to see: gated
-  // members must not trigger downloads of never-fetched entries
-  useEffect(() => {
-    fonts.filter((font) => font.builtin).forEach((font) => ensureBuiltinFontLoaded(font.builtin!.id))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canUploadResources])
+  async function downloadFont(font: FontOption) {
+    const active = downloadControllers[font.id]
+    if (active) {
+      active.abort()
+      return
+    }
+    if (font.device) return
+    const controller = new AbortController()
+    setDownloadControllers((prev) => ({ ...prev, [font.id]: controller }))
+    setDownloadProgress((prev) => ({ ...prev, [font.id]: 0 }))
+    try {
+      await useDeviceFontStore.getState().downloadBuiltin(font.id, {
+        signal: controller.signal,
+        onProgress: (progress) => {
+          setDownloadProgress((prev) => (prev[font.id] === progress ? prev : { ...prev, [font.id]: progress }))
+        },
+      })
+    } catch (error) {
+      const aborted = controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')
+      if (!aborted) notify.error({ key: 'settings.fontDownloadFailed' })
+    } finally {
+      setDownloadControllers((prev) => {
+        const next = { ...prev }
+        delete next[font.id]
+        return next
+      })
+      setDownloadProgress((prev) => {
+        const next = { ...prev }
+        delete next[font.id]
+        return next
+      })
+    }
+  }
 
   // Device faces are pooled references held only while this list is mounted
   const deviceFontKey = deviceFonts.map((font) => font.id).join('\u0000')
@@ -233,7 +263,11 @@ export default function FontsSettingsSection({ canUploadResources = true }: Font
   }
 
   async function removeSingleFont(target: FontOption) {
-    if (target.source === 'device' && target.device) {
+    if (target.source === 'builtin' && target.device) {
+      await useDeviceFontStore.getState().removeFont(target.device.id)
+      if (sorting) setDraftFonts((current) => current?.map((font) => font.id === target.id
+        ? { ...font, device: undefined, stack: font.builtin!.family, status: 'idle' } : font) ?? current)
+    } else if (target.source === 'device' && target.device) {
       const deviceId = target.device.id
       await useDeviceFontStore.getState().removeFont(deviceId)
       if (sorting) setDraftFonts((current) => current?.filter((font) => font.id !== deviceId) ?? current)
@@ -251,7 +285,7 @@ export default function FontsSettingsSection({ canUploadResources = true }: Font
     const target = pendingDelete
     if (!target) return
     await removeSingleFont(target)
-    notify.success({ key: 'toast.fontDeleted' })
+    if (!target.builtin) notify.success({ key: 'toast.fontDeleted' })
     setPendingDelete(null)
   }
 
@@ -267,7 +301,7 @@ export default function FontsSettingsSection({ canUploadResources = true }: Font
   }
 
   function toggleSorting() {
-    if (deleteFont.isPending || uploadFont.isPending) return
+    if (deleteFont.isPending || uploadFont.isPending || isDownloadingAny) return
     if (!sorting) {
       setDraftFonts(fonts)
       setSorting(true)
@@ -390,7 +424,7 @@ export default function FontsSettingsSection({ canUploadResources = true }: Font
                 {exporting ? <Spinner size="xs" /> : <ExportIcon />}
               </button>
             )}
-            <EditModeButton active={sorting} disabled={deleteFont.isPending || uploadFont.isPending || exporting} onClick={toggleSorting} />
+            <EditModeButton active={sorting} disabled={deleteFont.isPending || uploadFont.isPending || exporting || isDownloadingAny} onClick={toggleSorting} />
             {!sorting && (
               <button
                 ref={importMenu.btnRef}
@@ -501,7 +535,9 @@ export default function FontsSettingsSection({ canUploadResources = true }: Font
                     setSelectedIds((prev) => checked ? (prev.includes(font.id) ? prev : [...prev, font.id]) : prev.filter((id) => id !== font.id))
                   }}
                   onToggle={() => onToggle(font)}
-                  onLoad={() => { if (font.builtin) ensureBuiltinFontLoaded(font.builtin.id) }}
+                  downloading={Boolean(downloadControllers[font.id])}
+                  downloadProgress={downloadProgress[font.id] ?? 0}
+                  onDownload={() => void downloadFont(font)}
                   onEdit={() => setEditingFont(font)}
                   onDelete={() => setPendingDelete(font)}
                 />
@@ -515,8 +551,8 @@ export default function FontsSettingsSection({ canUploadResources = true }: Font
       {pendingDelete && (
         <ConfirmDialog
           title={_('settings.confirmDeleteTitle')}
-          message={_('settings.fontsDeleteConfirm', { name: pendingDelete.name })}
-          confirmLabel={_('settings.confirmDeleteAction')}
+          message={_(pendingDelete.builtin ? 'settings.fontRemoveDownloadConfirm' : 'settings.fontsDeleteConfirm', { name: pendingDelete.name })}
+          confirmLabel={_(pendingDelete.builtin ? 'settings.fontRemoveDownload' : 'settings.confirmDeleteAction')}
           errorFallback="settings.fontOperationFailed"
           onConfirm={confirmDelete}
           onClose={() => setPendingDelete(null)}

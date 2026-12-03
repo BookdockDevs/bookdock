@@ -99,9 +99,10 @@ enum DeviceLibrary {
         try save(current)
     }
 
-    static func purge(_ id: UUID, deleteReadingData: Bool = false) throws {
+    static func purge(_ id: UUID, deleteReadingData: Bool = false, expectedDeletedAt: Int? = nil) throws {
         var current = try book(id)
         guard current.deletedAt != nil || current.catalogRemoved == true else { throw CocoaError(.fileWriteNoPermission) }
+        if let expectedDeletedAt, current.deletedAt != expectedDeletedAt { throw ReaderServiceError.unavailable }
         current.catalogRemoved = true
         current.deletedAt = nil
         current.trashExpiresAt = nil

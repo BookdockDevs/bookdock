@@ -2,13 +2,12 @@ import { useEffect } from 'react'
 
 import Badge from '@/components/ui/Badge'
 import {
-  ensureBuiltinFontLoaded,
   ensureDeviceFontFace,
   ensureUploadedFontLoaded,
   releaseDeviceFontFace,
   type FontOption,
 } from '@/features/reader/fonts'
-import { DownloadIcon, SpinnerIcon } from '@/features/settings/components/FontRow'
+import { SpinnerIcon } from '@/features/settings/components/FontRow'
 import { useTranslation } from '@/hooks/useTranslation'
 import { notify } from '@/lib/notifications'
 
@@ -78,9 +77,7 @@ export default function ThemeFontLibrary({ fonts: propFonts, onInsert }: ThemeFo
   return (
     <div className="flex flex-1 flex-col min-h-0">
       <ul className="grid grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
-        {fonts.map((font) => {
-          const isBuiltinNotReady = font.source === 'builtin' && font.status !== 'ready'
-          return (
+        {fonts.map((font) => (
             <li
               key={font.id}
               className="flex min-w-0 items-center gap-2.5 rounded-xl border border-stone-300/70 bg-stone-500/5 px-3 py-2.5 transition-colors dark:border-stone-700/80"
@@ -93,18 +90,7 @@ export default function ThemeFontLibrary({ fonts: propFonts, onInsert }: ThemeFo
                 >
                   {font.name}
                 </span>
-                {isBuiltinNotReady && (
-                  <button
-                    type="button"
-                    onClick={() => ensureBuiltinFontLoaded(font.id)}
-                    disabled={font.status === 'loading'}
-                    aria-label={_('settings.fontsLoad')}
-                    title={_('settings.fontsLoad')}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-stone-400 transition-colors hover:bg-stone-500/10 hover:text-stone-700 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:text-stone-200 cursor-pointer"
-                  >
-                    {font.status === 'loading' ? <SpinnerIcon /> : <DownloadIcon />}
-                  </button>
-                )}
+                {font.status === 'loading' && <SpinnerIcon />}
               </div>
 
               <Badge className="border-stone-300 bg-stone-500/10 text-current/75 font-medium dark:border-stone-600 dark:bg-stone-500/20">
@@ -133,8 +119,7 @@ export default function ThemeFontLibrary({ fonts: propFonts, onInsert }: ThemeFo
                 </button>
               </div>
             </li>
-          )
-        })}
+        ))}
       </ul>
     </div>
   )

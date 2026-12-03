@@ -510,47 +510,49 @@ struct ReaderSelectionBubble: View {
     }
 
     private var bubbleContent: some View {
-        HStack(spacing: 2) {
-            bubbleIconButton(
-                systemImage: "highlighter",
-                label: "划线",
-                tint: showsStyleBar ? Color.accentColor : .primary,
-                active: showsStyleBar
-            ) {
-                if existingMark == nil {
-                    showStyleBar = true
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 2) {
+                bubbleIconButton(
+                    systemImage: "highlighter",
+                    label: "划线",
+                    tint: showsStyleBar ? Color.accentColor : .primary,
+                    active: showsStyleBar
+                ) {
+                    if existingMark == nil {
+                        showStyleBar = true
+                    }
+                    commitHighlight(style: selectedStyle, color: selectedColor)
                 }
-                commitHighlight(style: selectedStyle, color: selectedColor)
-            }
 
-            bubbleIconButton(systemImage: "lightbulb", label: "想法", action: onNote)
-            bubbleIconButton(systemImage: "doc.on.doc", label: "复制", action: onCopy)
+                bubbleIconButton(systemImage: "lightbulb", label: "想法", action: onNote)
+                bubbleIconButton(systemImage: "doc.on.doc", label: "复制", action: onCopy)
 
-            if let onSearch {
-                bubbleIconButton(systemImage: "magnifyingglass", label: "搜索", action: onSearch)
+                if let onSearch {
+                    bubbleIconButton(systemImage: "magnifyingglass", label: "搜索", action: onSearch)
+                }
+                if let onTranslate {
+                    bubbleIconButton(systemImage: "character.bubble", label: "翻译", action: onTranslate)
+                }
+                if let onAskAI {
+                    bubbleIconButton(systemImage: "sparkles", label: "AI", action: onAskAI)
+                }
+                if let onSpeak {
+                    bubbleIconButton(systemImage: "speaker.wave.2", label: "朗读", action: onSpeak)
+                }
+                if let onShare {
+                    bubbleIconButton(systemImage: "square.and.arrow.up", label: "分享", action: onShare)
+                }
+                if let onReplace {
+                    bubbleIconButton(systemImage: "arrow.left.arrow.right", label: "替换", action: onReplace)
+                }
+                if existingMark != nil, let onDelete {
+                    bubbleIconButton(systemImage: "trash", label: "删除", tint: .red, role: .destructive, action: onDelete)
+                }
             }
-            if let onTranslate {
-                bubbleIconButton(systemImage: "translate", label: "翻译", action: onTranslate)
-            }
-            if let onAskAI {
-                bubbleIconButton(systemImage: "sparkles", label: "AI", action: onAskAI)
-            }
-            if let onSpeak {
-                bubbleIconButton(systemImage: "speaker.wave.2", label: "朗读", action: onSpeak)
-            }
-            if let onShare {
-                bubbleIconButton(systemImage: "square.and.arrow.up", label: "分享", action: onShare)
-            }
-            if let onReplace {
-                bubbleIconButton(systemImage: "arrow.left.arrow.right", label: "替换", action: onReplace)
-            }
-            if existingMark != nil, let onDelete {
-                bubbleIconButton(systemImage: "trash", label: "删除", tint: .red, role: .destructive, action: onDelete)
-            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
-        .fixedSize(horizontal: true, vertical: false)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .readerGlass(in: Capsule())
     }
 

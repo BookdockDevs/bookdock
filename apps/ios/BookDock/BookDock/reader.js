@@ -916,7 +916,8 @@ async function loadPublication() {
     const { Overlayer } = globalThis.FoliateReader
     const element = range?.startContainer?.nodeType === 1 ? range.startContainer : range?.startContainer?.parentElement
     const writingMode = element && doc?.defaultView?.getComputedStyle(element).writingMode
-    if (annotation.style === 'highlight') draw(Overlayer.highlight, manualHighlightOptions(color, darkAnnotationTheme, writingMode))
+    if (annotation.type === 'note') draw(Overlayer.ink, { color, style: 'dashed', writingMode })
+    else if (annotation.style === 'highlight') draw(Overlayer.highlight, manualHighlightOptions(color, darkAnnotationTheme, writingMode))
     else draw(Overlayer.ink, { color, style: annotation.style, writingMode })
   })
   reader.addEventListener('show-annotation', ({ detail: { value, range, index, rect: hitRect } }) => {

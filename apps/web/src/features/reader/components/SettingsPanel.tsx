@@ -18,10 +18,10 @@ import { useViewSettings } from '../view-settings-context'
 import { MARGINAL_FIELDS } from '../lib/marginals'
 import type { MarginalField } from '../types'
 import type { BookSettingsGroup } from '../lib/view-settings'
-import { buildFontOptions, useFontLoaderStore, type FontOption } from '../fonts'
+import { buildFontOptions, isRetiredLatinFont, useFontLoaderStore, type FontOption } from '../fonts'
 import { useReaderFontPreviews, type ReaderFontPreviews } from '../hooks/useReaderFontPreviews'
 import { useReaderState } from '../state/reader-state'
-import { DownloadIcon, SpinnerIcon } from './annotation-icons'
+import { SpinnerIcon } from './annotation-icons'
 import ReadingPresetPicker from './ReadingPresetPicker'
 import ReadingThemePanel from '@/features/reading-theme/ReadingThemePanel'
 import ThemeIcon from '@/features/reading-theme/ThemeIcon'
@@ -279,7 +279,7 @@ export function SettingsPanel({ bookId, cleanReadingSupported = false, overrideS
   // itself.
   const enabledFontIds = useMemo(() => new Set(enabledFontOptions.map((option) => option.id)), [enabledFontOptions])
   const pickAvailableFont = (...candidates: Array<string | null | undefined>): string | null =>
-    candidates.find((id): id is string => !!id && enabledFontIds.has(id)) ?? candidates.find((id): id is string => !!id) ?? null
+    candidates.find((id): id is string => !!id && (enabledFontIds.has(id) || isRetiredLatinFont(id))) ?? candidates.find((id): id is string => !!id) ?? null
   const effectiveFontFamily = pickAvailableFont(
     viewSettings?.bookDeviceFonts?.primary,
     groups?.font?.fontFamily,
@@ -347,6 +347,7 @@ export function SettingsPanel({ bookId, cleanReadingSupported = false, overrideS
   useEffect(() => {
     if (perBookFontGroupOn) return
     if (enabledFontOptions.some((option) => option.id === effectiveFontFamily)) return
+    if (effectiveFontFamily && isRetiredLatinFont(effectiveFontFamily)) return
     const fallback = enabledFontOptions[0]
     if (!fallback || deviceFontStatus !== 'ready') return
     if (fallback.source === 'device') {
@@ -385,7 +386,10 @@ export function SettingsPanel({ bookId, cleanReadingSupported = false, overrideS
     [enabledCjkOptions, shouldCollapseCjk, cjkExpanded, effectiveCjkFontFamily],
   )
 
-  const selectedPrimaryFont = enabledFontOptions.find((o) => o.id === effectiveFontFamily)
+  const selectedPrimaryFont = effectiveFontFamily && isRetiredLatinFont(effectiveFontFamily)
+    ? enabledFontOptions.find((option) => option.id === 'sans-serif')
+      ?? enabledFontOptions.find((option) => option.source === 'system')
+    : fontOptions.find((option) => option.id === effectiveFontFamily)
   const showCjkFontPicker = selectedPrimaryFont?.latin ?? false
 
   useEffect(() => {
@@ -405,7 +409,6 @@ export function SettingsPanel({ bookId, cleanReadingSupported = false, overrideS
       style={{ fontFamily: option.stack }}
     >
       <span className="min-w-0 truncate">{option.name}</span>
-      {option.status === 'idle' && <span className="shrink-0"><DownloadIcon size={12} /></span>}
       {option.status === 'loading' && <span className="shrink-0"><SpinnerIcon size={12} /></span>}
     </button>
   )
@@ -545,7 +548,7 @@ export function SettingsPanel({ bookId, cleanReadingSupported = false, overrideS
                 )}
               </div>
               <div className="grid grid-cols-2 gap-2">
-                {visibleFontOptions.map((option) => renderFontChip(option, effectiveFontFamily, onSelectFont))}
+                {visibleFontOptions.map((option) => renderFontChip(option, selectedPrimaryFont?.id ?? effectiveFontFamily, onSelectFont))}
               </div>
             </div>
             {showCjkFontPicker && (

@@ -11,6 +11,8 @@ struct BookMetadataEditSheet: View {
     let initialTags: [String]
     let rawBookmeta: [String: Any]
     let isCollectedShared: Bool
+    let sharedEdit: SharedBookEditContext?
+    let onSharedSaved: ((CatalogReceipt<BookDockServer.CatalogPage.Work>) -> Void)?
     let onSaved: () -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -28,6 +30,8 @@ struct BookMetadataEditSheet: View {
     @State private var series: String
     @State private var seriesIndexText: String
     @State private var subjectsText: String
+    @State private var versionName: String
+    @State private var makeDefaultVersion = false
 
     @State private var coverChange: BookCoverChange = .unchanged
     @State private var selectedPaletteId: String?
@@ -52,6 +56,8 @@ struct BookMetadataEditSheet: View {
         initialTags: [String] = [],
         rawBookmeta: [String: Any] = [:],
         isCollectedShared: Bool = false,
+        sharedEdit: SharedBookEditContext? = nil,
+        onSharedSaved: ((CatalogReceipt<BookDockServer.CatalogPage.Work>) -> Void)? = nil,
         onSaved: @escaping () -> Void
     ) {
         self.model = model
@@ -62,6 +68,8 @@ struct BookMetadataEditSheet: View {
         self.initialTags = initialTags
         self.rawBookmeta = rawBookmeta
         self.isCollectedShared = isCollectedShared
+        self.sharedEdit = sharedEdit
+        self.onSharedSaved = onSharedSaved
         self.onSaved = onSaved
 
         _title = State(initialValue: book.title)
@@ -81,6 +89,7 @@ struct BookMetadataEditSheet: View {
             _seriesIndexText = State(initialValue: "")
         }
         _subjectsText = State(initialValue: (initialMetadata.subjects ?? []).joined(separator: ", "))
+        _versionName = State(initialValue: sharedEdit?.version.name ?? "")
         _selectedPaletteId = State(initialValue: book.customPaletteId)
     }
 
@@ -116,6 +125,16 @@ struct BookMetadataEditSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let sharedEdit, sharedEdit.work.versions.count > 1 {
+                    Section(bookDockText("版本")) {
+                        TextField(bookDockText("版本名称"), text: $versionName)
+                        if sharedEdit.work.defaultVersionLinkId == sharedEdit.version.id {
+                            Label(bookDockText("默认版本"), systemImage: "checkmark")
+                        } else {
+                            Toggle(bookDockText("设为默认版本"), isOn: $makeDefaultVersion)
+                        }
+                    }
+                }
                 if !isCollectedShared {
                     coverSection
                 }
@@ -195,7 +214,7 @@ struct BookMetadataEditSheet: View {
                         Label(bookDockText("选择照片"), systemImage: "photo")
                     }
 
-                    if !hasActiveImageCover {
+                    if !hasActiveImageCover && sharedEdit == nil {
                         Button {
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 showPalettePicker.toggle()
@@ -340,7 +359,7 @@ struct BookMetadataEditSheet: View {
     private var taxonomySection: some View {
         Section(bookDockText("分类与标签")) {
             NavigationLink {
-                BookCategoryDraftPickerView(model: model, categoryPath: $categoryPath)
+                BookCategoryDraftPickerView(model: model, categoryPath: $categoryPath, availableCategories: sharedEdit?.categories)
             } label: {
                 LabeledContent(bookDockText("分类")) {
                     Text(categoryPath?.joined(separator: " / ") ?? bookDockText("未分类"))
@@ -350,7 +369,7 @@ struct BookMetadataEditSheet: View {
             }
 
             NavigationLink {
-                BookTagDraftPickerView(model: model, selectedTags: $tags)
+                BookTagDraftPickerView(model: model, selectedTags: $tags, availableTags: sharedEdit?.tags)
             } label: {
                 LabeledContent(bookDockText("标签")) {
                     Text(tags.isEmpty ? bookDockText("无标签") : tags.joined(separator: " · "))
@@ -411,12 +430,14 @@ struct BookMetadataEditSheet: View {
             }
             .disabled(saving || resetting)
 
-            Button(role: .destructive) {
-                confirmingReset = true
-            } label: {
-                Label(bookDockText("恢复原文件元数据"), systemImage: "arrow.counterclockwise")
+            if sharedEdit == nil {
+                Button(role: .destructive) {
+                    confirmingReset = true
+                } label: {
+                    Label(bookDockText("恢复原文件元数据"), systemImage: "arrow.counterclockwise")
+                }
+                .disabled(saving || resetting)
             }
-            .disabled(saving || resetting)
         }
     }
 
@@ -532,6 +553,11 @@ struct BookMetadataEditSheet: View {
         Task {
             defer { saving = false }
             do {
+                if let sharedEdit {
+                    try await saveSharedMetadata(sharedEdit, title: trimmedTitle, authors: authors, metadata: metadata)
+                    dismiss()
+                    return
+                }
                 _ = try await model.updateBookMetadata(
                     for: book,
                     title: trimmedTitle,
@@ -551,6 +577,51 @@ struct BookMetadataEditSheet: View {
                 errorMessage = error.localizedDescription
             }
         }
+    }
+
+    private func saveSharedMetadata(_ context: SharedBookEditContext, title: String, authors: [String],
+                                    metadata: DeviceBookMetadata) async throws {
+        guard model.server === context.connection, context.connection.account == context.account else { throw CancellationError() }
+        var work: [String: Any] = [:]
+        if categoryPath != initialCategoryPath { work["categoryPath"] = categoryPath as Any? ?? NSNull() }
+        if tags != initialTags { work["tags"] = tags }
+        if makeDefaultVersion { work["defaultVersionLinkId"] = context.version.id }
+
+        var version: [String: Any] = [:]
+        let name = versionName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name != (context.version.name ?? "") { version["name"] = name }
+        if title != book.title { version["title"] = title }
+        if authors != initialAuthors { version["authors"] = authors }
+        let description = metadata.description ?? ""
+        if description != (initialMetadata.description ?? "") { version["description"] = description }
+
+        var rawMeta = (context.version.meta ?? [:]).mapValues(\.json)
+        var changedMeta = false
+        let textFields: [(String, KeyPath<DeviceBookMetadata, String?>)] = [
+            ("publisher", \.publisher), ("published", \.published), ("language", \.language),
+            ("isbn", \.isbn), ("series", \.series)
+        ]
+        for (field, keyPath) in textFields {
+            let value = metadata[keyPath: keyPath]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if value != (initialMetadata[keyPath: keyPath] ?? "") {
+                rawMeta[field] = value.isEmpty ? NSNull() : value
+                changedMeta = true
+            }
+        }
+        if metadata.seriesIndex != initialMetadata.seriesIndex {
+            rawMeta["seriesIndex"] = metadata.seriesIndex as Any? ?? NSNull()
+            changedMeta = true
+        }
+        if (metadata.subjects ?? []) != (initialMetadata.subjects ?? []) {
+            rawMeta["subjects"] = metadata.subjects as Any? ?? NSNull()
+            changedMeta = true
+        }
+        if changedMeta { version["meta"] = rawMeta }
+        guard !work.isEmpty || !version.isEmpty || hasCoverChange else { return }
+        let result = try await context.connection.saveSharedWork(libraryID: context.libraryID, workID: context.work.id,
+            work: work, versionID: context.version.id, version: version, cover: coverChange)
+        guard model.server === context.connection, context.connection.account == context.account else { throw CancellationError() }
+        onSharedSaved?(result)
     }
 }
 

@@ -33,6 +33,7 @@ struct ServerBook: Codable, Identifiable, Hashable {
     var kind: String? = nil
     var pinnedAt: Int? = nil
     var hidden: Bool? = nil
+    var effectiveHidden: Bool? = nil
     var authors: [String]? = nil
     var meta: CatalogMetadata? = nil
 
@@ -51,11 +52,12 @@ struct ServerBookDetail {
 
 struct ServerLibrary: Codable, Identifiable, Hashable {
     let id: String
-    let name: String
+    var name: String
     let type: String
     var workCount: Int? = nil
     var ownerUsername: String? = nil
     var relation: String? = nil
+    var updatedAt: Int? = nil
 }
 
 struct ServerShelf: Decodable, Identifiable, Hashable {
@@ -198,6 +200,7 @@ final class BookDockServer {
     struct TrashPreferences: Codable {
         let enabled: Bool?
         var autoCleanDays: Int? = nil
+        var maxTrashBytes: Int? = nil
     }
     struct Information: Decodable { let version: String }
     struct ReadingSummaryScope: Codable {
@@ -663,22 +666,43 @@ final class BookDockServer {
     private struct Login: Decodable { let user: Account }
     private struct LoginRequest: Encodable { let username: String; let password: String }
     private struct Health: Decodable { let ok: Bool; let readingSyncVersion: Int? }
-    private struct CatalogPage: Decodable {
+    struct CatalogPage: Decodable {
         let items: [Work]
         let total: Int
         let pageSize: Int
 
         struct Work: Decodable {
+            let id: String
             let title: String
             let author: String?
             let coverKey: String?
             let defaultVersionLinkId: String?
             let categoryPath: [String]?
             let tags: [String]?
+            let pinnedAt: Int?
+            let hidden: Bool?
+            let effectiveHidden: Bool?
+            let hiddenReason: String?
             let versions: [Version]
+
+            var readableVersions: [Version] { versions.filter(\.isSupported) }
+
+            func serverBook(for version: Version, libraryID: String, revisionID: String? = nil) -> ServerBook {
+                let effective = version.effective
+                return ServerBook(id: version.bookVersionId, title: effective?.title ?? title, format: version.format,
+                                  revisionId: revisionID, size: version.size, author: effective?.author ?? author,
+                                  coverKey: effective == nil ? coverKey : effective?.coverKey,
+                                  coverPaletteKey: effective?.coverPaletteKey, categoryPath: categoryPath, tags: tags,
+                                  sharedLibraryId: libraryID, sharedLibraryBookId: id, sharedVersionLinkId: version.id,
+                                  collected: version.collected, ownsSource: version.ownsSource,
+                                  sharedMetadata: version.metadata, sharedWordCount: version.wordCount,
+                                  pinnedAt: pinnedAt, hidden: hidden,
+                                  effectiveHidden: effectiveHidden == true || version.status == "unlisted",
+                                  authors: effective?.authors)
+            }
         }
 
-        struct Version: Decodable {
+        struct Version: Decodable, Identifiable {
             struct Effective: Decodable {
                 let title: String
                 let author: String?
@@ -691,12 +715,19 @@ final class BookDockServer {
 
             let id: String
             let bookVersionId: String
+            let name: String?
+            let status: String?
+            let maintainable: Bool?
+            let createdAt: Int?
+            let meta: [String: ServiceJSON]?
             let format: String
             let size: Int?
             let collected: Bool?
             let ownsSource: Bool?
             let wordCount: Int?
             let effective: Effective?
+
+            var isSupported: Bool { ["epub", "txt"].contains(format) }
 
             var metadata: DeviceBookMetadata {
                 var metadata = effective?.bookmeta ?? DeviceBookMetadata()
@@ -938,6 +969,10 @@ final class BookDockServer {
         guard try await books(trash: true).contains(where: { $0.id == id && $0.deletedAt == deletedAt }) else {
             throw ServerError.status(409)
         }
+        try await purgeBook(id, expectedDeletedAt: deletedAt)
+    }
+
+    func purgeBook(_ id: String, expectedDeletedAt deletedAt: Int) async throws {
         try await bookLifecycle("DELETE", ["books", id, "permanent"], query: [URLQueryItem(name: "expectedDeletedAt", value: String(deletedAt))])
     }
 
@@ -1013,6 +1048,10 @@ final class BookDockServer {
         try await allLibraries().shared
     }
 
+    func renamePrivateLibrary(_ libraryID: String, name: String) async throws -> ServerLibrary {
+        try await readingMutation("PATCH", ["libraries", libraryID], ["name": name])
+    }
+
     func shelves(showHidden: Bool = false) async throws -> [ServerShelf] {
         try await get(["shelves"], query: showHidden ? [URLQueryItem(name: "showHidden", value: "1")] : [])
     }
@@ -1032,15 +1071,25 @@ final class BookDockServer {
         try check(response, data: data)
     }
 
-    func categories(in libraryID: String) async throws -> [ServerCategory] {
-        try await get(["libraries", libraryID, "categories"])
+    func categories(in libraryID: String, showHidden: Bool = false) async throws -> [ServerCategory] {
+        try await get(["libraries", libraryID, "categories"], query: showHidden ? [URLQueryItem(name: "showHidden", value: "1")] : [])
     }
 
-    func tags(in libraryID: String? = nil) async throws -> [ServerTag] {
-        if let libraryID {
-            return try await get(["libraries", libraryID, "tags"])
-        }
-        return try await get(["tags"])
+    func tags(in libraryID: String? = nil, showHidden: Bool = false) async throws -> [ServerTag] {
+        let path = libraryID.map { ["libraries", $0, "tags"] } ?? ["tags"]
+        return try await get(path, query: showHidden ? [URLQueryItem(name: "showHidden", value: "1")] : [])
+    }
+
+    func privateCatalogCategories(in libraryID: String) async throws -> (all: [ServerCategory], visible: [ServerCategory]) {
+        async let all = categories(in: libraryID, showHidden: true)
+        async let visible = categories(in: libraryID)
+        return try await (all, visible)
+    }
+
+    func privateCatalogTags() async throws -> (all: [ServerTag], visible: [ServerTag]) {
+        async let all = tags(showHidden: true)
+        async let visible = tags()
+        return try await (all, visible)
     }
 
     func books(in library: ServerLibrary, filter: BookQueryFilter = BookQueryFilter()) async throws -> [ServerBook] {
@@ -1068,17 +1117,9 @@ final class BookDockServer {
             if let series = filter.series { query.append(URLQueryItem(name: "series", value: series)) }
             let response: CatalogPage = try await get(["libraries", library.id, "books"], query: query)
             for work in response.items {
-                let versions = work.versions.filter { ["epub", "txt"].contains($0.format) }
+                let versions = work.readableVersions
                 if let version = versions.first(where: { $0.id == work.defaultVersionLinkId }) ?? versions.first {
-                    let effective = version.effective
-                    result.append(ServerBook(id: version.bookVersionId, title: effective?.title ?? work.title, format: version.format,
-                                             revisionId: nil, size: version.size, author: effective?.author ?? work.author,
-                                             coverKey: effective == nil ? work.coverKey : effective?.coverKey,
-                                             coverPaletteKey: effective?.coverPaletteKey,
-                                             categoryPath: work.categoryPath, tags: work.tags,
-                                             sharedLibraryId: library.id, sharedVersionLinkId: version.id,
-                                             collected: version.collected, ownsSource: version.ownsSource,
-                                             sharedMetadata: version.metadata, sharedWordCount: version.wordCount, authors: effective?.authors))
+                    result.append(work.serverBook(for: version, libraryID: library.id))
                 }
             }
             if response.items.isEmpty || page * response.pageSize >= response.total { return result }
@@ -1086,14 +1127,8 @@ final class BookDockServer {
         }
     }
 
-    func sharedBookMetadata(for book: ServerBook) async throws -> DeviceBookMetadata {
-        guard let libraryID = book.sharedLibraryId, let workID = book.sharedLibraryBookId,
-              let versionLinkID = book.sharedVersionLinkId else { throw ServerError.invalidResponse }
-        let work: CatalogPage.Work = try await get(["libraries", libraryID, "books", workID])
-        guard let version = work.versions.first(where: { $0.id == versionLinkID && $0.bookVersionId == book.id }) else {
-            throw ServerError.invalidResponse
-        }
-        return version.metadata
+    func sharedWork(libraryID: String, workID: String) async throws -> CatalogPage.Work {
+        try await get(["libraries", libraryID, "books", workID])
     }
 
     func coverData(for bookID: String, archive: Bool = false) async -> Data? {

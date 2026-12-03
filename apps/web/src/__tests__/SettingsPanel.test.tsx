@@ -7,7 +7,8 @@ import { useState } from 'react'
 import JSZip from 'jszip'
 import i18n from '../i18n/i18n'
 import { SettingsPanel } from '../features/reader/components/SettingsPanel'
-import { useFontLoaderStore } from '../features/reader/fonts'
+import { BUILTIN_FONTS, useFontLoaderStore } from '../features/reader/fonts'
+import { FONT_OPTIONS } from '../features/reader/types'
 import { useDeviceFontStore } from '../features/device-fonts/store'
 import type { DeviceFontMeta } from '../features/device-fonts/db'
 import { selectReadingThemeSlot, useUiStore } from '../stores/ui.store'
@@ -70,8 +71,7 @@ const deviceFont: DeviceFontMeta = {
 
 // Every system and builtin id disabled, leaving only the device font enabled
 const ONLY_DEVICE_ENABLED = Object.fromEntries([
-  'sans-serif', 'serif', 'kaiti', 'fangsong', 'serif-en', 'sans-en',
-  'noto-serif-sc', 'noto-sans-sc', 'lxgw-wenkai', 'literata',
+  ...FONT_OPTIONS.map((font) => font.id), ...BUILTIN_FONTS.map((font) => font.id),
 ].map((id) => [id, { enabled: false }]))
 
 describe('SettingsPanel', () => {
@@ -475,13 +475,25 @@ describe('SettingsPanel', () => {
   const primaryRow = () => (screen.queryByText('主字体') ?? screen.getByText('字体')).parentElement!.parentElement!
   const cjkRow = () => screen.getByText('中文字体').parentElement!.parentElement!
 
-  it('selects a CJK companion without changing the primary font', () => {
+  it('hides the CJK picker for retired system fonts without rewriting the old preference', () => {
     useUiStore.setState({ fontFamily: 'serif-en' })
+    render(<SettingsPanel />)
+
+    expect(screen.queryByText('中文字体')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '黑体' })).toHaveAttribute('aria-pressed', 'true')
+    expect(useUiStore.getState().fontFamily).toBe('serif-en')
+  })
+
+  it('selects a CJK companion without changing a Latin uploaded primary font', () => {
+    const id = 'latin-upload'
+    mockUploadedFonts([{ id, family: 'Roman Test', fileName: 'roman.ttf', format: 'ttf', size: 1024, scope: 'user', mine: true }])
+    useFontLoaderStore.setState({ latinIds: [id] })
+    useUiStore.setState({ fontFamily: id })
     render(<SettingsPanel />)
 
     fireEvent.click(within(cjkRow()).getByText('霞鹜文楷'))
     expect(useUiStore.getState().cjkFontFamily).toBe('lxgw-wenkai')
-    expect(useUiStore.getState().fontFamily).toBe('serif-en')
+    expect(useUiStore.getState().fontFamily).toBe(id)
   })
 
   it('toggles chinese conversion with deselect-to-off', () => {

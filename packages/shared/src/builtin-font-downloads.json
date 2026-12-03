@@ -1,0 +1,113 @@
+[
+  {
+    "id": "noto-serif-sc",
+    "name": "思源宋体",
+    "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d1575/Serif/OTF/SimplifiedChinese/NotoSerifCJKsc-Regular.otf",
+    "mime": "font/otf",
+    "approximatelyMB": 23,
+    "webCssUrl": "https://cdn.jsdelivr.net/npm/@fontsource-variable/noto-serif-sc@5.3.0/index.css",
+    "webFamily": "Noto Serif SC Variable"
+  },
+  {
+    "id": "noto-sans-sc",
+    "name": "思源黑体",
+    "url": "https://cdn.jsdelivr.net/npm/@fontpkg/source-han-sans-sc@2.5.3/SourceHanSansSC-Regular.otf",
+    "mime": "font/otf",
+    "approximatelyMB": 16,
+    "webCssUrl": "https://cdn.jsdelivr.net/npm/@fontsource-variable/noto-sans-sc@5.3.0/index.css",
+    "webFamily": "Noto Sans SC Variable"
+  },
+  {
+    "id": "lxgw-wenkai",
+    "name": "霞鹜文楷",
+    "url": "https://cdn.jsdelivr.net/npm/@fontpkg/lxgw-wen-kai@1.520.0/LXGWWenKai-Regular.ttf",
+    "mime": "font/ttf",
+    "approximatelyMB": 24,
+    "webCssUrl": "https://cdn.jsdelivr.net/npm/lxgw-wenkai-webfont@1.7.0/style.css",
+    "webFamily": "LXGW WenKai"
+  },
+  {
+    "id": "zhuque-fangsong",
+    "name": "朱雀仿宋",
+    "url": "https://cdn.jsdelivr.net/npm/@fontpkg/zhuque-fangsong-technical-preview@0.212.0/ZhuqueFangsong-Regular.ttf",
+    "mime": "font/ttf",
+    "approximatelyMB": 9,
+    "webCssUrl": "https://fontsapi.zeoseven.com/7/main/result.css",
+    "webFamily": "Zhuque Fangsong (technical preview)",
+    "licenseUrl": "https://github.com/TrionesType/zhuque/blob/main/OFL.txt"
+  },
+  {
+    "id": "chill-kai",
+    "name": "寒蝉正楷体",
+    "url": "https://cdn.jsdelivr.net/npm/@fontpkg/chill-kai@2.0.1/ChillKai.ttf",
+    "mime": "font/ttf",
+    "approximatelyMB": 33,
+    "webCssUrl": "https://fontsapi.zeoseven.com/5/main/result.css",
+    "webFamily": "ChillKai",
+    "licenseUrl": "https://github.com/Warren2060/Chillkai"
+  },
+  {
+    "id": "yozai",
+    "name": "悠哉字体",
+    "url": "https://cdn.jsdelivr.net/npm/openwrite-fonts@1.0.0/Yozai-Regular.ttf",
+    "mime": "font/ttf",
+    "approximatelyMB": 15,
+    "webCssUrl": "https://fontsapi.zeoseven.com/192/main/result.css",
+    "webFamily": "Yozai",
+    "licenseUrl": "https://github.com/lxgw/yozai-font/blob/v0.868/OFL.txt"
+  },
+  {
+    "id": "chill-round-gothic",
+    "name": "寒蝉圆黑体",
+    "url": "https://raw.githubusercontent.com/Warren2060/ChillRoundGothic/53505f0818983d2fcdda00dc66e051ad13e81ffb/ttf/ChillRoundGothic_Regular.ttf",
+    "mime": "font/ttf",
+    "approximatelyMB": 13,
+    "webCssUrl": "https://fontsapi.zeoseven.com/83/main/result.css",
+    "webFamily": "Chill Round Gothic",
+    "generic": "sans-serif",
+    "licenseUrl": "https://github.com/Warren2060/ChillRoundGothic/blob/main/License.txt"
+  },
+  {
+    "id": "chill-jinshu-song-gb",
+    "name": "寒蝉锦书宋",
+    "url": "https://raw.githubusercontent.com/jaywcjlove/free-font/97fa5f5663c1ff28d0d01899380edad24dfa1d6a/docs/fonts/%E5%AF%92%E8%9D%89%E5%AD%97%E5%9E%8B/%E5%AF%92%E8%9D%89%E9%94%A6%E4%B9%A6%E5%AE%8B/%E5%AF%92%E8%9D%89%E9%94%A6%E4%B9%A6%E5%AE%8BGB_Regular.otf",
+    "mime": "font/otf",
+    "approximatelyMB": 16,
+    "webCssUrl": "https://fontsapi.zeoseven.com/2245/main/result.css",
+    "webFamily": "寒蝉锦书宋",
+    "licenseUrl": "https://github.com/Warren2060/ChillJinshuSong/blob/GBv2.0/LICENSE"
+  },
+  {
+    "id": "kinghwa-old-song",
+    "name": "京华老宋体",
+    "url": "https://cdn.jsdelivr.net/npm/@fontpkg/king-hwa-old-song@2.2.0/%E4%BA%AC%E8%8F%AF%E8%80%81%E5%AE%8B%E4%BD%93v2.002.ttf",
+    "mime": "font/ttf",
+    "approximatelyMB": 37,
+    "webCssUrl": "https://fontsapi.zeoseven.com/309/main/result.css",
+    "webFamily": "KingHwaOldSong",
+    "licenseUrl": "https://fonts.zeoseven.com/items/309/",
+    "licenseName": "Author license"
+  },
+  {
+    "id": "huiwen-mincho",
+    "name": "汇文明朝体",
+    "url": "https://cdn.jsdelivr.net/npm/@fontpkg/huiwen-mincho@1.0.0/Huiwen-mincho.otf",
+    "mime": "font/ttf",
+    "approximatelyMB": 24,
+    "webCssUrl": "https://fontsapi.zeoseven.com/256/main/result.css",
+    "webFamily": "Huiwen-mincho",
+    "licenseUrl": "https://fonts.zeoseven.com/items/256/",
+    "licenseName": "Author license"
+  },
+  {
+    "id": "huiwen-zhengkai",
+    "name": "汇文正楷",
+    "url": "https://cdn.jsdelivr.net/npm/@fontpkg/huiwen-zheng-kai@1.0.0/%E6%B1%87%E6%96%87%E6%AD%A3%E6%A5%B7.ttf",
+    "mime": "font/ttf",
+    "approximatelyMB": 15,
+    "webCssUrl": "https://fontsapi.zeoseven.com/438/main/result.css",
+    "webFamily": "Huiwen-ZhengKai",
+    "licenseUrl": "https://fonts.zeoseven.com/items/438/",
+    "licenseName": "Author license"
+  }
+]

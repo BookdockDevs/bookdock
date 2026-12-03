@@ -132,6 +132,8 @@ enum LibraryBookItem: Identifiable, Hashable {
         }
     }
 
+    var deletedAt: Int? { deviceBook?.deletedAt ?? serverBook?.deletedAt }
+
     var paletteSeed: String {
         switch self {
         case .device(let book, _): return book.id.uuidString
@@ -283,6 +285,28 @@ struct ArchiveMarkItem: Identifiable, Hashable {
 
     var bookmarkText: BookmarkText { BookmarkText(text: text, contextText: contextText, chapter: chapter) }
 
+    var asReaderMark: ReaderMark {
+        ReaderMark(
+            id: id,
+            type: type,
+            cfiRange: cfiRange,
+            cfiAnchor: cfiAnchor,
+            text: text,
+            note: note,
+            chapter: chapter,
+            style: style,
+            color: color,
+            revisionId: revisionID,
+            locationAvailable: locationAvailable,
+            createdAt: createdAt,
+            updatedAt: createdAt,
+            images: images,
+            contextText: contextText,
+            chapterHref: chapterHref,
+            importChapterIndex: importChapterIndex
+        )
+    }
+
     func navigation(in revision: String) -> String? {
         guard locationAvailable != false, revisionID == nil || revisionID == revision else { return nil }
         return [cfiRange, cfiAnchor].compactMap { $0 }.first { $0.hasPrefix("epubcfi(") }
@@ -385,6 +409,8 @@ final class AppModel {
     private(set) var shelves: [ServerShelf] = []
     private(set) var categories: [ServerCategory] = []
     private(set) var tags: [ServerTag] = []
+    private var visiblePrivateCategories: [ServerCategory] = []
+    private var visiblePrivateTags: [ServerTag] = []
     private let deviceCatalog = DeviceCatalogStore()
     private(set) var deviceCatalogSnapshot = DeviceCatalogStore.Snapshot()
     private var deviceTaxonomy = DeviceCatalogStore.Projection()
@@ -487,9 +513,38 @@ final class AppModel {
 
     var hasServerContext: Bool { isConnected || !serverBooks.isEmpty }
 
+    var personalLibraryTitle: String {
+        let name = isConnected ? privateLibrary?.name : appPreferences.personalLibraryName
+        return (name?.isEmpty == false ? name : nil) ?? bookDockText("个人书库")
+    }
+
+    var canRenamePersonalLibrary: Bool {
+        !isRestoringSession && (server == nil || privateLibrary != nil)
+    }
+
     var activeLibraryTitle: String {
         if viewingRecentlyDeleted { return bookDockText("最近删除") }
-        return activeLibrary?.name ?? bookDockText("个人书库")
+        return activeLibrary?.name ?? personalLibraryTitle
+    }
+
+    func renamePersonalLibrary(to name: String, using connection: BookDockServer?) async throws {
+        guard server === connection else { throw CancellationError() }
+        guard let connection else {
+            appPreferences.personalLibraryName = name
+            return
+        }
+        guard let account = connection.account, let libraryID = privateLibrary?.id else {
+            throw ServerError.status(401)
+        }
+        let renamed = try await connection.renamePrivateLibrary(libraryID, name: name)
+        guard server === connection, connection.account == account,
+              var current = privateLibrary, current.id == libraryID else { throw CancellationError() }
+        guard renamed.id == libraryID, renamed.type == "private" else { throw ServerError.invalidResponse }
+        guard (current.updatedAt ?? 0) <= (renamed.updatedAt ?? 0) else { return }
+        current.name = renamed.name
+        current.updatedAt = renamed.updatedAt
+        privateLibrary = current
+        cacheLibraries(for: account)
     }
 
     var buildInformation: AppBuildInformation { AppBuildInformation(instanceVersion: instanceVersion) }
@@ -557,6 +612,18 @@ final class AppModel {
         server == nil ? appPreferences.trashAutoCleanDays : serverPreferences?.trash?.autoCleanDays ?? 30
     }
 
+    var instanceTrashCapacity: Int? {
+        guard server != nil, serverPreferences?.trash?.enabled != false,
+              let cap = serverPreferences?.trash?.maxTrashBytes, cap > 0 else { return nil }
+        return cap
+    }
+
+    func trashDeadline(for item: LibraryBookItem) -> Int? {
+        if let device = item.deviceBook { return device.trashExpiresAt }
+        guard let deletedAt = item.deletedAt, trashAutoCleanDays > 0 else { return nil }
+        return deletedAt + trashAutoCleanDays * 86_400_000
+    }
+
     func setTrashAutoCleanDays(_ days: Int) async throws {
         guard let connection = server else { appPreferences.trashAutoCleanDays = days; return }
         guard let account = connection.account else { throw ServerError.status(401) }
@@ -569,9 +636,13 @@ final class AppModel {
     private var usesServerDirectory: Bool { activeLibrary != nil || (server != nil && sourceFilter != .device) }
 
     var directoryShelves: [ServerShelf] {
-        let local = deviceTaxonomy.shelves.filter { $0.id.hasPrefix("device:") }
-        let deviceCounts = Dictionary(uniqueKeysWithValues: deviceTaxonomy.shelves.map { ($0.id, $0.bookCount) })
-        let accountShelves = shelves.filter { showsHiddenBooks || !$0.hidden }.map { shelf in
+        directoryShelves(device: deviceTaxonomy, includeHidden: showsHiddenBooks)
+    }
+
+    private func directoryShelves(device: DeviceCatalogStore.Projection, includeHidden: Bool) -> [ServerShelf] {
+        let local = device.shelves.filter { $0.id.hasPrefix("device:") }
+        let deviceCounts = Dictionary(uniqueKeysWithValues: device.shelves.map { ($0.id, $0.bookCount) })
+        let accountShelves = shelves.filter { includeHidden || !$0.hidden }.map { shelf in
             var combined = shelf
             let count = accountShelfKey(shelf.id).flatMap { deviceCounts[$0] } ?? 0
             combined.bookCount = (usesServerDirectory ? shelf.bookCount : 0) + (usesDeviceDirectory ? count : 0)
@@ -596,33 +667,50 @@ final class AppModel {
     var deviceMembershipShelves: [ServerShelf] { deviceTaxonomy.shelves }
 
     var directoryCategories: [ServerCategory] {
-        let remote = usesServerDirectory ? categories.filter { showsHiddenBooks || !$0.hidden } : []
-        guard usesDeviceDirectory else { return sortedDirectory(remote, kind: .category) }
-        let local = Dictionary(uniqueKeysWithValues: deviceTaxonomy.categories.map { ($0.path.map { Data($0.utf8) }, $0) })
-        let remotePaths = Set(remote.map { $0.path.map { Data($0.utf8) } })
+        directoryCategories(device: deviceTaxonomy, includeHidden: showsHiddenBooks)
+    }
+
+    private func directoryCategories(device: DeviceCatalogStore.Projection, includeHidden: Bool) -> [ServerCategory] {
+        let visible = activeLibrary == nil ? visiblePrivateCategories : categories.filter { !$0.hidden }
+        let remote = usesServerDirectory ? (includeHidden ? categories : visible) : []
+        let localRows = usesDeviceDirectory ? device.categories : []
+        let local = Dictionary(uniqueKeysWithValues: localRows.map { (Data($0.id.utf8), $0) })
+        let remotePaths = Set(remote.map { Data($0.id.utf8) })
         let merged = remote.map { item in
-            guard let device = local[item.path.map({ Data($0.utf8) })] else { return item }
+            guard let device = local[Data(item.id.utf8)] else { return item }
             var combined = item
             combined.bookCount += device.bookCount
             combined.subtreeBookCount += device.subtreeBookCount
             return combined
-        } + deviceTaxonomy.categories.filter { !remotePaths.contains($0.path.map { Data($0.utf8) }) }
+        } + localRows.filter { !remotePaths.contains(Data($0.id.utf8)) }
         let sorted = sortedDirectory(merged, kind: .category)
         let children = Dictionary(grouping: sorted.filter { $0.path.count == 2 }, by: { Data($0.path[0].utf8) })
         return sorted.filter { $0.path.count == 1 }.flatMap { [$0] + (children[Data($0.path[0].utf8)] ?? []) }
     }
 
     var directoryTags: [ServerTag] {
-        let remote = usesServerDirectory ? tags.filter { showsHiddenBooks || !$0.hidden } : []
+        directoryTags(device: deviceTaxonomy, includeHidden: showsHiddenBooks)
+    }
+
+    var hasManageableDirectoryTags: Bool {
+        canManageClassification && ((usesServerDirectory && !tags.isEmpty) ||
+            (usesDeviceDirectory && deviceBooks.contains {
+                deviceCatalogSnapshot.membership[$0.id.uuidString]?.tags.isEmpty == false
+            }))
+    }
+
+    private func directoryTags(device: DeviceCatalogStore.Projection, includeHidden: Bool) -> [ServerTag] {
+        let visible = activeLibrary == nil ? visiblePrivateTags : tags.filter { !$0.hidden }
+        let remote = usesServerDirectory ? (includeHidden ? tags : visible) : []
         guard usesDeviceDirectory else { return sortedDirectory(remote, kind: .tag) }
-        let local = Dictionary(uniqueKeysWithValues: deviceTaxonomy.tags.map { (Data($0.name.utf8), $0) })
+        let local = Dictionary(uniqueKeysWithValues: device.tags.map { (Data($0.name.utf8), $0) })
         let remoteNames = Set(remote.map { Data($0.name.utf8) })
         let merged = remote.map { item in
             guard let device = local[Data(item.name.utf8)] else { return item }
             var combined = item
             combined.bookCount += device.bookCount
             return combined
-        } + deviceTaxonomy.tags.filter { !remoteNames.contains(Data($0.name.utf8)) }
+        } + device.tags.filter { !remoteNames.contains(Data($0.name.utf8)) }
         return sortedDirectory(merged, kind: .tag)
     }
 
@@ -659,17 +747,18 @@ final class AppModel {
            shelves.contains(where: { $0.hidden && $0.id == shelfID }) {
             return true
         }
-        if let bookPath = book.categoryPath, !bookPath.isEmpty,
-           categories.contains(where: { $0.hidden && !$0.path.isEmpty && bookPath.starts(with: $0.path) }) {
+        if let bookPath = book.categoryPath?.map({ Data($0.utf8) }), !bookPath.isEmpty,
+           categories.contains(where: { $0.hidden && !$0.path.isEmpty && bookPath.starts(with: $0.path.map { Data($0.utf8) }) }) {
             return true
         }
         if let bookTags = book.tags, !bookTags.isEmpty {
-            let hiddenTags = Set(tags.filter(\.hidden).map(\.name))
-            if bookTags.contains(where: { hiddenTags.contains($0) }) {
+            let hiddenTags = Set(tags.lazy.filter(\.hidden).map { Data($0.name.utf8) })
+            if bookTags.contains(where: { hiddenTags.contains(Data($0.utf8)) }) {
                 return true
             }
         }
-        return false
+        let directoryID = activeLibrary?.id ?? privateLibrary?.id
+        return (directoryID == nil || loadedDirectoryID != directoryID) && book.effectiveHidden == true
     }
 
     func directorySort(_ kind: DirectoryKind) -> DirectorySortPreference {
@@ -720,7 +809,7 @@ final class AppModel {
                 for name in book.authors ?? [] { appendName(name) }
             }
         }
-        for book in serverBooks where showsHiddenBooks || book.hidden != true {
+        for book in serverBooks where showsHiddenBooks || !isServerBookHidden(book) {
             if let authors = book.authors, !authors.isEmpty {
                 for name in authors { appendName(name) }
             } else if let author = book.author {
@@ -745,7 +834,7 @@ final class AppModel {
                 appendSeries(book.effectiveMetadata.series)
             }
         }
-        for book in serverBooks where showsHiddenBooks || book.hidden != true {
+        for book in serverBooks where showsHiddenBooks || !isServerBookHidden(book) {
             appendSeries(book.sharedMetadata?.series ?? book.meta?.bookmeta?.series)
         }
         return result.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -760,7 +849,7 @@ final class AppModel {
             || formatFilter != nil
             || authorFilter != nil
             || seriesFilter != nil
-            || readStatusFilter != nil
+            || (!viewingRecentlyDeleted && readStatusFilter != nil)
             || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -781,7 +870,18 @@ final class AppModel {
 
     var visibleBooks: [LibraryBookItem] {
         if viewingRecentlyDeleted {
-            return applyLocalSearchAndFormat(to: recentlyDeleted)
+            let trash = recentlyDeleted.filter {
+                switch sourceFilter {
+                case .device: $0.isDevice
+                case .server: !$0.isDevice
+                case .all, .downloaded: true
+                }
+            }
+            return applyLocalSearchAndFormat(to: trash).sorted {
+                let left = $0.deletedAt ?? 0
+                let right = $1.deletedAt ?? 0
+                return left == right ? $0.id < $1.id : left > right
+            }
         }
         let downloadedIDs = Set(downloadedBooks.map(\.id))
 
@@ -825,19 +925,17 @@ final class AppModel {
             let filter = currentQueryFilter
             let membership = DeviceCatalogStore.Filter(shelfId: filter.shelfId, categoryPath: filter.categoryPath, tag: filter.tag)
             let offlineByID = Dictionary(downloadedBooks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            let rawListed = sourceFilter == .downloaded ? serverBooks.filter { downloadedIDs.contains($0.id) } : serverBooks
-            let listed = rawListed.map { mergingDownloadProgress(into: $0, from: offlineByID[$0.id]) }
-            let listedIDs = Set(listed.map(\.id))
-            let fallback = downloadedBooks.filter { !listedIDs.contains($0.id) }
-            let serverFiltered = serverBookListing == .paginated(filter)
-            let candidates = serverFiltered ? fallback : listed + fallback
-            let matching = (try? deviceCatalog.matchingServerBooks(candidates, filter: membership)) ?? []
-            if serverFiltered {
-                items.append(contentsOf: listed.map { .server($0, downloaded: downloadedIDs.contains($0.id)) })
+            var listed = sourceFilter == .downloaded ? serverBooks.filter { downloadedIDs.contains($0.id) } : serverBooks
+            // A loaded catalog already defines which books belong in this list.
+            if serverBookListing == .none {
+                let listedIDs = Set(listed.map(\.id))
+                listed += downloadedBooks.filter { !listedIDs.contains($0.id) }
             }
-            items.append(contentsOf: applyLocalSearchAndFormat(to: matching.map {
-                .server($0, downloaded: downloadedIDs.contains($0.id))
-            }))
+            let serverFiltered = serverBookListing == .paginated(filter)
+            let matching = serverFiltered ? listed : (try? deviceCatalog.matchingServerBooks(listed, filter: membership)) ?? []
+            items.append(contentsOf: applyLocalSearchAndFormat(to: matching.map { book in
+                .server(mergingDownloadProgress(into: book, from: offlineByID[book.id]), downloaded: downloadedIDs.contains(book.id))
+            }, serverFiltered: serverFiltered))
         }
 
         return sortItemsLocally(items)
@@ -862,7 +960,7 @@ final class AppModel {
             if let formatFilter, item.format.lowercased() != formatFilter.lowercased() {
                 return false
             }
-            if let readStatusFilter, item.serverBook?.sharedLibraryId == nil, item.readStatus != readStatusFilter {
+            if !viewingRecentlyDeleted, let readStatusFilter, item.serverBook?.sharedLibraryId == nil, item.readStatus != readStatusFilter {
                 return false
             }
             if !query.isEmpty && !serverFiltered {
@@ -1564,9 +1662,10 @@ final class AppModel {
         (try DeviceLibrary.storageBytes(in: DeviceBook.library), try remoteStore?.storageBytes() ?? 0, downloadedBooks)
     }
 
-    private func reloadDeviceCatalog() throws {
+    private func reloadDeviceCatalog(showHidden: Bool? = nil) throws {
         let snapshot = try deviceCatalog.load()
-        deviceTaxonomy = try deviceCatalog.project(snapshot, books: deviceBooks, accountShelves: accountCatalogShelves, showHidden: showsHiddenBooks)
+        deviceTaxonomy = try deviceCatalog.project(snapshot, books: deviceBooks, accountShelves: accountCatalogShelves,
+                                                   showHidden: showHidden ?? showsHiddenBooks)
         deviceCatalogSnapshot = snapshot
     }
 
@@ -1620,6 +1719,23 @@ final class AppModel {
         return book.serverBook?.sharedLibraryId == nil && activeLibrary == nil && server != nil
     }
 
+    func canManageSharedLibrary(_ libraryID: String) -> Bool {
+        guard server?.account != nil else { return false }
+        let library = sharedLibraries.first { $0.id == libraryID } ?? (activeLibrary?.id == libraryID ? activeLibrary : nil)
+        return library?.relation == "owner" || library?.relation == "admin"
+    }
+
+    func refreshSharedLibraryBooks(_ libraryID: String, using connection: BookDockServer) async {
+        guard server === connection, activeLibrary?.id == libraryID, !viewingRecentlyDeleted else { return }
+        filterTask?.cancel()
+        do {
+            try await reloadActiveContext(using: connection)
+        } catch {
+            guard server === connection, activeLibrary?.id == libraryID else { return }
+            showToast(.warning, bookDockText("暂时无法刷新共享书库。"))
+        }
+    }
+
     func membership(for book: LibraryBookItem) -> (shelfID: String?, categoryPath: [String]?, tags: [String]) {
         switch book {
         case .device(let deviceBook, _):
@@ -1664,7 +1780,9 @@ final class AppModel {
         }
         let alreadyExists = try await server.collectVersion(libraryID: libraryID, versionLinkID: versionLinkID)
         guard self.server === server else { throw CancellationError() }
-        if let index = serverBooks.firstIndex(where: { $0.id == book.id && $0.sharedLibraryId == libraryID }) {
+        if let index = serverBooks.firstIndex(where: {
+            $0.id == book.id && $0.sharedLibraryId == libraryID && $0.sharedVersionLinkId == versionLinkID
+        }) {
             serverBooks[index].collected = true
         }
         return alreadyExists
@@ -1923,21 +2041,22 @@ final class AppModel {
     private func refreshServerTaxonomySilently() async {
         guard let server else { return }
         let privateLibraryID = privateLibrary?.id
+        let account = server.account
         async let fetchedShelves = try? server.shelves(showHidden: true)
-        async let fetchedTags = try? server.tags()
-        async let fetchedCategories: [ServerCategory]? = {
+        async let fetchedTags = try? server.privateCatalogTags()
+        async let fetchedCategories: (all: [ServerCategory], visible: [ServerCategory])? = {
             guard let libID = privateLibraryID else { return nil }
-            return try? await server.categories(in: libID)
+            return try? await server.privateCatalogCategories(in: libID)
         }()
         let (newShelves, newTags, newCategories) = await (fetchedShelves, fetchedTags, fetchedCategories)
-        guard self.server === server else { return }
+        guard self.server === server, server.account == account, privateLibrary?.id == privateLibraryID else { return }
         if let newShelves {
             shelves = newShelves
             try? reloadDeviceCatalog()
         }
         if activeLibrary == nil {
-            if let newTags { tags = newTags }
-            if let newCategories { categories = newCategories }
+            if let newTags { (tags, visiblePrivateTags) = newTags }
+            if let newCategories { (categories, visiblePrivateCategories) = newCategories }
         }
     }
 
@@ -2039,6 +2158,8 @@ final class AppModel {
         self.shelves = []
         self.categories = []
         self.tags = []
+        self.visiblePrivateCategories = []
+        self.visiblePrivateTags = []
         self.activeLibrary = nil
         self.selectedShelf = nil
         self.selectedCategory = nil
@@ -2074,12 +2195,17 @@ final class AppModel {
             fetchedShelves = (error as? ServerError)?.deniesAccess == true ? [] : nil
         }
         guard self.server === server, !Task.isCancelled else { return }
-        privateLibrary = libs.privateLibrary
-        sharedLibraries = libs.shared
-        if let cacheKey = librariesCacheKey(for: server.account),
-           let data = try? JSONEncoder().encode(CachedLibraries(privateLibrary: libs.privateLibrary, sharedLibraries: libs.shared)) {
-            UserDefaults.standard.set(data, forKey: cacheKey)
+        if let fetched = libs.privateLibrary, let current = privateLibrary, current.id == fetched.id,
+           (current.updatedAt ?? 0) > (fetched.updatedAt ?? 0) {
+            var library = fetched
+            library.name = current.name
+            library.updatedAt = current.updatedAt
+            privateLibrary = library
+        } else {
+            privateLibrary = libs.privateLibrary
         }
+        sharedLibraries = libs.shared
+        cacheLibraries(for: server.account)
         if let fetchedShelves { shelves = fetchedShelves }
         try reloadDeviceCatalog()
 
@@ -2099,7 +2225,8 @@ final class AppModel {
         try? await refreshReadingHome()
     }
 
-    func reloadActiveContext(using connection: BookDockServer? = nil, includeDirectory: Bool = true) async throws {
+    func reloadActiveContext(using connection: BookDockServer? = nil, includeDirectory: Bool = true,
+                             refreshShelves: Bool = false) async throws {
         guard let server = connection ?? self.server, self.server === server, !viewingRecentlyDeleted else { return }
         let request = UUID()
         catalogRequest = request
@@ -2132,23 +2259,54 @@ final class AppModel {
             }
         }()
 
-        async let categoriesTask: [ServerCategory]? = {
+        async let categoriesTask: (all: [ServerCategory], visible: [ServerCategory])? = {
             guard loadDirectory, let targetLibraryID else { return nil }
-            return try await server.categories(in: targetLibraryID)
+            if activeLib == nil { return try await server.privateCatalogCategories(in: targetLibraryID) }
+            let manager = activeLib?.relation == "owner" || activeLib?.relation == "admin"
+            return (try await server.categories(in: targetLibraryID, showHidden: manager), [])
         }()
 
-        async let tagsTask: [ServerTag]? = {
+        async let tagsTask: (all: [ServerTag], visible: [ServerTag])? = {
             guard loadDirectory else { return nil }
             if let activeLib {
-                return try await server.tags(in: activeLib.id)
+                let manager = activeLib.relation == "owner" || activeLib.relation == "admin"
+                return (try await server.tags(in: activeLib.id, showHidden: manager), [])
             }
-            return try await server.tags()
+            return try await server.privateCatalogTags()
+        }()
+
+        async let shelvesTask: [ServerShelf]? = {
+            guard refreshShelves else { return nil }
+            return try? await server.shelves(showHidden: true)
         }()
 
         do {
+            if let fetched = await shelvesTask, isCurrent() {
+                shelves = fetched
+                try reloadDeviceCatalog()
+            }
+            if loadDirectory {
+                var complete = true
+                do {
+                    if let fetched = try await categoriesTask, isCurrent() { (categories, visiblePrivateCategories) = fetched }
+                } catch {
+                    guard isCurrent() else { return }
+                    if (error as? ServerError)?.deniesAccess == true { (categories, visiblePrivateCategories) = ([], []) }
+                    complete = false
+                }
+                do {
+                    if let fetched = try await tagsTask, isCurrent() { (tags, visiblePrivateTags) = fetched }
+                } catch {
+                    guard isCurrent() else { return }
+                    if (error as? ServerError)?.deniesAccess == true { (tags, visiblePrivateTags) = ([], []) }
+                    complete = false
+                }
+                if isCurrent() { loadedDirectoryID = complete ? targetLibraryID : nil }
+            }
             let entries = try await mirrorTask
             guard isCurrent() else { return }
             if let entries, let targetLibraryID,
+               (activeLib != nil || loadedDirectoryID == targetLibraryID),
                currentQueryFilter.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 serverBooks = projectCatalogMirror(entries, libraryID: targetLibraryID, isPersonal: activeLib == nil)
                 serverBookListing = .mirror
@@ -2168,38 +2326,21 @@ final class AppModel {
                     break
                 }
             }
-            if loadDirectory {
-                var complete = true
-                do {
-                    if let fetched = try await categoriesTask, isCurrent() { categories = fetched }
-                } catch {
-                    guard isCurrent() else { return }
-                    if (error as? ServerError)?.deniesAccess == true { categories = [] }
-                    complete = false
-                }
-                do {
-                    if let fetched = try await tagsTask, isCurrent() { tags = fetched }
-                } catch {
-                    guard isCurrent() else { return }
-                    if (error as? ServerError)?.deniesAccess == true { tags = [] }
-                    complete = false
-                }
-                if isCurrent() { loadedDirectoryID = complete ? targetLibraryID : nil }
-            }
         } catch {
             if isCurrent() { throw error }
         }
     }
 
-    func applyFilters() {
+    func applyFilters(refreshVisibility: Bool = false) {
         guard server != nil, !viewingRecentlyDeleted, sourceFilter != .device,
               selectedShelf?.id.hasPrefix("device:") != true else { return }
-        guard !refreshing, serverBookListing != .mirror
+        guard !refreshing, refreshVisibility || serverBookListing != .mirror
+                || loadedDirectoryID != (activeLibrary?.id ?? privateLibrary?.id)
                 || !currentQueryFilter.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         filterTask?.cancel()
         filterTask = Task {
             do {
-                try await reloadActiveContext(includeDirectory: false)
+                try await reloadActiveContext(includeDirectory: refreshVisibility, refreshShelves: refreshVisibility)
             } catch where BookDockServer.isTransportFailure(error) {
                 showToast(.warning, bookDockText("网络不可用，显示本地与已离线书籍"))
             } catch {
@@ -2216,6 +2357,8 @@ final class AppModel {
         loadedDirectoryID = nil
         categories = []
         tags = []
+        visiblePrivateCategories = []
+        visiblePrivateTags = []
         viewingRecentlyDeleted = false
         activeLibrary = library
         if library != nil { sourceFilter = .all }
@@ -2248,6 +2391,7 @@ final class AppModel {
         selectedShelf = nil
         selectedCategory = nil
         selectedTag = nil
+        if sourceFilter == .downloaded { sourceFilter = .all }
         Task {
             refreshing = true
             defer { refreshing = false }
@@ -2268,6 +2412,8 @@ final class AppModel {
             loadedDirectoryID = nil
             categories = []
             tags = []
+            visiblePrivateCategories = []
+            visiblePrivateTags = []
         }
         viewingRecentlyDeleted = false
         activeLibrary = nil
@@ -2467,7 +2613,7 @@ final class AppModel {
     func restoreFromTrash(_ item: LibraryBookItem) async throws {
         switch item {
         case .device(let book, _):
-            try DeviceLibrary.restore(book.id)
+            try DeviceLibrary.restore(book.id, expectedDeletedAt: book.deletedAt)
             reloadDeviceBooks()
             try refreshDeviceTrash()
             return
@@ -2483,7 +2629,7 @@ final class AppModel {
     func permanentlyDeleteFromTrash(_ item: LibraryBookItem) async throws {
         switch item {
         case .device(let book, _):
-            try DeviceLibrary.purge(book.id)
+            try DeviceLibrary.purge(book.id, expectedDeletedAt: book.deletedAt)
             try refreshDeviceTrash()
             return
         case .server(let book, _):
@@ -2573,6 +2719,13 @@ final class AppModel {
         return "bookdock.libraries." + ReadingContent.hash([account.instance.absoluteString, account.id])
     }
 
+    private func cacheLibraries(for account: ServerAccount?) {
+        if let key = librariesCacheKey(for: account),
+           let data = try? JSONEncoder().encode(CachedLibraries(privateLibrary: privateLibrary, sharedLibraries: sharedLibraries)) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
     private func activate(_ connection: BookDockServer) throws {
         guard let account = connection.account else { throw ServerError.status(401) }
         if server != nil, server !== connection { resetAccountState() }
@@ -2630,6 +2783,23 @@ extension ServerTag: DirectoryEntry {}
 
 #if DEBUG
 extension AppModel {
+    static func previewRecentlyDeleted() -> AppModel {
+        let model = preview(empty: true)
+        let now = Int(Date().timeIntervalSince1970 * 1_000)
+        let day = 86_400_000
+        let samples = [
+            DeviceBook(id: UUID(), title: "山间笔记", fileName: "山间笔记.epub", format: "epub",
+                       deletedAt: now - 2 * day, trashExpiresAt: now + 5 * day, size: 2_500_000),
+            DeviceBook(id: UUID(), title: "深夜书店", fileName: "深夜书店.txt", format: "txt",
+                       deletedAt: now - 5 * day, trashExpiresAt: now + day, size: 80_000),
+            DeviceBook(id: UUID(), title: "旧城散文", fileName: "旧城散文.epub", format: "epub",
+                       deletedAt: now - 18 * day, size: 1_920_000),
+        ]
+        model.viewingRecentlyDeleted = true
+        model.recentlyDeleted = samples.map { .device($0, readStatus: .idle) }
+        return model
+    }
+
     static func preview(empty: Bool = false) -> AppModel {
         let model = AppModel()
         model.isRestoringSession = false
@@ -2791,17 +2961,210 @@ extension AppModel {
 #endif
 
 extension AppModel {
-    func setShowsHiddenBooks(_ visible: Bool) async throws {
-        showsHiddenBooks = visible
-        if selectedShelf?.hidden == true && !visible { selectedShelf = nil }
-        try reloadDeviceCatalog()
-        applyFilters()
-        if let server {
-            let updated = try await server.shelves(showHidden: true)
-            guard self.server === server, showsHiddenBooks == visible else { return }
-            shelves = updated
-            try reloadDeviceCatalog()
+    var canManageClassification: Bool {
+        guard let activeLibrary else { return true }
+        return activeLibrary.relation == "owner" || activeLibrary.relation == "admin"
+    }
+
+    var directoryManagementScope: DirectoryManagementScope {
+        .init(connection: server, account: server?.account, libraryID: activeLibrary?.id ?? privateLibrary?.id, source: sourceFilter)
+    }
+
+    var createShelfOnDevice: Bool { !isConnected || sourceFilter == .device }
+
+    private func checkDirectoryScope(_ scope: DirectoryManagementScope) throws {
+        guard server === scope.connection, server?.account == scope.account,
+              (activeLibrary?.id ?? privateLibrary?.id) == scope.libraryID, sourceFilter == scope.source,
+              !viewingRecentlyDeleted else { throw CancellationError() }
+    }
+
+    private func allDeviceDirectoryRows() throws -> DeviceCatalogStore.Projection {
+        try deviceCatalog.project(deviceCatalogSnapshot, books: deviceBooks, accountShelves: accountCatalogShelves, showHidden: true)
+    }
+
+    func directoryManagementRows(_ kind: DirectoryKind) throws -> [DirectoryRow] {
+        let device = usesDeviceDirectory ? try allDeviceDirectoryRows() : .init()
+        switch kind {
+        case .shelf: return directoryShelves(device: device, includeHidden: true).map(DirectoryRow.shelf)
+        case .category: return directoryCategories(device: device, includeHidden: true).map(DirectoryRow.category)
+        case .tag: return directoryTags(device: device, includeHidden: true).map(DirectoryRow.tag)
         }
+    }
+
+    func directoryOrderGroups(_ kind: DirectoryKind) throws -> [DirectoryOrderGroup] {
+        let device = usesDeviceDirectory ? try allDeviceDirectoryRows() : .init()
+        let local: [DirectoryRow]
+        let remote: [DirectoryRow]
+        switch kind {
+        case .shelf:
+            local = device.shelves.filter { $0.id.hasPrefix("device:") }.map(DirectoryRow.shelf)
+            remote = shelves.map(DirectoryRow.shelf)
+        case .category:
+            local = device.categories.map(DirectoryRow.category)
+            remote = usesServerDirectory ? categories.map(DirectoryRow.category) : []
+        case .tag:
+            local = device.tags.map(DirectoryRow.tag)
+            remote = usesServerDirectory ? tags.map(DirectoryRow.tag) : []
+        }
+        var groups: [DirectoryOrderGroup] = []
+        for (onDevice, rows) in [(false, remote), (true, local)] where !rows.isEmpty {
+            let source = local.isEmpty || remote.isEmpty ? nil : bookDockText(onDevice ? "本机" : "实例")
+            for root in [nil] + rows.filter({ $0.parent == nil && $0.kind == .category }).map(Optional.some) {
+                let siblings = rows.filter { row in
+                    row.parent.map { Data($0.utf8) } == root?.id
+                }
+                for pinned in [true, false] {
+                    let group = siblings.filter { $0.pinned == pinned }
+                    guard !group.isEmpty else { continue }
+                    let title = [source, root?.name, pinned ? bookDockText("置顶") : nil].compactMap { $0 }.joined(separator: " · ")
+                    groups.append(.init(title: title.isEmpty ? nil : title, onDevice: onDevice, rows: group))
+                }
+            }
+        }
+        return groups
+    }
+
+    func saveDirectoryOrder(_ kind: DirectoryKind, groups: [DirectoryOrderGroup], scope: DirectoryManagementScope) async throws {
+        try checkDirectoryScope(scope)
+        guard kind == .shelf ? activeLibrary == nil : canManageClassification else { throw ServerError.status(403) }
+        let local = groups.filter(\.onDevice).flatMap(\.rows).map(\.key)
+        let remote = groups.filter { !$0.onDevice }.flatMap(\.rows).map(\.key)
+        if !local.isEmpty {
+            try deviceCatalog.reorderDirectory(kind, ids: local)
+            try reloadDeviceCatalog()
+            setDirectorySort(.init(mode: .manual), kind: kind)
+        }
+        if !remote.isEmpty, let connection = scope.connection {
+            do {
+                try await connection.reorderDirectory(kind, keys: remote, libraryID: scope.libraryID)
+            } catch {
+                if !local.isEmpty {
+                    throw DirectoryManagementError(message: bookDockText("本机已保存，实例操作失败：\(error.localizedDescription)"))
+                }
+                throw error
+            }
+            try checkDirectoryScope(scope)
+            if kind == .shelf {
+                let byID = Dictionary(uniqueKeysWithValues: shelves.map { ($0.id, $0) })
+                shelves = remote.compactMap { byID[$0] } + shelves.filter { !remote.contains($0.id) }
+            }
+            setDirectorySort(.init(mode: .manual), kind: kind)
+            try await refreshDirectoryManagement(scope)
+        }
+    }
+
+    func changeDirectoryRows(_ rows: [DirectoryRow], change: DirectoryValueChange, scope: DirectoryManagementScope) async throws {
+        try checkDirectoryScope(scope)
+        let local = usesDeviceDirectory && rows.contains(where: { $0.kind != .shelf }) ? try allDeviceDirectoryRows() : .init()
+        let deviceCategories = Set(local.categories.map { Data($0.id.utf8) })
+        let deviceTags = Set(local.tags.map { Data($0.name.utf8) })
+        let accountCategories = Set(categories.map { Data($0.id.utf8) })
+        let accountTags = Set(tags.map { Data($0.name.utf8) })
+        var remoteChanged = false
+        var localChanged = false
+        var errors: [String] = []
+        let orderedRows: [DirectoryRow]
+        if case .clear = change {
+            orderedRows = rows.filter { $0.parent != nil } + rows.filter { $0.parent == nil }
+        } else {
+            orderedRows = rows
+        }
+
+        for row in orderedRows {
+            try checkDirectoryScope(scope)
+            var deviceWritten = false
+            do {
+                if case .shelf(let shelf) = row {
+                    guard activeLibrary == nil else { throw ServerError.status(403) }
+                    switch change {
+                    case .edit(let name, _): try await renameShelf(shelf, to: name)
+                    case .pin(let value): try await updateShelfVisibility(shelf, pinned: value)
+                    case .hide(let value): try await updateShelfVisibility(shelf, hidden: value)
+                    case .clear: try await deleteShelf(shelf)
+                    }
+                    continue
+                }
+                guard canManageClassification else { throw ServerError.status(403) }
+                let value: ServiceJSON
+                let onDevice: Bool
+                let onServer: Bool
+                switch row {
+                case .category(let category):
+                    value = .array(category.path.map(ServiceJSON.string))
+                    onDevice = deviceCategories.contains(row.id)
+                    onServer = usesServerDirectory && accountCategories.contains(row.id)
+                case .tag:
+                    value = .string(row.name)
+                    onDevice = deviceTags.contains(row.id)
+                    onServer = usesServerDirectory && accountTags.contains(row.id)
+                case .shelf: continue
+                }
+                guard onDevice || onServer else { throw ServerError.status(404) }
+                if onDevice {
+                    try deviceCatalog.updateValue(kind: row.kind, value: value, change: change)
+                    deviceWritten = true
+                    localChanged = true
+                }
+                if onServer, let connection = scope.connection, let libraryID = scope.libraryID {
+                    try await connection.changeDirectoryValue(row, change: change, libraryID: libraryID)
+                    remoteChanged = true
+                }
+            } catch {
+                let message = deviceWritten ? bookDockText("本机已保存，实例操作失败：\(error.localizedDescription)") : error.localizedDescription
+                errors.append("\(row.title) · \(message)")
+            }
+        }
+        try checkDirectoryScope(scope)
+        if localChanged { try reloadDeviceCatalog() }
+        if remoteChanged {
+            do { try await refreshDirectoryManagement(scope) }
+            catch { errors.append(error.localizedDescription) }
+        } else if localChanged {
+            reconcileDirectorySelection()
+            applyFilters()
+        }
+        if !errors.isEmpty {
+            throw DirectoryManagementError(message: errors.joined(separator: "\n"))
+        }
+    }
+
+    private func refreshDirectoryManagement(_ scope: DirectoryManagementScope) async throws {
+        try checkDirectoryScope(scope)
+        filterTask?.cancel()
+        do {
+            try await reloadActiveContext(using: scope.connection, refreshShelves: true)
+        } catch {
+            try checkDirectoryScope(scope)
+            throw DirectoryManagementError(message: bookDockText("已保存，刷新目录失败：\(error.localizedDescription)"))
+        }
+        try checkDirectoryScope(scope)
+        reconcileDirectorySelection()
+        applyFilters()
+        if scope.libraryID != nil, loadedDirectoryID != scope.libraryID {
+            throw DirectoryManagementError(message: bookDockText("已保存，暂时无法刷新目录。"))
+        }
+    }
+
+    private func reconcileDirectorySelection() {
+        if let selectedCategory, !selectedCategory.path.isEmpty {
+            self.selectedCategory = directoryCategories.first { Data($0.id.utf8) == Data(selectedCategory.id.utf8) }
+        }
+        if let selectedTag {
+            self.selectedTag = directoryTags.first { Data($0.name.utf8) == Data(selectedTag.name.utf8) }
+        }
+        if let selectedShelf { self.selectedShelf = directoryShelves.first { $0.id == selectedShelf.id } }
+    }
+
+    func setShowsHiddenBooks(_ visible: Bool) throws {
+        try reloadDeviceCatalog(showHidden: visible)
+        showsHiddenBooks = visible
+        if !visible {
+            if let selectedShelf, !directoryShelves.contains(where: { $0.id == selectedShelf.id }) { self.selectedShelf = nil }
+            if let selectedCategory, !selectedCategory.path.isEmpty,
+               !directoryCategories.contains(where: { $0.path == selectedCategory.path }) { self.selectedCategory = nil }
+            if let selectedTag, !directoryTags.contains(where: { $0.name == selectedTag.name }) { self.selectedTag = nil }
+        }
+        applyFilters(refreshVisibility: true)
     }
 
     func updateBookVisibility(_ item: LibraryBookItem, pinned: Bool? = nil, hidden: Bool? = nil) async throws {
@@ -2866,9 +3229,142 @@ extension AppModel {
         return result
     }
 
+    func updateSelection(_ items: [LibraryBookItem], action: CatalogCommands.SelectionAction) async -> CatalogCommands.BatchReceipt {
+        var result = CatalogCommands.BatchReceipt()
+        guard activeLibrary == nil, viewingRecentlyDeleted == action.isTrashAction else {
+            result.issues = items.map { .init(id: $0.id, error: ServerError.status(403)) }
+            return result
+        }
+        if case .trash = action { return await deleteSelection(items) }
+        let connection = server
+        let account = connection?.account
+        let visibility = action.visibility
+        for item in items {
+            guard let book = item.deviceBook else { continue }
+            do {
+                switch action {
+                case .pin, .hide:
+                    try DeviceLibrary.updateVisibility(book.id, pinned: visibility["pinned"], hidden: visibility["hidden"])
+                case .readStatus(let status):
+                    let current = try DeviceLibrary.book(book.id)
+                    guard current.deletedAt == nil, current.catalogRemoved != true else { throw ReaderServiceError.unavailable }
+                    _ = try DeviceReadingRecords(content: current.content).apply(.status(status))
+                case .restore, .purge:
+                    guard let deletedAt = book.deletedAt else { throw ReaderServiceError.unavailable }
+                    if case .restore = action {
+                        try DeviceLibrary.restore(book.id, expectedDeletedAt: deletedAt)
+                    } else {
+                        try DeviceLibrary.purge(book.id, expectedDeletedAt: deletedAt)
+                    }
+                case .trash: continue
+                }
+                result.succeeded.append(item.id)
+            } catch {
+                result.issues.append(.init(id: item.id, error: error))
+            }
+        }
+        if !result.succeeded.isEmpty {
+            reloadDeviceBooks()
+            if action.isTrashAction { try? refreshDeviceTrash() }
+        }
+
+        let remote = items.filter { $0.serverBook?.sharedLibraryId == nil && $0.serverBook != nil }
+        result.issues += items.filter { $0.serverBook?.sharedLibraryId != nil }
+            .map { .init(id: $0.id, error: ServerError.status(403)) }
+        guard !remote.isEmpty else { return result }
+        guard let connection, let account else {
+            result.issues += remote.map { .init(id: $0.id, error: ServerError.status(401)) }
+            return result
+        }
+        func checkAccount() throws {
+            guard server === connection, connection.account == account else { throw CancellationError() }
+        }
+
+        var remoteSucceeded: [String] = []
+        if visibility.isEmpty {
+            var trashByID: [String: Int] = [:]
+            if action.isTrashAction {
+                do {
+                    let freshTrash = try await connection.books(trash: true)
+                    try checkAccount()
+                    trashByID = Dictionary(freshTrash.compactMap { book in book.deletedAt.map { (book.id, $0) } },
+                                            uniquingKeysWith: max)
+                } catch {
+                    result.issues += remote.map { .init(id: $0.id, error: error) }
+                    return result
+                }
+            }
+            for item in remote {
+                guard let book = item.serverBook else { continue }
+                do {
+                    try checkAccount()
+                    switch action {
+                    case .readStatus(let status):
+                        let updated = try await connection.updateReadStatus(status, for: book.id)
+                        if server === connection, connection.account == account { replaceServerBook(updated) }
+                    case .restore, .purge:
+                        guard let deletedAt = book.deletedAt, trashByID[book.id] == deletedAt else { throw ServerError.status(409) }
+                        if case .restore = action {
+                            try await connection.restoreBook(book.id)
+                        } else {
+                            try await connection.purgeBook(book.id, expectedDeletedAt: deletedAt)
+                        }
+                    case .pin, .hide, .trash: continue
+                    }
+                    remoteSucceeded.append(item.id)
+                } catch {
+                    result.issues.append(.init(id: item.id, error: error))
+                }
+            }
+        } else {
+            for start in stride(from: 0, to: remote.count, by: 2_000) {
+                let part = remote[start..<min(start + 2_000, remote.count)]
+                let books = part.compactMap(\.serverBook)
+                do {
+                    try checkAccount()
+                    let receipt = try await connection.updateBookSelection(ids: books.map(\.id), fields: visibility)
+                    if remote.count <= 2_000, result.succeeded.isEmpty { result.undo = receipt.undo }
+                    let failed = Set(receipt.data.failedIds ?? [])
+                    guard failed.count == receipt.data.failed, receipt.data.succeeded + failed.count == books.count,
+                          failed.isSubset(of: Set(books.map(\.id))) else { throw ServerError.invalidResponse }
+                    for item in part {
+                        if let id = item.serverBook?.id, failed.contains(id) {
+                            result.issues.append(.init(id: item.id, error: ReaderServiceError.unavailable))
+                        } else {
+                            remoteSucceeded.append(item.id)
+                        }
+                    }
+                } catch {
+                    result.issues += part.map { .init(id: $0.id, error: error) }
+                }
+            }
+        }
+        result.succeeded += remoteSucceeded
+        if !remoteSucceeded.isEmpty, server === connection, connection.account == account {
+            if action.isTrashAction {
+                let updated = Set(remoteSucceeded)
+                recentlyDeleted.removeAll { updated.contains($0.id) }
+                if case .purge = action {
+                    for item in remote where updated.contains(item.id) {
+                        if let book = item.serverBook { try? remoteStore?.removeDownload(book.id) }
+                    }
+                    try? refreshDownloads()
+                }
+                try? await refreshRecentlyDeleted()
+            } else if activeLibrary == nil, !viewingRecentlyDeleted {
+                filterTask?.cancel()
+                let refreshTaxonomy = visibility["hidden"] != nil
+                do { try await reloadActiveContext(using: connection, includeDirectory: refreshTaxonomy, refreshShelves: refreshTaxonomy) }
+                catch { applyFilters() }
+            }
+        }
+        return result
+    }
+
     func deleteSelection(_ items: [LibraryBookItem]) async -> CatalogCommands.BatchReceipt {
         var result = CatalogCommands.BatchReceipt()
         let connection = server
+        let account = connection?.account
         let privateBooks = items.compactMap(\.serverBook).filter { $0.sharedLibraryId == nil }
         let ordinary = privateBooks.filter { $0.kind != "shared" }
         for item in items {
@@ -2878,28 +3374,32 @@ extension AppModel {
                 result.succeeded.append(item.id)
             } catch { result.issues.append(.init(id: item.id, error: error)) }
         }
-        if !ordinary.isEmpty {
+        for start in stride(from: 0, to: ordinary.count, by: 2_000) {
+            let part = ordinary[start..<min(start + 2_000, ordinary.count)]
             do {
-                guard let connection, self.server === connection else { throw ServerError.status(401) }
-                let response = try await connection.trashBooks(ids: ordinary.map(\.id))
-                result.instance = response.data
-                result.undo = response.undo
+                guard let connection, let account, self.server === connection, connection.account == account else {
+                    throw ServerError.status(401)
+                }
+                let response = try await connection.trashBooks(ids: part.map(\.id))
+                if ordinary.count <= 2_000 { result.undo = response.undo }
                 let failed = Set(response.data.failedIds ?? [])
-                result.succeeded += ordinary.filter { !failed.contains($0.id) }.map { "server:" + $0.id }
+                result.succeeded += part.filter { !failed.contains($0.id) }.map { "server:" + $0.id }
                 result.issues += failed.sorted().map { .init(id: "server:" + $0, error: ReaderServiceError.unavailable) }
             } catch {
-                result.issues += ordinary.map { .init(id: "server:" + $0.id, error: error) }
+                result.issues += part.map { .init(id: "server:" + $0.id, error: error) }
             }
         }
         for book in privateBooks where book.kind == "shared" {
             do {
-                guard let connection, self.server === connection else { throw ServerError.status(401) }
+                guard let connection, let account, self.server === connection, connection.account == account else {
+                    throw ServerError.status(401)
+                }
                 try await connection.bookLifecycle("DELETE", ["books", book.id])
                 result.succeeded.append("server:" + book.id)
             } catch { result.issues.append(.init(id: "server:" + book.id, error: error)) }
         }
         result.issues += items.filter { $0.serverBook?.sharedLibraryId != nil }.map { .init(id: $0.id, error: ServerError.status(403)) }
-        if self.server === connection {
+        if self.server === connection, connection?.account == account {
             let removed = Set(result.succeeded)
             for book in privateBooks where removed.contains("server:" + book.id) {
                 try? remoteStore?.removeDownload(book.id)
@@ -2909,13 +3409,18 @@ extension AppModel {
             try? refreshDownloads()
         }
         reloadDeviceBooks()
-        try? await refreshRecentlyDeleted()
+        if self.server === connection, connection?.account == account {
+            try? await refreshRecentlyDeleted()
+        } else {
+            try? refreshDeviceTrash()
+        }
         return result
     }
 
-    func registerBatchDeleteUndo(_ receipt: CatalogCommands.BatchReceipt, undoManager: UndoManager?) {
+    func registerBookSelectionUndo(_ receipt: CatalogCommands.BatchReceipt, undoManager: UndoManager?, deletion: Bool) {
         guard let undoManager, !receipt.expectedDeletedAt.isEmpty || receipt.undo != nil else { return }
         let connection = server
+        let account = connection?.account
         let deviceRestores = receipt.expectedDeletedAt
         let serverUndo = receipt.undo
         undoManager.registerUndo(withTarget: self) { model in
@@ -2928,12 +3433,12 @@ extension AppModel {
                         model.reloadDeviceBooks()
                         try? model.refreshDeviceTrash()
                     }
-                    if let serverUndo, let connection, model.server === connection {
+                    if let serverUndo, let connection, model.server === connection, connection.account == account {
                         try await connection.undoCatalogMutation(serverUndo)
                         try await model.reloadActiveContext(using: connection)
                         try await model.refreshRecentlyDeleted()
                     }
-                    model.showToast(.info, bookDockText("已撤销删除"))
+                    model.showToast(.info, bookDockText(deletion ? "已撤销删除" : "已撤销操作"))
                 } catch {
                     model.alertMessage = error.localizedDescription
                 }

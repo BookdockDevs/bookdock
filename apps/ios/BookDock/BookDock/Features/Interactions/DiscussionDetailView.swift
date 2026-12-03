@@ -21,11 +21,13 @@ struct DiscussionDetailView: View {
     enum SubjectTarget {
         case review(id: String)
         case idea(id: String, revisionID: String?)
+        case localIdea(ReaderMark)
 
-        var discussionTarget: DiscussionTarget {
+        var discussionTarget: DiscussionTarget? {
             switch self {
             case let .review(id): return .review(id)
             case let .idea(id, _): return .idea(id)
+            case .localIdea: return nil
             }
         }
     }
@@ -34,11 +36,16 @@ struct DiscussionDetailView: View {
     let server: BookDockServer?
     var focusCommentID: String? = nil
     var initialTab: Tab = .comments
+    var annotationCommands: AnnotationCommands? = nil
+    var onEditIdea: (() -> Void)? = nil
+    var onShareIdea: (() -> Void)? = nil
+    var onDeleteIdea: (() -> Void)? = nil
     private let previewData: DiscussionPreviewData?
 
     @State private var selectedTab: Tab
     @State private var review: InstanceReview?
     @State private var idea: ReaderIdea?
+    @State private var localMark: ReaderMark?
     @State private var comments: [InteractionComment] = []
     @State private var likers: [InteractionAuthor] = []
     @State private var loading = false
@@ -58,14 +65,25 @@ struct DiscussionDetailView: View {
         server: BookDockServer?,
         focusCommentID: String? = nil,
         initialTab: Tab = .comments,
+        annotationCommands: AnnotationCommands? = nil,
+        onEditIdea: (() -> Void)? = nil,
+        onShareIdea: (() -> Void)? = nil,
+        onDeleteIdea: (() -> Void)? = nil,
         previewData: DiscussionPreviewData? = nil
     ) {
         self.target = target
         self.server = server
         self.focusCommentID = focusCommentID
         self.initialTab = initialTab
+        self.annotationCommands = annotationCommands
+        self.onEditIdea = onEditIdea
+        self.onShareIdea = onShareIdea
+        self.onDeleteIdea = onDeleteIdea
         self.previewData = previewData
         _selectedTab = State(initialValue: initialTab)
+        if case let .localIdea(mark) = target {
+            _localMark = State(initialValue: mark)
+        }
         if let previewData {
             switch previewData.subject {
             case let .review(item): _review = State(initialValue: item)
@@ -100,6 +118,8 @@ struct DiscussionDetailView: View {
                         reviewSubjectHeader(review)
                     } else if let idea {
                         ideaSubjectHeader(idea)
+                    } else if let localMark {
+                        localIdeaSubjectHeader(localMark)
                     } else if loading {
                         ProgressView()
                             .frame(maxWidth: .infinity)
@@ -152,6 +172,36 @@ struct DiscussionDetailView: View {
         .navigationTitle(review != nil ? bookDockText("书评详情") : bookDockText("想法详情"))
         .navigationBarTitleDisplayMode(.inline)
         .tint(.primary)
+        .toolbar {
+            if (localMark != nil || idea?.own == true),
+               (onEditIdea != nil || onShareIdea != nil || onDeleteIdea != nil) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if let onEditIdea {
+                        Button(bookDockText("编辑"), action: onEditIdea)
+                    }
+                    if onShareIdea != nil || onDeleteIdea != nil {
+                        Menu {
+                            if let onShareIdea {
+                                Button {
+                                    onShareIdea()
+                                } label: {
+                                    Label(bookDockText("分享"), systemImage: "square.and.arrow.up")
+                                }
+                            }
+                            if let onDeleteIdea {
+                                Button(role: .destructive) {
+                                    onDeleteIdea()
+                                } label: {
+                                    Label(bookDockText("删除"), systemImage: "trash")
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                    }
+                }
+            }
+        }
         .task {
             guard previewData == nil else { return }
             await reload()
@@ -221,6 +271,20 @@ struct DiscussionDetailView: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
+    private func localIdeaSubjectHeader(_ mark: ReaderMark) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let chapter = mark.chapter, !chapter.isEmpty {
+                Text(chapter)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            ideaAnnotationBody(mark)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
     private func ideaSubjectHeader(_ item: ReaderIdea) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
@@ -240,34 +304,42 @@ struct DiscussionDetailView: View {
                 Spacer()
             }
 
-            if !item.annotation.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                HStack(alignment: .top, spacing: 8) {
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(Color.secondary.opacity(0.4))
-                        .frame(width: 2.5)
-                    Text(item.annotation.text.trimmingCharacters(in: .whitespacesAndNewlines))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
+            ideaAnnotationBody(item.annotation)
+        }
+        .padding(14)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
 
-            if let note = item.annotation.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
-                Text(note)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
+    @ViewBuilder
+    private func ideaAnnotationBody(_ mark: ReaderMark) -> some View {
+        if !mark.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            HStack(alignment: .top, spacing: 8) {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(Color.secondary.opacity(0.4))
+                    .frame(width: 2.5)
+                Text(mark.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
+        }
 
-            if let imgs = item.annotation.images, !imgs.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(imgs) { img in
-                            Button {
-                                if let uiImage = ideaImages[img.id] {
-                                    lightboxImage = LightboxImageItem(id: img.id, image: uiImage)
-                                }
-                            } label: {
-                                Group {
+        if let note = mark.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+            Text(note)
+                .font(.body)
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+        }
+
+        if let imgs = mark.images, !imgs.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(imgs) { img in
+                        Button {
+                            if let uiImage = ideaImages[img.id] {
+                                lightboxImage = LightboxImageItem(id: img.id, image: uiImage)
+                            }
+                        } label: {
+                            Group {
                                     if let uiImage = ideaImages[img.id] {
                                         Image(uiImage: uiImage)
                                             .resizable()
@@ -291,10 +363,7 @@ struct DiscussionDetailView: View {
                 }
             }
 
-            subjectFooterBar(createdAt: item.annotation.createdAt, editedAt: item.annotation.updatedAt)
-        }
-        .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        subjectFooterBar(createdAt: mark.createdAt, editedAt: mark.updatedAt)
     }
 
     private func subjectFooterBar(createdAt: Int?, editedAt: Int?) -> some View {
@@ -605,6 +674,8 @@ struct DiscussionDetailView: View {
                 idea = result.subject
                 comments = result.comments
                 likers = result.likers
+            case .localIdea:
+                return
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -612,19 +683,27 @@ struct DiscussionDetailView: View {
     }
 
     private func loadIdeaImage(_ img: ReaderContentImage) async {
-        guard ideaImages[img.id] == nil, let server else { return }
-        if let data = try? await server.contentImageData(img), let uiImage = UIImage(data: data) {
+        guard ideaImages[img.id] == nil else { return }
+        if let annotationCommands,
+           let data = try? await annotationCommands.imageData(img, server: server),
+           let uiImage = UIImage(data: data) {
+            ideaImages[img.id] = uiImage
+            return
+        }
+        if let server,
+           let data = try? await server.contentImageData(img),
+           let uiImage = UIImage(data: data) {
             ideaImages[img.id] = uiImage
         }
     }
 
     private func toggleSubjectLike() {
-        guard let server, !mutating else { return }
+        guard let server, let discussionTarget = target.discussionTarget, !mutating else { return }
         mutating = true
         Task { @MainActor in
             defer { mutating = false }
             do {
-                try await server.setLiked(!isLiked, in: target.discussionTarget)
+                try await server.setLiked(!isLiked, in: discussionTarget)
                 await reload()
             } catch {
                 errorMessage = error.localizedDescription
@@ -633,12 +712,12 @@ struct DiscussionDetailView: View {
     }
 
     private func toggleCommentLike(_ comment: InteractionComment) {
-        guard let server, !mutating else { return }
+        guard let server, let discussionTarget = target.discussionTarget, !mutating else { return }
         mutating = true
         Task { @MainActor in
             defer { mutating = false }
             do {
-                try await server.setLiked(!comment.liked, in: target.discussionTarget, commentID: comment.id)
+                try await server.setLiked(!comment.liked, in: discussionTarget, commentID: comment.id)
                 await reload()
             } catch {
                 errorMessage = error.localizedDescription
@@ -648,18 +727,18 @@ struct DiscussionDetailView: View {
 
     private func submitComment() {
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let server, !trimmed.isEmpty, !mutating else { return }
+        guard let server, let discussionTarget = target.discussionTarget, !trimmed.isEmpty, !mutating else { return }
         mutating = true
         errorMessage = nil
         Task { @MainActor in
             defer { mutating = false }
             do {
                 if let editingComment {
-                    try await server.editComment(editingComment.id, in: target.discussionTarget, text: trimmed)
+                    try await server.editComment(editingComment.id, in: discussionTarget, text: trimmed)
                     self.editingComment = nil
                 } else {
                     _ = try await server.addComment(
-                        to: target.discussionTarget,
+                        to: discussionTarget,
                         text: trimmed,
                         replyTo: replyToComment?.id,
                         requestID: pendingRequestID
@@ -676,12 +755,12 @@ struct DiscussionDetailView: View {
     }
 
     private func deleteComment(_ comment: InteractionComment) {
-        guard let server, !mutating else { return }
+        guard let server, let discussionTarget = target.discussionTarget, !mutating else { return }
         mutating = true
         Task { @MainActor in
             defer { mutating = false }
             do {
-                try await server.deleteComment(comment.id, in: target.discussionTarget)
+                try await server.deleteComment(comment.id, in: discussionTarget)
                 await reload()
             } catch {
                 errorMessage = error.localizedDescription
@@ -757,6 +836,64 @@ private struct LightboxImageItem: Identifiable {
             server: nil,
             previewData: DiscussionPreviewData(
                 subject: .review(review),
+                comments: comments,
+                likers: [author, reader]
+            )
+        )
+    }
+}
+
+#Preview("Discussion Detail - Idea") {
+    let author = InteractionAuthor(id: "u1", name: "鲁迅", avatarKey: nil)
+    let reader = InteractionAuthor(id: "u2", name: "周作人", avatarKey: nil)
+    let idea = ReaderIdea(
+        annotation: ReaderMark(
+            id: "i1",
+            type: .note,
+            cfiRange: nil,
+            cfiAnchor: nil,
+            text: "弱小和无知不是生存的障碍，傲慢才是。",
+            note: "这一句放在全书第三部回头看，几乎是整部三体文明兴衰的总注脚。",
+            chapter: "第三部 · 死神永生",
+            style: "highlight",
+            color: "amber",
+            revisionId: nil,
+            locationAvailable: true,
+            createdAt: 1_700_000_000_000,
+            updatedAt: 1_700_000_000_000,
+            visibility: .shared
+        ),
+        author: author,
+        own: true,
+        canDelete: true,
+        liked: true,
+        likeCount: 8,
+        commentCount: 1,
+        locationAvailable: true
+    )
+    let comments = [
+        InteractionComment(
+            id: "c1",
+            parentId: nil,
+            replyToId: nil,
+            replyToName: nil,
+            author: reader,
+            body: "同感，掩体纪元那段把这种傲慢写透了。",
+            createdAt: 1_700_001_000_000,
+            editedAt: nil,
+            deletedAt: nil,
+            own: false,
+            canDelete: false,
+            liked: true,
+            likeCount: 2
+        ),
+    ]
+    return NavigationStack {
+        DiscussionDetailView(
+            target: .idea(id: "i1", revisionID: nil),
+            server: nil,
+            previewData: DiscussionPreviewData(
+                subject: .idea(idea),
                 comments: comments,
                 likers: [author, reader]
             )

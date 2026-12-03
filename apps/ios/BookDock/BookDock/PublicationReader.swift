@@ -314,7 +314,7 @@ final class ReaderControls: ObservableObject {
     func showMarks(_ marks: [ReaderMark], revision: String) {
         let visible = marks.compactMap { mark -> [String: String]? in
             guard mark.type != .bookmark, let cfi = mark.navigation(in: revision) else { return nil }
-            return ["value": cfi + "|" + mark.id, "color": mark.color, "style": mark.style]
+            return ["value": cfi + "|" + mark.id, "type": mark.type.rawValue, "color": mark.color, "style": mark.style]
         }
         command("marks", visible)
         let bookmarks = marks.compactMap { mark -> [String: String]? in
@@ -819,7 +819,10 @@ struct PublicationReader: UIViewRepresentable {
                             guard reference.account == appearanceAccount else { throw ReaderServiceError.unavailable }
                             accountResourceID = reference.id
                         }
-                        if accountResourceID.hasPrefix("device-") {
+                        if kind == "font", let builtin = BuiltinReadingFont.catalog.first(where: { $0.id == id }) {
+                            asset = try await builtin.resource(cacheOnly: cacheOnly)
+                            guard !closed else { throw ReaderServiceError.unavailable }
+                        } else if accountResourceID.hasPrefix("device-") {
                             asset = try ReadingResources.resource(kind: kind, id: id)
                         } else if let server = reader.server, let appearanceAccount, server.account == appearanceAccount {
                             asset = try await server.readerThemeResource(

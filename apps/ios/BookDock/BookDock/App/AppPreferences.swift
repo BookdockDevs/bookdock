@@ -86,6 +86,7 @@ struct AppPreferences: Codable {
     var defaultImportDestination: BookImportDestination = .device
     var normalizeTitle = true
     var trashAutoCleanDays = 30
+    var personalLibraryName: String?
     var directorySort: [DirectoryKind: DirectorySortPreference] = [:]
     var directoryModules: Set<DirectoryKind> = Set(DirectoryKind.allCases)
     var hiddenArchiveModules: Set<ArchiveModule> = []
@@ -101,6 +102,7 @@ struct AppPreferences: Codable {
         defaultImportDestination = try container.decodeIfPresent(BookImportDestination.self, forKey: .defaultImportDestination) ?? .device
         normalizeTitle = try container.decodeIfPresent(Bool.self, forKey: .normalizeTitle) ?? true
         trashAutoCleanDays = try container.decodeIfPresent(Int.self, forKey: .trashAutoCleanDays) ?? 30
+        personalLibraryName = try container.decodeIfPresent(String.self, forKey: .personalLibraryName)
         directorySort = try container.decodeIfPresent([DirectoryKind: DirectorySortPreference].self, forKey: .directorySort) ?? [:]
         directoryModules = try container.decodeIfPresent(Set<DirectoryKind>.self, forKey: .directoryModules) ?? Set(DirectoryKind.allCases)
         hiddenArchiveModules = try container.decodeIfPresent(Set<ArchiveModule>.self, forKey: .hiddenArchiveModules) ?? []

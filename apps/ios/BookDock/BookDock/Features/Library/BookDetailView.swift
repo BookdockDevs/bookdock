@@ -7,13 +7,20 @@ struct BookDetailView: View {
     var previewCategoryPath: [String]? = nil
     var previewTags: [String]? = nil
     var previewWordCount: Int? = nil
+    var previewSharedWork: BookDockServer.CatalogPage.Work? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.undoManager) private var undoManager
 
     @State private var serverDetail: ServerBookDetail?
-    @State private var sharedDetailMetadata: DeviceBookMetadata?
+    @State private var sharedWork: BookDockServer.CatalogPage.Work?
+    @State private var sharedWorkAccount: ServerAccount?
+    @State private var selectedVersionID: String?
+    @State private var sharedEdit: SharedBookEditContext?
+    @State private var sharedLoadingFailed = false
+    @State private var sharedMutation = false
+    @State private var pendingSharedAction: SharedAction?
     @State private var loadingDetail = false
     @State private var descriptionExpanded = false
     @State private var moreInfoExpanded = false
@@ -23,7 +30,7 @@ struct BookDetailView: View {
     @State private var confirmingDelete = false
     @State private var updatingStatus = false
     @State private var collecting = false
-    @State private var collectedLocally = false
+    @State private var collectedVersionIDs: Set<String> = []
     @State private var showNavTitle = false
     @State private var showArchive = false
     @State private var exportingOriginal = false
@@ -38,7 +45,34 @@ struct BookDetailView: View {
         let file: CatalogFile
     }
 
+    private enum SharedAction {
+        case deleteWork
+        case deleteVersion(BookDockServer.CatalogPage.Version)
+        case hideLastVersion(BookDockServer.CatalogPage.Version)
+    }
+
+    private var currentSharedWork: BookDockServer.CatalogPage.Work? {
+        if let previewSharedWork { return previewSharedWork }
+        guard let sharedWorkAccount, sharedWorkAccount == model.server?.account else { return nil }
+        return sharedWork
+    }
+
+    private var selectedVersion: BookDockServer.CatalogPage.Version? {
+        guard let work = currentSharedWork else { return nil }
+        let wanted = selectedVersionID ?? initialBook.serverBook?.sharedVersionLinkId
+        return work.readableVersions.first { $0.id == wanted }
+            ?? work.readableVersions.first { $0.id == work.defaultVersionLinkId }
+            ?? work.readableVersions.first
+    }
+
     private var book: LibraryBookItem {
+        if let work = currentSharedWork, let version = selectedVersion, let initial = initialBook.serverBook,
+           let libraryID = initial.sharedLibraryId {
+            let revision = initial.sharedVersionLinkId == version.id ? initial.revisionId : nil
+            let selected = work.serverBook(for: version, libraryID: libraryID, revisionID: revision)
+            let downloaded = model.currentBookItem(for: .server(selected, downloaded: false)).isDownloaded
+            return .server(selected, downloaded: downloaded)
+        }
         if initialBook.serverBook?.sharedLibraryId == nil, let serverDetail {
             return model.currentBookItem(for: .server(serverDetail.book, downloaded: initialBook.isDownloaded))
         }
@@ -46,15 +80,27 @@ struct BookDetailView: View {
     }
 
     private var isEditable: Bool {
-        model.isBookEditable(book)
+        if isSharedBook { return canManageSharedWork && selectedVersion != nil }
+        return model.isBookEditable(book)
     }
 
-    private var isSharedReadOnly: Bool {
-        book.serverBook?.sharedLibraryId != nil
+    private var isSharedBook: Bool {
+        initialBook.serverBook?.sharedLibraryId != nil
+    }
+
+    private var canManageSharedWork: Bool {
+        guard currentSharedWork != nil, let libraryID = initialBook.serverBook?.sharedLibraryId else { return false }
+        return model.canManageSharedLibrary(libraryID)
+    }
+
+    private var canReadSelectedVersion: Bool {
+        guard let work = currentSharedWork, let selectedVersion else { return true }
+        return canManageSharedWork || (work.effectiveHidden != true && selectedVersion.status != "unlisted")
     }
 
     private var alreadyCollected: Bool {
-        collectedLocally || book.serverBook?.collected == true || book.serverBook?.ownsSource == true
+        let collectedHere = book.serverBook?.sharedVersionLinkId.map { collectedVersionIDs.contains($0) } ?? false
+        return collectedHere || book.serverBook?.collected == true || book.serverBook?.ownsSource == true
     }
 
     private var hasToolbarMenu: Bool {
@@ -70,7 +116,7 @@ struct BookDetailView: View {
         if let device = book.deviceBook {
             return device.authors ?? device.effectiveMetadata.authors ?? []
         }
-        if let authors = isSharedReadOnly ? sharedDetailMetadata?.authors ?? book.serverBook?.sharedMetadata?.authors : serverDetail?.authors,
+        if let authors = isSharedBook ? book.serverBook?.sharedMetadata?.authors : serverDetail?.authors,
            !authors.isEmpty {
             return authors
         }
@@ -84,7 +130,7 @@ struct BookDetailView: View {
         if let device = book.deviceBook {
             return device.effectiveMetadata
         }
-        let metadata = isSharedReadOnly ? sharedDetailMetadata ?? book.serverBook?.sharedMetadata : serverDetail?.metadata
+        let metadata = isSharedBook ? book.serverBook?.sharedMetadata : serverDetail?.metadata
         return metadata ?? DeviceBookMetadata(title: book.title, authors: effectiveAuthors)
     }
 
@@ -162,7 +208,7 @@ struct BookDetailView: View {
             ))
         }
 
-        let wordCount = isSharedReadOnly ? book.serverBook?.sharedWordCount : serverDetail?.wordCount
+        let wordCount = isSharedBook ? book.serverBook?.sharedWordCount : serverDetail?.wordCount
         if let words = wordCount ?? previewWordCount, words > 0 {
             let formatted = words >= 10_000
                 ? String(format: "%.1f万字", Double(words) / 10_000)
@@ -247,6 +293,17 @@ struct BookDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 heroSection
+                if let work = currentSharedWork, work.readableVersions.count > 1 {
+                    versionPicker(work)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 12)
+                }
+                if isSharedBook && sharedLoadingFailed {
+                    Button(bookDockText("重新加载版本")) { Task { await loadServerDetailIfNeeded() } }
+                        .font(.footnote)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 12)
+                }
 
                 VStack(alignment: .leading, spacing: 22) {
                     if trimmedDescription != nil || hasTaxonomyChips {
@@ -307,10 +364,18 @@ struct BookDetailView: View {
             }
         }
         .tint(.primary)
-        .task(id: [book.id, book.serverBook?.sharedLibraryId, book.serverBook?.sharedLibraryBookId,
-                   book.serverBook?.sharedVersionLinkId, isSharedReadOnly ? book.serverBook?.revisionId : nil]) {
-            sharedDetailMetadata = nil
+        .task(id: [initialBook.id, initialBook.serverBook?.sharedLibraryId, initialBook.serverBook?.sharedLibraryBookId,
+                   initialBook.serverBook?.sharedVersionLinkId, model.server?.account?.id, model.server?.account?.instance.absoluteString]) {
+            if sharedWorkAccount != model.server?.account {
+                sharedWork = nil
+                selectedVersionID = nil
+                collectedVersionIDs = []
+            }
             await loadServerDetailIfNeeded()
+        }
+        .onChange(of: selectedVersion?.id) { _, _ in
+            descriptionExpanded = false
+            moreInfoExpanded = false
         }
         .task(id: [book.id, book.serverBook?.revisionId], priority: .utility) {
             if let server = model.server, let serverBook = book.serverBook {
@@ -338,7 +403,12 @@ struct BookDetailView: View {
                 initialCategoryPath: membership.categoryPath,
                 initialTags: membership.tags,
                 rawBookmeta: serverDetail?.rawBookmeta ?? [:],
-                isCollectedShared: serverDetail?.isCollectedShared ?? false
+                isCollectedShared: serverDetail?.isCollectedShared ?? false,
+                sharedEdit: sharedEdit,
+                onSharedSaved: { result in
+                    guard let context = sharedEdit else { return }
+                    applySharedSave(result, libraryID: context.libraryID, connection: context.connection, account: context.account)
+                }
             ) {
                 Task { await loadServerDetailIfNeeded() }
             }
@@ -415,24 +485,157 @@ struct BookDetailView: View {
         } message: {
             Text(bookDockText("可在“最近删除”中恢复。"))
         }
+        .alert(sharedActionTitle,
+               isPresented: Binding(get: { pendingSharedAction != nil }, set: { if !$0 { pendingSharedAction = nil } }),
+               presenting: pendingSharedAction) { action in
+            Button(sharedActionLabel(action), role: .destructive) { performSharedAction(action) }
+            Button(bookDockText("取消"), role: .cancel) {}
+        } message: { action in
+            Text(sharedActionMessage(action))
+        }
     }
 
     private var toolbarMenu: some View {
         Menu {
             toolbarEditItems
             toolbarArchiveAndTransferItems
-            toolbarDeleteItem
+            if isSharedBook {
+                sharedManagementItems
+            } else {
+                toolbarDeleteItem
+            }
         } label: {
             Image(systemName: "ellipsis")
         }
         .accessibilityLabel(bookDockText("更多操作"))
     }
 
+    private func versionLabel(_ version: BookDockServer.CatalogPage.Version,
+                              in work: BookDockServer.CatalogPage.Work) -> String {
+        if let name = version.name, !name.isEmpty { return name }
+        let ordered = work.versions.sorted { ($0.createdAt ?? 0, $0.id) < ($1.createdAt ?? 0, $1.id) }
+        let number = (ordered.firstIndex { $0.id == version.id } ?? 0) + 1
+        return bookDockText("版本 \(number)")
+    }
+
+    private func versionPicker(_ work: BookDockServer.CatalogPage.Work) -> some View {
+        Picker(bookDockText("版本"), selection: Binding(
+            get: { selectedVersion?.id ?? "" },
+            set: { selectedVersionID = $0 }
+        )) {
+            ForEach(work.readableVersions) { version in
+                let label = versionLabel(version, in: work)
+                Text(version.id == work.defaultVersionLinkId ? "\(label) · \(bookDockText("默认版本"))" : label)
+                    .tag(version.id)
+            }
+        }
+        .pickerStyle(.menu)
+        .disabled(loadingDetail || sharedMutation)
+    }
+
+    @ViewBuilder
+    private var sharedManagementItems: some View {
+        if let work = currentSharedWork, let version = selectedVersion {
+            if canManageSharedWork {
+                Divider()
+                Button {
+                    updateSharedVisibility(work: ["pinned": work.pinnedAt == nil])
+                } label: {
+                    Label(bookDockText(work.pinnedAt == nil ? "置顶" : "取消置顶"),
+                          systemImage: work.pinnedAt == nil ? "pin" : "pin.slash")
+                }
+                .disabled(sharedMutation)
+                if work.effectiveHidden == true && work.hidden != true {
+                    Label(bookDockText(work.hiddenReason == "tag" ? "标签已隐藏" : "分类已隐藏"), systemImage: "eye.slash")
+                } else {
+                    let hidden = work.hidden == true || (work.versions.count == 1 && version.status == "unlisted")
+                    Button {
+                        if hidden && work.versions.count == 1 && version.status == "unlisted" {
+                            updateSharedVisibility(work: ["hidden": false], version: version, status: "published")
+                        } else {
+                            updateSharedVisibility(work: ["hidden": !hidden])
+                        }
+                    } label: {
+                        Label(bookDockText(hidden ? "显示作品" : "隐藏作品"), systemImage: hidden ? "eye" : "eye.slash")
+                    }
+                    .disabled(sharedMutation)
+                }
+                if work.versions.count > 1 {
+                    Button {
+                        if version.status != "unlisted", !work.versions.contains(where: {
+                            $0.id != version.id && $0.status == "published"
+                        }) {
+                            pendingSharedAction = .hideLastVersion(version)
+                        } else {
+                            updateSharedVisibility(version: version, status: version.status == "unlisted" ? "published" : "unlisted")
+                        }
+                    } label: {
+                        Label(bookDockText(version.status == "unlisted" ? "显示此版本" : "隐藏此版本"),
+                              systemImage: version.status == "unlisted" ? "eye" : "eye.slash")
+                    }
+                    .disabled(sharedMutation)
+                }
+            }
+            if canManageSharedWork || version.maintainable == true {
+                Divider()
+                if work.versions.count > 1 || !canManageSharedWork {
+                    Button(role: .destructive) {
+                        pendingSharedAction = .deleteVersion(version)
+                    } label: {
+                        Label(bookDockText("删除此版本"), systemImage: "trash")
+                    }
+                    .disabled(sharedMutation)
+                }
+                if canManageSharedWork {
+                    Button(role: .destructive) {
+                        pendingSharedAction = .deleteWork
+                    } label: {
+                        Label(bookDockText("删除作品"), systemImage: "trash")
+                    }
+                    .disabled(sharedMutation)
+                }
+            }
+        }
+    }
+
+    private var sharedActionTitle: String {
+        guard let pendingSharedAction else { return "" }
+        switch pendingSharedAction {
+        case .deleteWork: return bookDockText("删除作品《\(currentSharedWork?.title ?? book.title)》？")
+        case .deleteVersion(let version), .hideLastVersion(let version):
+            guard let work = currentSharedWork else { return sharedActionLabel(pendingSharedAction) }
+            let label = versionLabel(version, in: work)
+            if case .hideLastVersion = pendingSharedAction { return bookDockText("隐藏「\(label)」？") }
+            return bookDockText("删除「\(label)」？")
+        }
+    }
+
+    private func sharedActionLabel(_ action: SharedAction) -> String {
+        switch action {
+        case .deleteWork: bookDockText("删除作品")
+        case .deleteVersion: bookDockText("删除此版本")
+        case .hideLastVersion: bookDockText("隐藏此版本")
+        }
+    }
+
+    private func sharedActionMessage(_ action: SharedAction) -> String {
+        switch action {
+        case .deleteWork: bookDockText("作品及其所有版本将从此共享书库移除。")
+        case .deleteVersion:
+            currentSharedWork?.versions.count == 1
+                ? bookDockText("如果这是最后一个版本，作品也会从共享书库移除。")
+                : bookDockText("此版本将从共享书库移除，其他版本会保留。")
+        case .hideLastVersion: bookDockText("这是最后一个可见版本，普通成员将无法从共享书库访问该作品。")
+        }
+    }
+
     @ViewBuilder
     private var toolbarEditItems: some View {
         if isEditable {
             Button {
-                if book.isDevice || serverDetail != nil {
+                if isSharedBook {
+                    Task { await openSharedEditor() }
+                } else if book.isDevice || serverDetail != nil {
                     showEditSheet = true
                 } else {
                     Task {
@@ -447,9 +650,9 @@ struct BookDetailView: View {
             } label: {
                 Label(bookDockText("编辑信息"), systemImage: "pencil")
             }
-            .disabled(loadingDetail)
+            .disabled(loadingDetail || sharedMutation)
 
-            if !isSharedReadOnly {
+            if !isSharedBook {
                 BookShelfMenu(model: model, book: book, onRequestCreateShelf: {
                     newShelfName = ""
                     showCreateShelfAlert = true
@@ -458,7 +661,7 @@ struct BookDetailView: View {
                 }
             }
 
-            if book.format.lowercased() == "txt" {
+            if !isSharedBook && book.format.lowercased() == "txt" {
                 Button {
                     showTocRebuildSheet = true
                 } label: {
@@ -470,7 +673,7 @@ struct BookDetailView: View {
 
     @ViewBuilder
     private var toolbarArchiveAndTransferItems: some View {
-        if !isSharedReadOnly || alreadyCollected {
+        if !isSharedBook || alreadyCollected {
             if isEditable {
                 Divider()
             }
@@ -486,11 +689,11 @@ struct BookDetailView: View {
             || (book.isDevice && model.isConnected && model.allowsServerUpload)
             || (book.serverBook != nil)
 
-        if hasTransferActions && (isEditable || !isSharedReadOnly || alreadyCollected) {
+        if hasTransferActions && (isEditable || !isSharedBook || alreadyCollected) {
             Divider()
         }
 
-        if let serverBook = book.serverBook {
+        if let serverBook = book.serverBook, canReadSelectedVersion {
             if book.isDownloaded {
                 Button {
                     model.removeDownload(serverBook)
@@ -515,7 +718,7 @@ struct BookDetailView: View {
             .disabled(migrating)
         }
 
-        if book.isDevice || (book.serverBook?.readable == true && model.isConnected) {
+        if book.isDevice || (book.serverBook?.readable == true && model.isConnected && canReadSelectedVersion) {
             Button {
                 exportOriginalFile()
             } label: {
@@ -649,10 +852,11 @@ struct BookDetailView: View {
                 .contentShape(Capsule())
             }
             .buttonStyle(DetailPressButtonStyle())
+            .disabled(!canReadSelectedVersion)
 
-            if isEditable {
+            if isEditable && !isSharedBook {
                 readStatusMenu
-            } else if isSharedReadOnly, let serverBook = book.serverBook {
+            } else if isSharedBook, let serverBook = book.serverBook {
                 Button {
                     collectBook(serverBook)
                 } label: {
@@ -678,7 +882,7 @@ struct BookDetailView: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(DetailPressButtonStyle())
-                .disabled(alreadyCollected || collecting || serverBook.sharedVersionLinkId == nil)
+                .disabled(alreadyCollected || collecting || serverBook.sharedVersionLinkId == nil || !canReadSelectedVersion)
             }
         }
     }
@@ -1027,16 +1231,133 @@ struct BookDetailView: View {
     }
 
     private func loadServerDetailIfNeeded() async {
-        guard let serverBook = book.serverBook, let server = model.server else { return }
-        if isSharedReadOnly {
-            guard serverBook.sharedLibraryBookId != nil else { return }
-            let account = server.account
-            if let metadata = try? await server.sharedBookMetadata(for: serverBook),
-               !Task.isCancelled, model.server === server, server.account == account {
-                sharedDetailMetadata = metadata
+        if isSharedBook {
+            guard let initial = initialBook.serverBook, let libraryID = initial.sharedLibraryId,
+                  let workID = initial.sharedLibraryBookId, let server = model.server, let account = server.account else { return }
+            sharedLoadingFailed = false
+            do {
+                let work = try await server.sharedWork(libraryID: libraryID, workID: workID)
+                guard !Task.isCancelled, model.server === server, server.account == account else { return }
+                sharedWork = work
+                sharedWorkAccount = account
+            } catch {
+                guard !Task.isCancelled, model.server === server, server.account == account else { return }
+                if (error as? ServerError)?.deniesAccess == true || (error as? ServerError)?.httpStatus == 404 {
+                    sharedWork = nil
+                }
+                sharedLoadingFailed = true
             }
         } else {
+            guard book.serverBook != nil, model.server != nil else { return }
             try? await loadServerDetail()
+        }
+    }
+
+    private func openSharedEditor() async {
+        guard canManageSharedWork, let work = currentSharedWork, let version = selectedVersion,
+              let libraryID = initialBook.serverBook?.sharedLibraryId, let connection = model.server,
+              let account = connection.account, !loadingDetail else { return }
+        loadingDetail = true
+        defer { loadingDetail = false }
+        do {
+            async let categories = connection.categories(in: libraryID, showHidden: true)
+            async let tags = connection.tags(in: libraryID, showHidden: true)
+            let taxonomy = try await (categories, tags)
+            guard model.server === connection, connection.account == account, selectedVersion?.id == version.id else { return }
+            sharedEdit = SharedBookEditContext(connection: connection, account: account, libraryID: libraryID, work: work,
+                                               version: version, categories: taxonomy.0, tags: taxonomy.1)
+            showEditSheet = true
+        } catch {
+            guard model.server === connection, connection.account == account else { return }
+            model.alertMessage = error.localizedDescription
+        }
+    }
+
+    private func updateSharedVisibility(work patch: [String: Any] = [:],
+                                        version: BookDockServer.CatalogPage.Version? = nil, status: String? = nil) {
+        guard canManageSharedWork, let work = currentSharedWork, let libraryID = initialBook.serverBook?.sharedLibraryId,
+              let connection = model.server, let account = connection.account, !sharedMutation else { return }
+        sharedMutation = true
+        Task {
+            defer { sharedMutation = false }
+            do {
+                let fields: [String: Any] = status.map { ["status": $0] } ?? [:]
+                let result = try await connection.saveSharedWork(libraryID: libraryID, workID: work.id, work: patch,
+                                                                  versionID: version?.id, version: fields)
+                applySharedSave(result, libraryID: libraryID, connection: connection, account: account)
+            } catch {
+                guard model.server === connection, connection.account == account else { return }
+                model.alertMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func applySharedSave(_ result: CatalogReceipt<BookDockServer.CatalogPage.Work>, libraryID: String,
+                                 connection: BookDockServer, account: ServerAccount) {
+        guard model.server === connection, connection.account == account else { return }
+        sharedWork = result.data
+        sharedWorkAccount = account
+        registerSharedUndo(result.undo, connection: connection, account: account, libraryID: libraryID)
+        Task { await model.refreshSharedLibraryBooks(libraryID, using: connection) }
+    }
+
+    private func performSharedAction(_ action: SharedAction) {
+        if case .hideLastVersion(let version) = action {
+            updateSharedVisibility(version: version, status: "unlisted")
+            return
+        }
+        guard let work = currentSharedWork, let libraryID = initialBook.serverBook?.sharedLibraryId,
+              let connection = model.server, let account = connection.account, !sharedMutation else { return }
+        let versionID: String?
+        switch action {
+        case .deleteWork:
+            guard canManageSharedWork else { return }
+            versionID = nil
+        case .deleteVersion(let version):
+            guard canManageSharedWork || version.maintainable == true else { return }
+            versionID = version.id
+        case .hideLastVersion: return
+        }
+        sharedMutation = true
+        Task {
+            defer { sharedMutation = false }
+            do {
+                let response = try await connection.deleteSharedBook(libraryID: libraryID, workID: work.id, versionID: versionID)
+                guard model.server === connection, connection.account == account else { return }
+                registerSharedUndo(response.undo, connection: connection, account: account, libraryID: libraryID)
+                if versionID == nil || response.data.trashed == true || response.data.workDeleted == true {
+                    dismiss()
+                } else if let remaining = try? await connection.sharedWork(libraryID: libraryID, workID: work.id),
+                          model.server === connection, connection.account == account, !remaining.readableVersions.isEmpty {
+                    sharedWork = remaining
+                    if let id = selectedVersionID, !remaining.readableVersions.contains(where: { $0.id == id }) {
+                        selectedVersionID = nil
+                    }
+                } else {
+                    dismiss()
+                }
+                await model.refreshSharedLibraryBooks(libraryID, using: connection)
+            } catch {
+                guard model.server === connection, connection.account == account else { return }
+                model.alertMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func registerSharedUndo(_ receipt: CatalogUndo?, connection: BookDockServer, account: ServerAccount, libraryID: String) {
+        guard let receipt else { return }
+        undoManager?.registerUndo(withTarget: model) { model in
+            Task { @MainActor in
+                guard model.server === connection, connection.account == account else { return }
+                do {
+                    try await connection.undoCatalogMutation(receipt)
+                    await model.refreshSharedLibraryBooks(libraryID, using: connection)
+                    await loadServerDetailIfNeeded()
+                } catch {
+                    guard model.server === connection, connection.account == account else { return }
+                    model.alertMessage = error.localizedDescription
+                }
+            }
         }
     }
 
@@ -1068,7 +1389,7 @@ struct BookDetailView: View {
             defer { collecting = false }
             do {
                 let alreadyExists = try await model.collectSharedBook(serverBook)
-                collectedLocally = true
+                if let versionID = serverBook.sharedVersionLinkId { collectedVersionIDs.insert(versionID) }
                 model.showToast(.success, alreadyExists ? bookDockText("已在个人书库中") : bookDockText("已加入个人书库"))
             } catch {
                 model.alertMessage = error.localizedDescription
@@ -1295,6 +1616,28 @@ private extension LibraryBookItem {
             previewTags: ["共享共读"],
             previewWordCount: 1_554_000
         )
+    }
+}
+
+#Preview("共享作品的两个版本") {
+    let data = Data("""
+    {
+      "id": "sample-work", "title": "山间笔记", "defaultVersionLinkId": "edition-1",
+      "categoryPath": ["自然"], "tags": ["散文"],
+      "versions": [
+        {"id": "edition-1", "bookVersionId": "book-1", "name": "初版", "format": "epub", "status": "published",
+         "effective": {"title": "山间笔记", "description": "早春的山间记录。"}},
+        {"id": "edition-2", "bookVersionId": "book-2", "name": "增订版", "format": "epub", "status": "published",
+         "effective": {"title": "山间笔记·增订版", "description": "增加了夏季的徒步记录。"}}
+      ]
+    }
+    """.utf8)
+    if let work = try? JSONDecoder().decode(BookDockServer.CatalogPage.Work.self, from: data),
+       let version = work.versions.first {
+        NavigationStack {
+            BookDetailView(model: .preview(), initialBook: .server(work.serverBook(for: version, libraryID: "preview"), downloaded: false),
+                           previewSharedWork: work)
+        }
     }
 }
 #endif

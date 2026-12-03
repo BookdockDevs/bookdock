@@ -149,23 +149,27 @@ struct ReaderThemeOption: Identifiable, Equatable {
 struct ReaderFontOption: Identifiable, Equatable {
     let id: String
     let name: String
-    let isLatin: Bool
     let isServer: Bool
     var isInstance = false
     var canDelete = false
 
     var isDevice: Bool { isServer && id.hasPrefix("device-") }
+    var builtin: BuiltinReadingFont? { BuiltinReadingFont.catalog.first { $0.id == id } }
+
+    static func resolvedID(_ id: String) -> String {
+        switch id {
+        case "serif-en", "sans-en", "literata": return "sans-serif"
+        default: return id
+        }
+    }
 
     static let systemFonts: [ReaderFontOption] = [
-        ReaderFontOption(id: "sans-serif", name: bookDockText("黑体"), isLatin: false, isServer: false),
-        ReaderFontOption(id: "serif-en", name: bookDockText("西文衬线"), isLatin: true, isServer: false),
-        ReaderFontOption(id: "sans-en", name: bookDockText("西文无衬线"), isLatin: true, isServer: false),
+        ReaderFontOption(id: "sans-serif", name: bookDockText("系统字体"), isServer: false),
     ]
 }
 
 struct ReaderAppearanceSnapshot {
     let fontFamily: String
-    let cjkFontFamily: String
     let unavailableFontIDs: Set<String>
     let fontSize: Int
     let fontWeight: Int
@@ -246,9 +250,7 @@ struct ReaderAppearanceSnapshot {
         isReflowableEPUB = !isTXT && !fixed
 
         let primary = values["fontFamily"] as? String ?? "sans-serif"
-        let cjk = values["cjkFontFamily"] as? String ?? "sans-serif"
-        fontFamily = fontAliases[primary] ?? primary
-        cjkFontFamily = fontAliases[cjk] ?? cjk
+        fontFamily = ReaderFontOption.resolvedID(fontAliases[primary] ?? primary)
         unavailableFontIDs = Set((values["unavailableFontIds"] as? [String] ?? []).map { fontAliases[$0] ?? $0 })
         fontSize = Self.int(values["fontSize"]) ?? fallbackAppearance.fontSize
         fontWeight = Self.int(values["fontWeight"]) ?? 400
@@ -302,8 +304,8 @@ struct ReaderAppearanceSnapshot {
         var fonts = ReaderFontOption.systemFonts
         let existingIDs = Set(fonts.map(\.id))
         for id in availableFonts where !existingIDs.contains(id) && fontAliases[id] == nil {
-            let name = availableFontNames[id] ?? id
-            fonts.append(ReaderFontOption(id: id, name: name, isLatin: false, isServer: true,
+            let name = availableFontNames[id] ?? BuiltinReadingFont.catalog.first { $0.id == id }?.name ?? id
+            fonts.append(ReaderFontOption(id: id, name: name, isServer: !BuiltinReadingFont.catalog.contains { $0.id == id },
                                          isInstance: instanceFontIDs.contains(id), canDelete: deletableAccountFontIDs.contains(id)))
         }
         let byID = Dictionary(fonts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -1114,12 +1116,19 @@ private struct ReaderFontSettingsView: View {
     let onReorderFonts: ([String]) async throws -> Void
     let onExportFont: (String, Bool) async throws -> CatalogFile
 
+    @State private var downloadTasks: [String: Task<Void, Never>] = [:]
+    @State private var downloadProgress: [String: Double] = [:]
     @State private var importing = false
     @State private var editMode: EditMode = .inactive
     @State private var busy = false
     @State private var pendingDelete: (font: ReaderFontOption, isDevice: Bool)?
     @State private var sharedFile: SharedExportFile?
     @State private var errorMessage: String?
+
+    private static let gridColumns = [
+        GridItem(.flexible(), spacing: 10),
+        GridItem(.flexible(), spacing: 10),
+    ]
 
     private static var fontContentTypes: [UTType] {
         var types: [UTType] = [.font, .data]
@@ -1128,37 +1137,44 @@ private struct ReaderFontSettingsView: View {
         return types
     }
 
-    private var cjkFonts: [ReaderFontOption] {
-        snapshot.fontOptions.filter { !$0.isLatin }
-    }
-
-    private var showCjkPicker: Bool {
-        snapshot.selectedPrimaryFont?.isLatin == true
-    }
-
-    private var isReordering: Bool { editMode == .active }
-
     var body: some View {
         List {
-            Section {
-                ForEach(snapshot.fontOptions) { option in
-                    primaryFontRow(option)
-                        .moveDisabled(busy)
-                }
-                .onMove { source, destination in
-                    var ids = snapshot.fontOptions.map(\.id)
-                    ids.move(fromOffsets: source, toOffset: destination)
-                    runAction { try await onReorderFonts(ids) }
-                }
-            }
-
-            if !isReordering && showCjkPicker {
-                Section(bookDockText("中文字体")) {
-                    ForEach(cjkFonts) { option in
-                        fontRow(option, selected: snapshot.cjkFontFamily == option.id) {
-                            onUpdateFields(["cjkFontFamily": option.id])
+            if editMode == .active {
+                Section {
+                    ForEach(snapshot.fontOptions) { option in
+                        let canRemove = (option.builtin?.isDownloaded == true) || option.isDevice || option.canDelete
+                        primaryFontRow(option)
+                            .moveDisabled(busy)
+                            .deleteDisabled(!canRemove || busy)
+                    }
+                    .onMove { source, destination in
+                        var ids = snapshot.fontOptions.map(\.id)
+                        ids.move(fromOffsets: source, toOffset: destination)
+                        runAction { try await onReorderFonts(ids) }
+                    }
+                    .onDelete { offsets in
+                        guard let index = offsets.first, snapshot.fontOptions.indices.contains(index) else { return }
+                        let option = snapshot.fontOptions[index]
+                        if let builtin = option.builtin, builtin.isDownloaded {
+                            runAction {
+                                try builtin.removeDownload()
+                                if snapshot.fontFamily == option.id { onUpdateFields(["fontFamily": "sans-serif"]) }
+                            }
+                        } else if option.isDevice || option.canDelete {
+                            pendingDelete = (option, option.isDevice)
                         }
                     }
+                }
+            } else {
+                Section {
+                } header: {
+                    LazyVGrid(columns: Self.gridColumns, spacing: 10) {
+                        ForEach(snapshot.fontOptions) { option in
+                            fontGridCard(option)
+                        }
+                    }
+                    .textCase(nil)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
                 }
             }
 
@@ -1199,13 +1215,15 @@ private struct ReaderFontSettingsView: View {
                 if snapshot.fontOptions.count > 1 {
                     EditButton()
                 }
-                Button {
-                    importing = true
-                } label: {
-                    Image(systemName: "plus")
+                if editMode != .active {
+                    Button {
+                        importing = true
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .disabled(busy)
+                    .accessibilityLabel(bookDockText("导入字体"))
                 }
-                .disabled(busy)
-                .accessibilityLabel(bookDockText("导入字体"))
             }
         }
         .environment(\.editMode, $editMode)
@@ -1273,11 +1291,91 @@ private struct ReaderFontSettingsView: View {
         }
     }
 
-    private func primaryFontRow(_ option: ReaderFontOption) -> some View {
-        fontRow(option, selected: snapshot.fontFamily == option.id) {
-            onUpdateFields(["fontFamily": option.id])
+    private func fontGridCard(_ option: ReaderFontOption) -> some View {
+        let selected = snapshot.fontFamily == option.id
+        let usingFallback = selected && snapshot.unavailableFontIDs.contains(option.id)
+        let isDownloading = downloadTasks[option.id] != nil
+        let progress = downloadProgress[option.id] ?? 0
+        let customFontName = FontPreviewRegistry.customFontName(for: option)
+
+        return Button {
+            selectFont(option)
+        } label: {
+            HStack(spacing: 6) {
+                Text(option.name)
+                    .font(customFontName.map { .custom($0, size: 15) } ?? .subheadline.weight(selected ? .medium : .regular))
+                    .foregroundStyle(selected ? Color.accentColor : .primary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if let builtin = option.builtin, !builtin.isDownloaded {
+                    if isDownloading {
+                        ZStack {
+                            Circle()
+                                .stroke(Color.secondary.opacity(0.25), lineWidth: 2)
+                            Circle()
+                                .trim(from: 0, to: max(0.06, progress))
+                                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(width: 18, height: 18)
+                        .accessibilityLabel(bookDockText("取消下载"))
+                    } else {
+                        HStack(spacing: 4) {
+                            Text("\(builtin.approximatelyMB)M")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "arrow.down.circle")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .accessibilityLabel(bookDockText("下载到本机"))
+                    }
+                } else if usingFallback {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if selected {
+                    Image(systemName: "checkmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.horizontal, 12)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(selected ? Color.accentColor.opacity(0.06) : Color(.secondarySystemGroupedBackground))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(selected ? Color.accentColor.opacity(0.65) : Color.clear, lineWidth: 1.5)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .contextMenu {
+            if usingFallback {
+                Button {
+                    onRetryFont()
+                } label: {
+                    Label(bookDockText("重试"), systemImage: "arrow.clockwise")
+                }
+            }
+            if let builtin = option.builtin, builtin.isDownloaded {
+                Button(role: .destructive) {
+                    runAction {
+                        try builtin.removeDownload()
+                        if snapshot.fontFamily == option.id { onUpdateFields(["fontFamily": "sans-serif"]) }
+                    }
+                } label: {
+                    Label(bookDockText("移除下载"), systemImage: "trash")
+                }
+            }
             if option.isDevice && canManageServerResources {
                 Button {
                     runAction { try await onUploadDeviceFont(option.id) }
@@ -1285,55 +1383,60 @@ private struct ReaderFontSettingsView: View {
                     Label(bookDockText("上传到服务器"), systemImage: "icloud.and.arrow.up")
                 }
             }
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if option.isDevice || option.canDelete {
-                Button(bookDockText("删除"), role: .destructive) {
-                    pendingDelete = (option, option.isDevice)
-                }
-            }
             if option.isServer {
-                Button(bookDockText("导出")) {
+                Button {
                     exportFont(option.id, isDevice: option.isDevice)
+                } label: {
+                    Label(bookDockText("导出"), systemImage: "square.and.arrow.up")
                 }
-                .tint(.secondary)
+            }
+            if option.isDevice || option.canDelete {
+                Button(role: .destructive) {
+                    pendingDelete = (option, option.isDevice)
+                } label: {
+                    Label(bookDockText("删除"), systemImage: "trash")
+                }
             }
         }
     }
 
-    private func fontRow(_ option: ReaderFontOption, selected: Bool, action: @escaping () -> Void) -> some View {
-        let usingFallback = selected && snapshot.unavailableFontIDs.contains(option.id)
-        return HStack {
-            Button(action: action) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(option.name)
-                            .foregroundStyle(.primary)
-                        if usingFallback {
-                            Text(bookDockText("暂用备用字体"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer()
-                    if selected {
-                        Image(systemName: "checkmark")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Color.accentColor)
-                            .accessibilityHidden(true)
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(selected ? .isSelected : [])
+    private func primaryFontRow(_ option: ReaderFontOption) -> some View {
+        let customFontName = FontPreviewRegistry.customFontName(for: option)
+        return Text(option.name)
+            .font(customFontName.map { .custom($0, size: 16) } ?? .body)
+            .foregroundStyle(.primary)
+    }
 
-            if usingFallback {
-                Button(bookDockText("重试"), action: onRetryFont)
-                    .buttonStyle(.borderless)
+    private func selectFont(_ option: ReaderFontOption) {
+        if let activeTask = downloadTasks[option.id] {
+            activeTask.cancel()
+            downloadTasks.removeValue(forKey: option.id)
+            downloadProgress.removeValue(forKey: option.id)
+            return
+        }
+        guard let builtin = option.builtin, !builtin.isDownloaded else {
+            onUpdateFields(["fontFamily": option.id])
+            return
+        }
+        downloadProgress[option.id] = 0
+        downloadTasks[option.id] = Task { @MainActor in
+            defer {
+                downloadTasks.removeValue(forKey: option.id)
+                downloadProgress.removeValue(forKey: option.id)
+            }
+            do {
+                try await builtin.download { progress in
+                    downloadProgress[option.id] = progress
+                }
+                onUpdateFields(["fontFamily": option.id])
+            } catch is CancellationError {
+                // User tapped again to cancel download.
+            } catch {
+                errorMessage = bookDockText("字体下载失败，请重试。")
             }
         }
     }
+
 }
 
 private struct ReaderLayoutSettingsView: View {
@@ -2267,7 +2370,7 @@ private struct ReaderAppearancePreviewHost: View {
     ReaderAppearancePreviewHost(showBookOverride: true)
 }
 
-#Preview("字体 · 本机和实例资源") {
+#Preview("字体 · 内置下载和资源") {
     @Previewable @State var values: [String: Any] = [
         "fontFamily": "sans-serif",
         "unavailableFontIds": ["instance-preview"],
@@ -2279,7 +2382,7 @@ private struct ReaderAppearancePreviewHost: View {
                 values: values,
                 fallbackAppearance: ReaderAppearance(),
                 fallbackShowHeaderFooter: true,
-                availableFonts: ["device-preview", "personal-preview", "instance-preview"],
+                availableFonts: ["device-preview", "personal-preview", "instance-preview"] + BuiltinReadingFont.catalog.map(\.id),
                 availableFontNames: [
                     "device-preview": "本机样例字体",
                     "personal-preview": "账号样例字体",

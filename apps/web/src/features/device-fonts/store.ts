@@ -1,8 +1,8 @@
 import { create } from 'zustand'
 
-import type { FontPreferences } from '@bookdock/shared'
+import { BUILTIN_FONT_DOWNLOADS, type FontPreferences } from '@bookdock/shared'
 
-import { DeviceFontError, DeviceFontStore, type DeviceFontMeta } from './db'
+import { DEVICE_FONT_MAX_BYTES, DeviceFontError, DeviceFontStore, type DeviceFontMeta } from './db'
 
 const PRESENTATION_KEY = 'bd-device-font-presentation-v1'
 
@@ -32,6 +32,7 @@ interface DeviceFontState {
   selection: DeviceFontSelection
   ensureLoaded: () => Promise<void>
   importFont: (file: File) => Promise<{ font: DeviceFontMeta; duplicate: boolean }>
+  downloadBuiltin: (id: string, options?: { signal?: AbortSignal; onProgress?: (progress: number) => void }) => Promise<void>
   setPreference: (id: string, preference: { displayName?: string; enabled?: boolean }) => void
   removePreference: (id: string) => void
   setOrder: (ids: string[]) => void
@@ -49,6 +50,7 @@ interface DeviceFontState {
 }
 
 const database = new DeviceFontStore()
+let loadingCatalog: Promise<void> | undefined
 
 function defaultPresentation(): PersistedPresentation {
   return { preferences: {}, order: [], selection: { primary: null, cjk: null } }
@@ -89,14 +91,14 @@ export const useDeviceFontStore = create<DeviceFontState>((set, get) => ({
   status: 'idle',
   fonts: [],
   ensureLoaded: async () => {
-    if (get().status === 'loading' || get().status === 'ready') return
+    if (get().status === 'ready') return
+    if (loadingCatalog) return loadingCatalog
     set({ status: 'loading' })
-    try {
-      const fonts = await database.list()
-      set({ status: 'ready', fonts })
-    } catch {
-      set({ status: 'failed' })
-    }
+    loadingCatalog = database.list().then(
+      (fonts) => set({ status: 'ready', fonts }),
+      () => set({ status: 'failed' }),
+    ).finally(() => { loadingCatalog = undefined })
+    return loadingCatalog
   },
   importFont: async (file: File) => {
     const result = await database.import(file)
@@ -108,6 +110,35 @@ export const useDeviceFontStore = create<DeviceFontState>((set, get) => ({
       // appending to a partial order would promote the import to the front.
     }))
     return result
+  },
+  downloadBuiltin: async (id, options) => {
+    const font = BUILTIN_FONT_DOWNLOADS.find((entry) => entry.id === id)
+    if (!font) throw new DeviceFontError('invalid', 'Unknown built-in font')
+    await get().ensureLoaded()
+    const timeout = AbortSignal.timeout(120_000)
+    const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout
+    const response = await fetch(font.url, { credentials: 'omit', signal })
+    if (!response.ok || !response.body) throw new Error('Font download failed')
+    const expectedBytes = Number(response.headers?.get('content-length')) || Math.max(1, font.approximatelyMB) * 1024 * 1024
+    const reader = response.body.getReader()
+    const chunks: BlobPart[] = []
+    let size = 0
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        size += value.byteLength
+        if (size > DEVICE_FONT_MAX_BYTES) throw new DeviceFontError('too-large', 'The font file exceeds the 100 MB limit')
+        chunks.push(value as Uint8Array<ArrayBuffer>)
+        options?.onProgress?.(Math.min(0.99, size / expectedBytes))
+      }
+    } finally {
+      await reader.cancel().catch(() => {})
+    }
+    const filename = decodeURIComponent(new URL(font.url).pathname.split('/').pop()!)
+    const { font: saved } = await database.import(new File(chunks, filename, { type: font.mime }), id)
+    options?.onProgress?.(1)
+    set((state) => ({ status: 'ready', fonts: [...state.fonts.filter((entry) => entry.id !== saved.id), saved] }))
   },
   setPreference: (id, preference) => {
     set((s) => {

@@ -21,6 +21,8 @@ await Promise.all([
   copyFile(new URL('../../../LICENSE', import.meta.url), join(dirname(outfile), 'BookDock-LICENSE.txt')),
   copyFile(new URL('../../../packages/shared/src/reading-sync-failures.json', import.meta.url),
     join(dirname(outfile), 'reading-sync-failures.json')),
+  copyFile(new URL('../../../packages/shared/src/builtin-font-downloads.json', import.meta.url),
+    join(dirname(outfile), 'builtin-font-downloads.json')),
   build({ ...options, entryPoints: [fileURLToPath(new URL('../src/reader-core/native.ts', import.meta.url))], outfile, format: 'esm' }),
   build({ ...options, entryPoints: [fileURLToPath(new URL('../src/reader-core/native-theme-package.ts', import.meta.url))],
     outfile: join(dirname(outfile), 'native-theme-package.js'), format: 'iife', globalName: 'BookDockThemePackage' }),

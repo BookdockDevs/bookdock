@@ -1,6 +1,71 @@
+import CoreText
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+
+import SwiftUI
+
+enum FontPreviewRegistry {
+    @MainActor private static var fullNames: [String: String] = [:]
+    @MainActor private static var previewNames: [String: String] = [:]
+
+    @MainActor
+    static func customFontName(for option: ReaderFontOption) -> String? {
+        if option.id == "sans-serif" { return nil }
+        if let cached = fullNames[option.id] { return cached }
+
+        if let builtin = option.builtin, builtin.isDownloaded,
+           let psName = registerFont(from: builtin.cachedFileURL) {
+            fullNames[option.id] = psName
+            return psName
+        }
+
+        if let resource = try? ReadingResources.resource(kind: "font", id: option.id),
+           let psName = registerFont(data: resource.data, mime: resource.mime) {
+            fullNames[option.id] = psName
+            return psName
+        }
+
+        if option.builtin != nil {
+            if let cachedPreview = previewNames[option.id] { return cachedPreview }
+            for ext in ["otf", "ttf"] {
+                let url = Bundle.main.url(forResource: option.id, withExtension: ext)
+                    ?? Bundle.main.url(forResource: option.id, withExtension: ext, subdirectory: "FontPreviews")
+                    ?? Bundle.main.url(forResource: option.id, withExtension: ext, subdirectory: "Resources/FontPreviews")
+                if let url, let psName = registerFont(from: url) {
+                    previewNames[option.id] = psName
+                    return psName
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func registerFont(from url: URL) -> String? {
+        guard let provider = CGDataProvider(url: url as CFURL),
+              let cgFont = CGFont(provider),
+              let psName = cgFont.postScriptName as String? else {
+            return nil
+        }
+        if UIFont(name: psName, size: 15) == nil {
+            CTFontManagerRegisterGraphicsFont(cgFont, nil)
+        }
+        return psName
+    }
+
+    private static func registerFont(data: Data, mime: String) -> String? {
+        guard !mime.lowercased().contains("woff"),
+              let provider = CGDataProvider(data: data as CFData),
+              let cgFont = CGFont(provider),
+              let psName = cgFont.postScriptName as String? else {
+            return nil
+        }
+        if UIFont(name: psName, size: 15) == nil {
+            CTFontManagerRegisterGraphicsFont(cgFont, nil)
+        }
+        return psName
+    }
+}
 
 struct AccountReadingResource: Codable, Equatable {
     let account: ServerAccount
@@ -13,6 +78,180 @@ struct DeviceReadingFont: Codable, Identifiable {
     let filename: String
     let mime: String
     var accountResource: AccountReadingResource? = nil
+}
+
+struct BuiltinReadingFont: Decodable, Identifiable {
+    let id: String
+    let name: String
+    let url: URL
+    let mime: String
+    let approximatelyMB: Int
+
+    static let catalog: [Self] = {
+        guard let file = Bundle.main.url(forResource: "builtin-font-downloads", withExtension: "json"),
+              let data = try? Data(contentsOf: file) else { return [] }
+        return (try? JSONDecoder().decode([Self].self, from: data)) ?? []
+    }()
+
+    var cachedFileURL: URL { file }
+
+    private var file: URL {
+        ReadingResources.directory.appending(component: "BuiltinFonts")
+            .appending(component: id)
+            .appending(component: ReadingContent.hash([url.absoluteString]))
+    }
+
+    var isDownloaded: Bool { FileManager.default.fileExists(atPath: file.path) }
+
+    func download(onProgress: (@MainActor @Sendable (Double) -> Void)? = nil) async throws {
+        if isDownloaded {
+            await onProgress?(1)
+            return
+        }
+        let fallbackExpectedBytes = Double(max(1, approximatelyMB) * 1024 * 1024)
+        let temporary = try await BuiltinFontDownloader.download(
+            from: url,
+            fallbackExpectedBytes: fallbackExpectedBytes,
+            onProgress: onProgress
+        )
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let size = try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard size > 4, size <= 100 * 1024 * 1024,
+              let provider = CGDataProvider(url: temporary as CFURL),
+              CGFont(provider) != nil else {
+            throw ReaderServiceError.unavailable
+        }
+        let data = try Data(contentsOf: temporary, options: .mappedIfSafe)
+        var folder = file.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try folder.setResourceValues(values)
+        try data.write(to: file, options: .atomic)
+        await onProgress?(1)
+    }
+
+    func resource(cacheOnly: Bool) async throws -> ReaderThemeResource {
+        if !cacheOnly { try await download() }
+        return ReaderThemeResource(mime: mime, data: try Data(contentsOf: file, options: .mappedIfSafe))
+    }
+
+    func removeDownload() throws {
+        if isDownloaded { try FileManager.default.removeItem(at: file) }
+    }
+}
+
+private final class BuiltinFontDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let fallbackExpectedBytes: Double
+    private let onProgress: (@MainActor @Sendable (Double) -> Void)?
+    private var continuation: CheckedContinuation<URL, Error>?
+    private var session: URLSession?
+    private var task: URLSessionDownloadTask?
+    private var downloadedFile: URL?
+    private var lastReported = -1.0
+    private let lock = NSLock()
+
+    private init(fallbackExpectedBytes: Double, onProgress: (@MainActor @Sendable (Double) -> Void)?) {
+        self.fallbackExpectedBytes = fallbackExpectedBytes
+        self.onProgress = onProgress
+    }
+
+    static func download(
+        from url: URL,
+        fallbackExpectedBytes: Double,
+        onProgress: (@MainActor @Sendable (Double) -> Void)?
+    ) async throws -> URL {
+        let delegate = BuiltinFontDownloader(fallbackExpectedBytes: fallbackExpectedBytes, onProgress: onProgress)
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 300
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        let task = session.downloadTask(with: url)
+        delegate.lock.lock()
+        delegate.session = session
+        delegate.task = task
+        delegate.lock.unlock()
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                delegate.lock.lock()
+                delegate.continuation = continuation
+                delegate.lock.unlock()
+                task.resume()
+            }
+        } onCancel: {
+            delegate.cancel()
+        }
+    }
+
+    private func cancel() {
+        lock.lock()
+        let task = self.task
+        let session = self.session
+        lock.unlock()
+        task?.cancel()
+        session?.invalidateAndCancel()
+    }
+
+    private func finish(with result: Result<URL, Error>) {
+        lock.lock()
+        let continuation = self.continuation
+        self.continuation = nil
+        let session = self.session
+        self.session = nil
+        self.task = nil
+        lock.unlock()
+        session?.finishTasksAndInvalidate()
+        switch result {
+        case .success(let url):
+            continuation?.resume(returning: url)
+        case .failure(let error):
+            continuation?.resume(throwing: error)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        guard let onProgress else { return }
+        let expected = totalBytesExpectedToWrite > 0 ? Double(totalBytesExpectedToWrite) : fallbackExpectedBytes
+        let progress = min(0.99, Double(totalBytesWritten) / max(1, expected))
+        lock.lock()
+        let shouldReport = progress - lastReported >= 0.02
+        if shouldReport { lastReported = progress }
+        lock.unlock()
+        if shouldReport {
+            Task { @MainActor in onProgress(progress) }
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard let http = downloadTask.response as? HTTPURLResponse, http.statusCode == 200 else {
+            finish(with: .failure(ReaderServiceError.unavailable))
+            return
+        }
+        let copy = FileManager.default.temporaryDirectory.appending(component: "bdfont-" + UUID().uuidString)
+        do {
+            try FileManager.default.moveItem(at: location, to: copy)
+            downloadedFile = copy
+            finish(with: .success(copy))
+        } catch {
+            finish(with: .failure(error))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let error else { return }
+        if let urlError = error as? URLError, urlError.code == .cancelled {
+            finish(with: .failure(CancellationError()))
+        } else {
+            finish(with: .failure(error))
+        }
+    }
 }
 
 enum ReadingResources {
@@ -64,7 +303,9 @@ enum ReadingResources {
         default: throw PublicationError.unsupported
         }
         let id = "device-" + UUID().uuidString.lowercased()
-        let entry = DeviceReadingFont(id: id, name: url.deletingPathExtension().lastPathComponent,
+        let fallbackName = url.deletingPathExtension().lastPathComponent
+        let resolvedName = Self.extractLocalizedFontName(from: url) ?? fallbackName
+        let entry = DeviceReadingFont(id: id, name: resolvedName,
                                       filename: url.lastPathComponent, mime: mime)
         var fonts = try fontEntries()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -74,6 +315,23 @@ enum ReadingResources {
         do { try JSONEncoder().encode(fonts).write(to: fontsFile, options: .atomic) }
         catch { try? FileManager.default.removeItem(at: destination); throw error }
         return entry
+    }
+
+    private static func extractLocalizedFontName(from url: URL) -> String? {
+        guard let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor],
+              let descriptor = descriptors.first else {
+            return nil
+        }
+        let ctFont = CTFontCreateWithFontDescriptor(descriptor, 16, nil)
+        if let localized = CTFontCopyLocalizedName(ctFont, kCTFontFamilyNameKey, nil) as String?,
+           !localized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return localized
+        }
+        if let family = CTFontCopyFamilyName(ctFont) as String?,
+           !family.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return family
+        }
+        return nil
     }
 
     static func removeDeviceFont(_ id: String) throws {

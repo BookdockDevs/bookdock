@@ -2,7 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { FontListItem } from '@bookdock/shared'
 
-import { BUILTIN_FONTS, buildFontOptions, ensureDeviceFontFace, canRenderCjk, ensureBuiltinFontLoaded, ensureUploadedFontLoaded, fontCssFor, isBuiltinFontLoaded, releaseDeviceFontFace, resolveCjkFont, resolveDualFont, resolveFont, stackFirstFamily, uploadedFaceCss, uploadedFontAlias, useFontLoaderStore } from '../features/reader/fonts'
+import { BUILTIN_FONTS, buildFontOptions, ensureDeviceFontFace, canRenderCjk, ensureBuiltinFontLoaded, ensureUploadedFontLoaded, fontCssFor, isBuiltinFontLoaded, releaseDeviceFontFace, resolveCjkFont, resolveDualFont, resolveFont, uploadedFaceCss, uploadedFontAlias, useFontLoaderStore } from '../features/reader/fonts'
 import { IDBFactory } from 'fake-indexeddb'
 import { Blob as NativeBlob, File as NativeFile } from 'node:buffer'
 import { webcrypto } from 'node:crypto'
@@ -60,19 +60,14 @@ describe('resolveFont', () => {
 
 describe('resolveDualFont', () => {
 
-  it('leads with the latin face and follows with the CJK companion chain', () => {
-    const dual = resolveDualFont('literata', 'lxgw-wenkai', [])
-    expect(dual.stack.startsWith('"Literata Variable", ')).toBe(true)
-    expect(dual.stack).toContain('"LXGW WenKai"')
-    expect(dual.css).toContain('/fonts/builtin/literata/5.3.0/css')
-    expect(dual.css).toContain('/fonts/builtin/lxgw-wenkai/1.7.0/css')
+  it.each(['serif-en', 'sans-en', 'literata'])('uses the system default for retired font %s', (id) => {
+    const dual = resolveDualFont(id, 'lxgw-wenkai', [])
+    expect(dual.stack).toBe(FONT_OPTIONS[0].value)
+    expect(dual.primary.latin).toBe(false)
+    expect(dual.css).toBe('')
+    expect(buildFontOptions().some((option) => option.id === id)).toBe(false)
   })
 
-  it('never resolves the companion to a latin entry', () => {
-    const companion = resolveCjkFont('serif-en', [])
-    expect(companion.stack).not.toContain('Georgia')
-    expect(stackFirstFamily('ui-monospace, "SF Mono", serif')).toBe('ui-monospace')
-  })
 })
 
 describe('uploaded CJK detection', () => {
@@ -197,18 +192,18 @@ describe('ensureBuiltinFontLoaded', () => {
     Object.defineProperty(document, 'fonts', { value: { load }, configurable: true, writable: true })
     vi.useFakeTimers()
     try {
-      ensureBuiltinFontLoaded('literata')
-      const link = document.head.querySelector('link[data-bd-font="literata"]') as HTMLLinkElement
+      ensureBuiltinFontLoaded('yozai')
+      const link = document.head.querySelector('link[data-bd-font="yozai"]') as HTMLLinkElement
       link.onload?.(new Event('load'))
 
       await vi.advanceTimersByTimeAsync(10_000)
-      expect(isBuiltinFontLoaded('literata')).toBe(false)
+      expect(isBuiltinFontLoaded('yozai')).toBe(false)
 
       resolveLoad?.([{}])
       await Promise.resolve()
       await Promise.resolve()
-      expect(isBuiltinFontLoaded('literata')).toBe(false)
-      expect(document.head.querySelector('link[data-bd-font="literata"]')).toBeNull()
+      expect(isBuiltinFontLoaded('yozai')).toBe(false)
+      expect(document.head.querySelector('link[data-bd-font="yozai"]')).toBeNull()
     } finally {
       vi.useRealTimers()
       Reflect.deleteProperty(document, 'fonts')
@@ -227,12 +222,14 @@ describe('buildFontOptions', () => {
     expect(options.find((o) => o.id === 'serif')).toMatchObject({ name: '正文宋体', enabled: true })
   })
 
-  it('uses the versioned proxy addresses for the noto fonts', () => {
+  it('uses direct CDN stylesheet addresses for the noto fonts', () => {
     const serif = BUILTIN_FONTS.find((f) => f.id === 'noto-serif-sc')!
-    expect(serif.cssUrl).toContain('/fonts/builtin/noto-serif-sc/5.3.0/css')
+    expect(serif.direct).toBe(true)
+    expect(serif.cssUrl).toBe('https://cdn.jsdelivr.net/npm/@fontsource-variable/noto-serif-sc@5.3.0/index.css')
     expect(serif.family).toContain('Noto Serif SC Variable')
     const sans = BUILTIN_FONTS.find((f) => f.id === 'noto-sans-sc')!
-    expect(sans.cssUrl).toContain('/fonts/builtin/noto-sans-sc/5.3.0/css')
+    expect(sans.direct).toBe(true)
+    expect(sans.cssUrl).toBe('https://cdn.jsdelivr.net/npm/@fontsource-variable/noto-sans-sc@5.3.0/index.css')
     expect(sans.family).toContain('Noto Sans SC Variable')
   })
 })
@@ -315,16 +312,15 @@ describe('device fonts', () => {
     expect(css).not.toContain(window.location.origin)
   })
 
-  it('merges a latin primary with a device CJK companion and inlines both faces', () => {
-    const dual = resolveDualFont('serif-en', deviceFont.id, [], {}, [], deviceCatalog, {
+  it('merges a Latin upload with a device CJK companion and inlines both faces', () => {
+    useFontLoaderStore.setState({ latinIds: [uploadedFont.id] })
+    const dual = resolveDualFont(uploadedFont.id, deviceFont.id, [uploadedFont], {}, [], deviceCatalog, {
       [deviceFont.id]: 'blob:https://example.test/companion',
     })
-    expect(dual.stack.startsWith('"Georgia", ')).toBe(true)
+    expect(dual.stack.startsWith(`"bd-font-${uploadedFont.id}", `)).toBe(true)
     expect(dual.stack).toContain(`"bd-font-${deviceFont.id}"`)
-    // serif-en is a system stack (no css of its own); the device companion
-    // contributes its pooled face
     expect(dual.css).toContain('blob:https://example.test/companion')
-    expect(dual.css).not.toContain('/api/v1/fonts/')
+    expect(dual.css).toContain(`/api/v1/fonts/${uploadedFont.id}/file`)
   })
 
   describe('device face lease', () => {
@@ -420,29 +416,17 @@ describe('device fonts', () => {
   })
   })
 
-  it('hides never-fetched builtins when builtin downloads are not allowed, keeping loaded ones', () => {
-    const loaded = BUILTIN_FONTS[0]!
-    // A stale in-flight entry (link events never fire in jsdom) must not
-    // resurrect a never-confirmed builtin for gated viewers
-    useFontLoaderStore.setState({ loadedIds: [loaded.id], loadingIds: ['lxgw-wenkai'], latinIds: [] })
+  it('keeps all direct builtin options even when instance resource upload is restricted', () => {
+    useFontLoaderStore.setState({ loadedIds: [], loadingIds: [], latinIds: [] })
     const gated = buildFontOptions([], useFontLoaderStore.getState(), {}, [], deviceCatalog, false)
     const builtinIds = gated.filter((option) => option.source === 'builtin').map((option) => option.id)
-    expect(builtinIds).toEqual([loaded.id])
-    // Unrestricted callers keep the full catalog
-    expect(buildFontOptions([], useFontLoaderStore.getState(), {}, [], deviceCatalog, true)
-      .filter((option) => option.source === 'builtin')).toHaveLength(BUILTIN_FONTS.length)
+    expect(builtinIds).toHaveLength(BUILTIN_FONTS.length)
   })
 
-  it('falls back instead of resolving a never-fetched builtin for gated viewers', () => {
+  it('resolves direct builtin fonts even when instance resource upload is restricted', () => {
     useFontLoaderStore.setState({ loadedIds: [], loadingIds: [], latinIds: [] })
-    const gated = resolveFont('lxgw-wenkai', [], {}, [], deviceCatalog, false)
-    expect(gated.builtin).toBeUndefined()
-    expect(gated.stack).toBe(FONT_OPTIONS[0].value)
-    // Unloaded builtin as CJK companion also falls back to an available face
-    const dual = resolveDualFont('serif-en', 'lxgw-wenkai', [], {}, [], deviceCatalog, {}, false)
-    expect(dual.companion.builtin).toBeUndefined()
-    // Allowed viewers resolve it normally
-    expect(resolveFont('lxgw-wenkai', [], {}, [], deviceCatalog, true).builtin).toBeDefined()
+    expect(resolveFont('lxgw-wenkai', [], {}, [], deviceCatalog, false).builtin?.direct).toBe(true)
+    expect(resolveCjkFont('lxgw-wenkai', [], {}, [], deviceCatalog, false).builtin?.direct).toBe(true)
   })
 
   it('keeps device presentation in the device store, disjoint from the synced ui store', () => {
