@@ -162,15 +162,40 @@ export default function FontsSettingsSection({ canUploadResources = true }: Font
     }
   }
 
-  // Device faces are pooled references held only while this list is mounted
-  const deviceFontKey = deviceFonts.map((font) => font.id).join('\u0000')
+  // Device faces are pooled references held only while this list is mounted.
+  // Built-in fonts already have bundled `bd-preview-*` subsets in ui-font.css,
+  // so only user-imported device fonts (or renamed built-ins) need full face
+  // loading here, and we diff held IDs so adding/removing one font never
+  // tears down and refreshes untouched entries.
+  const heldDeviceFaceIdsRef = useRef<Set<string>>(new Set())
   useEffect(() => {
-    const listed = deviceFontKey ? deviceFontKey.split('\u0000').map((id) => deviceFonts.find((font) => font.id === id)).filter((font) => font !== undefined) : []
-    listed.forEach((font) => { void ensureDeviceFontFace(font) })
-    return () => {
-      listed.forEach((font) => releaseDeviceFontFace(font.id))
+    const needed = new Map<string, (typeof deviceFonts)[number]>()
+    for (const font of deviceFonts) {
+      if (!font.builtinId || fontPreferences[font.builtinId]?.displayName?.trim()) {
+        needed.set(font.id, font)
+      }
     }
-  }, [deviceFontKey, deviceFonts])
+    const held = heldDeviceFaceIdsRef.current
+    for (const id of [...held]) {
+      if (!needed.has(id)) {
+        held.delete(id)
+        releaseDeviceFontFace(id)
+      }
+    }
+    for (const [id, font] of needed) {
+      if (!held.has(id)) {
+        held.add(id)
+        void ensureDeviceFontFace(font)
+      }
+    }
+  }, [deviceFonts, fontPreferences])
+  useEffect(() => {
+    const held = heldDeviceFaceIdsRef.current
+    return () => {
+      for (const id of held) releaseDeviceFontFace(id)
+      held.clear()
+    }
+  }, [])
 
   async function onFilesSelected(fileList: FileList | null) {
     if (!fileList?.length || fontsQuery.isPending || fontsQuery.isError) return

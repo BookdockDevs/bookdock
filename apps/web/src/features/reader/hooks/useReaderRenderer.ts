@@ -253,6 +253,7 @@ export function useReaderRenderer({
   }, [resolvedFonts, fontsError])
   // Device fonts load independently of the server font list, login state and
   // library source; the catalog must be ready before the resolution below.
+  const deviceFontStatus = useDeviceFontStore((s) => s.status)
   const deviceFonts = useDeviceFontStore((s) => s.fonts)
   const devicePreferences = useDeviceFontStore((s) => s.preferences)
   const deviceOrder = useDeviceFontStore((s) => s.order)
@@ -343,6 +344,23 @@ export function useReaderRenderer({
   // only enter the iframe stylesheet once their blob URL is available.
   const fontStack = resolvedFont.stack
   const fontCss = resolveDualFont(effectiveFontFamily, effectiveCjkFontFamily, fontsData?.data ?? [], fontPreferences, fontOrder, deviceCatalog, deviceFontUrls, builtinDownloadsAllowed).css
+  const deviceCatalogReady = deviceFontStatus === 'ready' || deviceFontStatus === 'failed'
+  const deviceUrlsReady = selectedDeviceIds.every((id) => Boolean(deviceFontUrls[id]) || missingDeviceFonts.includes(id))
+  const initialFontsReady = Boolean(fontsData) && deviceCatalogReady && deviceUrlsReady
+  const initialFontsReadyRef = useRef(initialFontsReady)
+  const fontReadyWaitersRef = useRef(new Set<() => void>())
+  const waitForInitialFonts = useCallback((signal: AbortSignal): Promise<void> => {
+    if (initialFontsReadyRef.current || signal.aborted) return Promise.resolve()
+    return new Promise((resolve) => {
+      const done = () => {
+        fontReadyWaitersRef.current.delete(done)
+        signal.removeEventListener('abort', done)
+        resolve()
+      }
+      fontReadyWaitersRef.current.add(done)
+      signal.addEventListener('abort', done, { once: true })
+    })
+  }, [])
   // A device font whose file no longer resolves (record deleted elsewhere in a
   // shared browser, storage evicted, blob lost) releases its device selection
   // slot so the synced account selection resumes, and stays readable via the
@@ -586,6 +604,7 @@ export function useReaderRenderer({
         blur: wallpaperBlurRef.current,
       } : undefined,
     })
+    newRenderer.setFontReadyWaiter?.(waitForInitialFonts)
     newRenderer.applyFont(fontRef.current)
     newRenderer.applyParagraphStyle(paragraphRef.current)
     newRenderer.applyPageWidth(pageWidthRef.current)
@@ -757,7 +776,7 @@ export function useReaderRenderer({
       onEndOfBookMountRef.current?.(null)
       setRenderer((current) => (current === newRenderer ? null : current))
     }
-  }, [url, bookId, createRenderer, initialCfi, initialFraction, canMount, mountGeneration])
+  }, [url, bookId, createRenderer, initialCfi, initialFraction, canMount, mountGeneration, waitForInitialFonts])
 
   // Navigate to the saved position once both renderer and progress are ready.
   // Skipping when initialCfi is undefined avoids a spurious goTo({ index: 0 })
@@ -823,6 +842,12 @@ export function useReaderRenderer({
     if (!current) return
     current.applyFont({ fontFamily: effectiveFontFamily, fontStack, fontCss, size: fontSize, lineHeight, fontWeight, overrideBookFont })
   }, [effectiveFontFamily, effectiveCjkFontFamily, fontStack, fontCss, fontSize, lineHeight, fontWeight, overrideBookFont, renderer])
+
+  useEffect(() => {
+    initialFontsReadyRef.current = initialFontsReady
+    if (!initialFontsReady) return
+    for (const resolve of [...fontReadyWaitersRef.current]) resolve()
+  }, [initialFontsReady])
 
   useEffect(() => {
     const current = rendererRef.current

@@ -657,7 +657,7 @@ export function buildFontOptions(
       return {
         id: f.id,
         ...fontPresentation(f.id, f.name, preferences),
-        stack: file ? `"${uploadedFontAlias(file.id)}", ${READER_GLYPH_FALLBACK}, ${f.generic}` : f.family,
+        stack: file ? `"${uploadedFontAlias(file.id)}", "bd-preview-${f.id}", ${READER_GLYPH_FALLBACK}, ${f.generic}` : f.family,
         source: 'builtin',
         status: file ? 'ready' : loadingIds.includes(f.id) ? 'loading' : loadedIds.includes(f.id) ? 'ready' : 'idle',
         latin: false,

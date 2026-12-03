@@ -5,8 +5,6 @@ import { useUiStore } from '@/stores/ui.store'
 
 import { buildFontOptions, ensureDeviceFontFace, releaseDeviceFontFace, stackFirstFamily, useFontLoaderStore, waitForCardFont, type FontOption } from '../fonts'
 
-const PREWARM_LIMIT = 7
-
 export function useReaderFontPreviews(enabled = true) {
   const deviceFonts = useDeviceFontStore((state) => state.fonts)
   const devicePreferences = useDeviceFontStore((state) => state.preferences)
@@ -15,19 +13,28 @@ export function useReaderFontPreviews(enabled = true) {
   const entries = useRef(new Map<string, { device: boolean; failed: boolean }>())
 
   const request = useCallback((fonts: readonly FontOption[], retry = false) => {
+    const fontPreferences = useUiStore.getState().fontPreferences
     for (const font of fonts) {
-      const id = font.device?.id ?? font.id
+      if (font.source === 'system') continue
+      const isRenamedBuiltin = font.source === 'builtin' && Boolean(fontPreferences[font.id]?.displayName?.trim())
+      const needsDeviceFace = Boolean(font.device) && (font.source === 'device' || isRenamedBuiltin)
+      const id = needsDeviceFace ? font.device!.id : font.id
       const existing = entries.current.get(id)
-      if (font.source === 'system' || (font.source === 'builtin' && !font.device && !retry) || (existing && !(retry && existing.failed && !existing.device))) continue
-      const entry = { device: Boolean(font.device), failed: false }
+      if (existing && !(retry && existing.failed && !existing.device)) continue
+      const entry = { device: needsDeviceFace, failed: false }
       entries.current.set(id, entry)
       const load = async () => {
-        if (font.device) {
+        if (needsDeviceFace && font.device) {
           const url = await ensureDeviceFontFace(font.device)
           if (!url || entries.current.get(id) !== entry) return false
           if (typeof document.fonts?.load !== 'function') return false
           const faces = await document.fonts.load(`400 16px ${stackFirstFamily(font.stack)}`, font.name)
           return faces.length > 0
+        }
+        if (font.source === 'builtin') {
+          if (typeof document.fonts?.load !== 'function') return true
+          const faces = await document.fonts.load(`400 16px "bd-preview-${font.id}"`, font.name)
+          if (faces.length > 0 || !retry) return faces.length > 0
         }
         return waitForCardFont(font, font.name, [400])
       }
@@ -60,11 +67,10 @@ export function useReaderFontPreviews(enabled = true) {
         { fonts: deviceFonts, preferences: devicePreferences, order: deviceOrder },
         true,
       )
-      // Prewarm only already-local or previously cached faces; never trigger
-      // uncached builtin font downloads before the user opens the picker.
-      const ready = options
-        .filter((option) => option.enabled && (option.source === 'device' || (option.source === 'builtin' && option.status === 'ready')))
-        .slice(0, PREWARM_LIMIT)
+      // Prewarm all enabled local device faces and bundled builtin preview
+      // subsets during idle time so expanding "More fonts" never triggers a
+      // swap/flicker; never trigger uncached remote builtin downloads here.
+      const ready = options.filter((option) => option.enabled && (option.source === 'device' || option.source === 'builtin'))
       if (ready.length > 0) request(ready)
     }
     if (typeof window.requestIdleCallback === 'function') {

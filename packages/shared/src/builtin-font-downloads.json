@@ -70,9 +70,9 @@
   {
     "id": "chill-jinshu-song-gb",
     "name": "寒蝉锦书宋",
-    "url": "https://raw.githubusercontent.com/jaywcjlove/free-font/97fa5f5663c1ff28d0d01899380edad24dfa1d6a/docs/fonts/%E5%AF%92%E8%9D%89%E5%AD%97%E5%9E%8B/%E5%AF%92%E8%9D%89%E9%94%A6%E4%B9%A6%E5%AE%8B/%E5%AF%92%E8%9D%89%E9%94%A6%E4%B9%A6%E5%AE%8BGB_Regular.otf",
+    "url": "https://cdn.jsdelivr.net/npm/@fontpkg/chill-jinshu-song-pro@2.0.0/ChillJinshuSongPro_Regular.otf",
     "mime": "font/otf",
-    "approximatelyMB": 16,
+    "approximatelyMB": 27,
     "webCssUrl": "https://fontsapi.zeoseven.com/2245/main/result.css",
     "webFamily": "寒蝉锦书宋",
     "licenseUrl": "https://github.com/Warren2060/ChillJinshuSong/blob/GBv2.0/LICENSE"

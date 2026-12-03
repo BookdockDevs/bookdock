@@ -1733,6 +1733,7 @@ export class FoliateReader implements BookReader {
   // section document has to be styled directly.
   private appStyleSheet = ''
   private fontStyleSheet = ''
+  private fontReadyWaiter: ((signal: AbortSignal) => Promise<void>) | null = null
   private fontStyles = new Map<Document, HTMLStyleElement>()
   // Documents whose stylesheet the paginator never wrote (a superseded
   // section load). They get the same sheet injected directly, so a bare
@@ -3601,6 +3602,10 @@ export class FoliateReader implements BookReader {
         // iframe doc may be detached
       }
     }
+  }
+
+  setFontReadyWaiter(waiter: ((signal: AbortSignal) => Promise<void>) | null) {
+    this.fontReadyWaiter = waiter
   }
 
   applyFont(cfg: FontConfig) {
@@ -6622,6 +6627,10 @@ export class FoliateReader implements BookReader {
 
   private async prepareVisibleContents(prepared?: { doc: Document; fontCss: string }) {
     while (!this.destroyed) {
+      if (this.shouldForceBookdockFont() && this.fontReadyWaiter) {
+        await this.fontReadyWaiter(this.startupAbort.signal)
+        if (this.destroyed) return
+      }
       const contents = this.view?.renderer?.getContents?.() ?? []
       for (const content of contents) {
         if (!this.ensureDocumentStyles(content.doc)) throw new Error('Reader styles are not ready')

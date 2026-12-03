@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
 import Badge from '@/components/ui/Badge'
 import {
@@ -38,18 +38,33 @@ export default function ThemeFontLibrary({ fonts: propFonts, onInsert }: ThemeFo
       if (font.uploaded) void ensureUploadedFontLoaded(font.uploaded)
     })
   }, [fonts])
-  const deviceKey = fonts.filter((font) => font.device).map((font) => font.id).join('\u0000')
+  const heldDeviceFaceIdsRef = useRef<Set<string>>(new Set())
   useEffect(() => {
-    const listed = deviceKey
-      ? deviceKey.split('\u0000').map((id) => fonts.find((font) => font.id === id)).filter((font): font is FontOption => Boolean(font?.device))
-      : []
-    listed.forEach((font) => { void ensureDeviceFontFace(font.device!) })
-    return () => {
-      listed.forEach((font) => releaseDeviceFontFace(font.id))
+    const needed = new Map<string, NonNullable<FontOption['device']>>()
+    for (const font of fonts) {
+      if (font.device && !font.builtin) needed.set(font.device.id, font.device)
     }
-    // deviceKey carries the identity of the listed device faces
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deviceKey])
+    const held = heldDeviceFaceIdsRef.current
+    for (const id of [...held]) {
+      if (!needed.has(id)) {
+        held.delete(id)
+        releaseDeviceFontFace(id)
+      }
+    }
+    for (const [id, device] of needed) {
+      if (!held.has(id)) {
+        held.add(id)
+        void ensureDeviceFontFace(device)
+      }
+    }
+  }, [fonts])
+  useEffect(() => {
+    const held = heldDeviceFaceIdsRef.current
+    return () => {
+      for (const id of held) releaseDeviceFontFace(id)
+      held.clear()
+    }
+  }, [])
 
   const copy = async (font: FontOption) => {
     try {

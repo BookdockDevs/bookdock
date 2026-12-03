@@ -2,6 +2,18 @@
 
 All notable changes to Bookdock are documented here.
 
+## [Unreleased]
+
+### Changed
+
+- Font management lists in Settings and the theme font library diff device font faces incrementally instead of tearing down and reloading every entry when one font is downloaded, imported, or removed, and unrenamed built-in fonts continue using their bundled preview subsets.
+- Downloaded built-in fonts keep their bundled preview subset in the CSS fallback stack, and the reader prewarms all enabled built-in preview subsets and local device fonts during idle time so expanding "More fonts" in reading settings no longer flickers.
+
+### Fixed
+
+- Updated the download source for the built-in Chill Jinshu Song (`chill-jinshu-song-gb`) font to `ChillJinshuSongPro_Regular.otf` (~27 MB), resolving browser OpenType validation failures that caused downloads to fail after transferring.
+- Wait for local device/offline font blob URLs before revealing the initial reader page while loading the book in parallel, preventing a brief flash of the system fallback font when reopening a book.
+
 ## [0.8.13] - 2026-12-04
 
 ### Highlights
@@ -1544,6 +1556,18 @@ All notable changes to Bookdock are documented here.
 - This release does not include an in-app backup center or online restore.
 
 ## 中文
+
+### [未发布]
+
+#### 优化
+
+- 设置页字体管理与主题字体库改为按字体 ID 增量更新设备字体样式，下载、导入或删除单个字体时不再卸载并重刷其他字体条目；未重命名的内置字体继续直接使用内置预览子集，减少不必要的加载与闪烁。
+- 已下载的内置字体在字体回退链中保留内置预览子集，阅读器也会在空闲时预热全部已启用的内置预览子集和本机导入字体，在阅读设置浮层展开「更多字体」时不再闪烁。
+
+#### 修复
+
+- 将内置字体「寒蝉锦书宋」（`chill-jinshu-song-gb`）的离线下载地址替换为可通过浏览器字体解码校验的 `ChillJinshuSongPro_Regular.otf`（约 27 MB），解决此前下载完成后仍提示下载失败的问题。
+- 在书籍加载的同时并行等待本机或已下载离线字体的 `blob:` URL 就绪后再展示阅读器首屏，避免退出重进书籍时正文短暂闪现系统默认字体。
 
 ### [0.8.13] - 2026-12-04
 
