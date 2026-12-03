@@ -162,7 +162,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     const compiled = validateContentCss(css, { resolve: id => imageURLs.get(id) ?? null }).scopedCss
     const contentCss = rewriteThemeFontRefs(compiled, fontStacks)
     const bounded = (value, low, high, fallback) => Number.isFinite(value) ? Math.max(low, Math.min(high, value)) : fallback
-    const fontSize = bounded(layout.fontSize, 12, 64, 18)
+    const fontSize = bounded(layout.fontSize, 12, 64, 20)
     const lineHeight = bounded(layout.lineHeight, 1, 3, 1.6)
     const scrolling = layout.readingMode === 'scroll'
     const background = scrolling ? (pageBg ?? bg) : bg
@@ -219,7 +219,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       [data-bd-inline-footnote] { cursor: pointer; }
       ${forceFont && fontFamily ? `body *:not(pre, code, kbd):not(pre *, code *, kbd *) { font-family: ${fontFamily} !important; }` : ''}
       ${forceLayout ? `p, li, blockquote, dd { letter-spacing: ${layout.letterSpacing}px !important;
-        text-indent: ${layout.indent}em !important; margin-bottom: ${layout.paragraphSpacing}em !important;
+        text-indent: ${layout.indent}em !important; margin-top: 0 !important; margin-bottom: ${layout.paragraphSpacing}em !important;
         text-align: ${layout.textAlignJustify ? 'justify' : 'start'} !important; }
       [data-bd-chapter-title] { text-align: ${layout.chapterTitleAlign} !important;
         font-size: ${layout.chapterTitleSize}rem !important; margin: ${layout.chapterTitleTopSpacing}em 0 ${layout.chapterTitleBottomSpacing}em !important;

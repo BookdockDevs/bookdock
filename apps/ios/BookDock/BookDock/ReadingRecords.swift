@@ -222,7 +222,7 @@ struct ReaderAppearance: Codable, Equatable {
         }
     }
 
-    var fontSize = 18
+    var fontSize = 20
     var lineHeight = 1.6
     var scrolling = false
     var palette: Palette = .system

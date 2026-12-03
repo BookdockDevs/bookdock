@@ -5660,6 +5660,7 @@ export class FoliateReader implements BookReader {
         line-height: ${this.font.lineHeight} !important;
         letter-spacing: ${this.paragraph.letterSpacing}px !important;
         text-indent: ${this.paragraph.indent}em !important;
+        margin-top: 0 !important;
         margin-bottom: ${this.paragraph.paragraphSpacing}em !important;
         text-align: ${this.paragraph.textAlignJustify ? 'justify' : 'start'} !important;
       }`
@@ -5681,6 +5682,7 @@ export class FoliateReader implements BookReader {
         line-height: ${this.font.lineHeight} !important;
         letter-spacing: ${this.paragraph.letterSpacing}px !important;
         text-indent: ${this.paragraph.indent}em !important;
+        margin-top: 0 !important;
         margin-bottom: ${this.paragraph.paragraphSpacing}em !important;
         text-align: ${this.paragraph.textAlignJustify ? 'justify' : 'start'} !important;
         hanging-punctuation: allow-end last;
@@ -6198,6 +6200,7 @@ export class FoliateReader implements BookReader {
         line-height: ${this.font.lineHeight} !important;
         letter-spacing: ${this.paragraph.letterSpacing}px !important;
         text-indent: ${this.paragraph.indent}em !important;
+        margin-top: 0 !important;
         margin-bottom: ${this.paragraph.paragraphSpacing}em !important;
         text-align: ${this.paragraph.textAlignJustify ? 'justify' : 'start'} !important;
       }

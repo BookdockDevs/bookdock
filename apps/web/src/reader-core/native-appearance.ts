@@ -18,10 +18,10 @@ export interface NativeReadingThemeInput {
 }
 
 const NATIVE_READING_DEFAULTS = {
-  ...READING_PROFILE_DEFAULTS, fontSize: 18, lineHeight: 1.6, readingMode: 'page' as const,
-  pagePageWidth: 0, scrollPageWidth: 0, pageHorizontalPadding: 16, scrollHorizontalPadding: 16,
-  pageVerticalPadding: 12, scrollVerticalPadding: 12, showHeader: true, showFooter: true,
-  headerLeft: 'chapter' as const, footerLeft: 'bookProgress' as const, footerRight: 'time' as const,
+  ...READING_PROFILE_DEFAULTS, fontSize: 20, lineHeight: 1.6, readingMode: 'page' as const,
+  pagePageWidth: 0, scrollPageWidth: 0, pageHorizontalPadding: 8, scrollHorizontalPadding: 8,
+  pageVerticalPadding: 0, scrollVerticalPadding: 0, showHeader: false, showFooter: true,
+  headerLeft: 'none' as const, footerLeft: 'none' as const, footerCenter: 'chapter' as const, footerRight: 'none' as const,
 }
 
 export type NativeAppearanceAction =

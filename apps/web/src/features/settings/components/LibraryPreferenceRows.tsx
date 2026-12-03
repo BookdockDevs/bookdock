@@ -170,7 +170,7 @@ export default function LibraryPreferenceRows() {
   const prefs = useLibraryPrefs()
   const update = useUpdateLibraryPrefs()
 
-  const readingStatsEnabled = prefs?.readingStatsEnabled !== false
+  const readingStatsEnabled = prefs?.readingStatsEnabled === true
   const recentlyReadStyle = prefs?.recentlyReadStyle ?? 'off'
   const shelfSort = prefs?.shelfSort
   const categorySort = prefs?.categorySort

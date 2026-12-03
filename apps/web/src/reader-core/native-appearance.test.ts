@@ -38,7 +38,7 @@ describe('native appearance', () => {
     const source = { readingConfig, customThemes: personal, instanceThemes: instance }
     const light = resolveNativeReadingTheme(source, false)
     const dark = resolveNativeReadingTheme(source, true)
-    expect(light.layout).toMatchObject({ fontSize: 18, lineHeight: 1.6, readingMode: 'page', horizontalPadding: 16 })
+    expect(light.layout).toMatchObject({ fontSize: 20, lineHeight: 1.6, readingMode: 'page', horizontalPadding: 8 })
     expect(light.theme.colors.bg).toBe('#F4F4F4')
     expect(dark.theme.colors.bg).toBe('#111111')
     expect(light.presets).toContainEqual({ id: 'large', name: 'Large' })

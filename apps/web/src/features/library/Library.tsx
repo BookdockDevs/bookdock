@@ -1173,7 +1173,7 @@ export default function Library() {
 
   const gridColumns = useUiStore((s) => s.gridColumns)
   const recentlyReadStyle = prefsReady ? (libraryPrefs?.recentlyReadStyle ?? 'off') : 'off'
-  const readingStatsEnabled = prefsReady ? (libraryPrefs?.readingStatsEnabled !== false) : false
+  const readingStatsEnabled = prefsReady ? (libraryPrefs?.readingStatsEnabled === true) : false
   const gridCardFields = prefsReady ? libraryPrefs?.gridCardFields : undefined
 
   const containerRef = useRef<HTMLDivElement>(null)

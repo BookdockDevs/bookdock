@@ -163,7 +163,7 @@ describe('reading profiles', () => {
   it('folds changes into the global config without a target', () => {
     const next = foldReadingChange(configWith({ id: 'p1', name: 'x', snapshot: snapshot() }), 'fontSize', 19, null)
     expect(next.global.fontSize).toBe(19)
-    expect(next.presets[0].snapshot.fontSize).toBe(22)
+    expect(next.presets[0].snapshot.fontSize).toBe(READING_PROFILE_DEFAULTS.fontSize)
   })
 
   it('folds a dangling target into the global config (resolution fallback)', () => {

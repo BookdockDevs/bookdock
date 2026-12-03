@@ -161,7 +161,7 @@ struct ReaderTheme: Codable, Equatable {
                 guard let id = preset["id"] as? String, let name = preset["name"] as? String,
                       let fields = preset["snapshot"] as? [String: Any] else { continue }
                 items.removeAll { $0.id == id }
-                items.append(ReaderPresetItem(id: id, name: name, fontSize: fields["fontSize"] as? Int ?? 18,
+                items.append(ReaderPresetItem(id: id, name: name, fontSize: fields["fontSize"] as? Int ?? 20,
                     lineHeight: fields["lineHeight"] as? Double ?? 1.6, scrolling: fields["readingMode"] as? String == "scroll",
                     palette: .system, isBuiltIn: false, fromAccount: fromAccount))
             }

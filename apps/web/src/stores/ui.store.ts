@@ -609,7 +609,7 @@ function getInitialReadingConfig(): ReadingConfig | null {
 }
 const initialReadingConfig = getInitialReadingConfig()
 
-const initialReadingMode = getInitial<ReadingMode>('bd-reading-mode', 'scroll')
+const initialReadingMode = getInitial<ReadingMode>('bd-reading-mode', READING_PROFILE_DEFAULTS.readingMode)
 
 function getInitialAutoReadingMode(): AutoReadingMode {
   if (typeof window === 'undefined') return initialReadingMode === 'page' ? 'timed' : 'smooth'
@@ -619,13 +619,13 @@ function getInitialAutoReadingMode(): AutoReadingMode {
 }
 
 function getInitialClickAreaMode(): ClickAreaMode {
-  if (typeof window === 'undefined') return 'standard'
+  if (typeof window === 'undefined') return READING_PROFILE_DEFAULTS.clickAreaMode
   const stored = localStorage.getItem('bd-click-area-mode')
   if (stored === 'standard' || stored === 'fullscreen' || stored === 'swap' || stored === 'none') return stored
-  return 'standard'
+  return READING_PROFILE_DEFAULTS.clickAreaMode
 }
 
-const initialScrollPageWidth = getInitialNumber('bd-page-width', 800, 400, 1800)
+const initialScrollPageWidth = getInitialNumber('bd-page-width', READING_PROFILE_DEFAULTS.scrollPageWidth, 400, 1800)
 
 function getInitialLibraryPageSize(): number {
   if (typeof window === 'undefined') return 24
@@ -651,14 +651,14 @@ function getInitialNavTab(): NavTab {
   const stored = localStorage.getItem('bd-reader-nav-tab')
   return stored === 'notes' || stored === 'stats' || stored === 'ai' ? stored : 'toc'
 }
-const initialScrollHorizontalPadding = getInitialNumber('bd-horizontal-padding', 0, 0, 120)
-const initialScrollVerticalPadding = getInitialNumber('bd-vertical-padding', 0, 0, 120)
+const initialScrollHorizontalPadding = getInitialNumber('bd-horizontal-padding', READING_PROFILE_DEFAULTS.scrollHorizontalPadding, 0, 120)
+const initialScrollVerticalPadding = getInitialNumber('bd-vertical-padding', READING_PROFILE_DEFAULTS.scrollVerticalPadding, 0, 120)
 
-const initialPagePageWidth = getInitialNumber('bd-page-page-width', 0, 0, 1800)
-const initialPageHorizontalPadding = getInitialNumber('bd-page-horizontal-padding', 40, 0, 120)
-const initialPageVerticalPadding = getInitialNumber('bd-page-vertical-padding', 28, 0, 120)
-const initialPagePageColumns = getInitialNumber('bd-page-columns', 2, 1, 3)
-const initialColumnGapPage = getInitialNumber('bd-column-gap', 5, 0, 15)
+const initialPagePageWidth = getInitialNumber('bd-page-page-width', READING_PROFILE_DEFAULTS.pagePageWidth, 0, 1800)
+const initialPageHorizontalPadding = getInitialNumber('bd-page-horizontal-padding', READING_PROFILE_DEFAULTS.pageHorizontalPadding, 0, 120)
+const initialPageVerticalPadding = getInitialNumber('bd-page-vertical-padding', READING_PROFILE_DEFAULTS.pageVerticalPadding, 0, 120)
+const initialPagePageColumns = getInitialNumber('bd-page-columns', READING_PROFILE_DEFAULTS.pagePageColumns, 1, 3)
+const initialColumnGapPage = getInitialNumber('bd-column-gap', READING_PROFILE_DEFAULTS.columnGapPage, 0, 15)
 
 const initialPageWidth = initialReadingMode === 'page' ? initialPagePageWidth : initialScrollPageWidth
 const initialHorizontalPadding = initialReadingMode === 'page' ? initialPageHorizontalPadding : initialScrollHorizontalPadding
@@ -667,13 +667,13 @@ const initialVerticalPadding = initialReadingMode === 'page' ? initialPageVertic
 export const useUiStore = create<UiState>((set, get) => ({
   systemTheme: getEffectiveTheme(),
   readingThemeMode: getInitialReadingThemeMode(),
-  readingThemeId: getInitial<string>('bd-read-theme', 'paper'),
-  lightReadingThemeId: getInitial<string>('bd-read-theme-light', 'paper'),
-  darkReadingThemeId: 'night',
-  lightPaletteId: null,
-  darkPaletteId: null,
-  appearanceCssMode: 'follow',
-  appearanceCssId: null,
+  readingThemeId: getInitial<string>('bd-read-theme', READING_PROFILE_DEFAULTS.readingThemeId),
+  lightReadingThemeId: getInitial<string>('bd-read-theme-light', READING_PROFILE_DEFAULTS.lightReadingThemeId),
+  darkReadingThemeId: READING_PROFILE_DEFAULTS.darkReadingThemeId,
+  lightPaletteId: READING_PROFILE_DEFAULTS.lightPaletteId,
+  darkPaletteId: READING_PROFILE_DEFAULTS.darkPaletteId,
+  appearanceCssMode: READING_PROFILE_DEFAULTS.appearanceCssMode,
+  appearanceCssId: READING_PROFILE_DEFAULTS.appearanceCssId,
   highlightAdds: [],
   highlightRemoves: [],
   personalThemeLibrary: initialThemeLibrary,
@@ -685,20 +685,20 @@ export const useUiStore = create<UiState>((set, get) => ({
   readerThemeOverrideId: null,
   readerThemeTrialBookKey: null,
   readerThemeTrial: null,
-  fontFamily: getInitial<FontFamily>('bd-font-family', 'sans-serif'),
-  cjkFontFamily: getInitial<FontFamily>('bd-cjk-font-family', 'sans-serif'),
+  fontFamily: getInitial<FontFamily>('bd-font-family', READING_PROFILE_DEFAULTS.fontFamily),
+  cjkFontFamily: getInitial<FontFamily>('bd-cjk-font-family', READING_PROFILE_DEFAULTS.cjkFontFamily),
   fontPreferences: {},
   fontOrder: [],
-  fontSize: getInitialNumber('bd-font-size', 18, 12, 64),
-  fontWeight: getInitialNumber('bd-font-weight', 400, 100, 900),
-  lineHeight: getInitialNumber('bd-line-height', 1.8, 1.2, 2.5),
-  paragraphSpacing: getInitialNumber('bd-paragraph-spacing', 0.5, 0, 3),
+  fontSize: getInitialNumber('bd-font-size', READING_PROFILE_DEFAULTS.fontSize, 12, 64),
+  fontWeight: getInitialNumber('bd-font-weight', READING_PROFILE_DEFAULTS.fontWeight, 100, 900),
+  lineHeight: getInitialNumber('bd-line-height', READING_PROFILE_DEFAULTS.lineHeight, 1.2, 2.5),
+  paragraphSpacing: getInitialNumber('bd-paragraph-spacing', READING_PROFILE_DEFAULTS.paragraphSpacing, 0, 3),
   chapterTitleAlign: getInitial<ParagraphStyle['chapterTitleAlign']>('bd-chapter-title-align', READING_PROFILE_DEFAULTS.chapterTitleAlign),
   chapterTitleSize: getInitialNumber('bd-chapter-title-size', READING_PROFILE_DEFAULTS.chapterTitleSize, 1, 2),
   chapterTitleTopSpacing: getInitialNumber('bd-chapter-title-top-spacing', READING_PROFILE_DEFAULTS.chapterTitleTopSpacing, 0, 6),
   chapterTitleBottomSpacing: getInitialNumber('bd-chapter-title-bottom-spacing', READING_PROFILE_DEFAULTS.chapterTitleBottomSpacing, 0, 6),
-  letterSpacing: getInitialNumber('bd-letter-spacing', 0, -1, 3),
-  indent: getInitialNumber('bd-indent', 2, 0, 4),
+  letterSpacing: getInitialNumber('bd-letter-spacing', READING_PROFILE_DEFAULTS.letterSpacing, -1, 3),
+  indent: getInitialNumber('bd-indent', READING_PROFILE_DEFAULTS.indent, 0, 4),
 
   pageWidth: initialPageWidth,
   horizontalPadding: initialHorizontalPadding,
@@ -715,10 +715,10 @@ export const useUiStore = create<UiState>((set, get) => ({
   pagePageColumns: initialPagePageColumns,
   columnGapPage: initialColumnGapPage,
 
-  textAlignJustify: getInitialBoolean('bd-text-align-justify', false),
+  textAlignJustify: getInitialBoolean('bd-text-align-justify', READING_PROFILE_DEFAULTS.textAlignJustify),
   cleanReading: READING_PROFILE_DEFAULTS.cleanReading,
-  overrideBookFont: getInitialBoolean('bd-override-book-font', false),
-  overrideBookLayout: getInitialBoolean('bd-override-book-layout', false),
+  overrideBookFont: getInitialBoolean('bd-override-book-font', READING_PROFILE_DEFAULTS.overrideBookFont),
+  overrideBookLayout: getInitialBoolean('bd-override-book-layout', READING_PROFILE_DEFAULTS.overrideBookLayout),
   revealHidden: false,
   revealHiddenUserId: null,
   bindRevealHiddenUser: (userId) => {
@@ -732,22 +732,22 @@ export const useUiStore = create<UiState>((set, get) => ({
     set({ revealHiddenUserId: userId, revealHidden })
   },
   readingMode: initialReadingMode,
-  showHeader: getInitialBoolean('bd-show-header', true),
-  showFooter: getInitialBoolean('bd-show-footer', true),
-  showFriendIdeas: getInitialBoolean('bd-show-friend-ideas', true),
-  ideaDisplayMode: getInitial<IdeaDisplayMode>('bd-idea-display-mode', 'sidebar'),
-  chineseConversion: getInitial<ChineseConversion>('bd-chinese-conversion', 'off'),
-  continuousScroll: getInitial<ContinuousScroll>('bd-continuous-scroll', 'off'),
-  pageAnimation: getInitialBoolean('bd-page-animation', true),
-  autoMarkSelection: getInitialBoolean('bd-auto-mark-selection', false),
+  showHeader: getInitialBoolean('bd-show-header', READING_PROFILE_DEFAULTS.showHeader),
+  showFooter: getInitialBoolean('bd-show-footer', READING_PROFILE_DEFAULTS.showFooter),
+  showFriendIdeas: getInitialBoolean('bd-show-friend-ideas', READING_PROFILE_DEFAULTS.showFriendIdeas),
+  ideaDisplayMode: getInitial<IdeaDisplayMode>('bd-idea-display-mode', 'modal'),
+  chineseConversion: getInitial<ChineseConversion>('bd-chinese-conversion', READING_PROFILE_DEFAULTS.chineseConversion),
+  continuousScroll: getInitial<ContinuousScroll>('bd-continuous-scroll', READING_PROFILE_DEFAULTS.continuousScroll),
+  pageAnimation: getInitialBoolean('bd-page-animation', READING_PROFILE_DEFAULTS.pageAnimation),
+  autoMarkSelection: getInitialBoolean('bd-auto-mark-selection', READING_PROFILE_DEFAULTS.autoMarkSelection),
   clickAreaMode: getInitialClickAreaMode(),
-  headerLeft: getInitial<MarginalField>('bd-header-left', 'bookTitle'),
-  headerCenter: getInitial<MarginalField>('bd-header-center', 'none'),
-  headerRight: getInitial<MarginalField>('bd-header-right', 'none'),
-  footerLeft: getInitial<MarginalField>('bd-footer-left', 'chapter'),
-  footerCenter: getInitial<MarginalField>('bd-footer-center', 'none'),
-  footerRight: getInitial<MarginalField>('bd-footer-right', 'bookProgress'),
-  marginalFontSize: getInitialNumber('bd-marginal-font-size', 0, 0, 24),
+  headerLeft: getInitial<MarginalField>('bd-header-left', READING_PROFILE_DEFAULTS.headerLeft),
+  headerCenter: getInitial<MarginalField>('bd-header-center', READING_PROFILE_DEFAULTS.headerCenter),
+  headerRight: getInitial<MarginalField>('bd-header-right', READING_PROFILE_DEFAULTS.headerRight),
+  footerLeft: getInitial<MarginalField>('bd-footer-left', READING_PROFILE_DEFAULTS.footerLeft),
+  footerCenter: getInitial<MarginalField>('bd-footer-center', READING_PROFILE_DEFAULTS.footerCenter),
+  footerRight: getInitial<MarginalField>('bd-footer-right', READING_PROFILE_DEFAULTS.footerRight),
+  marginalFontSize: getInitialNumber('bd-marginal-font-size', READING_PROFILE_DEFAULTS.marginalFontSize, 0, 24),
   readingTimerMode: getInitialTimerMode(),
   statsModuleOrder: getInitialStatsModuleOrder(),
   statsHiddenModules: getInitialStatsHiddenModules(),
@@ -779,13 +779,13 @@ export const useUiStore = create<UiState>((set, get) => ({
   sortOrder: getInitial<string>('bd-sort-order', 'desc') === 'asc' ? ('asc' as const) : ('desc' as const),
   view: getInitial<string>('bd-library-view', 'grid') === 'list' ? ('list' as const) : ('grid' as const),
   toolbarLocked: getInitialBoolean('bd-reader-toolbar-locked', true),
-  pinnedSidebarWidth: getInitialNumber('bd-sidebar-width-pinned', getInitialNumber('bd-sidebar-width', 288, 200, 640), 200, 640),
-  floatingSidebarWidth: getInitialNumber('bd-sidebar-width-floating', getInitialNumber('bd-sidebar-width', 288, 200, 640), 200, 640),
+  pinnedSidebarWidth: getInitialNumber('bd-sidebar-width-pinned', getInitialNumber('bd-sidebar-width', 260, 200, 640), 200, 640),
+  floatingSidebarWidth: getInitialNumber('bd-sidebar-width-floating', getInitialNumber('bd-sidebar-width', 240, 200, 640), 200, 640),
   sidebarWidth: getInitialBoolean('bd-reader-toolbar-locked', true)
-    ? getInitialNumber('bd-sidebar-width-pinned', getInitialNumber('bd-sidebar-width', 288, 200, 640), 200, 640)
-    : getInitialNumber('bd-sidebar-width-floating', getInitialNumber('bd-sidebar-width', 288, 200, 640), 200, 640),
-  ideaSidebarWidth: getInitialNumber('bd-idea-sidebar-width', 380, 260, 720),
-  sidebarRememberedOpen: getInitialBoolean('bd-reader-sidebar-open', true),
+    ? getInitialNumber('bd-sidebar-width-pinned', getInitialNumber('bd-sidebar-width', 260, 200, 640), 200, 640)
+    : getInitialNumber('bd-sidebar-width-floating', getInitialNumber('bd-sidebar-width', 240, 200, 640), 200, 640),
+  ideaSidebarWidth: getInitialNumber('bd-idea-sidebar-width', 350, 260, 720),
+  sidebarRememberedOpen: getInitialBoolean('bd-reader-sidebar-open', false),
   navTabRemembered: getInitialNavTab(),
 
   setCoverFit: (coverFit) => {

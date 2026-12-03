@@ -261,8 +261,8 @@ struct ReaderAppearanceSnapshot {
         letterSpacing = Self.double(values["letterSpacing"]) ?? 0
         indent = Self.double(values["indent"]) ?? 2
         textAlignJustify = values["textAlignJustify"] as? Bool ?? true
-        horizontalPadding = Self.double(values["horizontalPadding"]) ?? 16
-        verticalPadding = Self.double(values["verticalPadding"]) ?? 12
+        horizontalPadding = Self.double(values["horizontalPadding"]) ?? 8
+        verticalPadding = Self.double(values["verticalPadding"]) ?? 0
         pageWidth = Self.double(values["pageWidth"]) ?? 0
         chapterTitleAlign = (values["chapterTitleAlign"] as? String).flatMap(ReaderChapterTitleAlign.init(rawValue:)) ?? .start
         chapterTitleSize = Self.double(values["chapterTitleSize"]) ?? 1.4
@@ -272,14 +272,14 @@ struct ReaderAppearanceSnapshot {
 
         scrolling = values["scrolling"] as? Bool ?? fallbackAppearance.scrolling
         pageAnimation = values["pageAnimation"] as? Bool ?? true
-        showHeader = values["showHeader"] as? Bool ?? fallbackShowHeaderFooter
-        headerLeft = (values["headerLeft"] as? String).flatMap(ReaderMarginalField.init(rawValue:)) ?? .chapter
+        showHeader = values["showHeader"] as? Bool ?? false
+        headerLeft = (values["headerLeft"] as? String).flatMap(ReaderMarginalField.init(rawValue:)) ?? .none
         headerCenter = (values["headerCenter"] as? String).flatMap(ReaderMarginalField.init(rawValue:)) ?? .none
         headerRight = (values["headerRight"] as? String).flatMap(ReaderMarginalField.init(rawValue:)) ?? .none
         showFooter = values["showFooter"] as? Bool ?? fallbackShowHeaderFooter
-        footerLeft = (values["footerLeft"] as? String).flatMap(ReaderMarginalField.init(rawValue:)) ?? .bookProgress
-        footerCenter = (values["footerCenter"] as? String).flatMap(ReaderMarginalField.init(rawValue:)) ?? .none
-        footerRight = (values["footerRight"] as? String).flatMap(ReaderMarginalField.init(rawValue:)) ?? .time
+        footerLeft = (values["footerLeft"] as? String).flatMap(ReaderMarginalField.init(rawValue:)) ?? .none
+        footerCenter = (values["footerCenter"] as? String).flatMap(ReaderMarginalField.init(rawValue:)) ?? .chapter
+        footerRight = (values["footerRight"] as? String).flatMap(ReaderMarginalField.init(rawValue:)) ?? .none
         marginalFontSize = Self.int(values["marginalFontSize"]) ?? 0
         self.chineseConversion = (values["chineseConversion"] as? String)
             .flatMap(ReaderControls.ChineseConversion.init(rawValue:)) ?? chineseConversion
