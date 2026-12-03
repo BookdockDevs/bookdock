@@ -2,6 +2,35 @@
 
 All notable changes to Bookdock are documented here.
 
+## [0.8.13] - 2026-12-04
+
+### Highlights
+
+- Reopen Bookdock in a new tab while offline and keep reading books stored on your device.
+- Preview 11 built-in Chinese fonts in their own typefaces and download your favorites for offline reading.
+
+### Added
+
+- After Bookdock has loaded online, the Web app can reopen the shelf, reading archive, settings, and device books while offline. This works on production sites over HTTPS and on localhost.
+- Built-in fonts work online without downloading. Download a font to use it offline, cancel a download in progress, or remove the offline copy from Settings.
+- The download dialog shows transferred size and percentage when available, elapsed time while an export is being prepared, and progress when packaging multiple books as a ZIP. You can cancel from the dialog.
+
+### Changed
+
+- The default private shelf and reader make fewer requests on opening. Notifications, statistics, and library sync load after the first screen. The reader prioritizes the current chapter and reuses it when it has already been fetched.
+- Book notes and reviews in the reading archive load in pages and show totals for the whole book. The archive overview loads the current and previous periods together.
+- Repeating an EPUB export of an unchanged TXT book reuses the generated file.
+- The Web reader defaults to 24px text, 1.8 line height, 0.5 letter spacing, and 40px vertical page padding. The left header is blank and reading statistics on the main shelf are off by default. Existing reading preferences are preserved.
+- Signed-in users can keep using the device shelf, reading archive, settings, and device books offline even when guest access is disabled. Unauthenticated visitors are still directed to sign in when guest access is off, and server content continues to follow the instance’s access settings.
+
+### Removed
+
+- Removed Literata and the English serif and sans-serif options from font pickers and share cards. Existing references fall back to the system sans-serif font.
+
+### Fixed
+
+- Setting paragraph spacing below 1em in the reader now reduces the gap between paragraphs.
+
 ## [0.8.12] - 2026-12-03
 
 ### Changed
@@ -1515,6 +1544,35 @@ All notable changes to Bookdock are documented here.
 - This release does not include an in-app backup center or online restore.
 
 ## 中文
+
+### [0.8.13] - 2026-12-04
+
+#### 亮点
+
+- 断网后也能在新标签页重新打开书坞，继续阅读已保存在本机的书籍。
+- 11 款内置中文字体均可用自身字形预览，喜欢的字体可下载到本机离线使用。
+
+#### 新增
+
+- 联网打开过书坞后，Web 端可以离线重新打开书架、阅读档案、设置和本机书籍。适用于通过 HTTPS 或 localhost 访问的正式部署。
+- 内置字体可以直接在线使用，也可以下载到本机离线使用。下载途中可取消，下载完成后可在设置中移除离线副本。
+- 下载弹窗会在可用时显示已传输大小和百分比，准备导出时显示等待时间，多本书打包为 ZIP 时显示打包进度。下载可直接在弹窗中取消。
+
+#### 优化
+
+- 默认私人书架和阅读器打开时需要的请求更少。通知、统计和书库同步在首屏之后加载。阅读器优先加载当前章节，已经取过的章节会直接复用。
+- 阅读档案中的单书笔记和书评分页加载，标签页显示整本书的总数。档案总览一次加载当前和上一周期的统计。
+- 未修改的 TXT 书籍再次导出为 EPUB 时，会复用已经生成的文件。
+- Web 阅读器默认使用 24px 字号、1.8 倍行高、0.5 字距和 40px 页面上下留白，页眉左侧默认留空。书架首页的阅读统计默认关闭。已保存的阅读设置会保留。
+- 即使实例关闭了访客访问，已登录用户在断网或实例不可达时仍可打开本机书架、阅读档案、设置和本机书籍；未登录访客在关闭访客访问时仍会跳转到登录页，服务端内容继续按实例的访问权限开放。
+
+#### 移除
+
+- 字体选择器和分享卡移除了 Literata、英文衬线和英文无衬线选项。此前使用这些字体的内容会改用系统无衬线字体。
+
+#### 修复
+
+- 阅读器的段间距设为低于 1em 时，段落之间的空白现在会相应缩小。
 
 ### [0.8.12] - 2026-12-03
 
