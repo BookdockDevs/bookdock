@@ -9,7 +9,7 @@ export function useUnreadNotifications() {
   const user = useAuthStore((state) => state.user)
   return useQuery({
     queryKey: ['notifications', user?.id, 'unread'],
-    queryFn: () => apiGet<{ data: NotificationUnreadSummary }>('/notifications/unread'),
+    queryFn: ({ signal }) => apiGet<{ data: NotificationUnreadSummary }>('/notifications/unread', { signal, priority: 'background' }),
     enabled: Boolean(user), staleTime: 10_000, refetchInterval: 30_000, refetchOnWindowFocus: true,
   })
 }
@@ -18,7 +18,7 @@ export function useNotifications(page: number) {
   const user = useAuthStore((state) => state.user)
   return useQuery({
     queryKey: ['notifications', user?.id, 'page', page],
-    queryFn: () => apiGet<{ data: NotificationPage }>(`/notifications?page=${page}`),
+    queryFn: ({ signal }) => apiGet<{ data: NotificationPage }>(`/notifications?page=${page}`, { signal, priority: 'interactive' }),
     enabled: Boolean(user), staleTime: 30_000,
   })
 }
@@ -27,7 +27,7 @@ export function useInfiniteNotifications(unreadOnly: boolean, enabled = true) {
   const user = useAuthStore((state) => state.user)
   return useInfiniteQuery({
     queryKey: ['notifications', user?.id, 'drawer', unreadOnly],
-    queryFn: ({ pageParam }) => apiGet<{ data: NotificationPage }>(`/notifications?page=${pageParam}${unreadOnly ? '&unread=true' : ''}`),
+    queryFn: ({ pageParam, signal }) => apiGet<{ data: NotificationPage }>(`/notifications?page=${pageParam}${unreadOnly ? '&unread=true' : ''}`, { signal, priority: 'interactive' }),
     initialPageParam: 1,
     getNextPageParam: (lastPage) => lastPage.data.hasMore ? lastPage.data.page + 1 : undefined,
     enabled: Boolean(user && enabled), staleTime: 30_000,
@@ -38,7 +38,7 @@ export function useNotificationTarget(id?: string) {
   const user = useAuthStore((state) => state.user)
   return useQuery({
     queryKey: ['notifications', user?.id, 'target', id],
-    queryFn: () => apiGet<{ data: NotificationTarget }>(`/notifications/${encodeURIComponent(id!)}/target`),
+    queryFn: ({ signal }) => apiGet<{ data: NotificationTarget }>(`/notifications/${encodeURIComponent(id!)}/target`, { signal, priority: 'interactive' }),
     enabled: Boolean(user && id), staleTime: 60_000,
   })
 }

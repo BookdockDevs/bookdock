@@ -404,6 +404,7 @@ final class AppModel {
     }
     private(set) var serverBooks: [ServerBook] = []
     private(set) var downloadedBooks: [ServerBook] = []
+    private(set) var cachedServerBooks: [RemoteReadingStore.CachedBook] = []
     private(set) var privateLibrary: ServerLibrary?
     private(set) var sharedLibraries: [ServerLibrary] = []
     private(set) var shelves: [ServerShelf] = []
@@ -465,6 +466,8 @@ final class AppModel {
     private var toastTask: Task<Void, Never>?
     private var catalogRequest: UUID?
     private var filterTask: Task<Void, Never>?
+    private var readerOpenTask: Task<Void, Never>?
+    private(set) var openingBookTitle: String?
     private enum ServerBookListing: Equatable {
         case none
         case mirror
@@ -583,9 +586,12 @@ final class AppModel {
         let device = deviceBooks.filter { deviceTaxonomy.visibleIDs.contains($0.id.uuidString) }
             .map { LibraryBookItem.device($0, readStatus: deviceReadStatuses[$0.id] ?? .idle) }
         let cached = Dictionary(downloadedBooks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let localProgress = Dictionary((downloadedBooks + cachedServerBooks.map(\.book)).map { ($0.id, $0) },
+                                       uniquingKeysWith: { first, _ in first })
         let online = Set(serverRecentBooks.map(\.id))
-        let onlineRows = serverRecentBooks.map { mergingDownloadProgress(into: $0, from: cached[$0.id]) }
-        let remote = (onlineRows + downloadedBooks.filter { !online.contains($0.id) })
+        let onlineRows = serverRecentBooks.map { mergingDownloadProgress(into: $0, from: localProgress[$0.id]) }
+        let locallyRead = cachedServerBooks.map(\.book).filter { !online.contains($0.id) && cached[$0.id] == nil }
+        let remote = (onlineRows + downloadedBooks.filter { !online.contains($0.id) } + locallyRead)
             .map { LibraryBookItem.server($0, downloaded: cached[$0.id] != nil) }
         return Array((device + remote).filter { $0.progress != nil && $0.readStatus == .reading }
             .sorted { ($0.lastReadAt ?? 0, $0.id) > ($1.lastReadAt ?? 0, $1.id) }.prefix(8))
@@ -1650,16 +1656,19 @@ final class AppModel {
         if let connection = server {
             async let recent = connection.books(filter: BookQueryFilter(sortBy: .lastReadAt, sortOrder: .desc, readStatus: .reading), limit: 24)
             async let summary = connection.readingSummary(today: Self.today)
-            let result = try await (recent, summary)
+            let books = try await recent
             guard server === connection else { return }
-            serverRecentBooks = result.0
-            serverReadingSummary = result.1
+            serverRecentBooks = books
+            let stats = try await summary
+            guard server === connection else { return }
+            serverReadingSummary = stats
         }
         try refreshReadingSummary()
     }
 
     func storageUsage() throws -> (deviceBytes: Int64, downloadedBytes: Int64, downloads: [ServerBook]) {
-        (try DeviceLibrary.storageBytes(in: DeviceBook.library), try remoteStore?.storageBytes() ?? 0, downloadedBooks)
+        (try DeviceLibrary.storageBytes(in: DeviceBook.library),
+         cachedServerBooks.reduce(0) { $0 + $1.bytes }, cachedServerBooks.map(\.book))
     }
 
     private func reloadDeviceCatalog(showHidden: Bool? = nil) throws {
@@ -2142,6 +2151,8 @@ final class AppModel {
     }
 
     private func resetAccountState() {
+        cancelReaderOpen()
+        if case .server? = publication?.content { publication = nil }
         self.server?.clearSessionReads()
         self.remoteStore?.stop()
         self.filterTask?.cancel()
@@ -2151,6 +2162,7 @@ final class AppModel {
         self.refreshing = false
         self.remoteStore = nil
         self.downloadedBooks = []
+        self.cachedServerBooks = []
         self.server = nil
         self.serverBooks = []
         self.privateLibrary = nil
@@ -2185,6 +2197,50 @@ final class AppModel {
 
     func refreshAll() async throws {
         guard let server else { return }
+        let showHidden = showsHiddenBooks
+        if activeLibrary == nil, !viewingRecentlyDeleted, let home = try? await server.catalogHome(showHidden: showHidden) {
+            guard self.server === server, !Task.isCancelled, activeLibrary == nil, !viewingRecentlyDeleted else { return }
+            activeAccount = home.session
+            instance = home.instance
+            serverPreferences = home.settings
+            let homes = home.libraries
+            if let fetched = homes.first(where: { $0.type == "private" }), let current = privateLibrary,
+               current.id == fetched.id, (current.updatedAt ?? 0) > (fetched.updatedAt ?? 0) {
+                var library = fetched
+                library.name = current.name
+                library.updatedAt = current.updatedAt
+                privateLibrary = library
+            } else {
+                privateLibrary = homes.first { $0.type == "private" }
+            }
+            sharedLibraries = homes.filter { $0.type == "shared" }
+            shelves = home.shelves
+            categories = home.categories
+            visiblePrivateCategories = home.visibleCategories
+            tags = home.tags
+            visiblePrivateTags = home.visibleTags
+            loadedDirectoryID = privateLibrary?.id
+            serverRecentBooks = home.recent.filter(\.readable)
+            cacheLibraries(for: server.account)
+            try reloadDeviceCatalog()
+            try refreshDownloads()
+            let defaultFilter = BookQueryFilter(sortBy: .lastReadAt, sortOrder: .desc, showHidden: showHidden)
+            if serverBooks.isEmpty && currentQueryFilter == defaultFilter {
+                serverBooks = home.books.data.filter(\.readable)
+                serverBookListing = .paginated(defaultFilter)
+            }
+            async let stats = try? server.readingSummary(today: Self.today)
+            async let appVersion = try? server.versionInfo()
+            try await reloadActiveContext(using: server, includeDirectory: false)
+            let background = await (stats, appVersion)
+            guard self.server === server, !Task.isCancelled else { return }
+            serverReadingSummary = background.0 ?? serverReadingSummary
+            instanceVersion = background.1?.version ?? instanceVersion
+            try refreshReadingSummary()
+            return
+        }
+        try Task.checkCancellation()
+        guard self.server === server else { return }
         async let libsTask = server.allLibraries()
         async let shelvesTask = server.shelves(showHidden: true)
         let libs = try await libsTask
@@ -2440,6 +2496,7 @@ final class AppModel {
     }
 
     func openBook(_ item: LibraryBookItem, archiveMark: ArchiveMarkItem?) {
+        cancelReaderOpen()
         switch item {
         case .device(let book, _):
             guard let fresh = try? DeviceLibrary.book(book.id), fresh.deletedAt == nil, fresh.catalogRemoved != true else { return }
@@ -2454,16 +2511,46 @@ final class AppModel {
             ))
         case .server(let book, _):
             guard let server, let remoteStore else { return }
-            Task {
-                await runBusy {
+            openingBookTitle = book.title
+            readerOpenTask = Task {
+                defer {
+                    if !Task.isCancelled {
+                        openingBookTitle = nil
+                        readerOpenTask = nil
+                    }
+                }
+                do {
                     var pub = try await remoteStore.open(book, from: server)
+                    var presented = false
+                    defer {
+                        if !presented, let directory = pub.temporaryDirectory {
+                            try? FileManager.default.removeItem(at: directory)
+                        }
+                    }
+                    try Task.checkCancellation()
                     guard self.server === server else { throw CancellationError() }
                     pub.startAnchor = archiveMark?.navigation(in: pub.content.revisionID)
                     if archiveMark != nil && pub.startAnchor == nil { throw ReaderServiceError.unavailable }
                     self.open(pub)
+                    presented = true
+                } catch {
+                    if !Task.isCancelled && self.server === server && !(error is CancellationError) {
+                        alertMessage = error.localizedDescription
+                    }
                 }
             }
         }
+    }
+
+    private func cancelReaderOpen() {
+        readerOpenTask?.cancel()
+        readerOpenTask = nil
+        openingBookTitle = nil
+    }
+
+    func dismissReader() {
+        cancelReaderOpen()
+        publication = nil
     }
 
     func downloadBook(_ book: ServerBook) {
@@ -2472,16 +2559,28 @@ final class AppModel {
             await runBusy {
                 try await remoteStore.download(book, from: server)
                 try self.refreshDownloads()
+                try await self.refreshCachedServerBooks()
                 self.showToast(.success, bookDockText("已下载《\(book.title)》供离线阅读"))
             }
         }
     }
 
     func removeDownload(_ book: ServerBook) {
+        clearCachedBooks([book])
+    }
+
+    func clearCachedBooks(_ books: [ServerBook]) {
+        guard let remoteStore else { return }
         Task {
             await runBusy {
-                try self.remoteStore?.removeDownload(book.id)
+                for book in books {
+                    guard self.remoteStore === remoteStore else { return }
+                    try await remoteStore.removeDownload(book.id)
+                }
+                guard self.remoteStore === remoteStore else { return }
+                self.server?.discardPublicationEntries()
                 try self.refreshDownloads()
+                try await self.refreshCachedServerBooks()
             }
         }
     }
@@ -2602,8 +2701,9 @@ final class AppModel {
                     }
                 }
             }
-            try remoteStore?.removeDownload(book.id)
+            try await remoteStore?.removeDownload(book.id)
             try refreshDownloads()
+            try await refreshCachedServerBooks()
             serverBooks.removeAll { $0.id == book.id }
             serverRecentBooks.removeAll { $0.id == book.id }
         }
@@ -2636,8 +2736,9 @@ final class AppModel {
             guard let connection = server, let deletedAt = book.deletedAt else { throw ServerError.status(403) }
             try await connection.permanentlyDeleteBook(book.id, deletedAt: deletedAt)
             guard server === connection else { return }
-            try remoteStore?.removeDownload(book.id)
+            try await remoteStore?.removeDownload(book.id)
             try refreshDownloads()
+            try await refreshCachedServerBooks()
         }
         try await refreshRecentlyDeleted()
     }
@@ -2675,7 +2776,7 @@ final class AppModel {
     }
 
     func closeReader() {
-        publication = nil
+        dismissReader()
         if let temporaryDirectory {
             try? FileManager.default.removeItem(at: temporaryDirectory)
         }
@@ -2683,7 +2784,10 @@ final class AppModel {
         reloadDeviceBooks()
         if server != nil {
             try? refreshDownloads()
-            Task { try? await refreshReadingHome() }
+            Task {
+                try? await refreshCachedServerBooks()
+                try? await refreshReadingHome()
+            }
         }
     }
 
@@ -2753,10 +2857,18 @@ final class AppModel {
             }
         }
         try refreshDownloads()
+        Task { try? await refreshCachedServerBooks() }
     }
 
     private func refreshDownloads() throws {
         downloadedBooks = try remoteStore?.downloads() ?? []
+    }
+
+    func refreshCachedServerBooks() async throws {
+        guard let remoteStore else { return }
+        let books = try await remoteStore.cachedBooks()
+        guard self.remoteStore === remoteStore else { return }
+        cachedServerBooks = books
     }
 
     private func runBusy(_ operation: @escaping () async throws -> Void) async {
@@ -2854,6 +2966,11 @@ extension AppModel {
 
         model.serverBooks = books
         model.downloadedBooks = [books[0], books[2]]
+        model.cachedServerBooks = [
+            .init(book: books[0], bytes: 1024 * 1024, isComplete: true),
+            .init(book: books[1], bytes: 128 * 1024, isComplete: false),
+            .init(book: books[2], bytes: 2 * 1024 * 1024, isComplete: true),
+        ]
         model.sharedLibraries = [
             ServerLibrary(id: "lib-1", name: "技术共读库", type: "shared", workCount: 38),
             ServerLibrary(id: "lib-2", name: "科幻书友会", type: "shared", workCount: 124),
@@ -3346,9 +3463,10 @@ extension AppModel {
                 recentlyDeleted.removeAll { updated.contains($0.id) }
                 if case .purge = action {
                     for item in remote where updated.contains(item.id) {
-                        if let book = item.serverBook { try? remoteStore?.removeDownload(book.id) }
+                        if let book = item.serverBook, server === connection { try? await remoteStore?.removeDownload(book.id) }
                     }
                     try? refreshDownloads()
+                    try? await refreshCachedServerBooks()
                 }
                 try? await refreshRecentlyDeleted()
             } else if activeLibrary == nil, !viewingRecentlyDeleted {
@@ -3402,11 +3520,12 @@ extension AppModel {
         if self.server === connection, connection?.account == account {
             let removed = Set(result.succeeded)
             for book in privateBooks where removed.contains("server:" + book.id) {
-                try? remoteStore?.removeDownload(book.id)
+                if server === connection { try? await remoteStore?.removeDownload(book.id) }
             }
             serverBooks.removeAll { removed.contains("server:" + $0.id) }
             serverRecentBooks.removeAll { removed.contains("server:" + $0.id) }
             try? refreshDownloads()
+            try? await refreshCachedServerBooks()
         }
         reloadDeviceBooks()
         if self.server === connection, connection?.account == account {

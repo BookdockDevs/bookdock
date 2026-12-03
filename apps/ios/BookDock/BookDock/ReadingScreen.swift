@@ -28,6 +28,7 @@ struct ReadingScreen: View {
     @State private var initialized = false
     @State private var failure: String?
     @State private var notice: String?
+    @State private var navigationFailed = false
     @State private var panel: Panel?
     @State private var chromeVisible = false
     @State private var records = ReaderDeviceRecords()
@@ -57,6 +58,7 @@ struct ReadingScreen: View {
     @State private var manualStartAnchor: ReaderAnchor?
     @State private var replacementRules: [ReaderReplacementRule]?
     @State private var replacementVersion = 0
+    @State private var recoveredContentProcess = false
     @State private var speechState: ReaderSpeech.State = .idle
     @State private var pendingTime: ReaderTime?
     @State private var timeZone = TimeZone.current
@@ -199,7 +201,7 @@ struct ReadingScreen: View {
         ZStack {
             background.ignoresSafeArea()
 
-            if initialized {
+            if initialized && failure == nil {
                 PublicationReader(
                     publication: publication,
                     controls: controls,
@@ -209,8 +211,19 @@ struct ReadingScreen: View {
                     theme: theme,
                     server: server,
                     onFailure: { failure = $0 },
+                    onContentProcessTerminated: {
+                        guard failure == nil else { return }
+                        if recoveredContentProcess {
+                            controls.ready = false
+                            failure = bookDockText("阅读页面未能恢复，请重新打开书籍。")
+                            return
+                        }
+                        recoveredContentProcess = true
+                        controls.preparePublicationReload()
+                        replacementVersion += 1
+                    },
                     onTapZone: handleTapZone,
-                    onNavigationFailure: { notice = String(localized: "无法读取此章节，请重试。") },
+                    onNavigationFailure: { navigationFailed = true },
                     onInlineMediaFailure: { notice = String(localized: "无法播放此音频或视频。") },
                     onPlayMedia: { item in
                         pauseAutomatic()
@@ -477,7 +490,9 @@ struct ReadingScreen: View {
             controls.command("setPrefetchActive", scenePhase == .active)
             controls.applyAppearance(appearance, theme: theme)
             showMarks()
-            if isRemote && !publication.usingDownload {
+            let revisionAlreadySeen = progress?.progressRevisionId == publication.content.revisionID
+                && progress?.contentUpdateUnseen == false
+            if isRemote && !publication.usingDownload && !revisionAlreadySeen {
                 Task { @MainActor in
                     do { try await connection().acknowledgeReadRevision(publication.content) }
                     catch where BookDockServer.isTransportFailure(error) {}
@@ -709,6 +724,10 @@ struct ReadingScreen: View {
         .alert(bookDockText("书坞"), isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button(String(localized: "好"), role: .cancel) { notice = nil }
         } message: { Text(notice ?? "") }
+        .alert(bookDockText("无法读取此章节，请重试。"), isPresented: $navigationFailed) {
+            Button(bookDockText("重试")) { controls.command("retryNavigation", "") }
+            Button(bookDockText("取消"), role: .cancel) {}
+        }
     }
 
     @ViewBuilder
@@ -1289,6 +1308,22 @@ struct ReadingScreen: View {
         syncChineseConversionFromTheme(theme)
         initialized = true
         if let server {
+            if publication.refreshOpeningProgress {
+                do {
+                    try await remoteStore?.revalidateOpening(publication, from: server)
+                } catch let error as ServerError where [401, 403, 404].contains(error.httpStatus ?? 0) {
+                    controls.ready = false
+                    failure = error.localizedDescription
+                    return
+                } catch PublicationError.revision {
+                    notice = bookDockText("书籍已有新版本，下次打开时将使用新版本。")
+                    return
+                } catch where BookDockServer.isTransportFailure(error) || error is CancellationError {
+                    return
+                } catch {
+                    notice = error.localizedDescription
+                }
+            }
             let initialTheme = theme
             async let refreshTheme = server.readerTheme(for: publication.content)
             if !isRemote {
@@ -1301,7 +1336,6 @@ struct ReadingScreen: View {
                 _ = await refreshRules
                 return
             }
-            let initialReplacementVersion = replacementVersion
             async let refreshedReplacements = ReadingRules.replacements(for: publication.content, server: server)
             if !publication.usingDownload {
                 do {
@@ -1311,14 +1345,11 @@ struct ReadingScreen: View {
                     notice = error.localizedDescription
                 }
             }
-            if let refreshed = await refreshTheme, !Task.isCancelled {
+            if let refreshed = await refreshTheme, !Task.isCancelled, theme == initialTheme,
+               refreshed.chineseConversion == controls.chineseConversion {
                 theme = refreshed
-                syncChineseConversionFromTheme(refreshed)
             }
-            let rules = await refreshedReplacements
-            if !Task.isCancelled, readerVisible, initialReplacementVersion == replacementVersion {
-                applyReplacementRules(rules)
-            }
+            _ = await refreshedReplacements
         }
     }
 

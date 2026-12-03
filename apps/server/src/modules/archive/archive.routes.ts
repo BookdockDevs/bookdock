@@ -18,6 +18,21 @@ archiveRoutes.get('/overview', async (c) => {
   if (!user) return c.json({ error: { code: 'UNAUTHORIZED', message: 'Login required' } }, 401)
   const parsed = readingRangeSchema.safeParse(c.req.query())
   if (!parsed.success) throw new AppError('VALIDATION_ERROR')
+  const previousFrom = c.req.query('previousFrom')
+  const previousTo = c.req.query('previousTo')
+  if (previousFrom || previousTo) {
+    const prevParsed = readingRangeSchema.safeParse({
+      from: previousFrom,
+      to: previousTo,
+      timezone: parsed.data.timezone,
+    })
+    if (!prevParsed.success) throw new AppError('VALIDATION_ERROR')
+    const [current, previous] = await Promise.all([
+      getOverview(user.id, parsed.data),
+      getOverview(user.id, prevParsed.data),
+    ])
+    return c.json({ data: { ...current, previous } })
+  }
   return c.json({ data: await getOverview(user.id, parsed.data) })
 })
 
@@ -34,7 +49,20 @@ archiveRoutes.get('/books/:bookVersionId', async (c) => {
   if (!user) return c.json({ error: { code: 'UNAUTHORIZED', message: 'Login required' } }, 401)
   const parsed = readingRangeSchema.safeParse(c.req.query())
   if (!parsed.success) throw new AppError('VALIDATION_ERROR')
-  return c.json({ data: await getBookDetail(user.id, c.req.param('bookVersionId'), parsed.data) })
+  const rawType = c.req.query('type')
+  const type = rawType === 'all' || rawType === 'highlight' || rawType === 'bookmark' || rawType === 'idea' || rawType === 'review'
+    ? rawType : undefined
+  const rawSort = c.req.query('sort')
+  const sort = rawSort === 'time-asc' || rawSort === 'time-desc' ? rawSort : undefined
+  const rawPage = c.req.query('page')
+  const rawPageSize = c.req.query('pageSize')
+  const page = rawPage ? Number(rawPage) : undefined
+  const pageSize = rawPageSize ? Number(rawPageSize) : undefined
+  if ((page !== undefined && (!Number.isInteger(page) || page < 1))
+    || (pageSize !== undefined && (!Number.isInteger(pageSize) || pageSize < 1))) {
+    throw new AppError('VALIDATION_ERROR')
+  }
+  return c.json({ data: await getBookDetail(user.id, c.req.param('bookVersionId'), parsed.data, { type, sort, page, pageSize }) })
 })
 
 archiveRoutes.get('/books/:bookVersionId/cover', async (c) => {

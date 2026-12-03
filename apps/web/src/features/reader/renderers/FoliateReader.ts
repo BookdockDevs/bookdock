@@ -1273,6 +1273,35 @@ async function openManifestBook(
   }
 }
 
+async function loadFoliateScript(): Promise<any> {
+  if (typeof window === 'undefined') throw new Error('FoliateReader requires a browser environment')
+  const existing = (window as any).FoliateReader
+  if (existing) return existing
+  try {
+    const dynamicImport = new Function('url', 'return import(url)') as (url: string) => Promise<Record<string, unknown>>
+    const mod = await dynamicImport('/foliate-js/reader-entry.js')
+    const foliate = (window as any).FoliateReader ?? mod?.FoliateReader
+    if (!foliate) throw new Error('FoliateReader global not set — module may have thrown during evaluation')
+    return foliate
+  } catch (error) {
+    console.error('[FoliateReader] dynamic import error:', error)
+    throw error
+  }
+}
+
+export async function warmRemotePublication(
+  url: string, size: number | undefined, cleanReading: boolean, path: string | undefined, signal: AbortSignal,
+): Promise<void> {
+  const epoch = getSessionEpoch()
+  const foliate = await loadFoliateScript()
+  if (signal.aborted || epoch !== getSessionEpoch()) return
+  const book = await getParsedBook(url, foliate, size, cleanReading)
+  if (signal.aborted || epoch !== getSessionEpoch() || !path || !(book.contentSession instanceof ReaderContentSession)) return
+  if (book.sections?.some((section: { id: string }) => section.id === path)) {
+    await book.contentSession.loadText(path, 'foreground', signal)
+  }
+}
+
 function getParsedBook(url: string, foliate: any, bookSize?: number, cleanReading = false): Promise<any> {
   const cacheKey = `${url}\u0000${cleanReading ? 'clean' : 'normal'}`
   const cached = parseCache.get(cacheKey)
@@ -2455,7 +2484,7 @@ export class FoliateReader implements BookReader {
     // the view. Summary line below isolates a slow open.
     const tMount0 = performance.now()
     try {
-      const foliate = await this.loadFoliateScript()
+      const foliate = await loadFoliateScript()
       this.foliateOverlayer = foliate.Overlayer
       const FootnoteHandler = foliate.FootnoteHandler
       if (FootnoteHandler) {
@@ -2655,23 +2684,6 @@ export class FoliateReader implements BookReader {
       if (!this.destroyed) this.mountFailed = true
       console.error('[FoliateReader] mount error:', err)
       throw err
-    }
-  }
-
-  private async loadFoliateScript(): Promise<any> {
-    if (typeof window === 'undefined') throw new Error('FoliateReader requires a browser environment')
-    const existing = (window as any).FoliateReader
-    if (existing) return existing
-
-    try {
-      const dynamicImport = new Function('url', 'return import(url)') as (url: string) => Promise<Record<string, unknown>>
-      const mod = await dynamicImport('/foliate-js/reader-entry.js')
-      const fr = (window as any).FoliateReader ?? mod?.FoliateReader
-      if (!fr) throw new Error('FoliateReader global not set — module may have thrown during evaluation')
-      return fr
-    } catch (e) {
-      console.error('[FoliateReader] dynamic import error:', e)
-      throw e
     }
   }
 

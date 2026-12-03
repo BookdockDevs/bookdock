@@ -1,7 +1,7 @@
 import { Blob as NativeBlob } from 'node:buffer'
 
 import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest'
-import { act, cleanup, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { IDBFactory } from 'fake-indexeddb'
 import { useState } from 'react'
 import JSZip from 'jszip'
@@ -560,20 +560,15 @@ describe('SettingsPanel', () => {
     expect(useUiStore.getState().readingConfig).not.toContain('device-gone')
   })
 
-  it('hides never-fetched builtins from members of instances that keep resource uploads off', () => {
+  it('lets members select public built-in fonts when resource uploads are disabled', () => {
     useAuthStore.setState({ user: { id: 'reader', username: 'reader', role: 'user' } })
     mockInstanceInfo(false)
     render(<SettingsPanel />)
 
-    // No builtin is loaded in this environment: none of them appear
-    expect(within(primaryRow()).queryByText('霞鹜文楷')).not.toBeInTheDocument()
-    expect(within(primaryRow()).getByText('宋体')).toBeInTheDocument()
-
-    // The instance owner keeps the full catalog with download entries
-    cleanup()
-    useAuthStore.setState({ user: { id: 'owner', username: 'owner', role: 'owner' } })
-    render(<SettingsPanel />)
-    expect(within(primaryRow()).getByText('霞鹜文楷')).toBeInTheDocument()
+    const font = within(primaryRow()).getByRole('button', { name: '霞鹜文楷' })
+    fireEvent.click(font)
+    expect(font).toHaveAttribute('aria-pressed', 'true')
+    expect(useUiStore.getState().fontFamily).toBe('lxgw-wenkai')
   })
 
   it('click-area mode toggles between modes and deselects to none', () => {

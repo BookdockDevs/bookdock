@@ -118,7 +118,8 @@ export function useReplacements() {
 }
 
 /** All pattern rules (with per-book override applied) + the book's point patches */
-export function useBookReplacements(bookId: string | undefined, ref?: ClientBookRef | null) {
+export function useBookReplacements(bookId: string | undefined, ref?: ClientBookRef | null,
+  getOpeningReplacements?: (signal: AbortSignal) => Promise<TextReplacementRes[] | undefined>) {
   const source = useReplacementSource()
   // The book decides, not the surface it is shown on: a device book reads the
   // vault even when the reader is not the current context, and a server book
@@ -129,18 +130,21 @@ export function useBookReplacements(bookId: string | undefined, ref?: ClientBook
   const userId = useAuthStore((s) => s.user?.id ?? null)
   const key = scope ? ['client-replacements', scope.vaultId] : REPLACEMENTS_KEY
   return useQuery({
-    queryKey: [...key, 'book', bookId], networkMode: local || isCachedRemote ? 'always' : 'online',
+    queryKey: [...key, 'book', bookId], networkMode: local || isCachedRemote || getOpeningReplacements ? 'always' : 'online',
     queryFn: async ({ signal }) => {
       if (!local) {
         source.assertCurrent()
         try {
-          const result = await apiGet<ReplacementsCache>(`/replacements?bookId=${bookId}`)
+          const opening = await getOpeningReplacements?.(signal)
+          signal.throwIfAborted()
+          const result = opening ? { data: opening } : await apiGet<ReplacementsCache>(`/replacements?bookId=${bookId}`, signal)
           source.assertCurrent()
           if (bookId && isCachedRemote) {
             void remoteBookCache.updateCachedSnapshot(remoteCacheScopeKey(userId), bookId, (curr) => ({ ...curr, replacements: result.data })).catch(() => {})
           }
           return result
         } catch (error) {
+          signal.throwIfAborted()
           if (!isOfflineOrNetworkError(error) || !bookId) throw error
           const cached = await remoteBookCache.getBookRecord(remoteCacheScopeKey(userId), bookId).catch(() => null)
           if (!cached) throw error

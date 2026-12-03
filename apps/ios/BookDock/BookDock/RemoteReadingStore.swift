@@ -76,6 +76,7 @@ final class RemoteReadingStore: ObservableObject {
         var lastReadAt: Int?
         var automaticDraft: AutomaticReadingDraft?
         var annotationDeletions: [String: AnnotationDeletion]?
+        var observedRevision: String?
 
         mutating func settleAutomaticDraft(deviceID: String) {
             if let draft = automaticDraft, let time = draft.settled, !operations.contains(where: { $0.id == time.id }) {
@@ -107,11 +108,12 @@ final class RemoteReadingStore: ObservableObject {
         return id
     }
 
+    private var cacheScope: String { ReadingContent.hash([account.instance.absoluteString, account.id]) }
+
     private var directory: URL {
         let library = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let scope = ReadingContent.hash([account.instance.absoluteString, account.id])
         return library.appendingPathComponent("ServerReading", isDirectory: true)
-            .appendingPathComponent(scope, isDirectory: true)
+            .appendingPathComponent(cacheScope, isDirectory: true)
     }
 
     func stop() { active = false }
@@ -131,12 +133,33 @@ final class RemoteReadingStore: ObservableObject {
         }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
-    func storageBytes() throws -> Int64 {
-        try states().compactMap(\.download).reduce(0) { total, download in
-            let url = fileURL(download.file)
-            guard FileManager.default.fileExists(atPath: url.path) else { return total }
-            return total + Int64(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+    struct CachedBook: Identifiable {
+        var id: String { book.id }
+        let book: ServerBook
+        let bytes: Int64
+        let isComplete: Bool
+    }
+
+    func cachedBooks() async throws -> [CachedBook] {
+        let partial = await ReaderContentCache.shared.listings(scope: cacheScope)
+        let complete = try downloads().compactMap { book -> CachedBook? in
+            guard let download = try state(book.id).download,
+                  let bytes = try? fileURL(download.file).resourceValues(forKeys: [.fileSizeKey]).fileSize else { return nil }
+            return CachedBook(book: book, bytes: Int64(bytes), isComplete: true)
         }
+        let completeIDs = Set(complete.map(\.id))
+        let partialBooks = partial.compactMap { listing -> CachedBook? in
+            guard var book = try? JSONDecoder().decode(ServerBook.self, from: listing.book),
+                  !completeIDs.contains(book.id), let revision = book.revisionId else { return nil }
+            let content = ReadingContent.server(instance: account.instance, accountID: account.id, bookVersionID: book.id, revisionID: revision)
+            if let state = try? state(book.id), let (snapshot, pending) = try? snapshot(content) {
+                book.lastReadAt = max(book.lastReadAt ?? 0, state.lastReadAt ?? 0)
+                book.progress = pending?.fraction.map { $0 * 100 } ?? snapshot.progress?.percent ?? book.progress
+                book.readStatus = snapshot.records.status
+            }
+            return CachedBook(book: book, bytes: listing.bytes, isComplete: false)
+        }
+        return (complete + partialBooks).sorted { $0.book.title.localizedStandardCompare($1.book.title) == .orderedAscending }
     }
 
     func syncStatus() throws -> SyncStatus {
@@ -146,12 +169,16 @@ final class RemoteReadingStore: ObservableObject {
         }
     }
 
-    func removeDownload(_ bookID: String) throws {
+    func removeDownload(_ bookID: String) async throws {
+        try await ReaderContentCache.shared.remove(scope: cacheScope, book: ReadingContent.hash([bookID]))
         var book = try state(bookID)
         guard let download = book.download else { return }
+        let file = fileURL(download.file)
+        if FileManager.default.fileExists(atPath: file.path) {
+            try FileManager.default.removeItem(at: file)
+        }
         book.download = nil
         try save(book)
-        try? FileManager.default.removeItem(at: fileURL(download.file))
     }
 
     func download(_ book: ServerBook, from server: BookDockServer) async throws {
@@ -187,33 +214,98 @@ final class RemoteReadingStore: ObservableObject {
             throw error
         }
         if let previous { try? FileManager.default.removeItem(at: fileURL(previous.file)) }
+        try? await ReaderContentCache.shared.remove(scope: cacheScope, book: ReadingContent.hash([book.id]), fullDownload: true)
+        server.discardPublicationEntries()
     }
 
     func open(_ book: ServerBook, from server: BookDockServer) async throws -> ReadingPublication {
         try require(server)
+        let cache = ReaderContentCache.shared
+        let key = ReadingContent.hash([book.id])
+        let generation = await cache.generation(scope: cacheScope, book: key)
+        let cached = await cache.open(scope: cacheScope, book: key)
+        try Task.checkCancellation()
+        try require(server)
+        let local = try state(book.id)
+        let download = local.download
+        if let download, isOwned(download.book), download.book.revisionId == book.revisionId,
+           local.observedRevision == nil || local.observedRevision == download.book.revisionId,
+           var publication = downloadedPublication(download, offline: false) {
+            publication.refreshOpeningProgress = true
+            publication.revalidateOpeningAccess = true
+            publication.replacements = ReadingRules.cachedReplacements(for: publication.content, server: server)
+            return publication
+        }
+        if download == nil, let cached, let saved = try? JSONDecoder().decode(ServerBook.self, from: cached.book),
+           isOwned(saved), book.revisionId == nil || book.revisionId == cached.revision,
+           local.observedRevision == nil || local.observedRevision == cached.revision,
+           let content = try? server.readingContent(for: saved, accountID: account.id),
+           let manifest = server.cachedPublicationManifest(cached.manifest, content: content) {
+            return ReadingPublication(title: saved.title, content: content, readStatus: saved.readStatus, format: saved.format,
+                coverKey: saved.coverKey, manifest: manifest, cacheGeneration: generation, refreshOpeningProgress: true,
+                revalidateOpeningAccess: true, replacements: ReadingRules.cachedReplacements(for: content, server: server))
+        }
         do {
-            let detail = try await server.detail(for: book.id)
+            let cachedRevision = usableCachedRevision(download: download, partial: cached, server: server)
+            let opening = try await server.readerOpening(book.id, cachedRevision: cachedRevision)
+            try require(server)
+            let detail: ServerBook
+            if let opening { detail = opening.book }
+            else { detail = try await server.detail(for: book.id) }
             let content = try server.readingContent(for: detail, accountID: account.id)
-            if let download = try state(book.id).download, download.book.revisionId == detail.revisionId,
+            if let opening {
+                try recordOpeningProgress(opening.progress, content: content, status: detail.readStatus ?? .reading,
+                                          previousVersion: local.snapshot?.progress?.updatedAt)
+            }
+            if let download, download.book.revisionId == detail.revisionId,
                var publication = downloadedPublication(download, offline: false) {
-                try await refreshProgress(content, from: server, status: detail.readStatus ?? .reading)
+                publication.refreshOpeningProgress = opening == nil
                 publication.replacements = ReadingRules.cachedReplacements(for: content, server: server)
                 return publication
             }
-            async let progress: Void = refreshProgress(content, from: server, status: detail.readStatus ?? .reading)
-            var publication = try await server.onlinePublication(for: detail, content: content)
+            if download == nil, cached?.revision == content.revisionID, let cached,
+               let manifest = server.cachedPublicationManifest(cached.manifest, content: content) {
+                return ReadingPublication(title: detail.title, content: content, readStatus: detail.readStatus, format: detail.format,
+                    coverKey: detail.coverKey, manifest: manifest, cacheGeneration: generation, refreshOpeningProgress: opening == nil,
+                    replacements: ReadingRules.cachedReplacements(for: content, server: server))
+            }
+            async let progress: Void = refreshLegacyProgressIfNeeded(opening, content: content, server: server, status: detail.readStatus ?? .reading)
+            var publication: ReadingPublication
+            if let manifest = opening?.manifest {
+                publication = ReadingPublication(title: detail.title, content: content, readStatus: detail.readStatus,
+                    format: detail.format, coverKey: detail.coverKey, manifest: manifest)
+            } else if opening?.useFile == true {
+                publication = try await server.downloadPublication(for: detail, content: content)
+            } else {
+                publication = try await server.onlinePublication(for: detail, content: content)
+            }
             do {
                 do { try await progress }
                 catch where BookDockServer.isTransportFailure(error) {}
                 try require(server)
                 publication.replacements = ReadingRules.cachedReplacements(for: content, server: server)
+                if download == nil, let manifest = publication.manifest, let metadata = try? JSONEncoder().encode(detail) {
+                    await cache.prepare(scope: cacheScope, book: key, revision: content.revisionID, metadata: metadata,
+                                        manifest: manifest.data, generation: generation)
+                    publication.cacheGeneration = generation
+                }
+                try Task.checkCancellation()
+                try require(server)
+                if let entry = opening?.firstEntry {
+                    server.seedPublicationEntry(entry, content: content)
+                    if publication.cacheGeneration != nil {
+                        await cache.storeEntry(scope: cacheScope, book: key, revision: content.revisionID,
+                            key: ReadingContent.hash([entry.path]), data: entry.data, mime: "application/json", generation: generation)
+                    }
+                }
             } catch {
                 if let directory = publication.temporaryDirectory { try? FileManager.default.removeItem(at: directory) }
                 throw error
             }
             return publication
-        } catch let error as ServerError where error.httpStatus == 403 || error.httpStatus == 404 {
-            try removeDownload(book.id)
+        } catch let error as ServerError where [401, 403, 404].contains(error.httpStatus ?? 0) {
+            try? await removeDownload(book.id)
+            server.discardPublicationEntries()
             throw error
         } catch {
             guard BookDockServer.isTransportFailure(error),
@@ -224,12 +316,83 @@ final class RemoteReadingStore: ObservableObject {
         }
     }
 
+    private func isOwned(_ book: ServerBook) -> Bool {
+        book.kind == "personal" || book.kind == "local"
+    }
+
+    private func usableCachedRevision(download: Download?, partial: ReaderContentCache.Record?, server: BookDockServer) -> String? {
+        if let download, downloadedPublication(download, offline: false) != nil { return download.book.revisionId }
+        guard let partial, let book = try? JSONDecoder().decode(ServerBook.self, from: partial.book),
+              let content = try? server.readingContent(for: book, accountID: account.id),
+              server.cachedPublicationManifest(partial.manifest, content: content) != nil else { return nil }
+        return partial.revision
+    }
+
+    func prefetchOpening(_ book: ServerBook, from server: BookDockServer) async {
+        guard book.readable, active, server.account == account else { return }
+        let cached = await ReaderContentCache.shared.open(scope: cacheScope, book: ReadingContent.hash([book.id]))
+        guard active, !Task.isCancelled, server.account == account else { return }
+        let download = try? state(book.id).download
+        let revision = usableCachedRevision(download: download, partial: cached, server: server)
+        if revision != nil && isOwned(book) { return }
+        await server.prefetchReaderOpening(for: book, cachedRevision: revision)
+    }
+
+    func revalidateOpening(_ publication: ReadingPublication, from server: BookDockServer) async throws {
+        try require(server)
+        let bookID = try bookID(for: publication.content)
+        var status = publication.readStatus ?? .reading
+        if publication.revalidateOpeningAccess {
+            do {
+                let previousVersion = try state(bookID).snapshot?.progress?.updatedAt
+                let opening = try await server.readerOpening(bookID, metadataOnly: true)
+                let latest: ServerBook
+                if let opening { latest = opening.book }
+                else { latest = try await server.detail(for: bookID) }
+                try require(server)
+                guard latest.revisionId == publication.content.revisionID else {
+                    var local = try state(bookID)
+                    local.observedRevision = latest.revisionId
+                    try save(local)
+                    throw PublicationError.revision
+                }
+                status = latest.readStatus ?? status
+                if let opening {
+                    try recordOpeningProgress(opening.progress, content: publication.content, status: status, previousVersion: previousVersion)
+                    return
+                }
+            } catch let error as ServerError where [401, 403, 404].contains(error.httpStatus ?? 0) {
+                try? await removeDownload(bookID)
+                server.discardPublicationEntries()
+                throw error
+            }
+        }
+        do {
+            try await refreshProgress(publication.content, from: server, status: status)
+        } catch let error as ServerError where [401, 403, 404].contains(error.httpStatus ?? 0) {
+            try? await removeDownload(bookID)
+            server.discardPublicationEntries()
+            throw error
+        }
+    }
+
+    private func refreshLegacyProgressIfNeeded(_ opening: BookDockServer.ReaderOpening?, content: ReadingContent,
+                                                server: BookDockServer, status: ReaderReadStatus) async throws {
+        if opening == nil { try await refreshProgress(content, from: server, status: status) }
+    }
+
     private func refreshProgress(_ content: ReadingContent, from server: BookDockServer, status: ReaderReadStatus) async throws {
         try require(server)
         let bookID = try bookID(for: content)
         let previousVersion = try state(bookID).snapshot?.progress?.updatedAt
         let progress = try await server.readerOpeningProgress(content)
         try require(server)
+        try recordOpeningProgress(progress, content: content, status: status, previousVersion: previousVersion)
+    }
+
+    private func recordOpeningProgress(_ progress: ReaderProgress?, content: ReadingContent, status: ReaderReadStatus,
+                                       previousVersion: Int?) throws {
+        let bookID = try bookID(for: content)
         var book = try state(bookID)
         let observed = book.snapshot?.progress
         let preferObserved = if let progress {
@@ -240,6 +403,7 @@ final class RemoteReadingStore: ObservableObject {
         var records = book.snapshot?.records ?? ReaderDeviceRecords()
         records.status = status
         book.snapshot = Snapshot(progress: preferObserved ? observed : progress, records: records)
+        book.observedRevision = content.revisionID
         try save(book)
     }
 
@@ -447,7 +611,8 @@ final class RemoteReadingStore: ObservableObject {
             do {
                 detail = try await server.detail(for: bookID)
             } catch let error as ServerError where policy.rejection(error) == .permission {
-                try removeDownload(bookID)
+                try await removeDownload(bookID)
+                server.discardPublicationEntries()
                 var book = try state(bookID)
                 for i in book.operations.indices where book.operations[i].rejection == nil { book.operations[i].rejection = .permission }
                 try save(book)

@@ -60,6 +60,18 @@ function lastRendererOptions() {
 }
 
 describe('reader loading surface', () => {
+  it('starts utility and statistics lookups after the first readable page', async () => {
+    const backgroundPaths = ['/ai/config', '/translation/config', '/dictionaries', '/reading-records/book/reader-book']
+    const requestedPaths = () => vi.mocked(apiGet).mock.calls.map(([path]) => path)
+    render(<QueryClientProvider client={client}><Reader /></QueryClientProvider>)
+    await waitFor(() => expect(client.getQueryData(['book', 'reader-book'])).toEqual({ data: book }))
+
+    for (const path of backgroundPaths) expect(requestedPaths()).not.toContain(path)
+
+    await act(async () => { lastRendererOptions().onRendered?.(lastRendererOptions().url) })
+    await waitFor(() => expect(requestedPaths()).toEqual(expect.arrayContaining(backgroundPaths)))
+  })
+
   it('waits for the replacement rules before opening the book', async () => {
     // A rule set that arrives after the first paint forces a full rebuild of
     // the view (close + open + re-locate), so the reader must wait for it.

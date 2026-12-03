@@ -16,6 +16,11 @@ import { localRecordId } from '../../local-library/reader-session'
 import { remoteBookCache, remoteCacheScopeKey } from '@/features/remote-cache/remote-book-cache'
 import { useRemoteCacheStore } from '@/features/remote-cache/remote-cache.store'
 import { applyOfflineNoteOps, flushRemoteOfflineOutbox, isOfflineOrNetworkError } from '@/features/remote-cache/offline-sync'
+import {
+  applyAnnotationCreateReceipt,
+  applyAnnotationDeleteReceipt,
+  applyAnnotationUpdateReceipt,
+} from '@/features/reading-data/write-receipt-calibration'
 
 type AnnotationsCache = { data: AnnotationRes[] }
 
@@ -210,17 +215,21 @@ export function useCreateAnnotation(bookId: string) {
           : old,
       )
     },
-    // Not awaited on purpose: mutateAsync resolves as soon as the POST does,
-    // the refetch resyncs the cache (including overlap deletes) in the background
     onSettled: (result, error, body) => {
       if (body) replacementIdsByBody.delete(body)
       if (!isCurrent()) return
       if (local) { void queryClient.invalidateQueries({ queryKey: key }); void queryClient.invalidateQueries({ queryKey: ['archive', local.namespace] }); return }
-      void queryClient.invalidateQueries({ queryKey: ['note-archive'] })
-      void queryClient.invalidateQueries({ queryKey: key })
-      void queryClient.invalidateQueries({ queryKey: ['idea-composer', bookId] })
-      void queryClient.invalidateQueries({ queryKey: ['reader-ideas', bookId] })
-      if (!error && body.type === 'note') void invalidateActivityQueries(queryClient)
+      if (!error && result?.data?.id) {
+        applyAnnotationCreateReceipt(queryClient, bookId, key, result.data)
+      } else {
+        void queryClient.invalidateQueries({ queryKey: key })
+      }
+      if (!error && body.type === 'note') {
+        void queryClient.invalidateQueries({ queryKey: ['note-archive'] })
+        void queryClient.invalidateQueries({ queryKey: ['idea-composer', bookId] })
+        void queryClient.invalidateQueries({ queryKey: ['reader-ideas', bookId] })
+        void invalidateActivityQueries(queryClient)
+      }
     },
   })
 }
@@ -267,18 +276,22 @@ export function useUpdateAnnotation(bookId: string) {
       if (!isCurrent()) return
       if (context?.previous) queryClient.setQueryData(key, context.previous)
     },
-    // Not awaited on purpose: the refetch resyncs the cache in the background
     onSettled: (result, error, input) => {
       if (!isCurrent()) return
       if (local) { void queryClient.invalidateQueries({ queryKey: key }); void queryClient.invalidateQueries({ queryKey: ['archive', local.namespace] }); return }
-      void queryClient.invalidateQueries({ queryKey: ['note-archive'] })
-      void queryClient.invalidateQueries({ queryKey: key })
-      void queryClient.invalidateQueries({ queryKey: ['idea-discussion'] })
-      void queryClient.invalidateQueries({ queryKey: ['reader-ideas', bookId] })
-      void queryClient.invalidateQueries({ queryKey: ['notifications'] })
-      const cachedNote = queryClient.getQueryData<AnnotationsCache>(key)?.data.some((annotation) => annotation.id === input.id && annotation.type === 'note')
-      const responseIsNote = result?.data?.type === 'note'
-      if (!error && (responseIsNote || cachedNote)) void invalidateActivityQueries(queryClient)
+      const cachedAnnotation = queryClient.getQueryData<AnnotationsCache>(key)?.data.find((annotation) => annotation.id === input.id)
+      const isNote = result?.data?.type === 'note' || cachedAnnotation?.type === 'note'
+      if (!error && result?.data?.id) {
+        applyAnnotationUpdateReceipt(queryClient, bookId, key, result.data)
+      } else {
+        void queryClient.invalidateQueries({ queryKey: key })
+      }
+      if (!error && isNote) {
+        void queryClient.invalidateQueries({ queryKey: ['note-archive'] })
+        void queryClient.invalidateQueries({ queryKey: ['idea-discussion'] })
+        void queryClient.invalidateQueries({ queryKey: ['reader-ideas', bookId] })
+        void invalidateActivityQueries(queryClient)
+      }
     },
   })
 }
@@ -320,27 +333,35 @@ export function useDeleteAnnotation(bookId: string) {
       await queryClient.cancelQueries({ queryKey: key })
       assertOwner()
       const previous = queryClient.getQueryData<AnnotationsCache>(key)
-      const version = previous?.data.find((note) => note.id === id)?.clientVersion
+      const removed = previous?.data.find((note) => note.id === id)
+      const version = removed?.clientVersion
       if (version !== undefined) versions.set(id, version)
       queryClient.setQueryData<AnnotationsCache>(key, (old) =>
         old ? { data: old.data.filter((a) => a.id !== id) } : old,
       )
-      return { previous }
+      return { previous, removed }
     },
     onError: (_err, _id, context) => {
       if (!isCurrent()) return
       if (context?.previous) queryClient.setQueryData(key, context.previous)
     },
-    onSettled: () => {
+    onSettled: (_res, error, target, context) => {
       if (!isCurrent()) return
       if (local) { void queryClient.invalidateQueries({ queryKey: key }); void queryClient.invalidateQueries({ queryKey: ['archive', local.namespace] }); return }
-      void queryClient.invalidateQueries({ queryKey: ['note-archive'] })
-      void queryClient.invalidateQueries({ queryKey: key })
-      void queryClient.invalidateQueries({ queryKey: ['reader-ideas', bookId] })
-      void queryClient.invalidateQueries({ queryKey: ['idea-discussion'] })
-      // Deleting a whole annotation can retire the notifications pointing at it.
-      void queryClient.invalidateQueries({ queryKey: ['notifications'] })
-      void invalidateActivityQueries(queryClient)
+      const id = typeof target === 'string' ? target : target.id
+      if (!error) {
+        applyAnnotationDeleteReceipt(queryClient, bookId, key, [id])
+      } else {
+        void queryClient.invalidateQueries({ queryKey: key })
+      }
+      if (!error && (context?.removed?.type === 'note' || !context?.removed)) {
+        void queryClient.invalidateQueries({ queryKey: ['note-archive'] })
+        void queryClient.invalidateQueries({ queryKey: ['reader-ideas', bookId] })
+        void queryClient.invalidateQueries({ queryKey: ['idea-discussion'] })
+        // Deleting an idea can retire notifications pointing at its discussion.
+        void queryClient.invalidateQueries({ queryKey: ['notifications'] })
+        void invalidateActivityQueries(queryClient)
+      }
     },
   })
 }
@@ -389,10 +410,11 @@ export function useBatchDeleteAnnotations(bookId: string) {
       const previous = queryClient.getQueryData<AnnotationsCache>(key)
       for (const note of previous?.data ?? []) if (ids.includes(note.id) && note.clientVersion !== undefined) versions.set(note.id, note.clientVersion)
       const toDelete = new Set(ids)
+      const hadNote = (previous?.data ?? []).some((a) => toDelete.has(a.id) && a.type === 'note')
       queryClient.setQueryData<AnnotationsCache>(key, (old) =>
         old ? { data: old.data.filter((a) => !toDelete.has(a.id)) } : old,
       )
-      return { previous }
+      return { previous, hadNote }
     },
     onError: (_err, _ids, context) => {
       if (!isCurrent()) return
@@ -402,15 +424,21 @@ export function useBatchDeleteAnnotations(bookId: string) {
       if (!isCurrent()) return
       if (!local && result.succeeded > 0) void invalidateActivityQueries(queryClient)
     },
-    onSettled: () => {
+    onSettled: (result, error, targets, context) => {
       if (!isCurrent()) return
       if (local) { void queryClient.invalidateQueries({ queryKey: key }); void queryClient.invalidateQueries({ queryKey: ['archive', local.namespace] }); return }
-      void queryClient.invalidateQueries({ queryKey: ['note-archive'] })
-      void queryClient.invalidateQueries({ queryKey: key })
-      void queryClient.invalidateQueries({ queryKey: ['reader-ideas', bookId] })
-      void queryClient.invalidateQueries({ queryKey: ['idea-discussion'] })
-      // Batch deletes can retire the notifications pointing at the removed items.
-      void queryClient.invalidateQueries({ queryKey: ['notifications'] })
+      const ids = targets.map((target) => typeof target === 'string' ? target : target.id)
+      if (!error && result && result.failed === 0) {
+        applyAnnotationDeleteReceipt(queryClient, bookId, key, ids)
+      } else {
+        void queryClient.invalidateQueries({ queryKey: key })
+      }
+      if (!error && (context?.hadNote ?? true)) {
+        void queryClient.invalidateQueries({ queryKey: ['note-archive'] })
+        void queryClient.invalidateQueries({ queryKey: ['reader-ideas', bookId] })
+        void queryClient.invalidateQueries({ queryKey: ['idea-discussion'] })
+        void queryClient.invalidateQueries({ queryKey: ['notifications'] })
+      }
     },
   })
 }

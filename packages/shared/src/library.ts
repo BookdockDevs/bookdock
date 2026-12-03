@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 import { categoryPathSchema, tagNameListSchema } from './classification'
 import type { BookFormat, ReadStatus } from './constants'
-import type { BookMetadata } from './contract'
+import type { BookDetailRes, BookMetadata } from './contract'
 
 /**
  * Target library model (library-design-v1 v1.4).
@@ -367,8 +367,15 @@ export interface CatalogBook {
    */
   tags: string[]
   versions: CatalogVersion[]
+  selectedVersionDetail?: BookDetailRes
   createdAt: number
   updatedAt: number
+}
+
+export interface CatalogListContext {
+  relation: LibraryRelation
+  categories: Category[]
+  tags: LibraryTag[]
 }
 
 export interface CatalogListRes {
@@ -376,6 +383,7 @@ export interface CatalogListRes {
   total: number
   page: number
   pageSize: number
+  context?: CatalogListContext
 }
 
 export interface BatchSelectionItem {

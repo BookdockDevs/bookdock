@@ -227,9 +227,27 @@ export interface ArchiveBookItem {
 export interface ArchiveOverview {
   counts: ArchiveCounts
   totalBooks: number
+  previous?: ArchiveOverview
+  firstRecordedDate?: string | null
+}
+
+export interface ArchiveBookDetailPage {
+  page: number
+  pageSize: number
+  total: number
+  hasMore: boolean
+}
+
+export interface ArchiveBookDetailCounts {
+  highlight: number
+  bookmark: number
+  idea: number
+  review: number
 }
 
 export interface ArchiveBookDetail {
   annotations: AnnotationRes[]
   reviews: Review[]
+  counts?: ArchiveBookDetailCounts
+  page?: ArchiveBookDetailPage
 }

@@ -6,11 +6,7 @@ struct OfflineDownloadsView: View {
     @State private var pendingTrashDeviceBook: DeviceBook?
 
     private var downloadedTotalBytes: Int64 {
-        model.downloadedBooks.reduce(into: Int64(0)) { partial, book in
-            if let size = book.size, size > 0 {
-                partial += Int64(size)
-            }
-        }
+        model.cachedServerBooks.reduce(0) { $0 + $1.bytes }
     }
 
     private var deviceTotalBytes: Int64 {
@@ -26,22 +22,22 @@ struct OfflineDownloadsView: View {
 
     var body: some View {
         Group {
-            if model.downloadedBooks.isEmpty && model.deviceBooks.isEmpty {
+            if model.cachedServerBooks.isEmpty && model.deviceBooks.isEmpty {
                 ContentUnavailableView {
                     Label(bookDockText("暂无本地与离线书籍"), systemImage: "internaldrive")
                 } description: {
-                    Text(bookDockText("本机导入的书籍与已下载的离线书籍会显示在这里。"))
+                    Text(bookDockText("本机导入的书籍和已缓存的服务器书籍会显示在这里。"))
                 }
             } else {
                 List {
-                    if !model.downloadedBooks.isEmpty {
+                    if !model.cachedServerBooks.isEmpty {
                         Section {
-                            ForEach(model.downloadedBooks) { book in
-                                row(for: book)
+                            ForEach(model.cachedServerBooks) { cached in
+                                row(for: cached)
                             }
                             .onDelete(perform: deleteBooks)
                         } header: {
-                            Text(sectionHeader(title: bookDockText("离线书籍"), count: model.downloadedBooks.count, bytes: downloadedTotalBytes))
+                            Text(sectionHeader(title: bookDockText("服务器书籍缓存"), count: model.cachedServerBooks.count, bytes: downloadedTotalBytes))
                         } footer: {
                             Text(bookDockText("移除离线缓存仅删除本机副本，云端书库不受影响。"))
                         }
@@ -63,12 +59,13 @@ struct OfflineDownloadsView: View {
             }
         }
         .navigationTitle(bookDockText("存储管理"))
+        .task { try? await model.refreshCachedServerBooks() }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if !model.downloadedBooks.isEmpty {
+            if !model.cachedServerBooks.isEmpty {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if model.downloadedBooks.count > 1 {
-                        Button(bookDockText("清空离线")) {
+                    if model.cachedServerBooks.count > 1 {
+                            Button(bookDockText("清空书籍缓存")) {
                             confirmingClearAll = true
                         }
                     }
@@ -77,7 +74,7 @@ struct OfflineDownloadsView: View {
             }
         }
         .confirmationDialog(
-            bookDockText("移除全部离线书籍"),
+            bookDockText("清除全部书籍缓存"),
             isPresented: $confirmingClearAll,
             titleVisibility: .visible
         ) {
@@ -86,7 +83,7 @@ struct OfflineDownloadsView: View {
             }
             Button(bookDockText("取消"), role: .cancel) {}
         } message: {
-            Text(String(format: bookDockText("将移除本机上的 %lld 本离线缓存，云端书库不受影响。"), Int64(model.downloadedBooks.count)))
+            Text(String(format: bookDockText("将移除本机上的 %lld 本离线缓存，云端书库不受影响。"), Int64(model.cachedServerBooks.count)))
         }
         .confirmationDialog(
             bookDockText("移入「最近删除」？"),
@@ -111,8 +108,9 @@ struct OfflineDownloadsView: View {
         }
     }
 
-    private func row(for book: ServerBook) -> some View {
-        let item = LibraryBookItem.server(book, downloaded: true)
+    private func row(for cached: RemoteReadingStore.CachedBook) -> some View {
+        let book = cached.book
+        let item = LibraryBookItem.server(book, downloaded: cached.isComplete)
         return HStack(spacing: 12) {
             BookCoverView(book: item, server: model.server, compact: true)
                 .frame(width: 44, height: 62)
@@ -130,11 +128,9 @@ struct OfflineDownloadsView: View {
                 }
 
                 HStack(spacing: 6) {
-                    Text(book.format.uppercased())
-                    if let size = book.size, size > 0 {
-                        Text("·")
-                        Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
-                    }
+                    Text(cached.isComplete ? bookDockText("全本缓存") : bookDockText("部分缓存"))
+                    Text("·")
+                    Text(ByteCountFormatter.string(fromByteCount: cached.bytes, countStyle: .file))
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -195,16 +191,11 @@ struct OfflineDownloadsView: View {
     }
 
     private func deleteBooks(at offsets: IndexSet) {
-        let targets = offsets.map { model.downloadedBooks[$0] }
-        for book in targets {
-            model.removeDownload(book)
-        }
+        model.clearCachedBooks(offsets.map { model.cachedServerBooks[$0].book })
     }
 
     private func clearAll() {
-        for book in model.downloadedBooks {
-            model.removeDownload(book)
-        }
+        model.clearCachedBooks(model.cachedServerBooks.map(\.book))
     }
 }
 

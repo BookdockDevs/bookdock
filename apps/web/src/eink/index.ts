@@ -2,10 +2,11 @@ import './polyfills'
 import '../../public/foliate-js/view.js'
 // @ts-expect-error foliate-js is untyped JS
 import { EPUB } from '../../public/foliate-js/epub.js'
-import type { LibraryListItem, TextReplacementRes } from '@bookdock/shared'
+import type { LibraryListItem } from '@bookdock/shared'
 
 import { markEpubChapterTitle } from '../features/reader/lib/chapter-title'
 import { sanitizeCleanReadingMarkup, shouldSkipCleanReadingResource } from '../features/reader/lib/clean-reading'
+import { idbChapterTextStore, idbReaderBlobStore } from '../features/reader/lib/idb-chapter-store'
 import { applyReplacementsWithWorker, applyTitleReplacementsWithWorker } from '../features/reader/lib/text-replacements'
 import { createProgressSync, restoreProgress } from './progress-sync'
 import { createNextSectionPrefetch } from '../reader-core/next-section-prefetch'
@@ -13,6 +14,7 @@ import { createImageCache } from './image-cache'
 import { prepareNextSection } from './prepared-section'
 import { getLanguage, setLanguage, t } from './i18n'
 import { filterEinkMedia, isEinkMedia } from './media-filter'
+import { openEinkReader, saveEinkText } from './reader-opening'
 import { getShelfLayout } from './shelf-layout'
 import { createTextCache } from '../reader-core/text-cache'
 
@@ -43,6 +45,7 @@ let progressQueue: any = null
 let nextPrefetch: ReturnType<typeof createNextSectionPrefetch> | null = null
 let preparedSection: ReturnType<typeof prepareNextSection> | null = null
 let accountId = ''
+let readerController: AbortController | null = null
 let saveTimer: any = null
 let closeReaderPanel: (() => void) | null = null
 let replaceReaderView: (() => void) | null = null
@@ -255,14 +258,120 @@ function applyTheme(theme: string) {
 
 applyTheme(getActiveTheme())
 
-async function request(path: string, options?: RequestInit) {
-  const response = await fetch('/api/v1' + path, options)
-  if (!response.ok) {
-    const error: any = new Error(t('eink.requestFailed', { status: response.status }))
-    error.status = response.status
-    throw error
+type EinkPriority = 'foreground' | 'background'
+interface EinkInflightEntry {
+  promise: Promise<Response>
+  controller: AbortController
+  consumers: number
+}
+const einkInflight = new Map<string, EinkInflightEntry>()
+let einkActiveTotal = 0
+let einkActiveForeground = 0
+const einkWaiters: Array<{ priority: EinkPriority; resume: () => void }> = []
+
+function canStartEink(priority: EinkPriority): boolean {
+  if (einkActiveTotal >= 4) return false
+  if (priority === 'background' && einkActiveForeground > 0) return false
+  return true
+}
+
+function drainEinkQueue() {
+  for (let i = 0; i < einkWaiters.length;) {
+    const waiter = einkWaiters[i]!
+    if (!canStartEink(waiter.priority)) { i += 1; continue }
+    einkWaiters.splice(i, 1)
+    waiter.resume()
   }
-  return response
+}
+
+async function request(path: string, options?: RequestInit & { schedulerPriority?: EinkPriority }) {
+  const priority: EinkPriority = options?.schedulerPriority ?? 'foreground'
+  const method = (options?.method ?? 'GET').toUpperCase()
+  const dedupeKey = method === 'GET' ? path : ''
+
+  const attachConsumer = (entry: EinkInflightEntry) => {
+    if (options?.signal?.aborted) return Promise.reject(new DOMException('Request aborted', 'AbortError'))
+    entry.consumers += 1
+    return new Promise<Response>((resolve, reject) => {
+      let settled = false
+      const cleanup = () => {
+        options?.signal?.removeEventListener('abort', onAbort)
+      }
+      const onAbort = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        entry.consumers -= 1
+        if (entry.consumers <= 0) {
+          if (einkInflight.get(dedupeKey) === entry) einkInflight.delete(dedupeKey)
+          entry.controller.abort()
+        }
+        reject(new DOMException('Request aborted', 'AbortError'))
+      }
+      options?.signal?.addEventListener('abort', onAbort, { once: true })
+      entry.promise.then((res) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(res.clone())
+      }, (err) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(err)
+      })
+    })
+  }
+
+  if (dedupeKey) {
+    const existing = einkInflight.get(dedupeKey)
+    if (existing) return attachConsumer(existing)
+  }
+
+  const controller = new AbortController()
+  const signal = dedupeKey ? controller.signal : options?.signal
+
+  const run = (async () => {
+    while (!canStartEink(priority)) {
+      if (signal?.aborted) throw new DOMException('Request aborted', 'AbortError')
+      await new Promise<void>((resolve, reject) => {
+        const waiter = { priority, resume: resolve }
+        einkWaiters.push(waiter)
+        signal?.addEventListener('abort', () => {
+          const idx = einkWaiters.indexOf(waiter)
+          if (idx >= 0) einkWaiters.splice(idx, 1)
+          reject(new DOMException('Request aborted', 'AbortError'))
+        }, { once: true })
+      })
+    }
+    einkActiveTotal += 1
+    if (priority === 'foreground') einkActiveForeground += 1
+    try {
+      const response = await fetch('/api/v1' + path, { ...options, signal })
+      if (!response.ok) {
+        const error: any = new Error(t('eink.requestFailed', { status: response.status }))
+        error.status = response.status
+        const body = await response.json().catch(() => null)
+        error.code = body?.error?.code
+        error.details = body?.error?.details
+        throw error
+      }
+      return response
+    } finally {
+      einkActiveTotal -= 1
+      if (priority === 'foreground') einkActiveForeground -= 1
+      drainEinkQueue()
+    }
+  })()
+
+  if (dedupeKey) {
+    const entry: EinkInflightEntry = { promise: run, controller, consumers: 0 }
+    einkInflight.set(dedupeKey, entry)
+    const cleanup = () => { if (einkInflight.get(dedupeKey) === entry) einkInflight.delete(dedupeKey) }
+    run.then(cleanup, cleanup)
+    return attachConsumer(entry)
+  }
+  return run
 }
 
 function queueProgress(position: any) {
@@ -274,6 +383,8 @@ function queueProgress(position: any) {
 }
 
 async function leaveReader(keepPanel = false) {
+  readerController?.abort()
+  readerController = null
   if (!keepPanel) {
     closeReaderPanel?.()
     closeReaderPanel = null
@@ -1126,13 +1237,46 @@ function readerPage() {
   )
   for (const control of controls.querySelectorAll('button')) {
     const action = control.onclick
+    const clearPress = () => {
+      if (pressedButton !== control) return
+      if (pressedTimer !== null) clearTimeout(pressedTimer)
+      control.classList.remove('pressed')
+      pressedButton = null
+      pressedTimer = null
+    }
+    const startPress = () => {
+      if (pressedTimer !== null) clearTimeout(pressedTimer)
+      pressedTimer = null
+      if (pressedButton !== control) {
+        pressedButton?.classList.remove('pressed')
+        pressedButton = control
+        control.classList.add('pressed')
+      }
+      return ++pressSequence
+    }
+    const releasePress = () => {
+      if (pressedButton !== control) return
+      if (pressedTimer !== null) clearTimeout(pressedTimer)
+      pressedTimer = setTimeout(clearPress, 500)
+    }
+    if (window.PointerEvent) {
+      control.onpointerdown = event => {
+        if (event.isPrimary && event.pointerType === 'touch') startPress()
+      }
+      control.onpointerup = event => {
+        if (event.isPrimary && event.pointerType === 'touch') releasePress()
+      }
+      control.onpointercancel = event => {
+        if (event.isPrimary && event.pointerType === 'touch') clearPress()
+      }
+    } else {
+      control.addEventListener('touchstart', startPress, { passive: true })
+      control.addEventListener('touchend', releasePress, { passive: true })
+      control.addEventListener('touchcancel', clearPress, { passive: true })
+    }
     control.onclick = event => {
       const readerView = view
-      const sequence = ++pressSequence
-      if (pressedTimer !== null) clearTimeout(pressedTimer)
-      pressedButton?.classList.remove('pressed')
-      pressedButton = control
-      control.classList.add('pressed')
+      const sequence = startPress()
       // The page turn may block the main thread, so paint the button first.
       void new Promise<void>(resolve => {
         let frame = 0
@@ -1141,13 +1285,7 @@ function readerPage() {
           frame = requestAnimationFrame(() => { clearTimeout(fallback); resolve() })
         })
       }).then(() => {
-        if (sequence === pressSequence) {
-          pressedTimer = setTimeout(() => {
-            control.classList.remove('pressed')
-            pressedButton = null
-            pressedTimer = null
-          }, 500)
-        }
+        if (sequence === pressSequence) releasePress()
         if (controls.isConnected && view === readerView) action?.call(control, event)
       })
     }
@@ -1291,7 +1429,18 @@ function setStyles() {
 
 async function openBook(id: string, previousPosition?: { cfi: string; revisionId?: string }, keepPanel = false) {
   document.title = t('reader.loading')
+  const userId = accountId
+  const openingRoute = routeVersion
   await leaveReader(keepPanel)
+  if (!userId || userId !== accountId || openingRoute !== routeVersion) return
+  const controller = new AbortController()
+  readerController = controller
+  const { signal: openSignal } = controller
+  const isCurrent = () => !openSignal.aborted && userId === accountId && openingRoute === routeVersion
+  const assertCurrent = (signal?: AbortSignal) => {
+    if (!isCurrent() || signal?.aborted) throw new DOMException('Reader request cancelled', 'AbortError')
+  }
+  const bookPath = `/books/${encodeURIComponent(id)}`
   currentBookId = id
   cleanReadingSupported = false
   currentCfi = ''
@@ -1306,30 +1455,24 @@ async function openBook(id: string, previousPosition?: { cfi: string; revisionId
   const readerView = view
   let imageFailed = false
   try {
-    const [manifestResponse, progressResponse, replacementRules] = await Promise.all([
-      request(`/books/${id}/reader/manifest`),
-      request(`/progress/${id}?expectedUserId=${encodeURIComponent(accountId)}`),
-      request(`/replacements?bookId=${encodeURIComponent(id)}`)
-        .then(async (response) => {
-          const { data }: { data: TextReplacementRes[] } = await response.json()
-          return data.filter((rule) => rule.locationAvailable !== false && (rule.effectiveEnabled ?? rule.enabled))
-        })
-        .catch(() => []),
-    ])
-    const readerManifest = (await manifestResponse.json()).data
+    const { manifest: readerManifest, progress, replacements, title, entry: initialEntry } = await openEinkReader(request, id, userId, openSignal, isCurrent)
+    assertCurrent()
+    const replacementRules = replacements.filter((rule) => rule.locationAvailable !== false && (rule.effectiveEnabled ?? rule.enabled))
     manifest = readerManifest
     cleanReadingSupported = !readerManifest.generated
     const clean = cleanReadingSupported && cleanReading
-    const progress = (await progressResponse.json()).data
-    progressQueue = initProgressSync(id, accountId)
-    const entries = new Map(readerManifest.entries.map((entry: any) => [entry.path, entry]))
-    const startup = new Map(readerManifest.startupFiles.map((file: any) => [file.path, file.text]))
+    progressQueue = initProgressSync(id, userId)
+    const entries = new Map(readerManifest.entries.map((entry) => [entry.path, entry]))
+    const startup = new Map(readerManifest.startupFiles.map((file) => [file.path, file.text]))
+    const cacheScope = JSON.stringify([userId, id, readerManifest.revisionId, readerManifest.formatVersion])
+    const entryUrl = (name: string) => `${bookPath}/reader/entry?revisionId=${encodeURIComponent(readerManifest.revisionId)}&path=${encodeURIComponent(name)}`
     const textCache = createTextCache()
     const imageCache = createImageCache()
     let sectionPaths: Set<string> | undefined
     const patternRules = replacementRules.filter((rule) => rule.matchType === 'pattern' && rule.pattern)
     const pointRules = replacementRules.filter((rule) => rule.matchType === 'point')
-    const loadText = async (name: string, signal?: AbortSignal) => {
+    const loadText = async (name: string, signal?: AbortSignal, schedulerPriority: EinkPriority = 'foreground') => {
+      assertCurrent(signal)
       const cached = textCache.get(name)
       if (cached !== undefined) return cached
       const prefetched = nextPrefetch?.waitFor(name, signal)
@@ -1338,13 +1481,20 @@ async function openBook(id: string, previousPosition?: { cfi: string; revisionId
         if (signal?.aborted) throw new DOMException('Navigation aborted', 'AbortError')
         if (typeof text === 'string') return text
       }
-      const entry: any = entries.get(name)
+      const entry = entries.get(name)
       if (!entry) return null
-      let text: string
-      if (startup.has(name)) text = startup.get(name) as string
-      else {
-        const response = await request(`/books/${id}/reader/entry?revisionId=${encodeURIComponent(readerManifest.revisionId)}&path=${encodeURIComponent(name)}&includeResourceDimensions=false`, { signal })
+      const key = `eink-source-v1|${cacheScope}|${name}`
+      const bundled = initialEntry?.path === name ? initialEntry.data.text : undefined
+      let text = startup.get(name) ?? bundled ?? (await idbChapterTextStore.get(key))?.text
+      assertCurrent(signal)
+      if (text === undefined) {
+        const response = await request(`${entryUrl(name)}&includeResourceDimensions=false`, { signal: signal ?? openSignal, schedulerPriority })
         text = entry.mediaType === 'application/xhtml+xml' ? (await response.json()).data.text : await response.text()
+        if (typeof text !== 'string') throw new Error('Invalid reader entry')
+        assertCurrent(signal)
+        saveEinkText(key, text, () => isCurrent() && !signal?.aborted)
+      } else if (bundled !== undefined) {
+        saveEinkText(key, bundled, isCurrent)
       }
       text = filterEinkMedia(text, entry.mediaType)
       const mediaType = entry.mediaType.toLowerCase()
@@ -1357,35 +1507,52 @@ async function openBook(id: string, previousPosition?: { cfi: string; revisionId
           if (rules.length) text = await applyReplacementsWithWorker(createReplacementWorker, text, rules, mediaType, name)
         }
       }
-      if (signal?.aborted) return null
+      assertCurrent(signal)
       textCache.set(name, text)
       return text
     }
     const loadBlob = async (name: string, _type?: string, signal?: AbortSignal) => {
-      if (!entries.has(name)) return null
-      const entry: any = entries.get(name)
+      assertCurrent(signal)
+      const entry = entries.get(name)
+      if (!entry) return null
       if (isEinkMedia(entry.mediaType || _type || '', name)) return null
       if (clean && shouldSkipCleanReadingResource(entry.mediaType || _type || '', name)) return null
       const variant = /^image\/(jpeg|png|webp|gif)$/i.test(entry.mediaType) ? '&imageVariant=eink' : ''
       const cachedImage = variant ? imageCache.get(name) : undefined
       if (cachedImage) return cachedImage
+      const key = `eink-image-v1|${cacheScope}|${name}`
+      const stored = variant ? await idbReaderBlobStore.get(key) : undefined
+      assertCurrent(signal)
+      if (stored && /^image\//i.test(stored.mediaType)) {
+        const blob = new Blob([stored.data], { type: stored.mediaType })
+        imageCache.set(name, blob)
+        return blob
+      }
       try {
-        const response = await request(`/books/${id}/reader/entry?revisionId=${encodeURIComponent(readerManifest.revisionId)}&path=${encodeURIComponent(name)}${variant}`, { signal })
+        const response = await request(entryUrl(name) + variant, { signal: signal ?? openSignal })
         const blob = await response.blob()
-        if (variant && !signal?.aborted) imageCache.set(name, blob)
+        assertCurrent(signal)
+        if (variant) {
+          imageCache.set(name, blob)
+          if (blob.size <= 2 * 1024 * 1024 && typeof blob.arrayBuffer === 'function') {
+            void blob.arrayBuffer().then((data) => idbReaderBlobStore.put(key, data, blob.type, () => isCurrent() && !signal?.aborted)).catch(() => {})
+          }
+        }
         return blob
       } catch (error) {
-        if (variant && !signal?.aborted && readerView === view) {
+        if (variant && isCurrent() && !signal?.aborted && readerView === view) {
           imageFailed = true
           showError(error, () => { void run(() => openBook(id)) })
         }
         throw error
       }
     }
-    book = await new EPUB({
+    const publication = await new EPUB({
       entries: readerManifest.entries.map((entry: any) => ({ filename: entry.path, uncompressedSize: entry.size, compressedSize: entry.compressedSize })),
       loadText, loadBlob, getSize: (name: string) => (entries.get(name) as any)?.size || 0,
     } as any).init()
+    if (!isCurrent()) { publication.destroy?.(); return }
+    book = publication
     if (book.rendition?.layout === 'pre-paginated') throw new Error(t('eink.fixedLayoutUnsupported'))
     if (replacementRules.length) sectionPaths = new Set(book.sections.map((section: { id: string }) => section.id))
     const titleRules = patternRules.filter((rule) => rule.applyTo !== 'content')
@@ -1399,6 +1566,7 @@ async function openBook(id: string, previousPosition?: { cfi: string; revisionId
       }
       collectLabels(book.toc)
       const labels = await applyTitleReplacementsWithWorker(items.map((item) => item.label!), titleRules, createReplacementWorker)
+      assertCurrent()
       items.forEach((item, index) => { item.label = labels[index]! })
     }
     if (clean) book.transformTarget?.addEventListener('load', (event: any) => {
@@ -1410,7 +1578,7 @@ async function openBook(id: string, previousPosition?: { cfi: string; revisionId
     nextPrefetch = createNextSectionPrefetch(book.sections, (name, signal) => {
       const entry: any = entries.get(name)
       if (!entry || !/^(application\/xhtml\+xml|text\/html)$/i.test(entry.mediaType)) return Promise.resolve(null)
-      return loadText(name, signal)
+      return loadText(name, signal, 'background')
     })
     if (clean || readerManifest.generated) {
       preparedSection = prepareNextSection(book.sections, name => {
@@ -1419,6 +1587,7 @@ async function openBook(id: string, previousPosition?: { cfi: string; revisionId
       })
     }
     await view.open(book)
+    assertCurrent()
     view.renderer.setAttribute('flow', 'paginated')
     view.renderer.setAttribute('eink', '')
     view.renderer.setAttribute('max-column-count', '1')
@@ -1428,18 +1597,20 @@ async function openBook(id: string, previousPosition?: { cfi: string; revisionId
     const position = previousPosition?.cfi && previousPosition.revisionId === readerManifest.revisionId
       ? { cfi: previousPosition.cfi, percent: 0 } : progress
     await restoreProgress(view, position, book.sections.length)
+    assertCurrent()
     if (!imageFailed && !keepPanel) hideLoading()
-    if (!imageFailed) {
+    if (!imageFailed && title !== undefined) document.title = title.trim() || t('app.name')
+    else if (!imageFailed) {
       const titleRouteVersion = routeVersion
       const titleErrorAtRequest = titleErrorVersion
-      void request(`/books/${encodeURIComponent(id)}`).then(response => response.json()).then(result => {
+      void request(bookPath, { signal: openSignal }).then(response => response.json()).then(result => {
         if (titleRouteVersion === routeVersion && titleErrorAtRequest === titleErrorVersion && readerView === view) document.title = typeof result.data?.title === 'string' && result.data.title.trim() ? result.data.title : t('app.name')
       }).catch(() => {
         if (titleRouteVersion === routeVersion && titleErrorAtRequest === titleErrorVersion && readerView === view) document.title = t('app.name')
       })
     }
   } catch (error) {
-    showError(error, () => openBook(id, previousPosition, keepPanel))
+    if (isCurrent()) showError(error, () => openBook(id, previousPosition, keepPanel))
   }
 }
 
@@ -1469,6 +1640,7 @@ let routeVersion = 0
 let routeRendering = false
 async function renderRoute() {
   routeVersion++
+  readerController?.abort()
   if (routeRendering || !accountId) return
   routeRendering = true
   try {

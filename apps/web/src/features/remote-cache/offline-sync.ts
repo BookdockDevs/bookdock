@@ -52,6 +52,7 @@ export function mergePendingProgress(
     cfi: pending.body.cfi ?? serverProgress?.cfi ?? null,
     contentCfi: pending.body.contentCfi ?? pending.body.cfi ?? serverProgress?.contentCfi ?? null,
     chapter: pending.body.chapter ?? serverProgress?.chapter ?? null,
+    chapterIndex: pending.body.chapterIndex ?? (pending.body.cfi === undefined || pending.body.cfi === serverProgress?.cfi ? serverProgress?.chapterIndex : undefined),
     percent: pending.body.percent,
     fraction: pending.body.fraction ?? serverProgress?.fraction ?? pending.body.percent / 100,
     readFraction: serverProgress?.readFraction ?? 0,
@@ -107,6 +108,7 @@ export function flushRemotePendingProgress(
     const progressPath = `/progress/${encodeURIComponent(bookId)}`
     const readProgress = () => apiGet<{ data: ReadingProgressRes | null }>(
       withReveal(`${progressPath}?expectedUserId=${encodeURIComponent(accountId)}`),
+      { priority: 'background' },
     )
     while (useAuthStore.getState().user?.id === accountId) {
       const pending = await repository.beginPendingProgress(scopeKey, bookId)
@@ -119,6 +121,7 @@ export function flushRemotePendingProgress(
         const res = latest?.data ? latest : await apiPut<{ data: ReadingProgressRes | null }>(
           withReveal(progressPath),
           { ...pending.body, expectedUserId: pending.body.expectedUserId ?? accountId, expectedUpdatedAt: expected ?? null },
+          { priority: 'background' },
         )
         if (!res.data) return false
         await repository.finishPendingProgress(pending, res.data, !latest?.data)
@@ -220,6 +223,7 @@ export async function flushRemoteOfflineOutbox(
                   ...(draftId ? { draftId } : {}),
                   ...(uploadedImageIds.length > 0 ? { imageIds: uploadedImageIds } : {}),
                 },
+                { priority: 'background' },
               )
               if (created.data?.id) {
                 ops = await repository.resolveCreatedNoteOp(scopeKey, bookId, op.opId, op.tempId, created.data)
@@ -228,14 +232,18 @@ export async function flushRemoteOfflineOutbox(
                 break
               }
             } else if (op.type === 'update') {
-              const updated = await apiPut<{ data: AnnotationRes }>(`/annotations/${encodeURIComponent(op.noteId)}`, op.body)
+              const updated = await apiPut<{ data: AnnotationRes }>(
+                `/annotations/${encodeURIComponent(op.noteId)}`,
+                op.body,
+                { priority: 'background' },
+              )
               if (!updated.data?.id) {
                 networkBlocked = true
                 break
               }
               ops = await repository.finishNoteOp(scopeKey, bookId, op, updated.data)
             } else {
-              await apiDelete(`/annotations/${encodeURIComponent(op.noteId)}`)
+              await apiDelete(`/annotations/${encodeURIComponent(op.noteId)}`, { priority: 'background' })
               ops = await repository.finishNoteOp(scopeKey, bookId, op, null)
             }
           } catch (error) {

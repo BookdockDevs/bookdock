@@ -15,6 +15,7 @@ interface LibraryHeaderProps {
   view: string
   query: string
   searchNames?: LibrarySearchNames
+  onSearchFocus?: () => void
   searchContext?: string
   searchError?: unknown
   onSearchSubmit?: (source: string, signal: AbortSignal) => Promise<unknown>
@@ -48,7 +49,7 @@ interface LibraryHeaderProps {
   hideBookControls?: boolean
 }
 
-export default function LibraryHeader({ navSearch, view, query, searchNames, searchContext, searchError, onSearchSubmit, onSearchClear, sortBy, sortOrder, format, readStatus, source = null, onAddClick, defaultAddDestination = 'server', serverUploadDisabled = false, addLabel, trash = false, trashCount = 0, bookSize, trashCapBytes, onEmptyTrash, selectionActive = false, onToggleSelectMode, onOpenNavigation, title, titleLoading = false, bookCount, onResetMetadataFilter, catalogMode = false, canSwitchCategoryScope = false, categoryScope, hideBookControls = false }: LibraryHeaderProps) {
+export default function LibraryHeader({ navSearch, view, query, searchNames, onSearchFocus, searchContext, searchError, onSearchSubmit, onSearchClear, sortBy, sortOrder, format, readStatus, source = null, onAddClick, defaultAddDestination = 'server', serverUploadDisabled = false, addLabel, trash = false, trashCount = 0, bookSize, trashCapBytes, onEmptyTrash, selectionActive = false, onToggleSelectMode, onOpenNavigation, title, titleLoading = false, bookCount, onResetMetadataFilter, catalogMode = false, canSwitchCategoryScope = false, categoryScope, hideBookControls = false }: LibraryHeaderProps) {
   const _ = useTranslation()
   const effectiveAddDestination: 'server' | 'local' = addLabel
     ? 'local'
@@ -105,7 +106,7 @@ export default function LibraryHeader({ navSearch, view, query, searchNames, sea
 
         {!hideBookControls && <div className="flex w-full min-w-0 flex-1 flex-wrap items-center justify-end gap-2 md:w-auto">
           {!trash && (
-            <LibrarySearchInput query={query} names={searchNames} context={searchContext} appliedError={searchError} onClear={onSearchClear} placeholder={_('library.searchPlaceholder')} onSubmit={onSearchSubmit ?? (async (source) => { navSearch({ q: source || undefined }) })} />
+            <LibrarySearchInput query={query} names={searchNames} context={searchContext} appliedError={searchError} onClear={onSearchClear} onFocus={onSearchFocus} placeholder={_('library.searchPlaceholder')} onSubmit={onSearchSubmit ?? (async (source) => { navSearch({ q: source || undefined }) })} />
           )}
 
           {onToggleSelectMode && (

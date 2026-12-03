@@ -387,6 +387,7 @@ struct PublicationReader: UIViewRepresentable {
     let theme: ReaderTheme?
     let server: BookDockServer?
     let onFailure: (String) -> Void
+    var onContentProcessTerminated: (() -> Void)? = nil
     var onTapZone: ((TapZone) -> Void)? = nil
     var onNavigationFailure: (() -> Void)? = nil
     var onInlineMediaFailure: (() -> Void)? = nil
@@ -615,6 +616,10 @@ struct PublicationReader: UIViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            if !closed, let recover = reader.onContentProcessTerminated {
+                recover()
+                return
+            }
             fail("WebContent process terminated")
         }
 
@@ -673,8 +678,9 @@ struct PublicationReader: UIViewRepresentable {
                     let entry = manifest.entries[index]
                     let prefetch = query.contains { $0.name == "prefetch" && $0.value == "1" }
                     if !prefetch || entry.size <= 256 * 1024 {
+                        let generation = reader.publication.cacheGeneration
                         requestResource(task, url: url) { server, content in
-                            try await server.publicationEntry(entry, content: content)
+                            try await server.publicationEntry(entry, content: content, cacheGeneration: generation, prefetch: prefetch)
                         }
                         return
                     }
@@ -747,7 +753,7 @@ struct PublicationReader: UIViewRepresentable {
                         let payload = (try? JSONEncoder().encode(["code": error.code ?? ""])) ?? Data()
                         send(data: payload, mime: "application/json", to: task, url: url, status: status)
                         if status == 401 || status == 403 || error.code == "BOOK_NOT_FOUND"
-                            || error.code == "READER_REVISION_CHANGED" {
+                            || (error.code == "READER_REVISION_CHANGED" && !reader.controls.ready) {
                             reader.controls.ready = false
                             reader.onFailure(error.localizedDescription)
                             cancelEntryRequests()

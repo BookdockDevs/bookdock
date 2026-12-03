@@ -22,8 +22,9 @@ beforeEach(() => {
 
 describe('share font embedding', () => {
   it('embeds selected CDN faces with absolute font URLs and only used Unicode subsets', async () => {
+    const font = resolveFont('lxgw-wenkai')
     const fetcher = vi.fn(async (url: string) => {
-      if (url.endsWith('/css')) return new Response(`
+      if (url === font.builtin!.cssUrl) return new Response(`
         @font-face { font-family: "LXGW WenKai"; src: url("./latin.woff2"); unicode-range: U+0-FF; }
         @font-face { font-family: "LXGW WenKai"; src: url("./han.woff2"); unicode-range: U+4E00-9FFF; }
         @font-face { font-family: "LXGW WenKai"; font-weight: 700; src: url("./han.woff2"); unicode-range: U+4E00-9FFF; }
@@ -31,7 +32,6 @@ describe('share font embedding', () => {
       return { ok: true, blob: async () => new Blob(['font data'], { type: 'font/woff2' }) }
     })
     vi.stubGlobal('fetch', fetcher)
-    const font = resolveFont('lxgw-wenkai')
     const css = await embedCardFonts([font, font], '汉')
     expect(css).toContain('data:font/woff2;base64,')
     expect(css).toContain('font-weight: 700')
@@ -60,10 +60,11 @@ describe('share font embedding', () => {
   })
 
   it('rejects missing font bytes instead of producing a fallback-font image', async () => {
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/css')
+    const font = resolveFont('lxgw-wenkai')
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url === font.builtin!.cssUrl
       ? new Response('@font-face { font-family: "LXGW WenKai"; src: url(./font.woff2); }')
       : new Response('', { status: 404 })))
-    await expect(embedCardFonts([resolveFont('lxgw-wenkai')], '字')).rejects.toThrow('card font file unavailable')
+    await expect(embedCardFonts([font], '字')).rejects.toThrow('card font file unavailable')
   })
 
   it('does not scan or fetch webfonts for system-font cards', async () => {

@@ -71,10 +71,12 @@ export default function ArchiveOverviewDashboard({
   const isScoped = !isAll && period !== undefined && period !== 'all' && !selectedDate
   const prevRange = isScoped ? periodRange(period, shiftPeriod(period, activeRange.from, -1)) : null
   const prevScope = prevRange ? resolveArchiveScope({ period, anchor: localDateString(prevRange.from), timezone: query.timezone }) : null
-  const overview = useArchiveOverview(query)
-  const prevOverview = usePreviousArchiveOverview(prevScope?.query, isScoped)
+  const overview = useArchiveOverview(query, true, isScoped ? prevScope?.query : undefined)
+  const bundledPrevious = overview.data?.data.previous
+  const needsPreviousFallback = isScoped && !overview.isPending && !bundledPrevious
+  const prevOverview = usePreviousArchiveOverview(prevScope?.query, needsPreviousFallback)
   const counts = overview.data?.data.counts
-  const prevCounts = prevOverview.data?.data.counts
+  const prevCounts = bundledPrevious?.counts ?? prevOverview.data?.data.counts
 
   function calcNoteDelta(current: number | undefined, previous: number | undefined, unit: string): DeltaInfo | undefined {
     if (!isScoped || current === undefined || previous === undefined || !period) return undefined

@@ -669,8 +669,27 @@ export default function Library() {
     series: series ?? undefined,
     trash: activeLibrary ? trash : undefined,
   }
-  const catalogQuery = useLibraryCatalog(activeLibrary?.id ?? null, catalogListParams, { enabled: !isLibraryActivity })
-  const libraryRelationQuery = useLibraryRelation(activeLibrary?.id ?? null)
+  const relationKey = ['libraries', activeLibrary?.id ?? null, 'relation'] as const
+  const categoriesKey = ['libraries', activeLibrary?.id ?? privateLibraryId, 'categories', revealHidden] as const
+  const tagsKey = ['libraries', activeLibrary?.id ?? null, 'tags'] as const
+  const relationState = activeLibrary ? queryClient.getQueryState(relationKey) : undefined
+  const categoriesState = activeLibrary ? queryClient.getQueryState(categoriesKey) : undefined
+  const tagsState = activeLibrary ? queryClient.getQueryState(tagsKey) : undefined
+  const needsInitialCatalogContext = Boolean(activeLibrary) && (
+    !relationState?.data || !categoriesState?.data || !tagsState?.data
+  )
+  const catalogQuery = useLibraryCatalog(activeLibrary?.id ?? null, catalogListParams, {
+    enabled: !isLibraryActivity,
+    includeContext: needsInitialCatalogContext,
+  })
+  const contextSettled = !activeLibrary
+    || isLibraryActivity
+    || catalogQuery.isFetched
+    || catalogQuery.isError
+  const libraryRelationQuery = useLibraryRelation(activeLibrary?.id ?? null, {
+    enabled: Boolean(activeLibrary) && contextSettled,
+    staleTime: 60_000,
+  })
 
   const allBooks = useMemo(() => data?.data ?? [], [data])
   const catalogWorks = useMemo(() => catalogQuery.data?.data.items ?? [], [catalogQuery.data])
@@ -763,13 +782,22 @@ export default function Library() {
     if (canUpload || unifiedShelf) setUploadOpen(open)
   }, [canUpload, unifiedShelf])
 
-  const searchAuthors = useLibrarySearchAuthors(activeLibrary?.id ?? null, trash, revealHidden, { enabled: !libraryContextUnresolved && !isLibraryActivity })
+  const [authorSuggestionsRequested, setAuthorSuggestionsRequested] = useState(false)
+  const searchAuthors = useLibrarySearchAuthors(activeLibrary?.id ?? null, trash, revealHidden, {
+    enabled: authorSuggestionsRequested && !libraryContextUnresolved && !isLibraryActivity,
+  })
   const shelvesQuery = useShelves({ enabled: !requestedLibraryId, fallbackAnonymous: !requestedLibraryId && vaultCapable })
   const tagsQuery = useTags({ enabled: !requestedLibraryId, fallbackAnonymous: !requestedLibraryId && vaultCapable })
   const deviceTaxonomy = useDeviceTaxonomy({ enabled: !requestedLibraryId })
   const taxonomyLibraryId = activeLibrary?.id ?? privateLibraryId
-  const libraryCategoriesQuery = useLibraryCategories(taxonomyLibraryId)
-  const libraryTagsQuery = useLibraryTags(activeLibrary?.id ?? null)
+  const libraryCategoriesQuery = useLibraryCategories(taxonomyLibraryId, {
+    enabled: activeLibrary ? contextSettled : Boolean(taxonomyLibraryId),
+    staleTime: activeLibrary ? 60_000 : undefined,
+  })
+  const libraryTagsQuery = useLibraryTags(activeLibrary?.id ?? null, {
+    enabled: Boolean(activeLibrary) && contextSettled,
+    staleTime: 60_000,
+  })
   const localSourceSelected = !activeLibrary && search.source === 'local'
   const visibleTaxonomyError = localSourceSelected
     ? deviceTaxonomy.isError
@@ -1319,6 +1347,7 @@ export default function Library() {
           view={view}
           query={expressionDisplay(search.expression, query)}
           searchNames={{ shared: !!activeLibrary, tags, categories, shelves: shelvesData?.data ?? [], authors: searchAuthors.data?.data }}
+          onSearchFocus={() => setAuthorSuggestionsRequested(true)}
           searchContext={JSON.stringify(search)}
           searchError={activeLibrary ? catalogQuery.error : booksError}
           onSearchSubmit={submitSearch}

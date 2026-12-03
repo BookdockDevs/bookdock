@@ -1359,6 +1359,7 @@ export interface BookMembershipReq {
 
 export interface BookListItem {
   id: string
+  revisionId?: string
   title: string
   /** Derived first-author mirror of `authors`; sort/filter/search use this. */
   author: string

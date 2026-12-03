@@ -67,12 +67,26 @@ struct RootTabView: View {
             .sheet(isPresented: $showConnectSheet) {
                 ServerConnectSheet(model: model)
             }
-            .fullScreenCover(item: $model.publication, onDismiss: {
+            .fullScreenCover(isPresented: Binding(
+                get: { model.publication != nil || model.openingBookTitle != nil },
+                set: { if !$0 { model.dismissReader() } }
+            ), onDismiss: {
                 model.closeReader()
-            }) { book in
-                ReadingScreen(publication: book, server: model.server, remoteStore: model.remoteStore, systemColorScheme: systemColorScheme,
-                              automaticTimingEnabled: model.appPreferences.automaticReadingTimer) {
-                    model.publication = nil
+            }) {
+                if let book = model.publication {
+                    ReadingScreen(publication: book, server: model.server, remoteStore: model.remoteStore, systemColorScheme: systemColorScheme,
+                                  automaticTimingEnabled: model.appPreferences.automaticReadingTimer) {
+                        model.dismissReader()
+                    }
+                    .id(book.id)
+                } else if let title = model.openingBookTitle {
+                    VStack(spacing: 16) {
+                        Text(title).font(.headline)
+                        ProgressView(bookDockText("正在打开…"))
+                        Button(bookDockText("取消")) { model.dismissReader() }
+                    }
+                    .padding()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .alert(

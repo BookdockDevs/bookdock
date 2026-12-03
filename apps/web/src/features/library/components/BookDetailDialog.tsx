@@ -71,22 +71,28 @@ export default function BookDetailDialog({ book, work: workContext = null, readO
   // The opened book decides the source; the context only covers the /local view.
   const vault = useMemo(() => deviceCatalogOperations(), [])
   const isLocalBook = isDeviceBook(book?.ref)
-  const workQuery = useCatalogBookDetail(workContext?.library.id ?? null, workContext?.work.id ?? null)
+  const workQuery = useCatalogBookDetail(workContext?.library.id ?? null, workContext?.work.id ?? null, {
+    selectedBookId: book?.id ?? null,
+  })
   const work = workContext ? { ...workContext, work: workQuery.data?.data ?? workContext.work } : null
 
 
-  const { data: detailData, isLoading: detailLoading } = useBook(book?.id ?? null, book?.ref)
+  const { data: detailData, isLoading: detailLoading } = useBook(book?.id ?? null, book?.ref, {
+    enabled: !workContext || workQuery.isFetched || workQuery.isError,
+    staleTime: workContext ? 30_000 : 0,
+  })
   const detail = detailData?.data
   const displayBook: ClientLibraryBookView = detail ?? book!
   const bookmeta = detail?.meta?.bookmeta
 
+  const [editing, setEditing] = useState(false)
   const { tags: memTags } = useBookMembership(book?.id ?? null, { tags: !detail?.tags, ref: book?.ref })
-  const { data: librariesData } = useLibraries({ enabled: Boolean(user) && !user?.privateLibraryId })
+  const { data: librariesData } = useLibraries({ enabled: editing && Boolean(user) && !user?.privateLibraryId })
   const privateLibraryId = user?.privateLibraryId ?? librariesData?.data.find((library) => library.type === 'private')?.id ?? null
-  const { data: tagsData } = useTags({ fallbackAnonymous: isLocalBook })
+  const { data: tagsData } = useTags({ enabled: editing, fallbackAnonymous: isLocalBook })
   const vaultCapable = useVaultCapable()
-  const deviceTaxonomy = useDeviceTaxonomy({ enabled: vaultCapable || isLocalBook })
-  const privateCategories = useLibraryCategories(privateLibraryId)
+  const deviceTaxonomy = useDeviceTaxonomy({ enabled: editing && (vaultCapable || isLocalBook) })
+  const privateCategories = useLibraryCategories(privateLibraryId, { enabled: editing && Boolean(privateLibraryId) })
   const categories = useMemo(() => {
     const merged = new Map((privateCategories.data?.data ?? []).map((category) => [JSON.stringify(category.path), category]))
     for (const category of deviceTaxonomy.data?.categories ?? []) {
@@ -103,8 +109,6 @@ export default function BookDetailDialog({ book, work: workContext = null, readO
     }
     return [...merged.values()]
   }, [tagsData, deviceTaxonomy.data])
-
-  const [editing, setEditing] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<ToastMessage | null>(null)
   const [draft, setDraft] = useState<MetaDraft | null>(null)

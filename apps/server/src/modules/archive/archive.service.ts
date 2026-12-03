@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm'
 import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core'
 
 import {
@@ -647,10 +647,37 @@ function reviewRowsForVersion(userId: string, bookVersionId: string, bounds: { f
   )).all()
 }
 
-export async function getBookDetail(userId: string, bookVersionId: string, range: ReadingRange = {}): Promise<ArchiveBookDetail> {
+export type ArchiveBookDetailFilterType = 'all' | 'highlight' | 'bookmark' | 'idea' | 'review'
+
+export interface ArchiveBookDetailOptions {
+  type?: ArchiveBookDetailFilterType
+  sort?: 'time-desc' | 'time-asc'
+  page?: number
+  pageSize?: number
+}
+
+export async function getBookDetail(
+  userId: string,
+  bookVersionId: string,
+  range: ReadingRange = {},
+  options: ArchiveBookDetailOptions = {},
+): Promise<ArchiveBookDetail> {
   const db = getDb()
   if (pendingBookDataDeletionVersionIds(db, userId).includes(bookVersionId)) throw new AppError('BOOK_NOT_FOUND')
   const bounds = readingTimestampBounds(range)
+  const filterType = options.type ?? 'all'
+  const wantHighlights = filterType === 'all' || filterType === 'highlight'
+  const wantBookmarks = filterType === 'all' || filterType === 'bookmark'
+  const wantIdeas = filterType === 'all' || filterType === 'idea'
+  const wantReviews = filterType === 'all' || filterType === 'review'
+  const paginated = options.page !== undefined || options.pageSize !== undefined
+  const page = Math.max(1, Math.trunc(options.page ?? 1))
+  const pageSize = Math.min(200, Math.max(1, Math.trunc(options.pageSize ?? 50)))
+  const offset = (page - 1) * pageSize
+  const ascOrder = options.sort === 'time-asc'
+  const compareTime = (a: { id: string; createdAt: number }, b: { id: string; createdAt: number }) =>
+    (ascOrder ? 1 : -1) * (a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+
   let readable = true
   try {
     await assertReadableBook(userId, bookVersionId)
@@ -658,25 +685,59 @@ export async function getBookDetail(userId: string, bookVersionId: string, range
     if (!(error instanceof AppError)) throw error
     readable = false
   }
+
+  const hlWhere = and(eq(highlights.userId, userId), eq(highlights.bookVersionId, bookVersionId), isNull(highlights.deletedAt),
+    bounds.from !== undefined ? gte(highlights.createdAt, bounds.from) : undefined,
+    bounds.until !== undefined ? lt(highlights.createdAt, bounds.until) : undefined)
+  const bmWhere = and(eq(bookmarks.userId, userId), eq(bookmarks.bookVersionId, bookVersionId), isNull(bookmarks.deletedAt),
+    bounds.from !== undefined ? gte(bookmarks.createdAt, bounds.from) : undefined,
+    bounds.until !== undefined ? lt(bookmarks.createdAt, bounds.until) : undefined)
+  const ideaWhere = and(eq(ideas.userId, userId), eq(ideas.bookVersionId, bookVersionId), isNull(ideas.deletedAt),
+    bounds.from !== undefined ? gte(ideas.createdAt, bounds.from) : undefined,
+    bounds.until !== undefined ? lt(ideas.createdAt, bounds.until) : undefined)
+
+  const reviewRows = reviewRowsForVersion(userId, bookVersionId, bounds)
+  const attributed = reviewVersions(userId, reviewRows).get(bookVersionId) ?? []
+  const hlCount = db.select({ count: sql<number>`count(*)` }).from(highlights).where(hlWhere).get()?.count ?? 0
+  const bmCount = db.select({ count: sql<number>`count(*)` }).from(bookmarks).where(bmWhere).get()?.count ?? 0
+  const ideaCount = db.select({ count: sql<number>`count(*)` }).from(ideas).where(ideaWhere).get()?.count ?? 0
+  const counts = {
+    highlight: hlCount,
+    bookmark: bmCount,
+    idea: ideaCount,
+    review: attributed.length,
+  }
+
+  const singleTypePaged = paginated && (filterType === 'highlight' || filterType === 'bookmark' || filterType === 'idea')
+  const rowLimit = paginated ? (singleTypePaged ? pageSize : offset + pageSize) : undefined
+  const rowOffset = singleTypePaged ? offset : 0
+
   const [hl, bm, ideaRows] = await Promise.all([
-    db.select().from(highlights)
-      .where(and(eq(highlights.userId, userId), eq(highlights.bookVersionId, bookVersionId), isNull(highlights.deletedAt),
-        bounds.from !== undefined ? gte(highlights.createdAt, bounds.from) : undefined,
-        bounds.until !== undefined ? lt(highlights.createdAt, bounds.until) : undefined))
-      .orderBy(desc(highlights.createdAt), desc(highlights.id)).all(),
-    db.select().from(bookmarks)
-      .where(and(eq(bookmarks.userId, userId), eq(bookmarks.bookVersionId, bookVersionId), isNull(bookmarks.deletedAt),
-        bounds.from !== undefined ? gte(bookmarks.createdAt, bounds.from) : undefined,
-        bounds.until !== undefined ? lt(bookmarks.createdAt, bounds.until) : undefined))
-      .orderBy(desc(bookmarks.createdAt), desc(bookmarks.id)).all(),
-    db.select().from(ideas)
-      .where(and(eq(ideas.userId, userId), eq(ideas.bookVersionId, bookVersionId), isNull(ideas.deletedAt),
-        bounds.from !== undefined ? gte(ideas.createdAt, bounds.from) : undefined,
-        bounds.until !== undefined ? lt(ideas.createdAt, bounds.until) : undefined))
-      .orderBy(desc(ideas.createdAt), desc(ideas.id)).all(),
+    wantHighlights
+      ? (() => {
+          const base = db.select().from(highlights).where(hlWhere)
+            .orderBy(ascOrder ? asc(highlights.createdAt) : desc(highlights.createdAt), ascOrder ? asc(highlights.id) : desc(highlights.id))
+          return rowLimit !== undefined ? base.limit(rowLimit).offset(rowOffset).all() : base.all()
+        })()
+      : Promise.resolve([]),
+    wantBookmarks
+      ? (() => {
+          const base = db.select().from(bookmarks).where(bmWhere)
+            .orderBy(ascOrder ? asc(bookmarks.createdAt) : desc(bookmarks.createdAt), ascOrder ? asc(bookmarks.id) : desc(bookmarks.id))
+          return rowLimit !== undefined ? base.limit(rowLimit).offset(rowOffset).all() : base.all()
+        })()
+      : Promise.resolve([]),
+    wantIdeas
+      ? (() => {
+          const base = db.select().from(ideas).where(ideaWhere)
+            .orderBy(ascOrder ? asc(ideas.createdAt) : desc(ideas.createdAt), ascOrder ? asc(ideas.id) : desc(ideas.id))
+          return rowLimit !== undefined ? base.limit(rowLimit).offset(rowOffset).all() : base.all()
+        })()
+      : Promise.resolve([]),
   ])
-  const currentRevisionId = ideaRevision(userId, bookVersionId)?.id ?? null
-  const annotations: AnnotationRes[] = [
+
+  const currentRevisionId = (wantHighlights || wantBookmarks || wantIdeas) ? (ideaRevision(userId, bookVersionId)?.id ?? null) : null
+  let annotations: AnnotationRes[] = [
     ...hl.map((row) => ({
       ...toRes('highlight', row),
       locationAvailable: readable && row.relocation !== 'unresolved' && (!row.revisionId || row.revisionId === currentRevisionId),
@@ -691,15 +752,26 @@ export async function getBookDetail(userId: string, bookVersionId: string, range
     })),
   ]
 
-  // Targeted review matching for this specific bookVersionId instead of scanning all user reviews
-  const reviewRows = reviewRowsForVersion(userId, bookVersionId, bounds)
-  const attributed = reviewVersions(userId, reviewRows).get(bookVersionId) ?? []
-  const reviews = await Promise.all(
-    [...attributed]
-      .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
-      .map((row) => projectReview(userId, row, false)),
-  )
-  return { annotations, reviews }
+  let reviewPage = wantReviews ? [...attributed].sort(paginated || options.sort
+    ? compareTime : (a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id)) : []
+  if (paginated && filterType === 'all') {
+    const records = [
+      ...annotations.map((item) => ({ kind: 'annotation' as const, item })),
+      ...reviewPage.slice(0, offset + pageSize).map((item) => ({ kind: 'review' as const, item })),
+    ].sort((a, b) => compareTime(a.item, b.item)).slice(offset, offset + pageSize)
+    annotations = records.flatMap(({ kind, item }) => kind === 'annotation' ? [item] : [])
+    reviewPage = records.flatMap(({ kind, item }) => kind === 'review' ? [item] : [])
+  } else if (paginated && filterType === 'review') {
+    reviewPage = reviewPage.slice(offset, offset + pageSize)
+  }
+  const reviews = await Promise.all(reviewPage.map((row) => projectReview(userId, row, false)))
+  const total = filterType === 'all' ? hlCount + bmCount + ideaCount + attributed.length : counts[filterType]
+  return {
+    annotations,
+    reviews,
+    counts,
+    ...(paginated ? { page: { page, pageSize, total, hasMore: offset + annotations.length + reviews.length < total } } : {}),
+  }
 }
 
 /** Structured notes export (结构化笔记导出): the archive notes surface — the

@@ -19,9 +19,12 @@ it('restores a book from its address and follows navigation between book and she
   }
   vi.stubGlobal('fetch', vi.fn(async (url: string, _options?: RequestInit) => {
     if (url.endsWith('/auth/me')) return new Response(JSON.stringify({ data: { id: 'user-1', guest: false } }))
-    if (url.includes('/reader/manifest')) return new Response(JSON.stringify({ data: { revisionId: 'rev', entries: [], startupFiles: [] } }))
-    if (url.includes('/progress/')) return new Response(JSON.stringify({ data: { cfi: 'chapter:0:0.5', fraction: 0.5 } }))
-    if (url.endsWith('/books/book-1')) return new Response(JSON.stringify({ data: { title: 'Book title' } }))
+    if (url.includes('/reader/open?')) return new Response(JSON.stringify({ data: {
+      book: { id: 'book-1', title: 'Book title', revisionId: 'rev' },
+      progress: { cfi: 'chapter:0:0.5', fraction: 0.5 },
+      replacements: [],
+      publication: { mode: 'manifest', manifest: { formatVersion: 1, bookId: 'book-1', revisionId: 'rev', entries: [], startupFiles: [], spine: [], opfPath: 'content.opf' } },
+    } }))
     if (url.includes('/books?')) return new Response(JSON.stringify({ data: [{ id: 'book-1', title: 'Book' }], total: 1 }))
     if (url.endsWith('/libraries')) return new Response(JSON.stringify({ data: [] }))
     throw new Error(`Unexpected request: ${url}`)
@@ -32,6 +35,9 @@ it('restores a book from its address and follows navigation between book and she
     await vi.waitFor(() => expect(document.querySelector<HTMLElement>('.loading-overlay')?.style.display).toBe('none'))
     await vi.waitFor(() => expect(document.title).toBe('Book title'))
     expect(goTo).toHaveBeenCalledWith({ index: 0, anchor: 0.5 })
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual([
+      '/api/v1/auth/me', '/api/v1/books/book-1/reader/open?view=eink&expectedUserId=user-1',
+    ])
     expect(vi.mocked(fetch).mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(false)
     document.querySelector<HTMLButtonElement>('.controls button')!.click()
     await vi.waitFor(() => expect(document.querySelector('.book')).not.toBeNull())

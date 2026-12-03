@@ -36,6 +36,7 @@ import reviewRoutes from './modules/reviews/reviews.routes'
 import notificationRoutes from './modules/notifications/notifications.routes'
 import contentFileRoutes from './modules/content-files/content-files.routes'
 import librariesRoutes from './modules/libraries/libraries.routes'
+import catalogHomeRoutes from './modules/libraries/catalog-home.routes'
 import shelvesRoutes from './modules/shelves/shelves.routes'
 import tagsRoutes from './modules/tags/tags.routes'
 import fontsRoutes from './modules/fonts/fonts.routes'
@@ -101,6 +102,7 @@ app.route('/api/v1/reviews', reviewRoutes)
 app.route('/api/v1/notifications', notificationRoutes)
 app.route('/api/v1/content-files', contentFileRoutes)
 app.route('/api/v1/libraries', librariesRoutes)
+app.route('/api/v1/catalog', catalogHomeRoutes)
 app.route('/api/v1/shelves', shelvesRoutes)
 app.route('/api/v1/tags', tagsRoutes)
 app.route('/api/v1/fonts', fontsRoutes)

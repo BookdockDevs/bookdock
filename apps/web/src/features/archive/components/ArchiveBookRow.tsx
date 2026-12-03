@@ -124,9 +124,9 @@ export default function ArchiveBookRow({
       to={to.to}
       search={to.search}
       replace
-      // Forward history state (the recorded archive exit source); a Link
-      // without state resets it.
-      state={(previous) => ({ ...previous })}
+      // Forward history state (the recorded archive exit source + known ClientBookRef);
+      // a Link without state resets it.
+      state={(previous) => ({ ...previous, archiveBookRef: book.ref, archiveBookId: book.id })}
       onClick={onOpen}
       className={cn(
         'group flex items-center gap-3 rounded-xl p-2.5 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-400/60',

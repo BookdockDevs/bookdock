@@ -7,11 +7,31 @@ import { apiGet } from '@/api/client'
 import { LOCAL_VAULT_ID } from '@/features/local-library/id'
 import { openLocalReaderSession } from '@/features/local-library/reader-session'
 import { withReveal } from '@/lib/reveal-hidden'
+import { assertSessionEpoch, getSessionEpoch } from '@/lib/session-scope'
+import { useAuthStore } from '@/stores/auth.store'
 
 export interface WarmReaderEntryOptions {
   bookId: string
   isLocal: boolean
   prefetch?: boolean
+}
+
+interface WarmBook {
+  path: string
+  epoch: number
+  expiresAt: number
+  response?: { data: BookDetailRes }
+}
+
+const warmedBooks = new WeakMap<QueryClient, WarmBook>()
+
+export function takeWarmReaderBook(client: QueryClient, bookId: string): WarmBook['response'] | undefined {
+  const warmed = warmedBooks.get(client)
+  if (!warmed?.response || warmed.path !== withReveal(`/books/${encodeURIComponent(bookId)}`)) return undefined
+  warmedBooks.delete(client)
+  if (warmed.epoch !== getSessionEpoch() || warmed.expiresAt <= Date.now()
+    || client.getQueryData(['book', bookId]) !== warmed.response) return undefined
+  return warmed.response
 }
 
 export function preloadReaderRouteModule(isLocal: boolean): void {
@@ -47,10 +67,33 @@ export function warmReaderEntry(
     return
   }
 
+  const account = useAuthStore.getState().user
+  if (account) {
+    void import('./remote-reader-opening')
+      .then(({ fetchRemoteReaderOpening }) => fetchRemoteReaderOpening(queryClient, bookId, account.id, undefined, 'background'))
+      .catch(() => {})
+    return
+  }
+  const path = withReveal(`/books/${encodeURIComponent(bookId)}`)
+  const epoch = getSessionEpoch()
+  const attempt: WarmBook = { path, epoch, expiresAt: 0 }
+  warmedBooks.set(queryClient, attempt)
+  let fetched = false
   void queryClient.prefetchQuery({
     queryKey: ['book', bookId],
-    queryFn: () => apiGet<{ data: BookDetailRes }>(withReveal(`/books/${encodeURIComponent(bookId)}`)),
+    queryFn: async ({ signal }) => {
+      const response = await apiGet<{ data: BookDetailRes }>(path, signal)
+      signal.throwIfAborted()
+      assertSessionEpoch(epoch)
+      fetched = true
+      return response
+    },
     staleTime: 10_000,
+  }).then(() => {
+    const state = queryClient.getQueryState<{ data: BookDetailRes }>(['book', bookId])
+    if (!fetched || warmedBooks.get(queryClient) !== attempt || getSessionEpoch() !== epoch || !state?.data || state.status !== 'success') return
+    attempt.expiresAt = state.dataUpdatedAt + 10_000
+    attempt.response = state.data
   })
   void queryClient.prefetchQuery({
     queryKey: ['chapters', bookId],

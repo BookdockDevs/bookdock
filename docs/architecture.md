@@ -2400,9 +2400,23 @@ Native automatic timing captures foreground reading as a session of effective ti
 iOS uses device defaults, a device-selected named preset, and device per-book overrides. The account provides named presets, personal and instance theme libraries, and authorized fonts through existing authenticated endpoints. Web and iOS share theme composition and CSS validation. Native hosts pass authorized resource bytes into the isolated reader. A device book can use an account theme while its content and records stay on the device.
 
 
+### Catalog home projection
+
+The authenticated catalog-home read returns one account-scoped snapshot for the default private shelf. It includes the session and instance facts, first page, private taxonomy, recently read books and the reading settings needed at startup. Clients can merge device books locally. Filtered lists and management continue to use the normal catalog commands. Notifications, statistics and the native catalog journal refresh independently. A snapshot can paint the shelf but cannot authorize reading a shared publication.
+
 ### Native offline reading and write receipts
 
-Native downloads retain the instance, account, book-version and revision. A download and its offline records are available to the matching local account after app restart. Offline reads use the latest explicitly downloaded revision only for a transport failure. Authentication, permission and content errors remain visible. Removing downloaded bytes does not discard pending writes.
+Native server-book storage is scoped to the instance, account, book version and content revision. Normal reading persists the publication manifest and bounded-size entries already acquired by the reader. One Storage Management row represents the local content of each book. An explicit full download replaces the partial cache after the revision-bound EPUB has been validated and published. A failed download leaves the earlier cache usable. Clearing a book's cached content preserves its reading records and pending writes. Automatic eviction responds to low device space and applies only to partial caches. Full downloads stay until removed or replaced.
+
+The authenticated `GET /api/v1/books/:id/reader/open` entry point resolves read access and the active revision once and returns the book, account progress, and the publication delivery mode in one response. A client can identify a local revision and omit the manifest when it matches, or request metadata and progress only while revalidating an already open reader. Otherwise the response carries the manifest and may include a small initial spine entry when the position is known. The native client falls back to its existing read endpoints when connected to a server without this route.
+
+An account-owned source with a usable cache can resume from local content and local progress while the native host revalidates access, revision and progress. A shared source requires online authorization before entry from its automatic cache. An explicit full download remains available on a transport failure. Authentication and permission denials invalidate access to matching cached content. A late server position updates the baseline for the next resume without interrupting the open page. An updated revision is used on a subsequent open, with a full download replaced only by an explicit successful download.
+
+Authenticated Web startup shares the opening request across click prefetch, book settings, progress and Foliate. The Web projection includes the book detail, font catalog and effective replacements. A previously authorized personal book can resume from a same-site, same-account snapshot only when the manifest, saved position and target source chapter match the revision and local layout inputs are available. Readability, revision and progress are checked in the background. A transport failure leaves local reading available. An access denial invalidates the snapshot and closes the displayed content. A new revision or a later position is used on the next open, with existing revision-aware navigation and progress write conflict handling retained. Shared content from automatic caches requires an online grant for the current account and book before entry. The client can reuse a fresh grant in the same session for the same revision. Catalog cards cannot grant access. Explicit full-book downloads follow the existing offline rules.
+
+A direct Web reader reload can mount before the instance and session probes finish when the stored account, layout inputs and personal opening snapshot agree. A confirmed session change or access denial ends this provisional entry. A compatible pending progress write can supply the initial position if its same-revision target chapter is available. The write's server baseline remains unchanged. The snapshot initializes the reader once, and subsequent detail reads use the normal query path.
+
+E Ink uses the opening endpoint with `view=eink`, which adds effective replacements to the basic book and progress projection. It can reuse the current revision's manifest and unprocessed chapter markup after authorization. E Ink image variants use a separate cache namespace. Persistent caches are origin- and account-scoped and fall back to bounded in-memory caches when storage is unavailable. The legacy reader endpoints are used when the opening route is missing. Authorization failures are terminal for the current open. Statistics and connected utility lookups can warm after the ordinary Web reader displays its first page.
 
 Native import prepares and validates device publications with the shared browser reader code. A separate import command publishes the validated device files. Server upload uses the original file and the existing multipart books endpoint, including duplicate and corresponding-book results. Native reading views consume reading records through the device repository or remote outbox.
 
@@ -2439,3 +2453,30 @@ When a position conflicts, clients keep the server-confirmed position for the ne
 The Web outbox retains the submitted progress request for an exact retry after a lost receipt and stores the latest subsequent position separately. A successful write can advance the queued position's baseline when it shares the submitted request's original baseline and revision and has yet to be sent.
 
 Native startup restores disk state before refreshing the server catalog. A device publication can open with device defaults and cached account preferences while account resources refresh. Device trash commands finish against device storage. Catalog responses may update the UI only while their account, library and query are still current.
+
+### Global request scheduling, view projections, write receipts, and dual-source repositories
+
+Archive book notes page in server time order. Chapter order and appearance filters read the complete selection until the server can apply those orders and filters before paging. Loaded pages remain in the query cache, and note mutations refresh the affected book's page boundaries. A shared-library work projection includes version details only for a readable version of that work.
+
+To eliminate request waterfalls, background bandwidth contention, and broad cache invalidation storms across Web, E Ink, and iOS, all network and storage-backed data flows converge on four shared architectural layers:
+
+1. **Unified Client Request Scheduling**
+   - Every client host enforces three priority tiers: `foreground` (auth/session guards, active opening, foreground reader chapters and visible images), `interactive` (search, filter, pagination, detail inspection, user-triggered actions), and `background` (prefetching, polling, offline outbox replay, utility discovery).
+   - A shared concurrency budget limits simultaneous connections per origin and suppresses or defers `background` dispatches while `foreground` work is active. Leaving a page, switching books, or changing query inputs aborts unconsumed `AbortSignal` consumers and drops queued background work.
+   - Concurrent identical `GET` reads share one in-flight waiter (promoting its priority if a `foreground` consumer joins). Interactive reads use bounded timeouts and transient-error backoff; writes never blindly retry non-idempotent mutations and preserve explicit `requestId` idempotency, version conflict detection, and outbox receipts; streams and jobs enforce explicit cancellation.
+   - Web (`api/request-scheduler.ts` + `ReaderContentScheduler`), E Ink (lightweight bounded scheduler), and iOS (`URLSession`/actor task scheduler) implement the same priority, cancellation, and dedupe semantics tailored to each host.
+
+2. **View Projections and Cross-Surface Reuse**
+   - Default private home (`/api/v1/libraries/home`), shared library catalog (`/api/v1/libraries/:id/books`), read-only book detail, reader opening (`/api/v1/books/:id/reader/open`), archive overview, and single-book notes expose server-projected responses where authorization, filtering, sorting, and pagination happen on the server.
+   - Edit-only inputs (full category trees, tag pools, device taxonomy lists, review/note composer context) are deferred until the user explicitly enters an editing flow.
+   - Reuse across list → detail → prefetch → reader open is strictly scoped by `(origin/instance, accountScope, bookId, revisionId)`. A shared-library list card or detail projection may seed UI metadata but never authorizes offline/automatic-cache reading without a valid online grant for the current account and revision.
+
+3. **Write Receipts and Targeted Cache Calibration**
+   - Mutations for reading progress, annotations/ideas, bookmarks, catalog organization (shelves/categories/tags/visibility), and book/work metadata return structured server-confirmed write receipts carrying the authoritative entity state and server revision/timestamp baseline.
+   - Clients apply write receipts directly to active query caches (updating matching detail entries, visible list rows, and outbox baselines) and only trigger targeted refetches when pagination boundaries or server-computed aggregates cannot be derived locally—replacing broad prefix `invalidateQueries` calls.
+   - Conflict (`409` / revision mismatch) and offline replay receipts calibrate local baselines without clobbering the user's open reading position or discarding unacknowledged edits.
+
+4. **Dual-Source Domain Repositories**
+   - `CatalogRepository`, `ReaderRepository`, and `ArchiveRepository` encapsulate `ClientBookRef` authority dispatch, Device Vault + Server merging, offline cache fallback, and uniform error semantics behind shared domain contracts (`@bookdock/shared`).
+   - Intra-app navigation from library lists and archive rows passes `ClientBookRef` directly to avoid redundant probing; direct URL/deep-link entries delegate source probing to the repository rather than UI components.
+   - Legacy per-page/per-hook source probing and ad-hoc merge logic are removed as callers migrate to the repositories. Compatibility with older servers without projection/receipt fields is isolated at the repository/protocol adapter boundary.

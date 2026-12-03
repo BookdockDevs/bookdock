@@ -1,7 +1,7 @@
 import AVFoundation
 import Foundation
 
-struct ServerBook: Codable, Identifiable, Hashable {
+nonisolated struct ServerBook: Codable, Identifiable, Hashable, Sendable {
     struct CatalogMetadata: Codable, Hashable {
         let bookmeta: DeviceBookMetadata?
     }
@@ -174,6 +174,40 @@ final class BookDockServer {
     struct Instance: Decodable {
         let uploadMaxBytes: Int?
         let allowUserUpload: Bool?
+    }
+
+    struct CatalogHome: Decodable {
+        struct Books: Decodable { let data: [ServerBook] }
+        let instance: Instance
+        let session: Account
+        let settings: Preferences
+        let libraries: [ServerLibrary]
+        let shelves: [ServerShelf]
+        let categories: [ServerCategory]
+        let tags: [ServerTag]
+        let visibleCategories: [ServerCategory]
+        let visibleTags: [ServerTag]
+        let books: Books
+        let recent: [ServerBook]
+    }
+
+    func catalogHome(showHidden: Bool) async throws -> CatalogHome {
+        guard let account else { throw ServerError.status(401) }
+        if let until = catalogHomeUnavailableUntil, until > .now { throw ServerError.status(404) }
+        do {
+            let home: CatalogHome = try await get(["catalog", "home"], query: [
+                URLQueryItem(name: "client", value: "ios"),
+                URLQueryItem(name: "showHidden", value: showHidden ? "1" : "0"),
+                URLQueryItem(name: "pageSize", value: "50"),
+                URLQueryItem(name: "expectedUserId", value: account.id),
+            ])
+            guard self.account == account, home.session.id == account.id else { throw CancellationError() }
+            catalogHomeUnavailableUntil = nil
+            return home
+        } catch let error as ServerError where error.httpStatus == 404 && error.code == nil {
+            catalogHomeUnavailableUntil = .now.advanced(by: .seconds(60))
+            throw error
+        }
     }
 
     struct LibraryPreferences: Codable {
@@ -738,7 +772,153 @@ final class BookDockServer {
         }
     }
 
+    enum RequestPriority: Int, Sendable {
+        case foreground = 0
+        case interactive = 1
+        case background = 2
+    }
+
+    private actor RequestScheduler {
+        private final class SharedWaiter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var result: Result<(Data, URLResponse), Error>?
+            private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+
+            func attach(_ continuation: CheckedContinuation<(Data, URLResponse), Error>) {
+                lock.lock()
+                let result = self.result
+                if result == nil { self.continuation = continuation }
+                lock.unlock()
+                if let result { continuation.resume(with: result) }
+            }
+
+            @discardableResult
+            func finish(with result: Result<(Data, URLResponse), Error>) -> Bool {
+                lock.lock()
+                guard self.result == nil else {
+                    lock.unlock()
+                    return false
+                }
+                self.result = result
+                let continuation = self.continuation
+                self.continuation = nil
+                lock.unlock()
+                continuation?.resume(with: result)
+                return true
+            }
+        }
+
+        private struct InflightRead {
+            let id = UUID()
+            let task: Task<(Data, URLResponse), Error>
+            var waiters: Int
+        }
+
+        private let maxConcurrent = 6
+        private let maxBackground = 2
+        private var activeTotal = 0
+        private var activeForeground = 0
+        private var activeBackground = 0
+        private var inflightReads: [String: InflightRead] = [:]
+
+        func data(for request: URLRequest, priority: RequestPriority, using session: URLSession) async throws -> (Data, URLResponse) {
+            let isGet = (request.httpMethod ?? "GET").uppercased() == "GET"
+            let dedupeKey = isGet ? request.url?.absoluteString : nil
+            while true {
+                try Task.checkCancellation()
+                if let dedupeKey, var existing = inflightReads[dedupeKey] {
+                    existing.waiters += 1
+                    inflightReads[dedupeKey] = existing
+                    return try await awaitShared(dedupeKey: dedupeKey, entryID: existing.id, task: existing.task)
+                }
+                if canStart(priority: priority) { break }
+                try await Task.sleep(nanoseconds: 15_000_000)
+            }
+
+            activeTotal += 1
+            if priority == .foreground { activeForeground += 1 }
+            if priority == .background { activeBackground += 1 }
+
+            let task = Task<(Data, URLResponse), Error> {
+                try await session.data(for: request)
+            }
+            if let dedupeKey {
+                let entry = InflightRead(task: task, waiters: 1)
+                let entryID = entry.id
+                inflightReads[dedupeKey] = entry
+                Task {
+                    _ = try? await task.value
+                    self.completeTask(dedupeKey: dedupeKey, entryID: entryID, priority: priority)
+                }
+                return try await awaitShared(dedupeKey: dedupeKey, entryID: entryID, task: task)
+            }
+            defer {
+                completeDirectTask(priority: priority)
+            }
+            return try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+        }
+
+        private func completeTask(dedupeKey: String, entryID: UUID, priority: RequestPriority) {
+            if inflightReads[dedupeKey]?.id == entryID {
+                inflightReads[dedupeKey] = nil
+            }
+            completeDirectTask(priority: priority)
+        }
+
+        private func completeDirectTask(priority: RequestPriority) {
+            activeTotal -= 1
+            if priority == .foreground { activeForeground -= 1 }
+            if priority == .background { activeBackground -= 1 }
+        }
+
+        private func awaitShared(dedupeKey: String, entryID: UUID, task: Task<(Data, URLResponse), Error>) async throws -> (Data, URLResponse) {
+            let waiter = SharedWaiter()
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    waiter.attach(continuation)
+                    Task {
+                        do {
+                            let value = try await task.value
+                            waiter.finish(with: .success(value))
+                        } catch {
+                            waiter.finish(with: .failure(error))
+                        }
+                    }
+                }
+            } onCancel: {
+                if waiter.finish(with: .failure(CancellationError())) {
+                    Task { await self.releaseWaiter(for: dedupeKey, id: entryID) }
+                }
+            }
+        }
+
+        private func releaseWaiter(for dedupeKey: String, id: UUID) {
+            guard var entry = inflightReads[dedupeKey], entry.id == id else { return }
+            entry.waiters -= 1
+            if entry.waiters <= 0 {
+                inflightReads[dedupeKey] = nil
+                entry.task.cancel()
+            } else {
+                inflightReads[dedupeKey] = entry
+            }
+        }
+
+        private func canStart(priority: RequestPriority) -> Bool {
+            if activeTotal >= maxConcurrent { return false }
+            if priority == .background {
+                if activeForeground > 0 { return false }
+                if activeBackground >= maxBackground { return false }
+            }
+            return true
+        }
+    }
+
     let baseURL: URL
+    private let requestScheduler = RequestScheduler()
     private(set) var accountID: String?
     private(set) var accountInfo: Account?
     private var translationPreferenceWrite: Task<InstanceTranslationPreferences, Error>?
@@ -751,6 +931,9 @@ final class BookDockServer {
     private let aiProvidersCache = SessionReadCache<[InstanceReaderServiceProvider]>(maxAge: .seconds(300))
     private let notificationsCache = SessionReadCache<InteractionPage<ReaderNotification>>(maxAge: .seconds(30))
     private var readerEntryProgress: (key: String, cache: SessionReadCache<ReaderProgress?>)?
+    private var warmedReaderOpening: (book: String, revision: String?, cache: SessionReadCache<ReaderOpening?>)?
+    private var readerOpeningUnavailableUntil: ContinuousClock.Instant?
+    private var catalogHomeUnavailableUntil: ContinuousClock.Instant?
     private let publicationEntries: NSCache<NSString, CachedPublicationEntry> = {
         let cache = NSCache<NSString, CachedPublicationEntry>()
         cache.totalCostLimit = 32 * 1024 * 1024
@@ -979,7 +1162,7 @@ final class BookDockServer {
     func bookLifecycle(_ method: String, _ path: [String], query: [URLQueryItem] = []) async throws {
         var request = try request(path, query: query)
         request.httpMethod = method
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await requestScheduler.data(for: request, priority: .foreground, using: session)
         try check(response, data: data)
     }
 
@@ -1067,7 +1250,7 @@ final class BookDockServer {
     func deleteShelf(_ shelfID: String) async throws {
         var request = try request(["shelves", shelfID])
         request.httpMethod = "DELETE"
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await requestScheduler.data(for: request, priority: .foreground, using: session)
         try check(response, data: data)
     }
 
@@ -1237,7 +1420,7 @@ final class BookDockServer {
         let request = try request(["books", scope.book, "reader", "manifest"], query: [
             URLQueryItem(name: "revisionId", value: scope.revision)
         ])
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await requestScheduler.data(for: request, priority: .foreground, using: session)
         try Task.checkCancellation()
         do {
             try check(response, data: data)
@@ -1252,6 +1435,115 @@ final class BookDockServer {
         }
         return ReadingPublication(title: book.title, content: content, readStatus: book.readStatus, format: book.format, coverKey: book.coverKey,
                                   manifest: ServerPublicationManifest(data: data, entries: manifest.entries, size: manifest.size))
+    }
+
+    func cachedPublicationManifest(_ data: Data, content: ReadingContent) -> ServerPublicationManifest? {
+        guard let scope = try? readingScope(content),
+              let metadata = try? JSONDecoder().decode(Envelope<ServerPublicationManifest.Metadata>.self, from: data).data,
+              metadata.bookId == scope.book, metadata.revisionId == scope.revision, metadata.formatVersion == 1 else { return nil }
+        return ServerPublicationManifest(data: data, entries: metadata.entries, size: metadata.size)
+    }
+
+    struct ReaderOpening: Sendable {
+        let book: ServerBook
+        let progress: ReaderProgress?
+        let manifest: ServerPublicationManifest?
+        let firstEntry: (path: String, data: Data)?
+        let useFile: Bool
+    }
+
+    func prefetchReaderOpening(for book: ServerBook, cachedRevision: String?) async {
+        let warmed = SessionReadCache<ReaderOpening?>(maxAge: .seconds(10))
+        warmedReaderOpening?.cache.invalidate(discard: true)
+        warmedReaderOpening = (book.id, cachedRevision, warmed)
+        do {
+            if try await sessionRead(warmed, force: false, fetch: {
+                try await self.fetchReaderOpening(book.id, cachedRevision: cachedRevision, metadataOnly: false)
+            }) == nil {
+                await prefetchReaderProgress(for: book)
+            }
+        } catch {}
+    }
+
+    func readerOpening(_ bookID: String, cachedRevision: String? = nil, metadataOnly: Bool = false) async throws -> ReaderOpening? {
+        if !metadataOnly, let warmed = warmedReaderOpening, warmed.book == bookID, warmed.revision == cachedRevision {
+            warmedReaderOpening = nil
+            return try await sessionRead(warmed.cache, force: false) {
+                try await self.fetchReaderOpening(bookID, cachedRevision: cachedRevision, metadataOnly: false)
+            }
+        }
+        return try await fetchReaderOpening(bookID, cachedRevision: cachedRevision, metadataOnly: metadataOnly)
+    }
+
+    private func fetchReaderOpening(_ bookID: String, cachedRevision: String?, metadataOnly: Bool) async throws -> ReaderOpening? {
+        guard let account else { throw ServerError.status(401) }
+        if let until = readerOpeningUnavailableUntil, until > .now { return nil }
+        struct Payload: Decodable {
+            struct Publication: Decodable {
+                let mode: String
+                let manifest: ServerPublicationManifest.Metadata?
+            }
+            let book: ServerBook
+            let progress: ReaderProgress?
+            let publication: Publication
+        }
+        let query = [
+            URLQueryItem(name: "expectedUserId", value: account.id),
+            cachedRevision.map { URLQueryItem(name: "cachedRevisionId", value: $0) },
+            metadataOnly ? URLQueryItem(name: "metadataOnly", value: "1") : nil,
+        ].compactMap { $0 }
+        let (data, response) = try await requestScheduler.data(for: request(["books", bookID, "reader", "open"], query: query), priority: .foreground, using: session)
+        try Task.checkCancellation()
+        guard self.account == account else { throw CancellationError() }
+        do {
+            try check(response, data: data)
+        } catch let error as ServerError where error.httpStatus == 404 && error.code == nil {
+            readerOpeningUnavailableUntil = .now.advanced(by: .seconds(60))
+            return nil
+        }
+        readerOpeningUnavailableUntil = nil
+        let payload = try JSONDecoder().decode(Envelope<Payload>.self, from: data).data
+        guard payload.book.id == bookID else { throw PublicationError.revision }
+        let publication = payload.publication
+        var manifest: ServerPublicationManifest?
+        var firstEntry: (path: String, data: Data)?
+        var useFile = publication.mode == "file"
+        switch publication.mode {
+        case "manifest":
+            guard let metadata = publication.manifest, metadata.bookId == bookID,
+                  metadata.revisionId == payload.book.revisionId else { throw PublicationError.revision }
+            if metadata.formatVersion != 1 {
+                useFile = true
+                break
+            }
+            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let body = root["data"] as? [String: Any],
+                  let delivery = body["publication"] as? [String: Any],
+                  let contents = delivery["manifest"] else { throw ServerError.invalidResponse }
+            let manifestData = try JSONSerialization.data(withJSONObject: ["data": contents])
+            manifest = ServerPublicationManifest(data: manifestData, entries: metadata.entries, size: metadata.size)
+            if let initial = delivery["initialEntry"] as? [String: Any], let path = initial["path"] as? String,
+               let markup = initial["data"], metadata.entries.contains(where: { $0.path == path }) {
+                firstEntry = (path, try JSONSerialization.data(withJSONObject: ["data": markup]))
+            }
+        case "cached":
+            guard cachedRevision != nil, cachedRevision == payload.book.revisionId else { throw PublicationError.revision }
+        case "metadata":
+            guard metadataOnly else { throw ServerError.invalidResponse }
+        case "file": break
+        default: throw ServerError.invalidResponse
+        }
+        return ReaderOpening(book: payload.book, progress: payload.progress, manifest: manifest, firstEntry: firstEntry, useFile: useFile)
+    }
+
+    func seedPublicationEntry(_ entry: (path: String, data: Data), content: ReadingContent) {
+        let key = "\(content.positionKey):\(entry.path)" as NSString
+        publicationEntries.setObject(CachedPublicationEntry(data: entry.data, mime: "application/json"), forKey: key,
+                                     cost: entry.data.count)
+    }
+
+    func discardPublicationEntries() {
+        publicationEntries.removeAllObjects()
     }
 
     func publicationRange(content: ReadingContent, offset: Int, length: Int, size: Int) async throws -> Data {
@@ -1336,10 +1628,23 @@ final class BookDockServer {
         return AVPlayerItem(asset: asset)
     }
 
-    func publicationEntry(_ entry: ServerPublicationManifest.Entry, content: ReadingContent) async throws -> (Data, String) {
+    func publicationEntry(_ entry: ServerPublicationManifest.Entry, content: ReadingContent,
+                          cacheGeneration: UUID?, prefetch: Bool) async throws -> (Data, String) {
         let scope = try readingScope(content)
         let key = "\(content.positionKey):\(entry.path)" as NSString
+        let cache = ReaderContentCache.shared
+        let accountKey = ReadingContent.hash([baseURL.absoluteString, accountID ?? ""])
+        let bookKey = ReadingContent.hash([scope.book])
+        let entryKey = ReadingContent.hash([entry.path])
+        if let cacheGeneration,
+           let cached = await cache.entry(scope: accountKey, book: bookKey, revision: scope.revision,
+                                          key: entryKey, generation: cacheGeneration) {
+            try Task.checkCancellation()
+            _ = try readingScope(content)
+            return cached
+        }
         if let cached = publicationEntries.object(forKey: key) { return (cached.data, cached.mime) }
+        if prefetch, (await cache.hasSpace(for: entry.size)) == false { throw CancellationError() }
         let useMedia = entry.isMedia && entry.size > ServerPublicationManifest.Entry.entryLimit
         let request = try request(["books", scope.book, "reader", useMedia ? "media" : "entry"], query: [
             URLQueryItem(name: "revisionId", value: scope.revision),
@@ -1356,13 +1661,19 @@ final class BookDockServer {
             guard size == entry.size else { throw ServerError.invalidResponse }
             return (try Data(contentsOf: file, options: .alwaysMapped), response.mimeType ?? entry.mediaType)
         }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await requestScheduler.data(for: request, priority: .foreground, using: session)
         try Task.checkCancellation()
         _ = try readingScope(content)
         try check(response, data: data)
         let mime = response.mimeType ?? entry.mediaType
         if !entry.isMedia, data.count <= 4 * 1024 * 1024 {
             publicationEntries.setObject(CachedPublicationEntry(data: data, mime: mime), forKey: key, cost: data.count)
+        }
+        if let cacheGeneration, !entry.isMedia, data.count <= ServerPublicationManifest.Entry.entryLimit {
+            Task {
+                await cache.storeEntry(scope: accountKey, book: bookKey, revision: scope.revision,
+                                       key: entryKey, data: data, mime: mime, generation: cacheGeneration)
+            }
         }
         return (data, mime)
     }
@@ -1740,6 +2051,10 @@ final class BookDockServer {
             "chapter": anchor.chapter ?? ""
         ])
         if readerEntryProgress?.key == content.positionKey { readerEntryProgress = nil }
+        if warmedReaderOpening?.book == scope.book {
+            warmedReaderOpening?.cache.invalidate(discard: true)
+            warmedReaderOpening = nil
+        }
         return progress
     }
 
@@ -1900,12 +2215,12 @@ final class BookDockServer {
         return URLRequest(url: endpoint)
     }
 
-    func get<Value: Decodable>(_ route: [String], query: [URLQueryItem] = []) async throws -> Value {
-        try await decode(Envelope<Value>.self, request(route, query: query)).data
+    func get<Value: Decodable>(_ route: [String], query: [URLQueryItem] = [], priority: RequestPriority = .interactive) async throws -> Value {
+        try await decode(Envelope<Value>.self, request(route, query: query), priority: priority).data
     }
 
-    func decode<Value: Decodable>(_ type: Value.Type, _ request: URLRequest) async throws -> Value {
-        let (data, response) = try await session.data(for: request)
+    func decode<Value: Decodable>(_ type: Value.Type, _ request: URLRequest, priority: RequestPriority = .interactive) async throws -> Value {
+        let (data, response) = try await requestScheduler.data(for: request, priority: priority, using: session)
         try check(response, data: data)
         return try JSONDecoder().decode(type, from: data)
     }
@@ -2139,6 +2454,8 @@ extension BookDockServer {
         invalidateNotificationInbox()
         readerEntryProgress?.cache.invalidate(discard: true)
         readerEntryProgress = nil
+        warmedReaderOpening?.cache.invalidate(discard: true)
+        warmedReaderOpening = nil
     }
 
     @MainActor

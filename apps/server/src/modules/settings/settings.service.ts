@@ -46,6 +46,17 @@ export function getSettings(userId: string): SettingsRes | null {
   return getValue<SettingsRes>(userId, UI_KEY)
 }
 
+export function getSettingsProjection(userId: string, uploadMaxBytes: number): SettingsRes {
+  return {
+    ...getSettings(userId),
+    trash: getTrashSettings(userId),
+    library: getLibrarySettings(userId),
+    profile: getProfileSettings(userId),
+    integrations: getIntegrationsSettings(userId),
+    uploadMaxBytes,
+  }
+}
+
 export function updateSettings(userId: string, value: SettingsRes) {
   upsertValue(userId, UI_KEY, value)
 }

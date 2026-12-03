@@ -35,7 +35,8 @@ vi.mock('@/features/local-library/LocalReaderRoute', () => ({
 }))
 
 import { BookReaderDispatch } from './BookSourceDispatch'
-import { warmReaderEntry } from './reader-entry-prefetch'
+import { takeWarmReaderBook, warmReaderEntry } from './reader-entry-prefetch'
+import { invalidateReaderSession } from '@/lib/session-scope'
 import { LOCAL_VAULT_ID } from '../local-library/id'
 
 describe('warmReaderEntry & BookSourceDispatch', () => {
@@ -57,10 +58,32 @@ describe('warmReaderEntry & BookSourceDispatch', () => {
 
     expect(client.getQueryData(['book-source-resolve', 'book-b'])).toBe(false)
     await waitFor(() => {
-      expect(MOCKS.apiGet).toHaveBeenCalledWith('/books/book-b')
+      expect(MOCKS.apiGet).toHaveBeenCalledWith('/books/book-b', expect.any(AbortSignal))
       expect(MOCKS.apiGet).toHaveBeenCalledWith('/books/book-b/chapters')
     })
     expect(MOCKS.openLocalReaderSession).not.toHaveBeenCalled()
+  })
+
+  it('hands off a fresh detail response only once within the same session', async () => {
+    const response = { data: { id: 'book-b' } }
+    MOCKS.apiGet.mockResolvedValue(response)
+    warmReaderEntry(client, { bookId: 'book-b', isLocal: false })
+    await waitFor(() => expect(takeWarmReaderBook(client, 'book-b')).toBe(response))
+    expect(takeWarmReaderBook(client, 'book-b')).toBeUndefined()
+
+    client.removeQueries({ queryKey: ['book', 'book-b'] })
+    warmReaderEntry(client, { bookId: 'book-b', isLocal: false })
+    await waitFor(() => expect(client.getQueryData(['book', 'book-b'])).toBe(response))
+    invalidateReaderSession()
+    expect(takeWarmReaderBook(client, 'book-b')).toBeUndefined()
+  })
+
+  it('does not treat an existing query snapshot as a fresh authorization check', async () => {
+    client.setQueryData(['book', 'book-b'], { data: { id: 'book-b' } })
+    warmReaderEntry(client, { bookId: 'book-b', isLocal: false })
+    await waitFor(() => expect(MOCKS.apiGet).toHaveBeenCalledWith('/books/book-b/chapters'))
+    expect(MOCKS.apiGet).not.toHaveBeenCalledWith('/books/book-b', expect.anything())
+    expect(takeWarmReaderBook(client, 'book-b')).toBeUndefined()
   })
 
   it('seeds book-source-resolve and prefetches local session for device books', async () => {

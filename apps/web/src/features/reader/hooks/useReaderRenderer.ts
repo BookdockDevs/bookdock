@@ -23,6 +23,7 @@ interface UseReaderRendererOptions {
   shortcuts?: () => ReturnType<typeof readReaderShortcuts>
   bookProvider?: ReaderBookProvider
   resolvedFonts?: FontListItem[]
+  getOpeningFonts?: (signal: AbortSignal) => Promise<FontListItem[] | undefined>
   ready?: boolean
   url: string
   mountGeneration?: number
@@ -104,6 +105,7 @@ export function useReaderRenderer({
   shortcuts,
   bookProvider,
   resolvedFonts,
+  getOpeningFonts,
   ready = true,
   url,
   mountGeneration = 0,
@@ -237,7 +239,7 @@ export function useReaderRenderer({
   // receives a concrete stack + optional @font-face/@import css. While the
   // fonts query is still loading an uploaded id resolves to the system
   // fallback; fontCss changing re-triggers the applyFont effect below.
-  const fontsQuery = useFonts(resolvedFonts === undefined)
+  const fontsQuery = useFonts(resolvedFonts === undefined, getOpeningFonts)
   const { isError: fontsError } = fontsQuery
   const fontsData = resolvedFonts === undefined ? fontsQuery.data ?? (fontsQuery.isError ? { data: [] } : undefined) : { data: resolvedFonts }
   useEffect(() => {

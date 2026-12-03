@@ -2,6 +2,7 @@ import type { AiChatJobCreateReq, AiChatJobRes, AiChatReq, AiCitation, AiContext
 
 import { DEFAULT_UNDO_QUERY_KEYS, publishUndoOpportunity } from '@/lib/undo'
 import { getAuthSessionRevision, useAuthStore } from '@/stores/auth.store'
+import { requestScheduler, type RequestPriority } from './request-scheduler'
 
 export const BASE_URL = '/api/v1'
 
@@ -163,9 +164,39 @@ function publishUndoFromBody(
   publishUndoOpportunity({ ...body.undo, queryKeys: undoQueryKeys(path, 'POST') })
 }
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const requestUserId = useAuthStore.getState().user?.id ?? null
-  const requestSessionRevision = getAuthSessionRevision()
+interface RequestIdentity {
+  userId: string | null
+  sessionRevision: number
+}
+
+function captureIdentity(): RequestIdentity {
+  return {
+    userId: useAuthStore.getState().user?.id ?? null,
+    sessionRevision: getAuthSessionRevision(),
+  }
+}
+
+function isPublicAuthPath(path: string): boolean {
+  return PUBLIC_AUTH_PATHS.some((p) => path.startsWith(p))
+}
+
+function assertIdentityCurrent(path: string, identity: RequestIdentity): void {
+  if (isPublicAuthPath(path)) return
+  if (identity.sessionRevision !== getAuthSessionRevision() || identity.userId !== (useAuthStore.getState().user?.id ?? null)) {
+    throw new DOMException('Request account changed before dispatch', 'AbortError')
+  }
+}
+
+useAuthStore.subscribe((state, previous) => {
+  if (state.user?.id === previous.user?.id && state.user?.role === previous.user?.role) return
+  requestScheduler.cancelOtherSessions(getAuthSessionRevision())
+})
+
+async function request<T>(path: string, options?: RequestInit, boundIdentity?: RequestIdentity): Promise<T> {
+  const identity = boundIdentity ?? captureIdentity()
+  assertIdentityCurrent(path, identity)
+  const requestUserId = identity.userId
+  const requestSessionRevision = identity.sessionRevision
   const headers = new Headers({ 'Content-Type': 'application/json' })
   if (options?.headers) {
     const extra = new Headers(options.headers)
@@ -180,16 +211,59 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     throw await parseError(res)
   }
   const body = await res.json() as T & { undo?: { token: string; expiresAt?: number; generation?: number } }
+  assertIdentityCurrent(path, identity)
   publishUndoFromBody(body, path, requestUserId, requestSessionRevision)
   return body
 }
 
-export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> {
-  return request<T>(path, { signal })
+export interface ApiRequestOptions {
+  signal?: AbortSignal
+  priority?: RequestPriority
+  dedupe?: boolean
+  timeoutMs?: number
+  retryTransient?: boolean
 }
 
-export async function apiPost<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  return request<T>(path, { method: 'POST', body: body ? JSON.stringify(body) : undefined, signal })
+function resolveRequestOptions(signalOrOptions?: AbortSignal | ApiRequestOptions): ApiRequestOptions {
+  if (!signalOrOptions) return {}
+  if (signalOrOptions instanceof AbortSignal || ('aborted' in signalOrOptions && 'addEventListener' in signalOrOptions)) {
+    return { signal: signalOrOptions as AbortSignal }
+  }
+  return signalOrOptions as ApiRequestOptions
+}
+
+export async function apiGet<T>(path: string, signalOrOptions?: AbortSignal | ApiRequestOptions): Promise<T> {
+  const options = resolveRequestOptions(signalOrOptions)
+  const identity = captureIdentity()
+  const priority = options.priority ?? 'interactive'
+  return requestScheduler.schedule(
+    (signal) => request<T>(path, { signal }, identity),
+    {
+      key: `GET:${identity.sessionRevision}:${path}`,
+      priority,
+      signal: options.signal,
+      dedupe: options.dedupe ?? true,
+      timeoutMs: options.timeoutMs ?? 0,
+      retryTransient: options.retryTransient ?? false,
+      sessionRevision: isPublicAuthPath(path) ? undefined : identity.sessionRevision,
+    },
+  )
+}
+
+export async function apiPost<T>(path: string, body?: unknown, signalOrOptions?: AbortSignal | ApiRequestOptions): Promise<T> {
+  const options = resolveRequestOptions(signalOrOptions)
+  const identity = captureIdentity()
+  return requestScheduler.schedule(
+    (signal) => request<T>(path, { method: 'POST', body: body ? JSON.stringify(body) : undefined, signal }, identity),
+    {
+      priority: options.priority ?? 'interactive',
+      signal: options.signal,
+      dedupe: false,
+      timeoutMs: options.timeoutMs ?? 0,
+      retryTransient: false,
+      sessionRevision: isPublicAuthPath(path) ? undefined : identity.sessionRevision,
+    },
+  )
 }
 
 export async function apiPostBlob(path: string, body: unknown, signal?: AbortSignal): Promise<Blob> {
@@ -236,16 +310,52 @@ export async function apiSave<T>(
   return body
 }
 
-export async function apiPut<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
-  return request<T>(path, { method: 'PUT', body: JSON.stringify(body), signal })
+export async function apiPut<T>(path: string, body: unknown, signalOrOptions?: AbortSignal | ApiRequestOptions): Promise<T> {
+  const options = resolveRequestOptions(signalOrOptions)
+  const identity = captureIdentity()
+  return requestScheduler.schedule(
+    (signal) => request<T>(path, { method: 'PUT', body: JSON.stringify(body), signal }, identity),
+    {
+      priority: options.priority ?? 'interactive',
+      signal: options.signal,
+      dedupe: false,
+      timeoutMs: options.timeoutMs ?? 0,
+      retryTransient: false,
+      sessionRevision: identity.sessionRevision,
+    },
+  )
 }
 
-export async function apiPatch<T>(path: string, body: unknown): Promise<T> {
-  return request<T>(path, { method: 'PATCH', body: JSON.stringify(body) })
+export async function apiPatch<T>(path: string, body: unknown, signalOrOptions?: AbortSignal | ApiRequestOptions): Promise<T> {
+  const options = resolveRequestOptions(signalOrOptions)
+  const identity = captureIdentity()
+  return requestScheduler.schedule(
+    (signal) => request<T>(path, { method: 'PATCH', body: JSON.stringify(body), signal }, identity),
+    {
+      priority: options.priority ?? 'interactive',
+      signal: options.signal,
+      dedupe: false,
+      timeoutMs: options.timeoutMs ?? 0,
+      retryTransient: false,
+      sessionRevision: identity.sessionRevision,
+    },
+  )
 }
 
-export async function apiDelete<T>(path: string): Promise<T> {
-  return request<T>(path, { method: 'DELETE' })
+export async function apiDelete<T>(path: string, signalOrOptions?: AbortSignal | ApiRequestOptions): Promise<T> {
+  const options = resolveRequestOptions(signalOrOptions)
+  const identity = captureIdentity()
+  return requestScheduler.schedule(
+    (signal) => request<T>(path, { method: 'DELETE', signal }, identity),
+    {
+      priority: options.priority ?? 'interactive',
+      signal: options.signal,
+      dedupe: false,
+      timeoutMs: options.timeoutMs ?? 0,
+      retryTransient: false,
+      sessionRevision: identity.sessionRevision,
+    },
+  )
 }
 
 export async function apiUpload<T>(path: string, file: File | FormData, method: 'POST' | 'PUT' = 'POST', options?: { signal?: AbortSignal; onProgress?: (percent: number) => void }): Promise<T> {

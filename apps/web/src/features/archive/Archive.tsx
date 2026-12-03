@@ -1,6 +1,8 @@
 import { useEffect, useRef, type MouseEvent } from 'react'
 import { Link, useLocation, useNavigate, useRouter, useSearch } from '@tanstack/react-router'
 
+import type { ClientBookRef } from '@bookdock/shared'
+
 import { usePageTitle } from '@/hooks/usePageTitle'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useAuthStore } from '@/stores/auth.store'
@@ -29,8 +31,12 @@ export default function Archive() {
   const vaultCapable = useVaultCapable()
   const archivePath = '/archive' as const
   const search = useSearch({ strict: false }) as ArchiveSearch
-  // One archive for both stores: the selected book says where it lives.
-  const presence = useLocalArchiveBook(search.bookId ?? null)
+  const location = useLocation()
+  const locationState = location.state as { archiveBookRef?: ClientBookRef; archiveBookId?: string } | null | undefined
+  const routedBookRef = search.bookId && locationState?.archiveBookId === search.bookId ? locationState.archiveBookRef : undefined
+  // One archive for both stores: list navigation passes ClientBookRef directly;
+  // deep links probe the device vault through the repository.
+  const presence = useLocalArchiveBook(search.bookId ?? null, routedBookRef)
   const isLocalBook = presence.data === true
   const presencePending = Boolean(search.bookId) && presence.isPending
   // A device book has no server detail: asking for one 404s and, worse, breaks
@@ -41,7 +47,6 @@ export default function Archive() {
   usePageTitle(search.bookId && selectedBookTitle
     ? _('archive.bookDocumentTitle', { title: selectedBookTitle })
     : _('archive.title'))
-  const location = useLocation()
   const user = useAuthStore((s) => s.user)
   const isGuest = !vaultCapable && !user
   const leftRef = useRef<HTMLDivElement | null>(null)

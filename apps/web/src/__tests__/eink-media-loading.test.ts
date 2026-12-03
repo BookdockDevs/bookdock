@@ -33,6 +33,7 @@ it('filters startup and fetched chapters, blocks media fetches and keeps images 
     if (url.endsWith('/auth/me')) return json({ id: 'user-1', guest: false })
     if (url.endsWith('/libraries')) return json([])
     if (url.includes('/books?')) return new Response(JSON.stringify({ data: [{ id: 'b1', title: 'Book', format: 'epub' }], total: 1 }))
+    if (url.includes('/reader/open?')) return new Response('Not Found', { status: 404 })
     if (url.endsWith('/reader/manifest')) return json({ revisionId: 'r1', entries: [
       { path: 'startup.xhtml', mediaType: 'application/xhtml+xml' },
       { path: 'chapter.xhtml', mediaType: 'application/xhtml+xml' },

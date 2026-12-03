@@ -23,6 +23,7 @@ it('uses the requested defaults and preserves an explicitly saved zero', async (
     if (url.endsWith('/auth/me')) return json({ id: 'user-1', guest: false })
     if (url.endsWith('/libraries')) return json([])
     if (url.includes('/books?')) return new Response(JSON.stringify({ data: [{ id: 'b1', title: 'Book', format: 'txt' }], total: 1 }))
+    if (url.includes('/reader/open?')) return new Response('Not Found', { status: 404 })
     if (url.endsWith('/reader/manifest')) return json({ revisionId: 'rev', generated: true, entries: [], startupFiles: [] })
     if (url.includes('/progress/')) return json(null)
     throw new Error(`Unexpected request: ${url}`)

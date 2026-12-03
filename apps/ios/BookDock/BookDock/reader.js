@@ -1018,9 +1018,11 @@ async function loadPublication() {
   if (!reader.lastLocation?.cfi) throw new Error('No readable page')
   nextSection = remote?.prefetchSections(book.sections)
   let fixedScale = 1
+  let failedNavigation
 
   async function navigate(kind, operation) {
     if (navigationKind) return
+    failedNavigation = undefined
     if (speechActive && kind !== 'passive') stopSpeech()
     navigationKind = kind
     publishBookmarkState()
@@ -1029,7 +1031,10 @@ async function loadPublication() {
     try {
       return await operation()
     } catch (error) {
-      if (error?.name !== 'AbortError') await send('navigation-failed').catch(() => {})
+      if (error?.name !== 'AbortError' && kind !== 'passive') {
+        failedNavigation = { kind, operation }
+        await send('navigation-failed').catch(() => {})
+      }
       if (kind === 'passive') throw error
     } finally {
       navigationKind = undefined
@@ -1092,6 +1097,10 @@ async function loadPublication() {
       }
     },
     chapter: href => jumpToBookLink(href),
+    retryNavigation: () => {
+      const pending = failedNavigation
+      if (pending) return navigate(pending.kind, pending.operation)
+    },
     searchMatch: href => jumpToBookLink(href, true),
     fraction: value => navigate('jump', () => reader.goToFraction(value)),
     goBack: async () => {

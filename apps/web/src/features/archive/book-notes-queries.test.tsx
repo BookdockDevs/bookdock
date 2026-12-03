@@ -10,7 +10,12 @@ vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (key: string) =
 
 const chapters = vi.fn((..._args: unknown[]) => ({ data: { data: [] } }))
 const detail = vi.fn((..._args: unknown[]) => ({ data: { data: { annotations: [] as AnnotationRes[], reviews: [] as Review[] } }, isPending: false, isError: false }))
-vi.mock('./hooks', () => ({ useArchiveBookDetail: (...args: unknown[]) => detail(...args) }))
+vi.mock('./hooks', () => ({
+  useInfiniteArchiveBookDetail: (...args: unknown[]) => {
+    const result = detail(...args)
+    return { ...result, data: { pages: [result.data] } }
+  },
+}))
 vi.mock('@/api/hooks/useBookChapters', () => ({ useBookChapters: (...args: unknown[]) => chapters(...args) }))
 const mockBook = vi.fn<() => Record<string, unknown>>(() => ({ isPending: true }))
 const mockLedger = vi.fn<() => Record<string, unknown>>(() => ({ data: undefined }))
@@ -80,11 +85,11 @@ describe('single-book archive queries', () => {
     const { rerender } = render(<QueryClientProvider client={client}><BookNotesView {...props} bookView="data" /></QueryClientProvider>)
     expect(screen.getByTestId('book-reading-data')).toBeInTheDocument()
     expect(chapters).toHaveBeenLastCalledWith('v1', false)
-    expect(detail).toHaveBeenLastCalledWith('v1', false, undefined)
+    expect(detail).toHaveBeenLastCalledWith('v1', false, undefined, { type: 'all', sort: 'time-desc', pageSize: undefined })
     rerender(<QueryClientProvider client={client}><BookNotesView {...props} bookView="notes" /></QueryClientProvider>)
     expect(screen.queryByTestId('book-reading-data')).not.toBeInTheDocument()
     expect(chapters).toHaveBeenLastCalledWith('v1', true)
-    expect(detail).toHaveBeenLastCalledWith('v1', true, undefined)
+    expect(detail).toHaveBeenLastCalledWith('v1', true, undefined, { type: 'all', sort: 'time-desc', pageSize: undefined })
   })
 })
 

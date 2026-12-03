@@ -129,6 +129,14 @@
 "格式" = "Format";
 "正在同步书库…" = "Syncing library…";
 "正在打开…" = "Opening…";
+"本机导入的书籍和已缓存的服务器书籍会显示在这里。" = "Imported books and cached server books appear here.";
+"服务器书籍缓存" = "Cached Server Books";
+"清空书籍缓存" = "Clear Book Cache";
+"清除全部书籍缓存" = "Clear All Book Cache";
+"全本缓存" = "Fully Cached";
+"部分缓存" = "Partially Cached";
+"书籍已有新版本，下次打开时将使用新版本。" = "A new version is available and will be used the next time you open this book.";
+"阅读页面未能恢复，请重新打开书籍。" = "The reading page could not be restored. Open the book again.";
 "此实例尚不支持安全的离线回传。待同步记录已保留。" = "This instance does not yet support safe offline sync. Pending changes were kept.";
 "浅色" = "Light";
 "深色" = "Dark";

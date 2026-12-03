@@ -128,7 +128,7 @@ export default function PeriodBooksSection({
                 to={archivePath}
                 search={{ ...baseSearch, bookId: book.id, view: undefined }}
                 replace
-                state={(previous) => ({ ...previous })}
+                state={(previous) => ({ ...previous, archiveBookRef: book.ref, archiveBookId: book.id })}
                 onClick={() => onSelectBook?.(book.id)}
                 className="group -mx-2 flex items-center justify-between rounded-xl px-2 py-3 transition-colors hover:bg-stone-50/80 sm:px-3 dark:hover:bg-stone-800/50"
               >

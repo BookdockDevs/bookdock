@@ -4,9 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 
 import ReaderPending from '@/features/reader/components/ReaderPending'
 import ContentEditorPending from '@/features/content-editor/components/ContentEditorPending'
-import { localLibraryRepository } from '@/features/local-library/repository'
-import { LOCAL_VAULT_ID } from '@/features/local-library/id'
-import type { ClientBookRef } from '@bookdock/shared'
+import { readerRepository } from './reader-repository'
 
 const Reader = lazy(() => import('@/features/reader/Reader'))
 const LocalReaderRoute = lazy(() => import('@/features/local-library/LocalReaderRoute'))
@@ -21,16 +19,7 @@ const ContentEditorPage = lazy(() => import('@/features/content-editor/ContentEd
 function useRouteBookIsLocal(bookId: string | undefined) {
   return useQuery({
     queryKey: ['book-source-resolve', bookId],
-    queryFn: async () => {
-      if (!bookId) return false
-      const ref: ClientBookRef = { scope: { kind: 'local', vaultId: LOCAL_VAULT_ID }, bookId }
-      try {
-        await localLibraryRepository.getBook(ref)
-        return true
-      } catch {
-        return false
-      }
-    },
+    queryFn: () => readerRepository.resolveBookIsLocal(bookId!),
     enabled: Boolean(bookId),
     // Vault resolution must settle offline; the default networkMode would
     // pause it and leave the dispatch pending forever.

@@ -2,10 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { RootComponent } from '../routes/RootComponent'
-import { apiGet } from '@/api/client'
+import { ApiError, apiGet } from '@/api/client'
 import { INSTANCE_QUERY_KEY, ME_QUERY_KEY } from '@/features/auth/hooks'
+import { readPersonalOpening } from '@/features/reading-data/remote-reader-opening'
+import { writeStoredSettings } from '@/lib/settings-cache'
 import { useAuthStore } from '@/stores/auth.store'
-import type { InstanceInfoRes } from '@bookdock/shared'
+import type { InstanceInfoRes, SettingsRes } from '@bookdock/shared'
 
 const navigateMock = vi.fn()
 let currentPath = '/'
@@ -16,10 +18,12 @@ vi.mock('@tanstack/react-router', () => ({
   Outlet: () => <div data-testid="outlet" />,
 }))
 
-vi.mock('@/api/client', () => ({
+vi.mock('@/api/client', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/api/client')>(),
   apiGet: vi.fn(),
-  UNAUTHORIZED_EVENT: 'bd:unauthorized',
 }))
+
+vi.mock('@/features/reading-data/remote-reader-opening', () => ({ readPersonalOpening: vi.fn() }))
 
 function mockApi({ instance, me }: { instance: InstanceInfoRes; me?: { id: string; username: string; role: string; guest?: false } | { user: null; guest: true } }) {
   ;(apiGet as ReturnType<typeof vi.fn>).mockImplementation((path: string) => {
@@ -54,6 +58,46 @@ describe('RootComponent guard', () => {
     vi.clearAllMocks()
     currentPath = '/'
     useAuthStore.getState().clearAuth()
+  })
+
+  it('starts a restored account’s default shelf from one authorized catalog response', async () => {
+    const user = { id: 'reader', username: 'Reader', role: 'member', avatarKey: null }
+    useAuthStore.getState().setAuth(user)
+    const get = vi.mocked(apiGet)
+    get.mockImplementation(async (path) => {
+      if (!path.startsWith('/catalog/home?')) throw new Error(`Unexpected request: ${path}`)
+      const query = new URLSearchParams(path.split('?')[1])
+      return { data: {
+        instance: INITIALIZED, session: { ...user, guest: false }, settings: {},
+        libraries: [], shelves: [], categories: [], tags: [], recent: [],
+        visibleCategories: [], visibleTags: [], showHidden: false,
+        sort: { field: 'createdAt', dir: 'desc' },
+        books: { data: [], page: 1, pageSize: Number(query.get('pageSize')), total: 0 },
+      } } as never
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderRoot(client)
+    await screen.findByTestId('outlet')
+    expect(get.mock.calls.map(([path]) => path)).toEqual([expect.stringContaining('/catalog/home?expectedUserId=reader')])
+    expect(client.getQueryData(ME_QUERY_KEY)).toMatchObject({ data: { id: 'reader' } })
+  })
+
+  it('mounts a cached reader during the cold probes and closes it on confirmed denial', async () => {
+    currentPath = '/books/book-1'
+    useAuthStore.getState().setAuth({ id: 'reader', username: 'Reader', role: 'member' })
+    writeStoredSettings({} as SettingsRes, 'reader')
+    vi.mocked(readPersonalOpening).mockResolvedValueOnce({} as NonNullable<Awaited<ReturnType<typeof readPersonalOpening>>>)
+    let deny!: (error: Error) => void
+    vi.mocked(apiGet).mockImplementation((path) => {
+      if (path === '/auth/me') return new Promise((_resolve, reject) => { deny = reject })
+      return new Promise(() => {})
+    })
+    renderRoot()
+    expect(await screen.findByTestId('outlet')).toBeInTheDocument()
+    expect(readPersonalOpening).toHaveBeenCalledWith('book-1', 'reader')
+    await act(async () => { deny(new ApiError('FORBIDDEN', 'Denied', undefined, 403)) })
+    await waitFor(() => expect(screen.queryByTestId('outlet')).not.toBeInTheDocument())
+    expect(useAuthStore.getState().user).toBeNull()
   })
 
   it('redirects to /setup when the instance is not initialized', async () => {
@@ -129,7 +173,7 @@ describe('RootComponent guard', () => {
 
     renderRoot(queryClient)
 
-    await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/auth/me'))
+    await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/auth/me', expect.anything()))
     expect(screen.queryByTestId('outlet')).not.toBeInTheDocument()
 
     resolveMe({ data: me })
@@ -145,7 +189,7 @@ describe('RootComponent guard', () => {
     queryClient.setQueryData(ME_QUERY_KEY, { data: me })
     const view = renderRoot(queryClient)
 
-    await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/auth/me'))
+    await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/auth/me', expect.anything()))
     await waitFor(() => expect(useAuthStore.getState().user).toEqual(me))
     queryClient.setQueryData(['books', 'infinite'], { pages: [], pageParams: [] })
     ;(apiGet as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('unauthorized'))
@@ -209,9 +253,9 @@ describe('RootComponent guard', () => {
     renderRoot()
 
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toHaveTextContent('auth.instanceLoadFailed')
+      expect(screen.getByRole('alert')).toHaveTextContent('Unable to load instance information')
     })
-    expect(screen.getByRole('button', { name: 'auth.retry' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
     expect(screen.queryByTestId('outlet')).not.toBeInTheDocument()
   })
 

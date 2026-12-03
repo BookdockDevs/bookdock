@@ -103,8 +103,8 @@ export function deliverBlob(blob: Blob, filename: string) {
   URL.revokeObjectURL(url)
 }
 
-export async function downloadBook(bookId: string, title: string) {
-  const res = await fetch(withReveal(`${BASE_URL}/books/${bookId}/file`))
+export async function downloadBook(bookId: string, title: string, signal?: AbortSignal) {
+  const res = await fetch(withReveal(`${BASE_URL}/books/${bookId}/file`), { signal })
   if (!res.ok) {
     throw new ApiError(res.status === 404 ? 'BOOK_NOT_FOUND' : 'DOWNLOAD_FAILED', 'Book download failed')
   }

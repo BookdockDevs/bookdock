@@ -5,6 +5,7 @@ import {
   getLibrarySettings,
   getProfileSettings,
   getSettings,
+  getSettingsProjection,
   getTrashSettings,
   updateIntegrationsSettings,
   updateLibrarySettings,
@@ -22,19 +23,11 @@ const settingsRoutes = new Hono()
 settingsRoutes.get('/', async (c) => {
   const user = c.get('user')
   if (!user) return c.json({ error: { code: 'UNAUTHORIZED', message: 'Login required' } }, 401)
-  const data = getSettings(user.id)
   // uploadMaxBytes is the effective instance-level limit (owner-editable, env
   // fallback); settingsUpdateSchema strips it from PUT bodies, so it is never
   // persisted per user.
   return c.json({
-    data: {
-      ...(data ?? {}),
-      trash: getTrashSettings(user.id),
-      library: getLibrarySettings(user.id),
-      profile: getProfileSettings(user.id),
-      integrations: getIntegrationsSettings(user.id),
-      uploadMaxBytes: effectiveUploadMaxBytes(),
-    },
+    data: getSettingsProjection(user.id, effectiveUploadMaxBytes()),
   })
 })
 

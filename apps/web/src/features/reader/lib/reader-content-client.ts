@@ -26,6 +26,8 @@ import {
   onSessionScopeChange,
   ReaderSessionChangedError,
 } from '@/lib/session-scope'
+import { requestScheduler, type RequestPriority } from '@/api/request-scheduler'
+import { getAuthSessionRevision } from '@/stores/auth.store'
 
 const TEXT_MEMORY_BUDGET = 32 * 1024 * 1024
 const TEXT_MEMORY_MAX_ENTRIES = 128
@@ -35,6 +37,74 @@ const BLOB_MEMORY_MAX_ENTRIES = 128
 // Markup derivation can change without changing the source revision or wire schema.
 const MARKUP_CACHE_VERSION = 3
 const preparedTextHandoff = new Map<string, string>()
+let openingManifest: { value: ReaderManifest; epoch: number; initialEntry?: { path: string; data: { text: string } } } | undefined
+onSessionScopeChange(() => {
+  openingManifest = undefined
+  preparedTextHandoff.clear()
+})
+
+function manifestStorageKey(bookId: string): string {
+  return `${getContentAccountScope()}|manifest|${bookId}`
+}
+
+export async function storedReaderManifest(bookId: string): Promise<ReaderManifest | undefined> {
+  const cached = await idbChapterTextStore.get(manifestStorageKey(bookId))
+  if (!cached) return undefined
+  try {
+    const parsed = readerManifestSchema.safeParse(JSON.parse(cached.text))
+    if (parsed.success && parsed.data.bookId === bookId) return parsed.data
+  } catch {}
+  return undefined
+}
+
+export function supplyOpeningManifest(value: ReaderManifest, epoch: number, initialEntry?: { path: string; data: { text: string } }) {
+  assertSessionEpoch(epoch)
+  openingManifest = { value, epoch, initialEntry: initialEntry ?? (openingManifest?.epoch === epoch
+    && openingManifest.value.bookId === value.bookId && openingManifest.value.revisionId === value.revisionId
+    ? openingManifest.initialEntry : undefined) }
+  const key = manifestStorageKey(value.bookId)
+  const serialized = JSON.stringify(value)
+  if (serialized.length <= 2 * 1024 * 1024) {
+    void idbChapterTextStore.put(key, serialized, () => getSessionEpoch() === epoch)
+      .then(() => idbChapterTextStore.enforceBudget(key, READER_CONTENT_BUDGET_BYTES)).catch(() => {})
+  }
+}
+
+export async function storedOpeningText(manifest: ReaderManifest, path: string): Promise<string | undefined> {
+  const prefix = `${getContentAccountScope()}|${manifest.bookId}|${manifest.revisionId}|v${manifest.formatVersion}|markup-v${MARKUP_CACHE_VERSION}`
+  const entry = manifest.entries.find((entry) => entry.path === path)
+  if (!entry || !/^application\/xhtml\+xml$|^text\/html$/i.test(entry.mediaType)) return undefined
+  const mode = entry.mediaType.toLowerCase() === 'text/html' ? 'text/html' : 'application/xhtml+xml'
+  const validText = (text: string) => {
+    const document = new DOMParser().parseFromString(text, mode)
+    return (document.body ?? document.querySelector('body')) && !document.querySelector('parsererror')
+      && /<(?:\w+:)?body\b/i.test(text)
+  }
+  const startup = manifest.startupFiles.find((entry) => entry.path === path)?.text
+  if (startup !== undefined) {
+    if (validText(startup)) return startup
+    const key = manifestStorageKey(manifest.bookId)
+    const stored = await idbChapterTextStore.get(key)
+    if (stored) {
+      try {
+        const current = readerManifestSchema.parse(JSON.parse(stored.text))
+        if (current.revisionId === manifest.revisionId && current.startupFiles.some((file) => file.path === path && file.text === startup)) {
+          await idbChapterTextStore.removeIfUnchanged(key, stored.text)
+        }
+      } catch {}
+    }
+    return undefined
+  }
+  for (const variant of ['resource-dimensions', 'no-resource-dimensions']) {
+    const key = `${prefix}|${variant}|${path}`
+    const cached = await idbChapterTextStore.get(key)
+    if (!cached) continue
+    const text = unwrapCachedMarkupEnvelope(cached.text)
+    if (validText(text)) return text
+    await idbChapterTextStore.removeIfUnchanged(key, cached.text)
+  }
+  return undefined
+}
 
 export function primeReaderContentText(manifest: ReaderManifest, accountScope: string, path: string, text: string): void {
   preparedTextHandoff.clear()
@@ -245,11 +315,13 @@ class ReaderContentScheduler {
 
   private start(task: ScheduledTask): void {
     this.active += 1
+    const releaseForegroundGate = task.priority === 'foreground' ? requestScheduler.enterForegroundGate() : null
     if (task.priority === 'background') this.activeBackground += 1
     if (task.priority === 'search') this.activeSearch += 1
     const budgetBytes = task.priority === 'foreground' ? 0 : Math.min(task.size, SCHEDULER_NON_FOREGROUND_BYTES)
     if (task.priority !== 'foreground') this.nonForegroundBytes += budgetBytes
     const finish = (settle: (value: unknown) => void, value: unknown) => {
+      releaseForegroundGate?.()
       this.active -= 1
       if (task.priority === 'background') this.activeBackground -= 1
       if (task.priority === 'search') this.activeSearch -= 1
@@ -322,6 +394,18 @@ function unwrapCachedMarkupEnvelope(text: string): string {
 export async function fetchReaderManifest(contentUrl: string, signal?: AbortSignal): Promise<{ manifest: ReaderManifest; epoch: number; accountScope: string }> {
   const epoch = getSessionEpoch()
   const accountScope = getContentAccountScope()
+  signal?.throwIfAborted()
+  if (openingManifest?.epoch === epoch) {
+    const url = new URL(contentUrl, 'http://localhost')
+    const manifest = openingManifest.value
+    if (url.pathname === `/api/v1/books/${encodeURIComponent(manifest.bookId)}/file`
+      && url.searchParams.get('revisionId') === manifest.revisionId) {
+      const initial = openingManifest.initialEntry
+      openingManifest = undefined
+      if (initial) primeReaderContentText(manifest, accountScope, initial.path, initial.data.text)
+      return { manifest, epoch, accountScope }
+    }
+  }
   let payload: unknown
   try {
     payload = await fetchWithTimeout(readerEndpointUrl(contentUrl, 'manifest'), {
@@ -433,27 +517,46 @@ async function fetchWithTimeoutOnce(input: RequestInfo | URL, init: RequestInit)
   }
 }
 
-async function fetchWithTimeout<T>(input: RequestInfo | URL, init: RequestInit, consume: (response: Response) => Promise<T>): Promise<T> {
-  for (let attempt = 0; ; attempt += 1) {
-    if (init.signal?.aborted) throw init.signal.reason ?? new DOMException('Reader request was cancelled', 'AbortError')
-    try {
-      const response = await fetchWithTimeoutOnce(input, init)
-      return await consume(response)
-    } catch (error) {
-      const retryable = !init.signal?.aborted
-        && (error instanceof TypeError
-          || (error instanceof ReaderContentError && (
-            error.code === 'READER_NETWORK_ERROR'
-            || (error.status !== undefined && error.status >= 500 && error.code === `HTTP_${error.status}`)
-          )))
-      if (attempt === 0 && retryable) {
-        await new Promise((resolve) => setTimeout(resolve, 100))
-        if (init.signal?.aborted) throw init.signal.reason ?? new DOMException('Reader request was cancelled', 'AbortError')
-        continue
+function toGlobalPriority(priority: ReaderContentPriority): RequestPriority {
+  if (priority === 'background') return 'background'
+  if (priority === 'search') return 'interactive'
+  return 'foreground'
+}
+
+async function fetchWithTimeout<T>(
+  input: RequestInfo | URL,
+  init: RequestInit,
+  consume: (response: Response) => Promise<T>,
+  priority: RequestPriority = 'foreground',
+): Promise<T> {
+  return requestScheduler.schedule(async (scheduledSignal) => {
+    for (let attempt = 0; ; attempt += 1) {
+      if (scheduledSignal.aborted) throw scheduledSignal.reason ?? new DOMException('Reader request was cancelled', 'AbortError')
+      try {
+        const response = await fetchWithTimeoutOnce(input, { ...init, signal: scheduledSignal })
+        return await consume(response)
+      } catch (error) {
+        const retryable = !scheduledSignal.aborted
+          && (error instanceof TypeError
+            || (error instanceof ReaderContentError && (
+              error.code === 'READER_NETWORK_ERROR'
+              || (error.status !== undefined && error.status >= 500 && error.code === `HTTP_${error.status}`)
+            )))
+        if (attempt === 0 && retryable) {
+          await new Promise((resolve) => setTimeout(resolve, 100))
+          if (scheduledSignal.aborted) throw scheduledSignal.reason ?? new DOMException('Reader request was cancelled', 'AbortError')
+          continue
+        }
+        throw error
       }
-      throw error
     }
-  }
+  }, {
+    priority,
+    signal: init.signal ?? undefined,
+    timeoutMs: 0,
+    dedupe: false,
+    sessionRevision: getAuthSessionRevision(),
+  })
 }
 
 function isReaderAccessRevoked(error: ReaderContentError): boolean {
@@ -725,6 +828,9 @@ export class ReaderContentSession {
 
   primePreparedText(path: string, text: string): void {
     this.rememberText(path, text)
+    const key = `${this.textNamespace}|${path}`
+    void idbChapterTextStore.put(key, text, () => !this.destroyed && !this.accessRevoked && getSessionEpoch() === this.epoch)
+      .then(() => idbChapterTextStore.enforceBudget(key, READER_CONTENT_BUDGET_BYTES)).catch(() => {})
   }
 
   private touchText(path: string): string | null {
@@ -795,9 +901,10 @@ export class ReaderContentSession {
     this.assertReadable()
     const memoryAgain = this.touchText(path)
     if (memoryAgain !== null) return memoryAgain
+    const effectivePriority = this.priority(requested)
     return this.scheduler.schedule(
       `text:${path}`,
-      this.priority(requested),
+      effectivePriority,
       this.manifestEntry(path)?.size ?? 0,
       async (signal) => {
         return await fetchWithTimeout(readerEndpointUrl(this.contentUrl, 'entry', {
@@ -830,7 +937,7 @@ export class ReaderContentSession {
           void idbChapterTextStore.put(key, text, () => !this.destroyed && !this.accessRevoked && getSessionEpoch() === this.epoch).catch(() => {})
           void idbChapterTextStore.enforceBudget(this.namespace, READER_CONTENT_BUDGET_BYTES).catch(() => {})
           return text
-        })
+        }, toGlobalPriority(effectivePriority))
       },
       signal,
     ).catch((error) => { this.handleContentError(error); throw error })
@@ -857,9 +964,10 @@ export class ReaderContentSession {
     this.assertReadable()
     const memoryAgain = this.touchBlob(path)
     if (memoryAgain) return memoryAgain
+    const effectivePriority = this.priority(requested)
     return this.scheduler.schedule(
       `blob:${path}`,
-      this.priority(requested),
+      effectivePriority,
       this.manifestEntry(path)?.size ?? 0,
       async (signal) => {
         return await fetchWithTimeout(readerEndpointUrl(this.contentUrl, 'entry', {
@@ -890,7 +998,7 @@ export class ReaderContentSession {
             void idbReaderBlobStore.put(key, data, responseType, () => !this.destroyed && getSessionEpoch() === this.epoch).catch(() => {})
           }
           return blob
-        })
+        }, toGlobalPriority(effectivePriority))
       },
       signal,
     ).catch((error) => { this.handleContentError(error); throw error })
@@ -1114,8 +1222,9 @@ export class ReaderContentSession {
           waiter.resolve()
         }
       }
+      const effectivePriority = this.priority('background')
       try {
-        await this.scheduler.schedule(batchKey, this.priority('background'), batchBytes, async (requestSignal) => {
+        await this.scheduler.schedule(batchKey, effectivePriority, batchBytes, async (requestSignal) => {
         return await fetchWithTimeout(readerEndpointUrl(this.contentUrl, 'texts'), {
           method: 'POST',
           credentials: 'same-origin',
@@ -1177,7 +1286,7 @@ export class ReaderContentSession {
           }
           void Promise.all(writes).then(() => idbChapterTextStore.enforceBudget(this.namespace, READER_CONTENT_BUDGET_BYTES)).catch(() => {})
           return body
-        })
+        }, toGlobalPriority(effectivePriority))
         }, signal)
       } catch (error) {
         this.handleContentError(error)

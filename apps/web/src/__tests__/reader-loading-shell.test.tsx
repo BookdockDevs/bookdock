@@ -23,7 +23,7 @@ vi.mock('@tanstack/react-router', () => ({
 
 vi.mock('@/api/client', () => ({
   ApiError: class extends Error {
-    constructor(public code: string, message: string) { super(message) }
+    constructor(public code: string, message: string, public details?: unknown, public status?: number) { super(message) }
   },
   BASE_URL: '/api/v1',
   apiGet: vi.fn(),
@@ -94,7 +94,7 @@ vi.mock('@/features/reader/components/ProgressStrip', () => ({ ProgressStrip: ()
 vi.mock('@/features/reader/components/ReaderFooterControls', () => ({ default: () => null }))
 vi.mock('@/features/reader/components/ContentUpdateNotice', () => ({ default: () => null }))
 vi.mock('@/features/reader/components/SelectionToolbar', () => ({ SelectionToolbar: () => null }))
-vi.mock('@/features/reader/components/ShareCardDialog', () => ({ default: () => null }))
+vi.mock('@/features/reader/components/share/ShareCardDialog', () => ({ default: () => null }))
 vi.mock('@/features/reader/components/AutoReadingProgressBar', () => ({ default: () => null }))
 vi.mock('@/features/reader/components/Ribbon', () => ({ Ribbon: () => null }))
 
@@ -191,7 +191,10 @@ describe('Reader loading shell', () => {
   it('transitions to the not-found screen when bookQuery settles with empty data', async () => {
     let resolveBook!: (value: { data: null }) => void
     vi.mocked(apiGet).mockImplementation((path) => {
-      if (path.startsWith('/books/book-b')) {
+      if (path.startsWith('/books/book-b/reader/open?')) {
+        return Promise.reject(new ApiError('UNKNOWN', 'Not Found', undefined, 404))
+      }
+      if (path === '/books/book-b') {
         return new Promise((resolve) => {
           resolveBook = resolve as never
         }) as never
@@ -206,6 +209,7 @@ describe('Reader loading shell', () => {
     )
 
     expect(screen.getByTestId('reader-sidebar')).toBeInTheDocument()
+    await waitFor(() => expect(resolveBook).toBeTypeOf('function'))
     await act(async () => {
       resolveBook({ data: null })
     })

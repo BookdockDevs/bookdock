@@ -120,6 +120,9 @@ nonisolated struct ReadingPublication: Identifiable {
     var format = "epub"
     var coverKey: String? = nil
     var manifest: ServerPublicationManifest? = nil
+    var cacheGeneration: UUID? = nil
+    var refreshOpeningProgress = false
+    var revalidateOpeningAccess = false
     var tocRule: DeviceTocSelection? = nil
     var replacements: [ReaderReplacementRule] = []
     var startAnchor: String? = nil
@@ -127,7 +130,7 @@ nonisolated struct ReadingPublication: Identifiable {
 
 }
 
-nonisolated struct ServerPublicationManifest {
+nonisolated struct ServerPublicationManifest: Sendable {
     struct Metadata: Decodable {
         let formatVersion: Int
         let bookId: String
@@ -136,7 +139,7 @@ nonisolated struct ServerPublicationManifest {
         let entries: [Entry]
     }
 
-    struct Entry: Decodable {
+    struct Entry: Decodable, Sendable {
         let path: String
         let size: Int
         let mediaType: String

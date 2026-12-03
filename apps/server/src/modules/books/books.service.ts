@@ -1,4 +1,5 @@
 import { predictTxtContinuationStart } from '@bookdock/shared'
+import type { ReadStatus } from '@bookdock/shared'
 import type { Readable } from 'node:stream'
 
 import { eq, lt, desc, asc, and, or, sql, inArray, isNull, isNotNull, type SQL } from 'drizzle-orm'
@@ -161,7 +162,7 @@ export function scoreTocRules(userId: string, sample: string) {
   return pickedId ? rules.find((r) => r.id === pickedId) ?? null : null
 }
 
-export async function listBooks(userId: string, page: number, pageSize: number, search?: string, sortBy?: string, sortOrder?: string, shelfId?: string, tag?: string, format?: BookFormat, readStatus?: string, trash?: boolean, author?: string, series?: string, showHidden?: boolean, expression?: string, category?: string[] | 'none') {
+export async function listBooks(userId: string, page: number, pageSize: number, search?: string, sortBy?: string, sortOrder?: string, shelfId?: string, tag?: string, format?: BookFormat, readStatus?: string, trash?: boolean, author?: string, series?: string, showHidden?: boolean, expression?: string, category?: string[] | 'none', includeSidebarCounts = false) {
   const db = getDb()
   const library = db.select({ id: libraries.id }).from(libraries)
     .where(and(eq(libraries.userId, userId), eq(libraries.type, 'private'))).get()
@@ -311,7 +312,11 @@ export async function listBooks(userId: string, page: number, pageSize: number, 
     format: bookVersions.format,
     coverKey: sql<string | null>`coalesce(${libraryBookVersions.coverKey}, ${libraryBooks.coverKey})`,
     size: bookVersions.size,
-    readStatus: effReadStatus,
+    readStatus: effReadStatus as SQL<ReadStatus>,
+    revisionId: sql<string | null>`coalesce(
+      case when ${libraryBookVersions.kind} = 'shared' then ${libraryBookVersions.pinnedRevisionId} end,
+      (select ${contentRevisions.id} from ${contentRevisions} where ${contentRevisions.bookVersionId} = ${bookVersions.id}
+        order by ${contentRevisions.revisionNo} desc limit 1))`,
     progress: effProgress,
     pinnedAt: libraryBookVersions.pinnedAt,
     lastReadAt: bookStates.lastReadAt,
@@ -341,7 +346,14 @@ export async function listBooks(userId: string, page: number, pageSize: number, 
   const rows = baseQuery()
     .orderBy(...(trash ? [] : [asc(sql`${libraryBookVersions.pinnedAt} IS NULL`)]), ...orderBy)
     .limit(pageSize).offset(offset).all()
-  const agg = db.select({ count: sql<number>`count(*)`, totalSize: sql<number>`coalesce(sum(${bookVersions.size}), 0)` })
+  const agg = db.select({
+    count: sql<number>`count(*)`,
+    totalSize: sql<number>`coalesce(sum(${bookVersions.size}), 0)`,
+    ...(includeSidebarCounts ? {
+      unshelved: sql<number>`count(*) filter (where ${libraryBooks.shelfId} is null)`,
+      uncategorized: sql<number>`count(*) filter (where ${libraryBooks.categoryRoot} is null)`,
+    } : {}),
+  })
     .from(libraryBookVersions)
     .innerJoin(libraryBooks, eq(libraryBookVersions.libraryBookId, libraryBooks.id))
     .innerJoin(bookVersions, eq(libraryBookVersions.bookVersionId, bookVersions.id))
@@ -402,7 +414,7 @@ export async function listBooks(userId: string, page: number, pageSize: number, 
       ? classifyWorkHidden({ hidden: b.hidden, shelfId: b.shelfId, categoryRoot: b.categoryRoot, categoryLeaf: b.categoryLeaf }, taxonomy, tagsByBook.get(_libraryBookId) ?? [])
       : { reason: null as HiddenReason | null }
     return {
-      ...b,
+      ...b, revisionId: b.revisionId ?? undefined,
       categoryPath,
       categoryName: b.categoryLeaf ? `${b.categoryRoot} / ${b.categoryLeaf}` : b.categoryRoot,
       authors: versionAuthors ?? workAuthors ?? [],
@@ -423,7 +435,12 @@ export async function listBooks(userId: string, page: number, pageSize: number, 
         : false,
     }
   })
-  return { data, page, pageSize, total: agg?.count ?? 0, totalSize: agg?.totalSize ?? 0 }
+  return {
+    data, page, pageSize, total: agg?.count ?? 0, totalSize: agg?.totalSize ?? 0,
+    ...(includeSidebarCounts ? {
+      sidebarCounts: { all: agg?.count ?? 0, unshelved: agg?.unshelved ?? 0, uncategorized: agg?.uncategorized ?? 0 },
+    } : {}),
+  }
 }
 
 // Book rows returned to clients must not carry meta.chapters (huge payload);

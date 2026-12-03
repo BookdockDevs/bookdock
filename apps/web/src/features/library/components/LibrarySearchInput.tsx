@@ -13,9 +13,10 @@ interface LibrarySearchInputProps {
   appliedError?: unknown
   onSubmit: (source: string, signal: AbortSignal) => Promise<unknown>
   onClear?: () => void
+  onFocus?: () => void
 }
 
-export default function LibrarySearchInput({ query, placeholder, names, context, appliedError, onSubmit, onClear }: LibrarySearchInputProps) {
+export default function LibrarySearchInput({ query, placeholder, names, context, appliedError, onSubmit, onClear, onFocus }: LibrarySearchInputProps) {
   const _ = useTranslation()
   const [draft, setDraft] = useState(query)
   const [error, setError] = useState<{ message: string; start: number; end: number }>()
@@ -126,7 +127,7 @@ export default function LibrarySearchInput({ query, placeholder, names, context,
       onChange={(event) => { cancel(); setPending(false); setError(undefined); setDirty(true); setCompletionDismissed(false); setActiveSuggestion(-1); setDraft(event.target.value); setCursor(event.target.selectionStart ?? event.target.value.length) }}
       onCompositionStart={() => { cancel(); setPending(false); setComposing(true) }} onCompositionEnd={() => { setComposing(false); setDirty(true) }}
       onSelect={(event) => { const next = event.currentTarget.selectionStart ?? draft.length; if (next !== cursor) setActiveSuggestion(-1); setCursor(next) }}
-      onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+      onFocus={() => { setFocused(true); onFocus?.() }} onBlur={() => setFocused(false)}
       onKeyDown={(event) => {
         if (composing || event.nativeEvent.isComposing || event.keyCode === 229) return
         if (completionOpen && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {

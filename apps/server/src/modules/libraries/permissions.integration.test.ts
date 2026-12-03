@@ -32,6 +32,7 @@ import { createStorageConnection } from '../integrations/storage-connection.serv
 import webdavRoutes from '../integrations/webdav.routes'
 import { updateWebDavConfig } from '../integrations/webdav.service'
 import { addToPrivateLibrary } from './collect.service'
+import catalogHomeRoutes from './catalog-home.routes'
 import { getCatalogBook, updateCatalogBook } from './catalog.service'
 import { assertCanContribute, ensurePrivateLibrary } from './library-access'
 import librariesRoutes from './libraries.routes'
@@ -149,6 +150,7 @@ describe('library permission boundaries', () => {
     app.route('/api/v1/books', readerContentRoutes)
     app.route('/api/v1/books', booksRoutes)
     app.route('/api/v1/libraries', librariesRoutes)
+    app.route('/api/v1/catalog', catalogHomeRoutes)
     app.route('/api/v1/ext', extRoutes)
     app.route('/api/v1/integrations/storage-connections', storageConnectionRoutes)
     app.route('/api/v1/integrations/webdav', webdavRoutes)
@@ -267,6 +269,45 @@ describe('library permission boundaries', () => {
     db.delete(schema.libraryMemberships).where(eq(schema.libraryMemberships.userId, adminId)).run()
     expect((await request(libraryId)).status).toBe(403)
     expect(download).toHaveBeenCalledTimes(1)
+  })
+
+  it('rechecks shared access even when the reader already has the active revision', async () => {
+    const original = await uploadCatalogBook(libraryId, ownerId, txtFile('resume.txt', 'Shared resume text'))
+    const path = `/api/v1/books/${original.bookVersionId}/reader/open`
+    const app = appFor(memberId)
+    const cold = await app.request(path)
+    expect(cold.status, await cold.clone().text()).toBe(200)
+    const result = (await cold.json()).data
+    expect(result).toMatchObject({
+      book: { id: original.bookVersionId },
+      progress: null,
+      publication: { mode: 'manifest', initialEntry: { data: { text: expect.stringContaining('Shared resume text') } } },
+    })
+
+    const warm = `${path}?cachedRevisionId=${encodeURIComponent(result.book.revisionId)}`
+    expect(await (await app.request(warm)).json()).toMatchObject({ data: { publication: { mode: 'cached' } } })
+    db.update(schema.libraries).set({ visibility: 'private' }).where(eq(schema.libraries.id, libraryId)).run()
+    db.delete(schema.libraryMemberships).where(eq(schema.libraryMemberships.userId, memberId)).run()
+    expect((await app.request(warm)).status).toBe(404)
+  })
+
+  it('returns the authenticated account’s catalog first page and counts without exposing it to other callers', async () => {
+    seedInstance(true, true)
+    const app = appFor(memberId)
+    const upload = await app.request('/api/v1/books', { method: 'POST', body: uploadBody('Personal catalog home text') })
+    expect(upload.status, await upload.clone().text()).toBe(201)
+    const book = (await upload.json()).data
+    const url = `/api/v1/catalog/home?expectedUserId=${memberId}`
+    const response = await app.request(url)
+    expect(response.status, await response.clone().text()).toBe(200)
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store')
+    expect(await response.json()).toMatchObject({ data: {
+      session: { id: memberId, guest: false },
+      sidebarCounts: { all: 1, unshelved: 1, uncategorized: 1 },
+      books: { data: [{ id: book.id, revisionId: book.revisionId }] },
+    } })
+    expect((await appFor().request(url)).status).toBe(401)
+    expect((await appFor(outsiderId).request(url)).status).toBe(403)
   })
 
   it('allows only guest read POSTs and rechecks visibility, listing access and revision', async () => {

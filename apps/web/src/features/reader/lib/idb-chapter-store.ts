@@ -241,7 +241,7 @@ function touchBlobRecord(db: IDBDatabase, record: ReaderBlobRecord): void {
   }
 }
 
-export const idbChapterTextStore: ChapterTextStore = {
+export const idbChapterTextStore: ChapterTextStore & { removeIfUnchanged(key: string, text: string): Promise<void> } = {
   async get(key) {
     const db = await openDB()
     if (!db) return undefined
@@ -285,6 +285,24 @@ export const idbChapterTextStore: ChapterTextStore = {
       cacheMutationVersion += 1
     } catch {
       // quota/private-mode refusals just mean "nothing cached"
+    }
+  },
+
+  async removeIfUnchanged(key, text) {
+    const db = await openDB()
+    if (!db) return
+    try {
+      const tx = db.transaction([STORE, META_STORE], 'readwrite')
+      const store = tx.objectStore(STORE)
+      const current = store.get(key)
+      current.onsuccess = () => {
+        if (current.result?.text !== text) return
+        store.delete(key)
+        tx.objectStore(META_STORE).delete(key)
+      }
+      await txDone(tx)
+    } catch {
+      // Cache repair is best-effort.
     }
   },
 

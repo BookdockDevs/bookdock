@@ -105,7 +105,11 @@ export async function retryReadingRecords(explicit = false) {
       }
       let accepted = false
       try {
-        const result = await apiPost<{ data: { durationSeconds: number; skipped?: boolean; deleted?: boolean } }>(withReveal('/reading-records'), { ...record, expectedUserId: userId })
+        const result = await apiPost<{ data: { durationSeconds: number; skipped?: boolean; deleted?: boolean } }>(
+          withReveal('/reading-records'),
+          { ...record, expectedUserId: userId },
+          { priority: 'background' },
+        )
         accepted = Boolean(result.data && !result.data.skipped && !result.data.deleted && result.data.durationSeconds > 0)
       } catch (error) {
         // The durable entry remains available for explicit or online retries.

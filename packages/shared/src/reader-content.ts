@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+import type { BookDetailRes, FontListItem, ReadingProgressRes, TextReplacementRes } from './contract'
+
 /**
  * Reader content delivery contracts. The server derives these from the
  * immutable source blob; the browser and Legado project them differently.
@@ -60,6 +62,36 @@ export type ReaderManifestEntry = z.infer<typeof readerManifestEntrySchema>
 export type ReaderManifestFile = z.infer<typeof readerManifestFileSchema>
 export type ReaderManifestSpineItem = z.infer<typeof readerManifestSpineItemSchema>
 export type ReaderManifest = z.infer<typeof readerManifestSchema>
+
+export const readerOpenQuerySchema = z.object({
+  cachedRevisionId: z.string().min(1).max(200).optional(),
+  expectedUserId: z.string().min(1).max(200).optional(),
+  metadataOnly: z.enum(['0', '1']).optional(),
+  view: z.enum(['web', 'eink']).optional(),
+})
+
+export interface ReaderOpenRes {
+  book: Pick<BookDetailRes, 'id' | 'title' | 'format' | 'revisionId' | 'size' | 'author' | 'coverKey' | 'readStatus' | 'kind'>
+  details?: BookDetailRes
+  fonts?: FontListItem[]
+  replacements?: TextReplacementRes[]
+  progress: ReadingProgressRes | null
+  publication: { mode: 'cached' | 'metadata' | 'file' } | {
+    mode: 'manifest'
+    manifest: ReaderManifest
+    initialEntry?: { path: string; data: ReaderMarkupEntryData }
+  }
+}
+
+export function readerOpeningPath(manifest: ReaderManifest, progress: ReadingProgressRes | null): string | undefined {
+  if (progress === null) return manifest.spine.find((item) => item.linear)?.path
+  if (progress.locationAvailable === false) return undefined
+  if (progress.positionAnchor?.revisionId === manifest.revisionId) return progress.positionAnchor.spineHref
+  if (progress.progressRevisionId !== manifest.revisionId || typeof progress.cfi !== 'string') return undefined
+  const chapter = /^chapter:(\d+)(?::(?:0(?:\.\d+)?|1(?:\.0+)?))?$/.exec(progress.cfi)
+  const index = chapter ? Number(chapter[1]) : /^epubcfi\(\/[^)]+\)$/.test(progress.cfi) ? progress.chapterIndex : undefined
+  return typeof index === 'number' && Number.isInteger(index) ? manifest.spine[index]?.path : undefined
+}
 
 export const readerResourceDimensionsSchema = z.object({
   path: z.string().min(1).max(READER_ENTRY_PATH_MAX_LENGTH),

@@ -35,6 +35,13 @@ import {
 } from '@bookdock/shared'
 
 import {
+  attachOwnsSource,
+  attachPublishedTo,
+  attachUnreadUpdate,
+  getActiveBook,
+  stripMetaChapters,
+} from '../books/books.service'
+import {
   addMember,
   createLibrary,
   createLibraryInvite,
@@ -270,23 +277,35 @@ librariesRoutes.get('/:id/books', async (c) => {
   // share a single UI without the two drifting apart. Reading-state dimensions
   // (read status, progress, last-read) are deliberately absent: they belong to
   // books someone owns, and a catalog has none.
-  const result = await listCatalogBooks(user.id, c.req.param('id'), {
-    page: Number.isFinite(page) ? page : 1,
-    pageSize: Number.isFinite(pageSize) ? pageSize : undefined,
-    expression: c.req.query('expression'),
-    search: c.req.query('q') ?? undefined,
-    sortBy: c.req.query('sortBy') ?? undefined,
-    sortOrder: c.req.query('sortOrder') ?? undefined,
-    category: parseCategoryQuery(c.req.query('category')),
-    shelfId: library.type === 'private' ? c.req.query('shelfId') ?? undefined : undefined,
-    categoryScope: scope.data,
-    tag: c.req.query('tag') ?? undefined,
-    format: format === 'epub' || format === 'txt' ? format : undefined,
-    author: c.req.query('author') ?? undefined,
-    series: c.req.query('series') ?? undefined,
-    trash: c.req.query('trash') === '1',
-  })
-  return c.json({ data: result })
+  const includeContext = c.req.query('includeContext') === '1'
+  const showHidden = c.get('guest') !== true && c.req.query('showHidden') === '1'
+  const libraryId = c.req.param('id')
+  const [result, context] = await Promise.all([
+    listCatalogBooks(user.id, libraryId, {
+      page: Number.isFinite(page) ? page : 1,
+      pageSize: Number.isFinite(pageSize) ? pageSize : undefined,
+      expression: c.req.query('expression'),
+      search: c.req.query('q') ?? undefined,
+      sortBy: c.req.query('sortBy') ?? undefined,
+      sortOrder: c.req.query('sortOrder') ?? undefined,
+      category: parseCategoryQuery(c.req.query('category')),
+      shelfId: library.type === 'private' ? c.req.query('shelfId') ?? undefined : undefined,
+      categoryScope: scope.data,
+      tag: c.req.query('tag') ?? undefined,
+      format: format === 'epub' || format === 'txt' ? format : undefined,
+      author: c.req.query('author') ?? undefined,
+      series: c.req.query('series') ?? undefined,
+      trash: c.req.query('trash') === '1',
+    }),
+    includeContext
+      ? Promise.all([
+          getRelation({ userId: user.id, isGuest: c.get('guest') === true }, libraryId),
+          listCategoryValues(user.id, libraryId, { showHidden }),
+          listTagValues(user.id, libraryId, { showHidden }),
+        ]).then(([rel, categories, tags]) => ({ relation: rel.relation, categories, tags }))
+      : Promise.resolve(undefined),
+  ])
+  return c.json({ data: context ? { ...result, context } : result })
 })
 
 // Must be registered before `/books/:bookId`: Hono matches parameter routes in
@@ -310,6 +329,26 @@ librariesRoutes.get('/:id/books/:bookId', async (c) => {
   const user = c.get('user')
   if (!user) return c.json({ error: { code: 'UNAUTHORIZED', message: 'Login required' } }, 401)
   const book = await getCatalogBook(user.id, c.req.param('id'), c.req.param('bookId'))
+  if (c.req.query('includeVersionDetail') === '1') {
+    const requestedId = c.req.query('selectedBookId')
+    const defaultVersion = (book.defaultVersionLinkId
+      ? book.versions.find((v) => v.id === book.defaultVersionLinkId)
+      : undefined) ?? book.versions[0]
+    const selectedVersion = requestedId ? book.versions.find((version) => version.bookVersionId === requestedId) : defaultVersion
+    const targetBookId = selectedVersion?.bookVersionId
+    if (targetBookId) {
+      try {
+        const showHidden = c.get('guest') !== true && c.req.query('showHidden') === '1'
+        const active = await getActiveBook(user.id, targetBookId, { showHidden })
+        const detailed = await attachOwnsSource(user.id, active)
+          .then((value) => attachUnreadUpdate(user.id, value))
+          .then((value) => attachPublishedTo(user.id, value))
+        return c.json({ data: { ...book, selectedVersionDetail: stripMetaChapters(detailed) } })
+      } catch {
+        // Selected version may not be readable yet; return the catalog work cleanly.
+      }
+    }
+  }
   return c.json({ data: book })
 })
 

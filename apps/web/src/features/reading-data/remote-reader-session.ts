@@ -1,28 +1,43 @@
+import type { QueryClient } from '@tanstack/react-query'
+
 import type { BookDetailRes, ReaderBookGroupsPatch, ReaderBookSettings, ReadingThemeSelectionState, ReadingProgressRes, ReadingProgressUpdateReq } from '@bookdock/shared'
 import { migrateLegacyReaderBookSettings, readerBookSettingsSchema, readingSyncRejection } from '@bookdock/shared'
 import { ApiError, apiGet, apiPatch, apiPut } from '@/api/client'
+import { supplyOpeningManifest } from '@/features/reader/lib/reader-content-client'
 import { interactionRequestId } from '@/lib/interaction-request'
+import { isAccessRevocationError } from '@/lib/error-message'
 import { notify } from '@/lib/notifications'
+import { assertSessionEpoch, getSessionEpoch } from '@/lib/session-scope'
 import { withReveal } from '@/lib/reveal-hidden'
 import { getAuthSessionRevision, useAuthStore } from '@/stores/auth.store'
 import { remoteBookCache, remoteCacheScopeKey } from '@/features/remote-cache/remote-book-cache'
 import { useRemoteCacheStore } from '@/features/remote-cache/remote-cache.store'
 import { createPendingProgressBody, flushRemoteOfflineOutbox, flushRemotePendingProgress, isOfflineOrNetworkError, mergePendingProgress } from '@/features/remote-cache/offline-sync'
 import { getGuestProgress, saveGuestProgress } from '../reader/lib/guest-progress'
+import { fetchRemoteReaderOpening, readPersonalOpening, revokePersonalOpening, savePersonalOpeningProgress } from './remote-reader-opening'
+import { calibrateProgressInCaches } from './write-receipt-calibration'
 
-export function remoteReaderSession(bookId: string, guest: boolean) {
+export function remoteReaderSession(bookId: string, guest: boolean, queryClient?: QueryClient, localOpeningUserId?: string) {
   const base = `/books/${encodeURIComponent(bookId)}`
   const currentUserId = () => (guest ? null : useAuthStore.getState().user?.id ?? null)
   const progressPath = `/progress/${encodeURIComponent(bookId)}`
   let observed: { userId: string; data: ReadingProgressRes | null } | undefined
   let writeGeneration = 0
   let writeTail = Promise.resolve<unknown>(undefined)
+  let readInitialBook = false
+  let readInitialProgress = false
+  let readInitialFonts = false
+  let readInitialReplacements = false
+  let localOpening: ReturnType<typeof readPersonalOpening> | undefined
+  const getLocalOpening = (userId: string) => localOpeningUserId === userId
+    ? localOpening ??= readPersonalOpening(bookId, userId) : Promise.resolve(null)
 
-  async function readServerProgress(userId: string | null) {
+  async function readServerProgress(userId: string | null, signal?: AbortSignal) {
     const before = observed
     const epoch = getAuthSessionRevision()
     const query = userId ? `?expectedUserId=${encodeURIComponent(userId)}` : ''
-    const res = await apiGet<{ data: ReadingProgressRes | null }>(withReveal(progressPath + query))
+    const res = await apiGet<{ data: ReadingProgressRes | null }>(withReveal(progressPath + query), signal)
+    signal?.throwIfAborted()
     if (epoch !== getAuthSessionRevision() || userId !== currentUserId()) {
       throw new DOMException('Progress account changed', 'AbortError')
     }
@@ -31,11 +46,74 @@ export function remoteReaderSession(bookId: string, guest: boolean) {
   }
 
   return {
-    getBook: async () => {
+    async revalidateLocalOpening(signal: AbortSignal) {
+      const userId = currentUserId()
+      if (!userId || !queryClient || !localOpening) return null
+      const epoch = getSessionEpoch()
+      const local = await localOpening
+      if (!local) return null
+      const { snapshot } = local
+      signal.throwIfAborted()
+      try {
+        const opening = await fetchRemoteReaderOpening(queryClient, bookId, userId, signal)
+        signal.throwIfAborted()
+        assertSessionEpoch(epoch)
+        // An older server can still confirm current ownership and progress.
+        const [details, progress] = opening ? [opening.details!, opening.progress] : await Promise.all([
+          apiGet<{ data: BookDetailRes }>(withReveal(base), signal).then(({ data }) => data),
+          apiGet<{ data: ReadingProgressRes | null }>(withReveal(`${progressPath}?expectedUserId=${encodeURIComponent(userId)}`), signal).then(({ data }) => data),
+        ])
+        signal.throwIfAborted()
+        assertSessionEpoch(epoch)
+        if (details.kind !== 'personal' || details.source || details.collected === false) {
+          throw new ApiError('FORBIDDEN', 'Personal reader access changed', undefined, 403)
+        }
+        if (details.revisionId !== snapshot.details.revisionId) {
+          if (!opening) revokePersonalOpening(bookId, userId, epoch)
+          notify.info({ key: 'reader.contentUpdated' }, { dedupeKey: `reader-revision:${bookId}:${details.revisionId}` })
+        } else if (!opening && progress) {
+          await savePersonalOpeningProgress(userId, bookId, progress, epoch)
+        }
+        // The visible position and the write baseline remain paired. A later
+        // position from another device is for the next open or a write conflict.
+        return details.revisionId ?? null
+      } catch (error) {
+        signal.throwIfAborted()
+        assertSessionEpoch(epoch)
+        if (isAccessRevocationError(error) || error instanceof ApiError && error.code === 'BOOK_NOT_FOUND') {
+          revokePersonalOpening(bookId, userId, epoch)
+        }
+        throw error
+      }
+    },
+    async getOpeningFonts(signal?: AbortSignal) {
+      const userId = currentUserId()
+      if (readInitialFonts || !userId || !queryClient) return undefined
+      readInitialFonts = true
+      return (await getLocalOpening(userId))?.snapshot.fonts ?? (await fetchRemoteReaderOpening(queryClient, bookId, userId, signal))?.fonts
+    },
+    async getOpeningReplacements(signal?: AbortSignal) {
+      const userId = currentUserId()
+      if (readInitialReplacements || !userId || !queryClient) return undefined
+      readInitialReplacements = true
+      return (await getLocalOpening(userId))?.snapshot.replacements ?? (await fetchRemoteReaderOpening(queryClient, bookId, userId, signal))?.replacements
+    },
+    getBook: async (prefetched?: { data: BookDetailRes }, signal?: AbortSignal) => {
       const userId = currentUserId()
       const scope = remoteCacheScopeKey(userId)
       try {
-        const res = await apiGet<{ data: BookDetailRes }>(withReveal(base))
+        const initial = !readInitialBook
+        const local = initial && userId && await getLocalOpening(userId)
+        signal?.throwIfAborted()
+        readInitialBook = true
+        if (local) {
+          supplyOpeningManifest(local.manifest, local.epoch, local.entry)
+          return { data: local.snapshot.details }
+        }
+        const opening = initial && userId && queryClient && !prefetched
+          ? await fetchRemoteReaderOpening(queryClient, bookId, userId, signal) : null
+        const res = prefetched ?? (opening?.details ? { data: opening.details } : await apiGet<{ data: BookDetailRes }>(withReveal(base), signal))
+        signal?.throwIfAborted()
         const cached = await remoteBookCache.getBookRecord(scope, bookId).catch(() => null)
         if (cached) {
           const remoteRev = res.data.revisionId ?? ''
@@ -48,6 +126,8 @@ export function remoteReaderSession(bookId: string, guest: boolean) {
         }
         return res
       } catch (error) {
+        signal?.throwIfAborted()
+        if (isAccessRevocationError(error) || error instanceof ApiError && error.code === 'BOOK_NOT_FOUND') throw error
         if (!isOfflineOrNetworkError(error)) throw error
         const cached = await remoteBookCache.getBookRecord(scope, bookId).catch(() => null)
         if (!cached) throw error
@@ -63,13 +143,24 @@ export function remoteReaderSession(bookId: string, guest: boolean) {
         }
       }
     },
-    getProgress: async () => {
+    getProgress: async (signal?: AbortSignal) => {
       if (guest) return { data: getGuestProgress(bookId) }
       const userId = currentUserId()
       const scope = remoteCacheScopeKey(userId)
+      const initial = !readInitialProgress
+      const local = initial && userId && await getLocalOpening(userId)
+      signal?.throwIfAborted()
+      readInitialProgress = true
+      if (local && userId === currentUserId()) {
+        observed = { userId, data: local.snapshot.progress }
+        return { data: local.progress }
+      }
       const pending = await remoteBookCache.getPendingProgress(scope, bookId).catch(() => null)
       try {
-        const res = await readServerProgress(userId)
+        const before = observed
+        const opening = initial && userId && queryClient ? await fetchRemoteReaderOpening(queryClient, bookId, userId, signal) : null
+        const res = opening ? { data: opening.progress } : await readServerProgress(userId, signal)
+        if (opening && userId && observed === before && userId === currentUserId()) observed = { userId, data: res.data }
         const canProject = pending?.body.expectedUpdatedAt === (res.data?.updatedAt ?? null)
         const merged = canProject ? mergePendingProgress(res.data, pending) : res.data
         if (pending && userId) void flushRemoteOfflineOutbox(userId, bookId)
@@ -78,6 +169,8 @@ export function remoteReaderSession(bookId: string, guest: boolean) {
         ).catch(() => {})
         return { data: merged }
       } catch (error) {
+        signal?.throwIfAborted()
+        if (isAccessRevocationError(error) || error instanceof ApiError && error.code === 'BOOK_NOT_FOUND') throw error
         if (!isOfflineOrNetworkError(error)) throw error
         const cached = await remoteBookCache.getBookRecord(scope, bookId).catch(() => null)
         if (!cached && !pending) throw error
@@ -102,7 +195,10 @@ export function remoteReaderSession(bookId: string, guest: boolean) {
     setReadingTheme: (themeId: string | null) => apiPatch<{ data: ReaderBookSettings }>(withReveal(`${base}/reader-settings`), {
       readingThemeId: themeId,
     }),
-    contentUrl: (book: Pick<BookDetailRes, 'revisionId' | 'updatedAt'>) => withReveal(`/api/v1/books/${encodeURIComponent(bookId)}/file?reader=1&revisionId=${encodeURIComponent(book.revisionId ?? '')}&v=${book.updatedAt}`),
+    contentUrl: (book: Pick<BookDetailRes, 'revisionId' | 'updatedAt'>) => {
+      const version = book.revisionId ? `revisionId=${encodeURIComponent(book.revisionId)}` : `v=${book.updatedAt}`
+      return withReveal(`/api/v1/books/${encodeURIComponent(bookId)}/file?reader=1&${version}`)
+    },
   }
 
   async function writeProgress(body: ReadingProgressUpdateReq, userId: string | null, epoch: number, generation: number) {
@@ -155,7 +251,13 @@ export function remoteReaderSession(bookId: string, guest: boolean) {
     try {
       const res = await apiPut<{ data: ReadingProgressRes | null }>(withReveal(progressPath), pending.body)
       if (epoch === getAuthSessionRevision() && userId === currentUserId()) observed = { userId, data: res.data }
-      if (res.data) await remoteBookCache.finishPendingProgress(pending, res.data).catch(() => {})
+      if (res.data) {
+        await remoteBookCache.finishPendingProgress(pending, res.data).catch(() => {})
+        if (epoch === getAuthSessionRevision() && userId === currentUserId()) {
+          void savePersonalOpeningProgress(userId, bookId, res.data, getSessionEpoch()).catch(() => {})
+          if (queryClient) calibrateProgressInCaches(queryClient, bookId, res.data)
+        }
+      }
       return res
     } catch (error) {
       if (isOfflineOrNetworkError(error)) return persistOffline(true)

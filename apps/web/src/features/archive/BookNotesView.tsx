@@ -46,7 +46,7 @@ import { cn } from '@/lib/utils'
 import type { ArchiveSearch } from '@/routes/archive'
 import { getAuthSessionRevision, useAuthStore } from '@/stores/auth.store'
 
-import { useArchiveBookDetail } from './hooks'
+import { useInfiniteArchiveBookDetail } from './hooks'
 import { hasReadableText, readStatusLabel } from './components/archive-helpers'
 import BookReadingData from './components/BookReadingData'
 import HighlightFilterMenu from './components/HighlightFilterMenu'
@@ -125,8 +125,32 @@ export default function BookNotesView({ bookVersionId, bookView = 'notes', bookT
   const displayedBook = book.data?.data ?? ((book.isPending || sourceUnavailable) ? archivedBook : null)
   const currentBookTitle = displayedBook?.title ?? ledger.data?.data?.title ?? ''
   const hasProgress = (book.data?.data.progress ?? 0) > 0
-  const chapters = useBookChapters(bookVersionId, bookView === 'notes' && !sourceUnavailable)
-  const detail = useArchiveBookDetail(bookVersionId, bookView === 'notes', range)
+  const tab = bookType
+  const normalizedSort = bookSort === 'recent' ? 'time-desc' : bookSort ?? 'chapter'
+  const isChapterSort = normalizedSort === 'chapter' || normalizedSort === 'chapter-desc'
+  const hasAppearanceFilter = tab === 'highlight' && (colorFilter.size > 0 || styleFilter.size > 0)
+  const chapters = useBookChapters(bookVersionId, bookView === 'notes' && bookType !== 'review' && !sourceUnavailable)
+  const detail = useInfiniteArchiveBookDetail(
+    bookVersionId,
+    bookView === 'notes',
+    range,
+    { type: tab, sort: normalizedSort === 'time-asc' ? 'time-asc' : 'time-desc', pageSize: isChapterSort || hasAppearanceFilter ? undefined : 50 },
+  )
+  const mergedDetail = useMemo(() => {
+    const pages = detail.data?.pages
+    if (!pages?.length) return undefined
+    const annotations = new Map<string, AnnotationRes>()
+    const reviews = new Map<string, Review>()
+    for (const { data } of pages) {
+      for (const item of data.annotations) annotations.set(item.id, item)
+      for (const item of data.reviews ?? []) reviews.set(item.id, item)
+    }
+    return {
+      annotations: [...annotations.values()],
+      reviews: [...reviews.values()],
+      counts: pages.at(-1)?.data.counts,
+    }
+  }, [detail.data])
   // Composer context for the review editor; fetched only while editing so
   // opening a review detail stays a zero-extra-request action.
   const reviewBookContext = useReviewBookContext(bookVersionId, !local && editingReviewId !== null)
@@ -148,14 +172,8 @@ export default function BookNotesView({ bookVersionId, bookView = 'notes', bookT
   )
   const lookup = useMemo(() => buildChapterOrderLookup(chapterOrder), [chapterOrder])
 
-  const tab = bookType
-  const sort = bookSort
-  const normalizedSort: 'chapter' | 'chapter-desc' | 'time-desc' | 'time-asc' =
-    sort === 'recent' ? 'time-desc' : sort ?? 'chapter'
-  const isChapterSort = normalizedSort === 'chapter' || normalizedSort === 'chapter-desc'
-
   const filteredAnnotations = useMemo(() => {
-    const items = detail.data?.data.annotations ?? []
+    const items = mergedDetail?.annotations ?? []
     if (tab === 'all' || tab === 'review') return tab === 'review' ? [] : items
     let list = items.filter((a) => (tab === 'idea' ? a.type === 'note' : a.type === tab))
     if (tab === 'highlight') {
@@ -167,7 +185,7 @@ export default function BookNotesView({ bookVersionId, bookView = 'notes', bookT
       }
     }
     return list
-  }, [detail.data, tab, colorFilter, styleFilter])
+  }, [mergedDetail, tab, colorFilter, styleFilter])
 
   const annotations = useMemo(() => {
     if (!isChapterSort) return []
@@ -203,9 +221,9 @@ export default function BookNotesView({ bookVersionId, bookView = 'notes', bookT
   }, [filteredAnnotations, lookup, chapterOrder.length, isChapterSort, normalizedSort, _])
 
   const reviews = useMemo(() => {
-    const list = detail.data?.data.reviews ?? []
+    const list = mergedDetail?.reviews ?? []
     return tab === 'all' || tab === 'review' ? list : []
-  }, [detail.data, tab])
+  }, [mergedDetail, tab])
 
   const timeRecords = useMemo(() => {
     if (isChapterSort) return []
@@ -217,15 +235,15 @@ export default function BookNotesView({ bookVersionId, bookView = 'notes', bookT
     return list.sort((a, b) => {
       const timeA = a.item.createdAt ?? 0
       const timeB = b.item.createdAt ?? 0
-      const diff = asc ? timeA - timeB : timeB - timeA
-      return diff || a.item.id.localeCompare(b.item.id)
+      const byId = a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0
+      return (asc ? 1 : -1) * (timeA - timeB || byId)
     })
   }, [filteredAnnotations, reviews, isChapterSort, normalizedSort])
 
   const openReview = reviews.find((r) => r.id === openReviewId) ?? null
   const editingReview = reviews.find((r) => r.id === editingReviewId) ?? null
   const reviewComposer = reviewBookContext.data?.data.composer
-  const allAnnotations = detail.data?.data.annotations ?? []
+  const allAnnotations = mergedDetail?.annotations ?? []
   const visibleIds = useMemo(() => {
     if (isChapterSort) {
       return annotations.flatMap((g) => g.list.map((a) => a.id))
@@ -253,13 +271,22 @@ export default function BookNotesView({ bookVersionId, bookView = 'notes', bookT
     return _('archive.noBookNotes', { defaultValue: '本书暂无笔记，开始阅读并留下第一条划线或想法吧' })
   }, [tab, colorFilter.size, styleFilter.size, _])
 
-  const tabCounts: Record<BookTab, number> = {
-    all: allAnnotations.length + (detail.data?.data.reviews?.length ?? 0),
-    highlight: allAnnotations.filter((a) => a.type === 'highlight').length,
-    bookmark: allAnnotations.filter((a) => a.type === 'bookmark').length,
-    idea: allAnnotations.filter((a) => a.type === 'note').length,
-    review: detail.data?.data.reviews?.length ?? 0,
-  }
+  const serverCounts = mergedDetail?.counts
+  const tabCounts: Record<BookTab, number> = serverCounts
+    ? {
+        all: serverCounts.highlight + serverCounts.bookmark + serverCounts.idea + serverCounts.review,
+        highlight: serverCounts.highlight,
+        bookmark: serverCounts.bookmark,
+        idea: serverCounts.idea,
+        review: serverCounts.review,
+      }
+    : {
+        all: allAnnotations.length + (mergedDetail?.reviews?.length ?? 0),
+        highlight: allAnnotations.filter((a) => a.type === 'highlight').length,
+        bookmark: allAnnotations.filter((a) => a.type === 'bookmark').length,
+        idea: allAnnotations.filter((a) => a.type === 'note').length,
+        review: mergedDetail?.reviews?.length ?? 0,
+      }
 
   // SPA navigation (not a native anchor): a full-document load would reset
   // the router history index and break the reader's page-level back button.
@@ -1037,7 +1064,7 @@ export default function BookNotesView({ bookVersionId, bookView = 'notes', bookT
         <div role="status" className="flex flex-col gap-3">
           {[0, 1, 2].map((i) => <div key={i} className="h-16 animate-pulse rounded-xl bg-stone-500/10" />)}
         </div>
-      ) : detail.isError ? (
+      ) : detail.isError && !mergedDetail ? (
         <QueryErrorState isRetrying={detail.isFetching} onRetry={() => void detail.refetch()} />
       ) : (
         <div className="flex flex-col gap-6">
@@ -1166,6 +1193,19 @@ export default function BookNotesView({ bookVersionId, bookView = 'notes', bookT
                 </ul>
               </section>
             )
+          )}
+          {detail.hasNextPage && (
+            <div className="flex justify-center pt-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={detail.isFetching}
+                onClick={() => void detail.fetchNextPage()}
+              >
+                {detail.isFetching ? _('common.loading') : _('archive.loadMore', { defaultValue: '加载更多' })}
+              </Button>
+            </div>
           )}
         </div>
       )}

@@ -9,7 +9,7 @@ struct ReaderAnchor: Codable, Equatable {
     var textOffset: Int? = nil
 }
 
-struct ReaderProgress: Codable {
+nonisolated struct ReaderProgress: Codable, Sendable {
     struct PositionAnchor: Codable {
         let revisionId: String
         let cfi: String?
@@ -23,6 +23,7 @@ struct ReaderProgress: Codable {
     let percent: Double?
     let fraction: Double?
     let updatedAt: Int?
+    let contentUpdateUnseen: Bool?
 }
 
 enum ReaderMarkType: String, Codable {

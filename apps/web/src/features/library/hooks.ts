@@ -1,6 +1,9 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryObserverResult } from '@tanstack/react-query'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 
+import { applyBookUpdateReceipt } from '@/features/reading-data/write-receipt-calibration'
+import { readCatalogBookDetail } from '@/features/reading-data/catalog-repository'
+
 import {
   classificationValueKey,
   extractVersionNameFromFileName,
@@ -61,7 +64,7 @@ import { useVaultCapable } from '@/features/reading-data/vault-availability'
 import { clientScopeKey } from '@bookdock/shared'
 import { catalogQueryKey } from '../reading-data/catalog'
 import { DEVICE_VAULT_SCOPE, localCatalogOperations } from '../local-library/catalog'
-import { deviceMembershipCounts, localCatalogBookView, localCatalogDetailView, localTaxonomyViews } from '../local-library/catalog-view'
+import { deviceMembershipCounts, localCatalogBookView, localTaxonomyViews } from '../local-library/catalog-view'
 import { guardedRemoteCatalogRead } from '../reading-data/remote-catalog'
 import type { BookRow } from './book-row'
 import { mergeUnifiedRows } from '../reading-data/unified-catalog'
@@ -74,6 +77,23 @@ import { saveLibrariesSnapshot, saveLibraryCategoriesSnapshot, saveLibraryTagsSn
 
 export { buildBooksPath, booksQueryParts, type UseBooksParams } from './catalog-query'
 import { booksQueryParts, buildBooksPath, categoryFilterValue, toCatalogQuery, type UseBooksParams } from './catalog-query'
+import { sidebarBookCountKey, takeCatalogHomePage } from './catalog-home-bootstrap'
+
+export function useSidebarBookCount(kind: 'all' | 'unshelved' | 'uncategorized', enabled: boolean) {
+  const user = useAuthStore((state) => state.user)
+  const { revealHidden } = useCatalogRevealHidden()
+  return useQuery({
+    queryKey: sidebarBookCountKey(kind, revealHidden),
+    enabled: enabled && Boolean(user),
+    queryFn: async ({ signal }) => {
+      const query = new URLSearchParams({ page: '1', pageSize: '1' })
+      if (kind === 'unshelved') query.set('shelfId', 'none')
+      if (kind === 'uncategorized') query.set('category', 'none')
+      if (revealHidden) query.set('showHidden', '1')
+      return (await guardedRemoteCatalogRead<BookListRes>(`/books?${query}`, signal)).total
+    },
+  })
+}
 
 const DEVICE_VAULT_PAGE_SIZE = PAGINATION.MAX_PAGE_SIZE
 const DEVICE_VAULT_PAGE_CAP = 20
@@ -153,10 +173,11 @@ async function fetchUnifiedList(
   const vaultRows = includeLocal
     ? await fetchVaultRows(params, signal)
     : { rows: [] as ClientLibraryBookView[], total: 0, totalSize: 0 }
+  const homePage = includeServer ? takeCatalogHomePage(options?.queryClient, new URLSearchParams(buildBooksPath(params).split('?')[1])) : undefined
   // No device book in this view (or filtered to server-only) means the shelf IS the server shelf:
   // one request, the server's own collation and paging, and the server's own failure.
   if (vaultRows.total === 0 && includeServer) {
-    return guardedRemoteCatalogRead<BookListRes>(buildBooksPath(params), signal)
+    return homePage ?? guardedRemoteCatalogRead<BookListRes>(buildBooksPath(params), signal)
   }
   let remoteRows: ClientLibraryBookView[] = []
   let remoteTotal = 0
@@ -165,7 +186,7 @@ async function fetchUnifiedList(
   if (includeServer) {
     for (let p = 1; p <= params.page; p++) {
       try {
-        const res = await guardedRemoteCatalogRead<BookListRes>(buildBooksPath({ ...params, page: p }), signal)
+        const res = (p === 1 ? homePage : undefined) ?? await guardedRemoteCatalogRead<BookListRes>(buildBooksPath({ ...params, page: p }), signal)
         remoteRows.push(...res.data)
         remoteTotal = res.total
         remoteTotalSize = res.totalSize ?? 0
@@ -565,16 +586,17 @@ export function useLibraries(options?: { enabled?: boolean }) {
 }
 
 /** The caller's relation to one library; drives badges and available actions. */
-export function useLibraryRelation(libraryId: string | null, options?: { enabled?: boolean }) {
+export function useLibraryRelation(libraryId: string | null, options?: { enabled?: boolean; staleTime?: number }) {
   return useQuery({
     queryKey: ['libraries', libraryId, 'relation'],
-    queryFn: () => apiGet<{ data: { relation: LibraryRelation } }>(`/libraries/${libraryId}/relation`),
+    queryFn: ({ signal }) => apiGet<{ data: { relation: LibraryRelation } }>(`/libraries/${libraryId}/relation`, signal),
     enabled: (options?.enabled ?? true) && !!libraryId,
+    ...(options?.staleTime !== undefined ? { staleTime: options.staleTime } : {}),
   })
 }
 
 /** Shared-library taxonomy for browsing; keyed per library so switching never leaks rows. */
-export function useLibraryCategories(libraryId: string | null, options?: { enabled?: boolean }) {
+export function useLibraryCategories(libraryId: string | null, options?: { enabled?: boolean; staleTime?: number }) {
   const local = useDataAuthority()
   const { revealHidden: showHidden } = useCatalogRevealHidden()
   const user = useAuthStore((state) => state.user)
@@ -598,10 +620,11 @@ export function useLibraryCategories(libraryId: string | null, options?: { enabl
       return result
     },
     enabled: (options?.enabled ?? true) && Boolean(local || libraryId),
+    ...(options?.staleTime !== undefined ? { staleTime: options.staleTime } : {}),
   })
 }
 
-export function useLibraryTags(libraryId: string | null, options?: { enabled?: boolean }) {
+export function useLibraryTags(libraryId: string | null, options?: { enabled?: boolean; staleTime?: number }) {
   const user = useAuthStore((state) => state.user)
   return useQuery({
     queryKey: ['libraries', libraryId, 'tags'],
@@ -615,6 +638,7 @@ export function useLibraryTags(libraryId: string | null, options?: { enabled?: b
       return result
     },
     enabled: (options?.enabled ?? true) && !!libraryId,
+    ...(options?.staleTime !== undefined ? { staleTime: options.staleTime } : {}),
   })
 }
 
@@ -1137,11 +1161,30 @@ export function catalogQueryParts(libraryId: string, params: CatalogListParams) 
   return { key, queryKey: ['libraries', libraryId, 'catalog', key] as const, path: `/libraries/${libraryId}/books?${search.toString()}` }
 }
 
-export function useLibraryCatalog(libraryId: string | null, params: CatalogListParams = {}, options?: { enabled?: boolean }) {
+export function useLibraryCatalog(libraryId: string | null, params: CatalogListParams = {}, options?: { enabled?: boolean; includeContext?: boolean }) {
+  const queryClient = useQueryClient()
+  const { revealHidden: showHidden } = useCatalogRevealHidden()
+  const user = useAuthStore((state) => state.user)
   const { queryKey, path } = catalogQueryParts(libraryId ?? '', params)
+  const requestPath = options?.includeContext ? withReveal(`${path}&includeContext=1`) : path
   return useQuery({
     queryKey,
-    queryFn: ({ signal }) => apiGet<{ data: CatalogListRes }>(path, signal),
+    queryFn: async ({ signal }) => {
+      const userId = user?.id
+      const sessionRevision = getAuthSessionRevision()
+      const res = await apiGet<{ data: CatalogListRes }>(requestPath, signal)
+      const context = res.data.context
+      if (!signal.aborted && libraryId && context && useAuthStore.getState().user?.id === userId && getAuthSessionRevision() === sessionRevision) {
+        queryClient.setQueryData(['libraries', libraryId, 'relation'], { data: { relation: context.relation } })
+        queryClient.setQueryData(['libraries', libraryId, 'categories', showHidden], { data: context.categories })
+        queryClient.setQueryData(['libraries', libraryId, 'tags'], { data: context.tags })
+        if (userId) {
+          saveLibraryCategoriesSnapshot(userId, libraryId, context.categories)
+          saveLibraryTagsSnapshot(userId, libraryId, context.tags)
+        }
+      }
+      return res
+    },
     enabled: !!libraryId && (options?.enabled ?? true),
     staleTime: 60_000,
     // Keep the previous page while the same library reloads, but never show
@@ -1155,7 +1198,7 @@ export function prefetchLibraryCatalog(queryClient: QueryClient, libraryId: stri
   const { queryKey, path } = catalogQueryParts(libraryId, params)
   return queryClient.prefetchQuery({
     queryKey,
-    queryFn: () => apiGet<{ data: CatalogListRes }>(path),
+    queryFn: ({ signal }) => apiGet<{ data: CatalogListRes }>(path, { signal, priority: 'background' }),
   })
 }
 
@@ -1168,12 +1211,26 @@ export function prefetchLibraryCatalog(queryClient: QueryClient, libraryId: stri
  * Edit a work's own metadata (5.3): title, author, description, category and
  * the whole tag set. Version overrides are a separate PATCH on the version.
  */
-export function useCatalogBookDetail(libraryId: string | null, libraryBookId: string | null) {
+export function useCatalogBookDetail(
+  libraryId: string | null,
+  libraryBookId: string | null,
+  options?: { selectedBookId?: string | null },
+) {
+  const queryClient = useQueryClient()
+  const selectedBookId = options?.selectedBookId
   return useQuery({
-    queryKey: ['libraries', libraryId, 'catalog', 'detail', libraryBookId],
-    queryFn: () => apiGet<{ data: CatalogBook }>(`/libraries/${libraryId}/books/${libraryBookId}`),
+    queryKey: ['libraries', libraryId, 'catalog', 'detail', libraryBookId, ...(selectedBookId ? [selectedBookId] : [])],
+    queryFn: async ({ signal }) => {
+      const qs = new URLSearchParams({ includeVersionDetail: '1' })
+      if (selectedBookId) qs.set('selectedBookId', selectedBookId)
+      const res = await apiGet<{ data: CatalogBook }>(withReveal(`/libraries/${libraryId}/books/${libraryBookId}?${qs.toString()}`), signal)
+      if (!signal.aborted && res.data.selectedVersionDetail) {
+        queryClient.setQueryData(['books', 'detail', res.data.selectedVersionDetail.id], { data: res.data.selectedVersionDetail })
+      }
+      return res
+    },
     enabled: Boolean(libraryId && libraryBookId),
-    staleTime: 0,
+    staleTime: 30_000,
   })
 }
 
@@ -2543,18 +2600,14 @@ export function useUpdateBook() {
       const entry = await vault.detail(bookRef)
       return { data: localCatalogBookView(entry.book, entry.state, entry.organization) }
     },
-    onSuccess: async (result, { bookId, ref }) => {
+    onSuccess: async (result, { ref, ...patch }) => {
       if (isDeviceBook(ref)) {
         await queryClient.invalidateQueries({ queryKey: ['client-catalog', ...clientScopeKey(ref.scope)] })
         invalidateDeviceMembershipQueries(queryClient)
         notify.success({ key: 'toast.bookUpdated' })
         return
       }
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['books'] }),
-        queryClient.invalidateQueries({ queryKey: ['books', 'detail', bookId] }),
-        queryClient.invalidateQueries({ queryKey: ['book', bookId] }),
-      ])
+      applyBookUpdateReceipt(queryClient, result.data, patch)
       notify.success({ key: 'toast.bookUpdated' }, { undo: result.undo })
     },
     onError: (error) => {
@@ -2563,7 +2616,7 @@ export function useUpdateBook() {
   })
 }
 
-export function useBook(bookId: string | null, ref?: ClientBookRef | null) {
+export function useBook(bookId: string | null, ref?: ClientBookRef | null, options?: { enabled?: boolean; staleTime?: number }) {
   const local = useLocalCatalog()
   const vault = useVaultOperations()
   const vaultScope = useVaultScope()
@@ -2574,25 +2627,17 @@ export function useBook(bookId: string | null, ref?: ClientBookRef | null) {
   return useQuery<{ data: ClientLibraryDetailView }>({
     networkMode: isLocalBook ? 'always' : 'online',
     queryKey: isLocalBook ? catalogQueryKey(bookRef.scope, 'detail', bookRef.bookId) : ['books', 'detail', bookId],
-    queryFn: async ({ signal }) => {
-      if (isLocalBook) {
-        const entry = await vault.detail(bookRef, signal)
-        const settings = await vault.getBookPreferences(bookRef)
-        signal.throwIfAborted()
-        return { data: localCatalogDetailView(entry.book, entry.state, entry.organization, settings) }
-      }
-      return guardedRemoteCatalogRead<{ data: BookDetailRes }>(withReveal(`/books/${bookId}`), signal)
-    },
-    enabled: Boolean(bookId),
-    staleTime: 0,
-    refetchOnMount: 'always',
+    queryFn: ({ signal }) => readCatalogBookDetail(bookId!, { isLocal: isLocalBook, bookRef, vault, signal }),
+    enabled: Boolean(bookId) && (options?.enabled ?? true),
+    staleTime: options?.staleTime ?? 0,
+    refetchOnMount: options?.staleTime ? true : 'always',
   })
 }
 
 export function useRemoteBook(bookId: string | null) {
   return useQuery({
     queryKey: ['books', 'detail', bookId],
-    queryFn: ({ signal }) => guardedRemoteCatalogRead<{ data: BookDetailRes }>(withReveal(`/books/${bookId}`), signal),
+    queryFn: ({ signal }) => guardedRemoteCatalogRead<{ data: BookDetailRes }>(withReveal(`/books/${encodeURIComponent(bookId!)}`), signal),
     enabled: Boolean(bookId), staleTime: 0, refetchOnMount: 'always',
   })
 }

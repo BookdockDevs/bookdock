@@ -2,7 +2,7 @@ import type { BookFormat, ReadStatus } from './constants'
 import type { AnnotationRes, BookDetailRes, BookListItem, BookMetadata, PaginatedResponse, ReadingRecordBookItem, ShelfListItem } from './contract'
 import type { BatchSelectionItem, CatalogBook, Category } from './library'
 import type { Review } from './review'
-import type { ArchiveBookItem } from './reader-profile'
+import type { ArchiveBookDetailCounts, ArchiveBookDetailPage, ArchiveBookItem } from './reader-profile'
 import type { ClientBook, ClientBookRef, ClientOrganization, ClientPresetBinding, ClientReadingState } from './client-reading'
 
 export interface ClientLibraryBookView extends Omit<BookListItem, 'size'> {
@@ -74,6 +74,8 @@ export interface ClientCatalogQuery {
 export interface ClientArchiveBookDetailView {
   annotations: AnnotationRes[]
   reviews?: Review[]
+  counts?: ArchiveBookDetailCounts
+  page?: ArchiveBookDetailPage
 }
 
 export interface ClientArchiveBookView extends Omit<ArchiveBookItem, 'bookVersionId'> {

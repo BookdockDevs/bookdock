@@ -11,7 +11,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { getUserErrorMessage, getUserErrorNotification } from '@/lib/error-message'
 import { notify } from '@/lib/notifications'
 import { selectEffectiveHighlightRules, selectEffectiveReadingCss, selectGlobalAppearanceState, selectReadingThemeSlot, selectReadingTone, useUiStore } from '@/stores/ui.store'
-import { useAuthStore } from '@/stores/auth.store'
+import { getAuthSessionRevision, useAuthStore } from '@/stores/auth.store'
 import { LOCAL_READER_SHORTCUT_SCOPE, isReaderContentTarget, isReaderModalOpen, isReaderShortcutModalOpen, readReaderShortcuts, shortcutMatches } from './lib/reader-shortcuts'
 import { useSettingsSyncStore } from '@/stores/settings-sync.store'
 
@@ -48,6 +48,7 @@ import { remoteBookCache } from '../remote-cache/remote-book-cache'
 import { useRemoteCacheStore } from '../remote-cache/remote-cache.store'
 import { useLocalReader } from '../reading-data/reader-source-context'
 import { remoteReaderSession } from '../reading-data/remote-reader-session'
+import { takeWarmReaderBook } from '../reading-data/reader-entry-prefetch'
 import { useCreateAnnotation, useAnnotations, useDeleteAnnotation } from './hooks/useAnnotations'
 import { ReaderHeader } from './components/ReaderHeader'
 import { ReaderSidebar } from './components/ReaderSidebar'
@@ -70,7 +71,7 @@ import HistoryCapsule from './components/HistoryCapsule'
 import ReaderFooterControls from './components/ReaderFooterControls'
 import AutoReadingProgressBar from './components/AutoReadingProgressBar'
 import { DEFAULT_IDEA_COLOR, getLastHighlightStyle } from './components/annotation-colors'
-import { setActiveReplacements, setAutoMarkSelectionMode } from './renderers/FoliateReader'
+import { canUseCleanReading, setActiveReplacements, setAutoMarkSelectionMode, warmRemotePublication } from './renderers/FoliateReader'
 import ReplacementForm from '../settings/components/ReplacementForm'
 import { ViewSettingsContext } from './view-settings-context'
 import { mergeBookSettings, settingPatchForKey, type BookSettingGroups, type GlobalReadingSettings } from './lib/view-settings'
@@ -86,7 +87,7 @@ import { readingThemeSelectionStateSchema } from '@bookdock/shared'
 import { findThemeCombination, materializeTheme } from '@/features/reading-theme/theme-library'
 import { resolveAppearance, themeApplication, toggleAppearanceHighlight } from '@/features/reading-theme/appearance'
 import type { ReaderBookSettings, ReaderBookThemeSettings } from '@bookdock/shared'
-import type { AnnotationRes, BookDetailRes, ClientLibraryDetailView, ClientLibraryListView, ClientPreferenceOwner, HighlightRuleDef, ReadingProgressRes, ReadingProgressUpdateReq } from '@bookdock/shared'
+import type { AnnotationRes, BookDetailRes, ClientLibraryBookView, ClientLibraryDetailView, ClientLibraryListView, ClientPreferenceOwner, HighlightRuleDef, ReadingProgressRes, ReadingProgressUpdateReq } from '@bookdock/shared'
 
 // Reader chrome geometry (desktop hover). The summon bands match the visible
 // chrome rows exactly — the header is h-12 and the progress strip is 3rem — so
@@ -152,7 +153,12 @@ export default function Reader() {
   localTimerScopeRef.current = cacheId
   const authUser = useAuthStore((s) => s.user)
   const isGuest = !authUser && !local
-  const remote = useMemo(() => remoteReaderSession(id, isGuest), [id, isGuest])
+  const queryClient = useQueryClient()
+  const deepLinkParams = new URLSearchParams(window.location.search)
+  const deepLinkAnnotation = deepLinkParams.get('annotation')
+  const deepLinkCfi = deepLinkParams.get('cfi')
+  const localOpeningUserId = !local && !deepLinkAnnotation && !deepLinkCfi ? authUser?.id : undefined
+  const remote = useMemo(() => remoteReaderSession(id, isGuest, queryClient, localOpeningUserId), [id, isGuest, queryClient, localOpeningUserId])
   const dataSource = local ?? remote
   const cacheHydrated = useRemoteCacheStore((s) => s.hydrated)
   const cachedSummary = useRemoteCacheStore((s) => (!local && id ? s.cached[id] : undefined))
@@ -161,11 +167,7 @@ export default function Reader() {
   }, [local, cacheHydrated, authUser?.id])
   const [localSaveError, setLocalSaveError] = useState<string | null>(null)
   const [localTimerError, setLocalTimerError] = useState<string | null>(null)
-  const deepLinkParams = new URLSearchParams(window.location.search)
-  const deepLinkAnnotation = deepLinkParams.get('annotation')
-  const deepLinkCfi = deepLinkParams.get('cfi')
   const navigate = useNavigate()
-  const queryClient = useQueryClient()
   const [percent, setPercent] = useState(0)
   const [displayedRevisionId, setDisplayedRevisionId] = useState<string | null>(null)
   const displayedRevisionIdRef = useRef<string | null>(null)
@@ -420,9 +422,6 @@ export default function Reader() {
   const createAnnotation = useCreateAnnotation(id)
   const deleteAnnotation = useDeleteAnnotation(id)
   const { data: annotations } = useAnnotations(id, { enabled: !isGuest && !revisionQuarantined })
-  useTranslationConfig({ enabled: Boolean(authUser) })
-  useAiConfig({ enabled: Boolean(authUser) })
-  useDictionaries({ enabled: Boolean(authUser) })
   const deepLinkHandled = useRef(false)
   const pendingDeepLink = useRef<string | null>(null)
   const annotationClickHandledRef = useRef(false)
@@ -475,8 +474,8 @@ export default function Reader() {
 
   const bookQuery = useQuery({
     queryKey: ['book', cacheId],
-    networkMode: local || cachedSummary ? 'always' : 'online',
-    queryFn: () => dataSource.getBook(),
+    networkMode: local || cachedSummary || localOpeningUserId ? 'always' : 'online',
+    queryFn: ({ signal }) => local ? local.getBook() : remote.getBook(takeWarmReaderBook(queryClient, id), signal),
     enabled: !!id && !revisionQuarantined,
     staleTime: 0,
     refetchOnMount: 'always',
@@ -891,8 +890,8 @@ export default function Reader() {
 
   const progressQuery = useQuery({
     queryKey: ['progress', cacheId, isGuest ? 'guest' : 'user'],
-    networkMode: local || cachedSummary ? 'always' : 'online',
-    queryFn: () => dataSource.getProgress(),
+    networkMode: local || cachedSummary || localOpeningUserId ? 'always' : 'online',
+    queryFn: ({ signal }) => local ? local.getProgress() : remote.getProgress(signal),
     enabled: !!id,
     refetchOnWindowFocus: false,
     refetchOnReconnect: !local,
@@ -917,12 +916,23 @@ export default function Reader() {
       }
     },
     onMutate: async (body) => {
-      if (!authUser || local) return
+      if (!authUser || local) return undefined
+      const sessionRevision = getAuthSessionRevision()
+      const userId = authUser.id
       await queryClient.cancelQueries({ queryKey: ['books'] })
+      if (sessionRevision !== getAuthSessionRevision() || userId !== (useAuthStore.getState().user?.id ?? null)) {
+        return undefined
+      }
       const book = bookQuery.data?.data
-      const lastReadAt = Date.now()
+      const optimisticAt = Date.now()
+      const previousItems = new Map<string, { target: ClientLibraryBookView | undefined; evicted: ClientLibraryBookView | undefined }>()
       for (const query of queryClient.getQueryCache().findAll({ queryKey: ['books'] })) {
         if (!isRecentlyReadQueryKey(query.queryKey)) continue
+        const keyId = JSON.stringify(query.queryKey)
+        const current = queryClient.getQueryData<ClientLibraryListView>(query.queryKey)
+        const target = current?.data.find((item) => item.id === id)
+        const evicted = current && !target && current.data.length > 0 ? current.data[current.data.length - 1] : undefined
+        previousItems.set(keyId, { target, evicted })
         queryClient.setQueryData<ClientLibraryListView>(query.queryKey, (old) => {
           if (!old) return old
           const existing = old.data.find((item) => item.id === id)
@@ -931,7 +941,7 @@ export default function Reader() {
           const promoted = {
             ...source,
             progress: body.percent,
-            lastReadAt,
+            lastReadAt: optimisticAt,
           }
           return {
             ...old,
@@ -941,30 +951,48 @@ export default function Reader() {
           }
         })
       }
+      return { sessionRevision, userId, optimisticAt, previousItems }
     },
     onSuccess: (result) => {
       setLocalSaveError(null)
       if (!local && useAuthStore.getState().user?.id !== authUser?.id) return
-      // The next reader entry latches initialCfi from this cache. If it holds
-      // a stale position while the server holds a newer one, the mount saves
-      // the stale position back and the background refetch flips the cache —
-      // the two positions then alternate on every exit/re-enter. Keep the
-      // cache in sync with the complete server response, including when the
-      // previous cache was { data: null } for a book's first reading session.
-      // Invalidate (without refetching) so the next mount still revalidates in
-      // the background.
       queryClient.setQueryData(['progress', cacheId, isGuest ? 'guest' : 'user'], (old: { data: ReadingProgressRes | null } | undefined) =>
         mergeProgressSaveCache(old, result),
       )
       void queryClient.invalidateQueries({ queryKey: ['progress', cacheId, isGuest ? 'guest' : 'user'], refetchType: 'none' })
-      if (!isGuest && !local) void queryClient.invalidateQueries({ queryKey: ['books'] })
     },
-    onError: (error) => {
+    onError: (error, _body, context) => {
+      if (
+        context
+        && context.sessionRevision === getAuthSessionRevision()
+        && context.userId === (useAuthStore.getState().user?.id ?? null)
+      ) {
+        for (const query of queryClient.getQueryCache().findAll({ queryKey: ['books'] })) {
+          if (!isRecentlyReadQueryKey(query.queryKey)) continue
+          const keyId = JSON.stringify(query.queryKey)
+          if (!context.previousItems.has(keyId)) continue
+          const previous = context.previousItems.get(keyId)
+          queryClient.setQueryData<ClientLibraryListView>(query.queryKey, (old) => {
+            if (!old) return old
+            const currentItem = old.data.find((item) => item.id === id)
+            // Only undo if this list still holds the exact optimistic update from this mutation.
+            if (!currentItem || currentItem.lastReadAt !== context.optimisticAt) return old
+            const restored = old.data.filter((item) => item.id !== id)
+            if (previous?.target) restored.push(previous.target)
+            else if (previous?.evicted && !restored.some((item) => item.id === previous.evicted!.id)) {
+              restored.push(previous.evicted)
+            }
+            return {
+              ...old,
+              data: restored.sort((a, b) => (b.lastReadAt ?? 0) - (a.lastReadAt ?? 0)),
+            }
+          })
+        }
+      }
       if (local) setLocalSaveError(error instanceof Error ? error.message : '本地保存失败')
       if (!local && error instanceof ApiError && error.code === 'READING_PROGRESS_CONFLICT') {
         void queryClient.invalidateQueries({ queryKey: ['progress', cacheId, 'user'] })
       }
-      if (!isGuest && !local) void queryClient.invalidateQueries({ queryKey: ['books'] })
     },
   })
 
@@ -1100,7 +1128,7 @@ export default function Reader() {
   // Success only: a failed progress fetch must not be latched as "no saved
   // progress" — the reader shows a retry/start-over prompt until it resolves
   if (initialCfiRef.current === undefined) {
-    if (progressQuery.isSuccess) {
+    if (progressQuery.isSuccess && (local || isGuest || progressQuery.isFetchedAfterMount)) {
       const data = progressQuery.data?.data
       const restoreTarget = getProgressRestoreTarget(data)
       initialCfiRef.current = restoreTarget.cfi
@@ -1109,7 +1137,7 @@ export default function Reader() {
       // (content is unchanged, so the fraction still lands on the same text).
       initialFractionRef.current = restoreTarget.fraction
       restoreGateRef.current?.arm()
-    } else if (bookQuery.data?.data && bookQuery.data.data.cfi !== undefined) {
+    } else if (bookQuery.data?.data && bookQuery.data.data.cfi !== undefined && (local || isGuest || bookQuery.isFetchedAfterMount)) {
       const bData = bookQuery.data.data
       initialCfiRef.current = bData.cfi ?? ''
       initialFractionRef.current = bData.progress && bData.progress > 0 ? (bData.readFraction ?? bData.progress / 100) : undefined
@@ -1126,6 +1154,20 @@ export default function Reader() {
   const readerReady = bookReady
     && (readyContentUrl === rendererContentUrl || revisionSwitchingRef.current)
     && !viewRebuilding
+  const localOpeningCheck = useQuery({
+    queryKey: ['reader-local-opening-check', authUser?.id, id],
+    queryFn: ({ signal }) => remote.revalidateLocalOpening(signal),
+    enabled: !!localOpeningUserId && readerReady,
+    staleTime: 0,
+    retry: false,
+  })
+  const localOpeningError = localOpeningCheck.error
+  const localAccessDenied = localOpeningError instanceof ApiError
+    && (localOpeningError.status === 401 || localOpeningError.status === 403 || localOpeningError.code === 'BOOK_NOT_FOUND')
+  const warmUtilities = readerReady && Boolean(authUser)
+  useTranslationConfig({ enabled: warmUtilities })
+  useAiConfig({ enabled: warmUtilities })
+  useDictionaries({ enabled: warmUtilities })
   // kind=parse: renderer onError, the file itself failed to load
   const [loadError, setLoadError] = useState<{ kind: 'parse' } | null>(null)
   // Slow-network hint: the Range path has no global time budget, so a load
@@ -1155,8 +1197,7 @@ export default function Reader() {
     localTimerDestination,
     manualTimerStore,
   )
-  // Warm the sidebar stats tab's queries so first open is instant
-  usePrefetchBookReadingStats(isGuest ? undefined : id)
+  usePrefetchBookReadingStats(readerReady && !isGuest ? id : undefined)
 
   const handleStatsTabOpen = useCallback(() => {
     flushReadingTimer()
@@ -1182,7 +1223,7 @@ export default function Reader() {
   // book switch so rules never leak into another book's reader.
   // A late-arriving rule set would rebuild the whole view after the first
   // paint (close + open + re-navigate), so the renderer waits for it.
-  const { data: replacementsData, isError: replacementsError } = useBookReplacements(id)
+  const { data: replacementsData, isError: replacementsError } = useBookReplacements(id, undefined, local ? undefined : remote.getOpeningReplacements)
   const replacementRules = useMemo(() => (replacementsData?.data ?? []).filter((rule) => rule.locationAvailable !== false), [replacementsData])
   const replacementsReady = replacementsData !== undefined || replacementsError
   useEffect(() => {
@@ -1345,6 +1386,19 @@ export default function Reader() {
   }, [cachedBlobQuery.data, cachedMatchesRevision, cachedSummary, id])
   const awaitingCacheHydration = Boolean(!local && typeof indexedDB !== 'undefined' && !cacheHydrated)
   const awaitingCachedBlob = Boolean(!local && cachedMatchesRevision && cachedBlobQuery.isLoading)
+  const warmBook = bookQuery.data?.data
+  const warmAnchor = progressQuery.data?.data?.positionAnchor
+  const warmPath = warmAnchor?.revisionId === warmBook?.revisionId ? warmAnchor?.spineHref : undefined
+  const warmCleanReading = !!warmBook && !!effectiveSettings.cleanReading && canUseCleanReading(warmBook.format)
+  useEffect(() => {
+    if (import.meta.env.MODE === 'test' || local || bookQuery.isError || (!isGuest && !bookQuery.isFetchedAfterMount) || !warmBook?.revisionId
+      || !contentUrl || revisionUrlOverride || revisionQuarantined || awaitingCacheHydration || cachedMatchesRevision) return
+    const controller = new AbortController()
+    void warmRemotePublication(contentUrl, warmBook.size ?? undefined, warmCleanReading, warmPath, controller.signal)
+      .catch(() => {})
+    return () => controller.abort()
+  }, [local, isGuest, bookQuery.isError, bookQuery.isFetchedAfterMount, warmBook?.revisionId, warmBook?.size, contentUrl, revisionUrlOverride,
+    revisionQuarantined, awaitingCacheHydration, cachedMatchesRevision, warmCleanReading, warmPath])
 
   const shortcutOwner = local ? LOCAL_READER_SHORTCUT_SCOPE : authUser?.id ?? null
   const resolvedShortcuts = useCallback(() => readReaderShortcuts(shortcutOwner), [shortcutOwner])
@@ -1372,8 +1426,9 @@ export default function Reader() {
     shortcuts: resolvedShortcuts,
     bookProvider: local?.provider ?? cachedRemoteProvider,
     resolvedFonts: local && !authUser ? [] : undefined,
+    getOpeningFonts: local ? undefined : remote.getOpeningFonts,
     ready: settingsReady && resolvedBoundPresetId === boundPresetId && replacementsReady && !awaitingCacheHydration && !awaitingCachedBlob,
-    url: rendererContentUrl,    // undefined while progress is still loading: the renderer defers mounting
+    url: !localAccessDenied && (local || isGuest || bookQuery.isFetchedAfterMount) ? rendererContentUrl : '',
     mountGeneration: revisionMountGeneration,
     bookId: id,
     format: bookQuery.data?.data?.format,
@@ -2313,7 +2368,7 @@ export default function Reader() {
     consumeEscFlag()
   }, [])
 
-  if (bookQuery.isError) {
+  if (bookQuery.isError || localAccessDenied) {
     return (
       <div className="fixed inset-0 z-30 flex items-center justify-center p-4" style={{ backgroundColor: 'var(--bd-read-bg)', color: 'var(--bd-read-text)' }}>
         <div ref={containerCallbackRef} />
@@ -2325,9 +2380,9 @@ export default function Reader() {
               <line x1="12" y1="16" x2="12.01" y2="16" />
             </svg>
           </div>
-          <span className="text-sm font-medium text-red-500">{getUserErrorMessage(bookQuery.error, _, 'errors.loadFailed')}</span>
+          <span className="text-sm font-medium text-red-500">{getUserErrorMessage(localAccessDenied ? localOpeningError : bookQuery.error, _, 'errors.loadFailed')}</span>
           <div className="flex w-full items-center gap-2 pt-1">
-            {!bookNotFound && (
+            {!bookNotFound && !localAccessDenied && (
               <Button
                 type="button"
                 variant="secondary"

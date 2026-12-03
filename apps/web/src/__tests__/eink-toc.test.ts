@@ -29,6 +29,7 @@ it('fills available space with complete rows and repaginates on resize', async (
     if (url.endsWith('/auth/me')) return new Response(JSON.stringify({ data: { id: 'user-1', guest: false } }))
     if (url.includes('/books?')) return new Response(JSON.stringify({ data: [{ id: 'book-1', title: 'Book', format: 'txt', coverKey: null }], total: 1 }))
     if (url.endsWith('/libraries')) return new Response(JSON.stringify({ data: [] }))
+    if (url.includes('/reader/open?')) return new Response('Not Found', { status: 404 })
     if (url.includes('/reader/manifest')) return new Response(JSON.stringify({ data: { revisionId: 'rev', entries: [{ path: 'second.xhtml', mediaType: 'application/xhtml+xml' }], startupFiles: [] } }))
     if (url.includes('/reader/entry')) return new Response(JSON.stringify({ data: { text: '<html>Second</html>' } }))
     if (url.endsWith('/replacements?bookId=book-1')) return new Response(JSON.stringify({ data: [

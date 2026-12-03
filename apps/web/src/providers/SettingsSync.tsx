@@ -14,6 +14,7 @@ import { notify } from '@/lib/notifications'
 import { fetchSettings, readStoredSettings } from '@/lib/settings-cache'
 import { getAuthSessionRevision, useAuthStore } from '@/stores/auth.store'
 import { useSettingsSyncStore } from '@/stores/settings-sync.store'
+import { fetchCatalogHome } from '@/features/library/catalog-home-bootstrap'
 import { PENDING_SETTINGS_STORAGE_KEY, useUiStore } from '@/stores/ui.store'
 import { useDeviceFontStore } from '@/features/device-fonts/store'
 
@@ -268,7 +269,17 @@ export function SettingsSync() {
   const { data: settingsRes, isError: settingsError } = useQuery<{ data: SettingsRes }>({
     enabled: Boolean(userId) && !isGuest,
     queryKey: ['settings'],
-    queryFn: fetchSettings,
+    queryFn: async () => {
+      if (userId && window.location.pathname === '/' && !window.location.search && !queryClient.getQueryData(['auth', 'me'])) {
+        const prefs = useUiStore.getState()
+        try {
+          const home = await fetchCatalogHome(queryClient, userId, prefs.libraryPageSize || 24,
+            prefs.revealHidden && prefs.revealHiddenUserId === userId)
+          return { data: home.settings }
+        } catch {}
+      }
+      return fetchSettings()
+    },
   })
   const { data: instanceThemeRes } = useInstanceThemeLibrary(true)
 

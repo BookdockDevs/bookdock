@@ -62,7 +62,7 @@ function useProjectionQuery<T>(
   source: ProjectionSource,
   readDevice: (() => Promise<T>) | null,
   merge: (remote: T, device: T) => T,
-  readServer: () => Promise<{ data: T }>,
+  readServer: (signal?: AbortSignal) => Promise<{ data: T }>,
   enabled = true,
   isEmpty: (value: T) => boolean = () => false,
 ) {
@@ -71,10 +71,11 @@ function useProjectionQuery<T>(
   return useQuery({
     queryKey: [...READING_RECORDS_KEY, ...(namespace ? [namespace] : []), kind, ...args],
     networkMode: local || device ? 'always' : 'online',
-    queryFn: async (): Promise<{ data: T }> => {
-      const serverOnly = (): Promise<{ data: T }> => readServer()
+    queryFn: async ({ signal }): Promise<{ data: T }> => {
+      const serverOnly = (): Promise<{ data: T }> => readServer(signal)
       if (!readDevice) return serverOnly()
       const deviceValue = await readDevice()
+      signal.throwIfAborted()
       // A merged view without a session has no server half, and a half that
       // fails must not blank the numbers the device already knows.
       if (!device || !source.signedIn) return { data: deviceValue }
@@ -82,6 +83,7 @@ function useProjectionQuery<T>(
         const remote = await serverOnly()
         return { data: merge(remote.data, deviceValue) }
       } catch (error) {
+        if (signal.aborted) throw error
         // An empty device half means these numbers are the server's: a failed
         // read has to say so instead of passing a blank projection off as the
         // answer. Only a view that already holds device data degrades quietly.
@@ -503,7 +505,7 @@ function readingLedgerOptions(bookId: string, local?: LocalReaderSession | null)
   return queryOptions({
     queryKey: readingRecordBookKey('ledger', bookId, local?.namespace),
     networkMode: local ? 'always' : 'online',
-    queryFn: () => local ? local.getReadingLedger() : apiGet<{ data: ReadingLedgerOverview }>(withReveal(`/reading-records/book/${bookId}/ledger`)),
+    queryFn: ({ signal }) => local ? local.getReadingLedger() : apiGet<{ data: ReadingLedgerOverview }>(withReveal(`/reading-records/book/${bookId}/ledger`), signal),
     enabled: !!bookId,
   })
 }

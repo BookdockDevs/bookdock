@@ -14,6 +14,8 @@ import { useToastStore } from '../stores/toast.store'
 import { READER_SHORTCUT_DEFAULTS, readerShortcutStorageKey } from '../features/reader/lib/reader-shortcuts'
 import { useDeviceFontStore } from '../features/device-fonts/store'
 import { SettingsPanel } from '../features/reader/components/SettingsPanel'
+import { BUILTIN_FONTS } from '../features/reader/fonts'
+import { FONT_OPTIONS } from '../features/reader/types'
 
 const theme = { id: 't1', name: 'Theme', colors: { bg: '#fff', fg: '#000', primary: '#00f' } }
 
@@ -444,10 +446,9 @@ describe('SettingsSync persistence', () => {
     // targets it; the fallback must write the device selection, not the
     // synced account font ids.
     const deviceFont = { id: 'device-fb1', family: 'Device SimSun', fileName: 'd.ttf', format: 'ttf' as const, size: 1, contentHash: 'h', createdAt: 0 }
-    const onlyDeviceEnabled = Object.fromEntries([
-      'sans-serif', 'serif', 'kaiti', 'fangsong', 'serif-en', 'sans-en',
-      'noto-serif-sc', 'noto-sans-sc', 'lxgw-wenkai', 'literata',
-    ].map((id) => [id, { enabled: false }]))
+    const onlyDeviceEnabled = Object.fromEntries(
+      [...FONT_OPTIONS, ...BUILTIN_FONTS].map(({ id }) => [id, { enabled: false }]),
+    )
     useUiStore.setState({ fontPreferences: onlyDeviceEnabled })
     useDeviceFontStore.setState({ status: 'ready', fonts: [deviceFont], preferences: {}, order: [], selection: { primary: null, cjk: null } })
     mountSync(true)

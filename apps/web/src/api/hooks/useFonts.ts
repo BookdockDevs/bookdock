@@ -9,14 +9,18 @@ import { apiDelete, apiGet, apiPatch, apiPostBlob, apiUpload } from '../client'
 
 const FONTS_KEY = ['fonts'] as const
 
-export function useFonts(enabled = true) {
+export function useFonts(enabled = true, getOpeningFonts?: (signal: AbortSignal) => Promise<FontListItem[] | undefined>) {
   const user = useAuthStore((state) => state.user)
   const revision = getAuthSessionRevision()
   return useQuery({
     queryKey: [...FONTS_KEY, user?.id ?? null, revision],
-    queryFn: async () => {
+    networkMode: getOpeningFonts ? 'always' : 'online',
+    queryFn: async ({ signal }) => {
       if (getAuthSessionRevision() !== revision) throw new DOMException('Font account changed', 'AbortError')
-      const result = await apiGet<{ data: FontListItem[] }>('/fonts')
+      const openingFonts = await getOpeningFonts?.(signal).catch(() => undefined)
+      signal.throwIfAborted()
+      if (getAuthSessionRevision() !== revision) throw new DOMException('Font account changed', 'AbortError')
+      const result = openingFonts ? { data: openingFonts } : await apiGet<{ data: FontListItem[] }>('/fonts', signal)
       if (getAuthSessionRevision() !== revision) throw new DOMException('Font account changed', 'AbortError')
       return result
     },

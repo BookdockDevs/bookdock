@@ -39,6 +39,7 @@ it('toggles clean reading, restores the position and blocks book presentation re
     if (url.endsWith('/auth/me')) return json({ id: 'user-1', guest: false })
     if (url.endsWith('/libraries')) return json([])
     if (url.includes('/books?')) return new Response(JSON.stringify({ data: [{ id: 'book-1', title: 'Book', format: 'epub' }], total: 1 }))
+    if (url.includes('/reader/open?')) return new Response('Not Found', { status: 404 })
     if (url.endsWith('/reader/manifest')) return json({ revisionId: 'rev', generated: false, entries: [
       { path: 'chapter.xhtml', mediaType: 'application/xhtml+xml' },
       { path: 'image.png', mediaType: 'image/png' },

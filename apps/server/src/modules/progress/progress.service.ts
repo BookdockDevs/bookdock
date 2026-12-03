@@ -17,6 +17,11 @@ export async function getProgress(userId: string, bookId: string, showHidden = f
   // "no saved position" as a failure to load.
   const activeBook = await getActiveBook(userId, bookId, { showHidden })
   await assertReadableBook(userId, bookId, showHidden)
+  return readAuthorizedProgress(userId, activeBook)
+}
+
+export async function readAuthorizedProgress(userId: string, activeBook: { id: string; revisionId: string }) {
+  const bookId = activeBook.id
   const data = await readProgressFile(userId, bookId)
   if (!data) return null
   // intervals stay server-side; clients get the precomputed union length

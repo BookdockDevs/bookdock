@@ -9,9 +9,14 @@ import { getActiveBook } from './books.service'
 import { getReaderManifest, readReaderEntryForWeb, readReaderSearchEntry, readReaderTextBatch } from './reader-content.service'
 import { acquireReaderMedia } from './reader-media.service'
 import { createReaderSearchStream, reserveReaderSearch } from './reader-search.service'
+import { readAuthorizedProgress } from '../progress/progress.service'
 
 vi.mock('./books.service', () => ({
   getActiveBook: vi.fn(),
+}))
+
+vi.mock('../progress/progress.service', () => ({
+  readAuthorizedProgress: vi.fn(async () => null),
 }))
 
 vi.mock('./reader-content.service', () => ({
@@ -68,6 +73,57 @@ function appFor(userId: string | null = 'reader-1') {
 
 describe('reader content route authorization', () => {
   beforeEach(() => vi.clearAllMocks())
+
+  it('validates the account and current read permission before accepting a cached revision', async () => {
+    const url = '/api/v1/books/book-1/reader/open?cachedRevisionId=revision-1&expectedUserId=reader-1'
+    expect((await appFor(null).request(url)).status).toBe(401)
+    expect((await appFor('reader-2').request(url)).status).toBe(403)
+    expect(getActiveBook).not.toHaveBeenCalled()
+
+    vi.mocked(getActiveBook).mockRejectedValueOnce(new AppError('BOOK_NOT_FOUND', 'Book is not readable'))
+    expect((await appFor().request(url)).status).toBe(404)
+    expect(readAuthorizedProgress).not.toHaveBeenCalled()
+    expect(getReaderManifest).not.toHaveBeenCalled()
+  })
+
+  it('returns progress without inspecting the publication for a matching cache or a metadata refresh', async () => {
+    vi.mocked(getActiveBook).mockResolvedValue(activeBook as Awaited<ReturnType<typeof getActiveBook>>)
+    vi.mocked(readAuthorizedProgress).mockResolvedValueOnce({ cfi: 'chapter:1:0', updatedAt: 42 } as Awaited<ReturnType<typeof readAuthorizedProgress>>)
+    const url = '/api/v1/books/book-1/reader/open'
+    const cached = await appFor().request(url + '?cachedRevisionId=revision-1')
+    expect(await cached.json()).toMatchObject({ data: {
+      book: { id: 'book-1', revisionId: 'revision-1' },
+      progress: { cfi: 'chapter:1:0', updatedAt: 42 },
+      publication: { mode: 'cached' },
+    } })
+    expect(await (await appFor().request(url + '?metadataOnly=1')).json()).toMatchObject({ data: { publication: { mode: 'metadata' } } })
+    expect(getActiveBook).toHaveBeenCalledTimes(2)
+    expect(readAuthorizedProgress).toHaveBeenCalledWith('reader-1', activeBook)
+    expect(getReaderManifest).not.toHaveBeenCalled()
+  })
+
+  it('returns a new manifest with a small resume chapter for the active revision', async () => {
+    const path = 'OEBPS/text/ch1.xhtml'
+    vi.mocked(getActiveBook).mockResolvedValue(activeBook as Awaited<ReturnType<typeof getActiveBook>>)
+    vi.mocked(readAuthorizedProgress).mockResolvedValueOnce({
+      positionAnchor: { revisionId: 'revision-1', spineHref: path, textOffset: 20 },
+    } as Awaited<ReturnType<typeof readAuthorizedProgress>>)
+    vi.mocked(getReaderManifest).mockResolvedValueOnce({
+      revisionId: 'revision-1', spine: [{ path, linear: true }],
+      entries: [{ path, mediaType: 'application/xhtml+xml', size: 20 }],
+    } as Awaited<ReturnType<typeof getReaderManifest>>)
+    vi.mocked(readReaderEntryForWeb).mockResolvedValueOnce({
+      path, mediaType: 'application/xhtml+xml', data: Buffer.from('<p>Resume</p>'), resources: [],
+    })
+
+    const response = await appFor().request('/api/v1/books/book-1/reader/open?cachedRevisionId=old')
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store')
+    expect(await response.json()).toMatchObject({ data: { publication: {
+      mode: 'manifest', manifest: { revisionId: 'revision-1' }, initialEntry: { path, data: { text: '<p>Resume</p>' } },
+    } } })
+    expect(readReaderEntryForWeb).toHaveBeenCalledWith(activeBook, path)
+  })
 
   it('checks current read permission before consulting a warm content cache', async () => {
     vi.mocked(getActiveBook).mockRejectedValue(new AppError('FORBIDDEN', 'Book is not readable'))

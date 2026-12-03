@@ -7,7 +7,6 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-
 import type { ClientCategoryView, LibraryListItem, LibraryRelation } from '@bookdock/shared'
 
 import { overlayTaxonomyDeviceCounts } from '@/features/local-library/catalog-view'
-import { useCatalogRevealHidden } from '@/features/reading-data/useCatalogRevealHidden'
 import { useVaultCapable } from '@/features/reading-data/vault-availability'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
@@ -22,6 +21,7 @@ import { applyLibraryOrder, applyShelfOrder, applyTagOrder, isBookDrag, SHELF_NO
 import { sortSidebarItems } from '../sort-modes'
 import { sortCategories } from '../taxonomy'
 import { useBooks, useDeviceMembershipCounts, useShelves, useTags, useDeleteShelf, useToggleShelfPin, useToggleShelfHidden, useTrashEnabled, useLibraryPrefs, useLibraryPrefsState, useHiddenLibraries, useLibraryCategories, useLibraryTags, useLibraryCatalog, useLibraryRelation, useUpdateLibraryCategory, useClearLibraryCategory, useUpdateLibraryTag, useClearLibraryTag } from '../hooks'
+import { useSidebarBookCount } from '../hooks'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import TaxonomyEntry from './TaxonomyEntry'
 import TaxonomyEmptyState from './TaxonomyEmptyState'
@@ -242,7 +242,6 @@ const LibrarySidebar = memo(function LibrarySidebar({ sessionKey = '', navSearch
     return sortSidebarItems(applyTagOrder([...merged.values()], tagOrderOverride), libraryPrefs?.tagSort)
   }, [inLibrary, libraryTagsQuery.data, tagsData, overlayCounts?.taxonomy?.tags, tagOrderOverride, libraryPrefs?.tagSort, librarySearch?.source])
   const taxonomyLoading = panel === 'categories' ? (!taxonomyLibraryId ? !librariesResolved : categoriesQuery.isLoading) : panel === 'shelves' ? shelvesLoading : (inLibrary ? (!activeLibraryId || libraryTagsQuery.isLoading) : tagsLoading)
-  const { revealHidden } = useCatalogRevealHidden()
   const vaultCapable = useVaultCapable()
   const canUsePrivateVault = !inLibrary && (!readOnly || vaultCapable)
   const trashEnabled = useTrashEnabled({ enabled: canUsePrivateVault, fallbackAnonymous: true })
@@ -273,54 +272,30 @@ const LibrarySidebar = memo(function LibrarySidebar({ sessionKey = '', navSearch
   )
   const libraryTrashCount = libraryTrashData?.data.total
 
-  const { data: allBooksData } = useBooks({
-    page: 1,
-    pageSize: 1,
-    search: '',
-    sortBy: 'createdAt',
-    sortOrder: 'desc',
-    shelfId: null,
-    tagId: null,
-    format: null,
-    readStatus: null,
-    trash: false,
-    showHidden: revealHidden,
-  }, { enabled: !inLibrary })
+  const { data: serverAllBooksCount } = useSidebarBookCount('all', !inLibrary)
   const { data: libraryAllBooksData } = useLibraryCatalog(
     activeLibraryId,
     { page: 1, pageSize: 1, trash: false },
   )
   const allBooksCount = inLibrary
     ? libraryAllBooksData?.data.total
-    : allBooksData || deviceCounts ? (allBooksData?.total ?? 0) + (deviceCounts?.active ?? 0) : undefined
+    : serverAllBooksCount !== undefined || deviceCounts ? (serverAllBooksCount ?? 0) + (deviceCounts?.active ?? 0) : undefined
 
   // The uncategorized count is a per-view badge, so it is asked of whichever
   // list is in context: a private library's books, or the shared catalog's
   // works filed under no category.
-  const { data: uncategorizedData } = useBooks({
-    page: 1,
-    pageSize: 1,
-    search: '',
-    sortBy: 'createdAt',
-    sortOrder: 'desc',
-    shelfId: 'none',
-    tagId: null,
-    format: null,
-    readStatus: null,
-    trash: false,
-    showHidden: revealHidden,
-  }, { enabled: !inLibrary })
+  const { data: serverUnshelvedCount } = useSidebarBookCount('unshelved', !inLibrary)
   const { data: libraryUncategorizedData } = useLibraryCatalog(
     activeLibraryId,
     { page: 1, pageSize: 1, categoryId: 'none' },
   )
   const uncategorizedCount = inLibrary
     ? libraryUncategorizedData?.data.total
-    : uncategorizedData || deviceCounts ? (uncategorizedData?.total ?? 0) + (deviceCounts?.unshelved ?? 0) : undefined
-  const { data: unclassifiedData } = useBooks({ page: 1, pageSize: 1, search: '', sortBy: 'createdAt', sortOrder: 'desc', shelfId: null, categoryId: 'none', tagId: null, format: null, readStatus: null, trash: false, showHidden: revealHidden }, { enabled: !inLibrary })
+    : serverUnshelvedCount !== undefined || deviceCounts ? (serverUnshelvedCount ?? 0) + (deviceCounts?.unshelved ?? 0) : undefined
+  const { data: serverUncategorizedCount } = useSidebarBookCount('uncategorized', !inLibrary)
   const unclassifiedCount = inLibrary
     ? uncategorizedCount
-    : unclassifiedData || deviceCounts ? (unclassifiedData?.total ?? 0) + (deviceCounts?.uncategorized ?? 0) : undefined
+    : serverUncategorizedCount !== undefined || deviceCounts ? (serverUncategorizedCount ?? 0) + (deviceCounts?.uncategorized ?? 0) : undefined
 
   const [shelfDialog, setShelfDialog] = useState<{ shelfId?: string; initialName?: string } | null>(null)
   const [categoryDialog, setCategoryDialog] = useState<{ path: string[]; name: string } | null>(null)

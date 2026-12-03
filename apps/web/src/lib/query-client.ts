@@ -29,7 +29,7 @@ export const queryClient = new QueryClient({
 
 queryClient.setQueryDefaults(['settings'], {
   queryFn: fetchSettings,
-  staleTime: 0,
+  staleTime: 10_000,
 })
 
 // Reading sessions routinely exceed TanStack Query's 5-minute default gcTime.

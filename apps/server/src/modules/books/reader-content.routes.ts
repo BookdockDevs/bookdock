@@ -2,9 +2,9 @@ import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { Readable } from 'node:stream'
 
-import { readerMarkupEntryDataSchema, readerMarkupEntryQuerySchema, readerReplacementCountRequestSchema, readerSearchRequestSchema, readerTextBatchSchema } from '@bookdock/shared'
+import { readerMarkupEntryDataSchema, readerMarkupEntryQuerySchema, readerOpeningPath, readerOpenQuerySchema, readerReplacementCountRequestSchema, readerSearchRequestSchema, readerTextBatchSchema, type ReaderOpenRes } from '@bookdock/shared'
 
-import { getActiveBook } from './books.service'
+import { attachOwnsSource, attachPublishedTo, attachUnreadUpdate, getActiveBook, stripMetaChapters } from './books.service'
 import {
   getReaderManifest,
   readReaderEntryForWeb,
@@ -21,6 +21,9 @@ import { parseMediaRange } from './reader-media.range'
 import { einkImage } from './reader-eink-image'
 import { createReaderReplacementCountStream, reserveReaderReplacementCount } from './reader-replacement-counts.service'
 import { createReaderSearchStream, reserveReaderSearch } from './reader-search.service'
+import { readAuthorizedProgress } from '../progress/progress.service'
+import { listFonts } from '../fonts/fonts.service'
+import { listReplacements } from '../replacements/replacements.service'
 
 const readerContentRoutes = new Hono()
 readerContentRoutes.use('/:id/reader/search', bodyLimit({ maxSize: 128 * 1024 }))
@@ -65,6 +68,55 @@ function entryError(error: unknown): never {
   }
   throw error
 }
+
+readerContentRoutes.get('/:id/reader/open', async (c) => {
+  const userId = requestUserId(c)
+  if (!userId) throw new AppError('UNAUTHORIZED', 'Login required')
+  const query = readerOpenQuerySchema.safeParse(c.req.query())
+  if (!query.success) throw new AppError('VALIDATION_ERROR', 'Invalid reader opening query', query.error.flatten())
+  if (query.data.expectedUserId && query.data.expectedUserId !== userId) throw new AppError('FORBIDDEN', 'Reader opening belongs to another account')
+  const book = await getActiveBook(userId, c.req.param('id'), { showHidden: requestShowHidden(c) })
+  const { id, title, format, revisionId, size, author, coverKey, readStatus } = book
+  const kind = 'kind' in book ? book.kind : undefined
+  const saved = await readAuthorizedProgress(userId, book)
+  const progress = saved && { ...saved, cfi: saved.cfi ?? null, chapter: saved.chapter ?? null }
+  let publication: ReaderOpenRes['publication']
+  if (query.data.metadataOnly === '1') {
+    publication = { mode: 'metadata' }
+  } else if (query.data.cachedRevisionId === revisionId) {
+    publication = { mode: 'cached' }
+  } else {
+    try {
+      const manifest = await getReaderManifest(book)
+      publication = { mode: 'manifest', manifest }
+      const path = readerOpeningPath(manifest, progress)
+      const target = path && manifest.entries.find((entry) => entry.path === path)
+      if (target && target.mediaType === 'application/xhtml+xml' && target.size <= 256 * 1024) {
+        const entry = await readReaderEntryForWeb(book, target.path, query.data.view !== 'eink').catch(() => null)
+        if (entry && entry.data.length <= 256 * 1024) {
+          publication.initialEntry = { path: target.path, data: { text: entry.data.toString('utf8'), resources: entry.resources } }
+        }
+      }
+    } catch (error) {
+      if (!(error instanceof EpubIndexError) || error.code !== 'UNSUPPORTED') entryError(error)
+      publication = { mode: 'file' }
+    }
+  }
+  const result: ReaderOpenRes = { book: { id, title, format, revisionId, size, author, coverKey, readStatus, kind }, progress, publication }
+  if (query.data.view === 'web') {
+    const [details, fonts, replacements] = await Promise.all([
+      attachOwnsSource(userId, book).then((value) => attachUnreadUpdate(userId, value)).then((value) => attachPublishedTo(userId, value)),
+      listFonts(userId),
+      listReplacements(userId, id),
+    ])
+    result.details = stripMetaChapters(details)
+    result.fonts = fonts
+    result.replacements = replacements
+  } else if (query.data.view === 'eink') {
+    result.replacements = await listReplacements(userId, id)
+  }
+  return c.json({ data: result }, 200, { 'Cache-Control': 'private, no-store' })
+})
 
 readerContentRoutes.get('/:id/reader/manifest', async (c) => {
   const book = await readerBook(c)

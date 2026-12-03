@@ -378,8 +378,8 @@ struct BookDetailView: View {
             moreInfoExpanded = false
         }
         .task(id: [book.id, book.serverBook?.revisionId], priority: .utility) {
-            if let server = model.server, let serverBook = book.serverBook {
-                await server.prefetchReaderProgress(for: serverBook)
+            if let server = model.server, let store = model.remoteStore, let serverBook = book.serverBook {
+                await store.prefetchOpening(serverBook, from: server)
             }
         }
     }
