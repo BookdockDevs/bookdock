@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 
+import { requestScheduler } from '@/api/request-scheduler'
 import { clearReaderContentStore } from '@/features/reader/lib/idb-chapter-store'
 import { bindReadingPreferenceAccount } from '@/features/reader/lib/reading-preference-owner'
 import { clearLibraryNamesSnapshot } from '@/lib/library-name-cache'
@@ -117,3 +118,8 @@ export const useAuthStore = create<AuthState>((set) => ({
     bindReadingPreferenceAccount(null)
   },
 }))
+
+useAuthStore.subscribe((state, previous) => {
+  if (state.user?.id === previous.user?.id && state.user?.role === previous.user?.role) return
+  requestScheduler.cancelOtherSessions(getAuthSessionRevision())
+})

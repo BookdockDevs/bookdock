@@ -225,7 +225,7 @@ describe('Library requested context resolution', () => {
     expect(mocks.navigate).not.toHaveBeenCalled()
   })
 
-  it('disables catalog and author-search requests in library activity and restores them in the books view', () => {
+  it('disables catalog and author-search requests in activity and loads author suggestions on demand in books', () => {
     mocks.search = { libraryId: 'requested-library', shelf: undefined, tag: undefined, trash: false, page: 1, section: 'activity' }
     mocks.libraries.mockReturnValue({
       data: { data: [{ id: 'requested-library', type: 'shared', name: 'Shared', relation: 'owner' }] },
@@ -243,6 +243,8 @@ describe('Library requested context resolution', () => {
     act(() => view.rerender(<QueryClientProvider client={view.client}><Library /></QueryClientProvider>))
 
     expect(mocks.catalog.mock.calls.some(([id, , options]) => id === 'requested-library' && (options as { enabled?: boolean } | undefined)?.enabled === true)).toBe(true)
+    expect(mocks.searchAuthors.mock.calls.some(([id, , , options]) => id === 'requested-library' && (options as { enabled?: boolean } | undefined)?.enabled === true)).toBe(false)
+    fireEvent.focus(screen.getByRole('combobox'))
     expect(mocks.searchAuthors.mock.calls.some(([id, , , options]) => id === 'requested-library' && (options as { enabled?: boolean } | undefined)?.enabled === true)).toBe(true)
   })
 })

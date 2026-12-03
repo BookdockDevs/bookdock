@@ -289,11 +289,12 @@ describe('useRemoteCacheStore & offline sync', () => {
     expect(await repository.getPendingNoteOps(scope, 'book-1')).toHaveLength(1)
     await flushRemoteOfflineOutbox('u1', 'book-1', repository)
 
-    expect(apiPutMock).toHaveBeenCalledWith('/progress/book-1', expect.objectContaining({ percent: 60, expectedUpdatedAt: null }))
+    expect(apiPutMock).toHaveBeenCalledWith('/progress/book-1', expect.objectContaining({ percent: 60, expectedUpdatedAt: null }), { priority: 'background' })
     expect(apiUploadMock).toHaveBeenCalledTimes(1)
     expect(apiPostMock).toHaveBeenCalledWith(
       '/annotations/book/book-1',
       expect.objectContaining({ imageIds: ['srv-img-1'], note: 'Offline idea' }),
+      { priority: 'background' },
     )
     expect(await repository.getPendingProgress(scope, 'book-1')).toBeNull()
     expect(await repository.getPendingNoteOps(scope, 'book-1')).toEqual([])
@@ -364,7 +365,7 @@ describe('useRemoteCacheStore & offline sync', () => {
     expect(apiPutMock).toHaveBeenCalledTimes(loseResponse ? 3 : 2)
     expect(apiPutMock).toHaveBeenLastCalledWith('/progress/book-1', expect.objectContaining({
       percent: 75, expectedUpdatedAt: 3000, revisionId: 'rev-1',
-    }))
+    }), { priority: 'background' })
     expect(await remoteBookCache.getPendingProgress(scope, 'book-1')).toBeNull()
     expect(await remoteBookCache.getRejectedOperations(scope, 'book-1')).toEqual([])
   })
@@ -549,7 +550,7 @@ describe('useRemoteCacheStore & offline sync', () => {
       },
     })
     await flushRemoteOfflineOutbox('u1', 'book-1', repository)
-    expect(apiPutMock).toHaveBeenLastCalledWith('/annotations/srv-note-99', { note: 'V2' })
+    expect(apiPutMock).toHaveBeenLastCalledWith('/annotations/srv-note-99', { note: 'V2' }, { priority: 'background' })
     expect(await repository.getPendingNoteOps(scope, 'book-1')).toEqual([])
   })
 })

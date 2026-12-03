@@ -518,11 +518,10 @@ describe('reader content client', () => {
     releaseA(jsonResponse({ data: { revisionId: testManifest.revisionId, items: [{ path: chapterA, text: '<p>A</p>', bytes: 8 }] } }))
     await new Promise(resolve => setTimeout(resolve, 0))
     session.prefetchTextWindow([chapterC])
-    await vi.waitFor(() => expect(requests).toEqual([[chapterA], [chapterB], [chapterC]]))
+    expect(requests).toEqual([[chapterA], [chapterB]])
     releaseB(new Response('<p>B</p>', { status: 200, headers: { 'Content-Type': 'application/xhtml+xml' } }))
     await expect(foregroundB).resolves.toContain('B')
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(requests).toEqual([[chapterA], [chapterB], [chapterC]])
+    await vi.waitFor(() => expect(requests).toEqual([[chapterA], [chapterB], [chapterC]]))
     session.destroy()
   })
 
@@ -851,10 +850,11 @@ describe('reader content client', () => {
     expect(batches).toEqual([])
 
     releases.get(paths[0]!)!(new Response('<p>前台继续</p>', { status: 200 }))
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(batches).toEqual([[paths[7]]])
+    await foreground[0]
+    expect(batches).toEqual([])
     for (const path of paths.slice(1, 6)) releases.get(path)!(new Response(`<p>${path}</p>`, { status: 200 }))
     await Promise.all(foreground)
+    await vi.waitFor(() => expect(batches).toEqual([[paths[7]]]))
     session.destroy()
   })
 

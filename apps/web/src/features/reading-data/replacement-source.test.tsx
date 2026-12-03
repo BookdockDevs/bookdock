@@ -148,7 +148,7 @@ describe('replacement rule ownership', () => {
     authState.user = { id: 'reader', privateLibraryId: 'lib-1' }
     const { result } = renderHook(() => useBookReplacements('server-book'), { wrapper: wrapper(client(), serverRef) })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(apiGet).toHaveBeenCalledWith('/replacements?bookId=server-book')
+    expect(apiGet).toHaveBeenCalledWith('/replacements?bookId=server-book', expect.any(AbortSignal))
     expect(readReplacements).not.toHaveBeenCalled()
   })
 
@@ -157,7 +157,7 @@ describe('replacement rule ownership', () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     // The book is the server's, so its rules are too. The device vault is not a
     // stand-in for an account this session does not have.
-    expect(apiGet).toHaveBeenCalledWith('/replacements?bookId=server-book')
+    expect(apiGet).toHaveBeenCalledWith('/replacements?bookId=server-book', expect.any(AbortSignal))
     expect(readReplacements).not.toHaveBeenCalled()
   })
 

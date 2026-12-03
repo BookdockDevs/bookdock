@@ -109,30 +109,24 @@ describe('detail quick-edit mutations', () => {
     expect(notify.success).not.toHaveBeenCalled()
   })
 
-  it('keeps status pending until active detail and filtered list refresh, without changing progress', async () => {
+  it('applies the confirmed status to detail caches and refreshes the filtered list without changing progress', async () => {
     const { client, wrapper } = setup()
-    let finishDetail!: (value: { data: BookListItem }) => void
     const detailKey = ['books', 'detail', 'b1']
     const listKey = ['books', { status: 'reading' }]
+    const updatedBook = { ...book, readStatus: 'finished' as const }
+    vi.mocked(apiPatch).mockResolvedValueOnce({ data: updatedBook })
     client.setQueryData(detailKey, { data: book })
     client.setQueryData(listKey, { data: [book] })
     client.setQueryData(['book', 'b1'], { data: book })
-    const detail = new QueryObserver(client, { queryKey: detailKey, queryFn: () => new Promise<{ data: BookListItem }>((resolve) => { finishDetail = resolve }) })
     const list = new QueryObserver(client, { queryKey: listKey, queryFn: async () => ({ data: [] }) })
-    const stopDetail = detail.subscribe(() => {})
     const stopList = list.subscribe(() => {})
     const { result } = renderHook(useUpdateBook, { wrapper })
     act(() => result.current.mutate({ bookId: 'b1', readStatus: 'finished' }))
-    await waitFor(() => expect(finishDetail).toBeTypeOf('function'))
-    expect(result.current.isPending).toBe(true)
-    expect(client.getQueryData(detailKey)).toEqual({ data: book })
-    act(() => finishDetail({ data: { ...book, readStatus: 'finished' } }))
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(apiPatch).toHaveBeenCalledExactlyOnceWith('/books/b1', { readStatus: 'finished' })
-    expect(client.getQueryData(detailKey)).toEqual({ data: { ...book, readStatus: 'finished' } })
-    expect(client.getQueryData(listKey)).toEqual({ data: [] })
-    expect(client.getQueryState(['book', 'b1'])?.isInvalidated).toBe(true)
-    stopDetail()
+    expect(client.getQueryData(detailKey)).toEqual({ data: updatedBook })
+    expect(client.getQueryData(['book', 'b1'])).toEqual({ data: updatedBook })
+    await waitFor(() => expect(client.getQueryData(listKey)).toEqual({ data: [] }))
     stopList()
   })
 })

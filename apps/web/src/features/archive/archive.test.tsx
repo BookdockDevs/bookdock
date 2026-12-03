@@ -34,18 +34,18 @@ describe('ArchiveOverviewDashboard', () => {
     const period = { from: '2026-10-01', to: '2026-10-31', timezone: 'Asia/Shanghai' }
     const { rerender } = render(<ArchiveOverviewDashboard baseSearch={{}} query={period} />)
     expect(screen.getByText('83')).toBeInTheDocument()
-    expect(mockOverview).toHaveBeenLastCalledWith(period)
+    expect(mockOverview).toHaveBeenLastCalledWith(period, true, undefined)
     expect(JSON.parse(screen.getByTestId('reading-statistics').getAttribute('data-query')!)).toEqual(period)
 
     const day = { ...period, from: '2026-10-18', to: '2026-10-18' }
     rerender(<ArchiveOverviewDashboard baseSearch={{}} query={day} />)
     expect(screen.getByText('6')).toBeInTheDocument()
-    expect(mockOverview).toHaveBeenLastCalledWith(day)
+    expect(mockOverview).toHaveBeenLastCalledWith(day, true, undefined)
     expect(JSON.parse(screen.getByTestId('reading-statistics').getAttribute('data-query')!)).toEqual(day)
 
     const all = { timezone: 'Asia/Shanghai' }
     rerender(<ArchiveOverviewDashboard baseSearch={{}} query={all} period="all" />)
-    expect(mockOverview).toHaveBeenLastCalledWith(all)
+    expect(mockOverview).toHaveBeenLastCalledWith(all, true, undefined)
     expect(JSON.parse(screen.getByTestId('reading-statistics').getAttribute('data-query')!)).toEqual(all)
   })
 

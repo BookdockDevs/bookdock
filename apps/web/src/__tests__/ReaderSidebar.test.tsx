@@ -87,7 +87,7 @@ describe('ReaderSidebar on pointer devices', () => {
     act(() => {
       useUiStore.setState({ toolbarLocked: true })
       useReaderState.setState({ sidebarOpen: true })
-      useUiStore.setState({ sidebarWidth: 288 })
+      useUiStore.getState().setSidebarWidth(288)
     })
     renderSidebar(false)
     const handle = screen.getByTestId('reader-sidebar-resize-handle')

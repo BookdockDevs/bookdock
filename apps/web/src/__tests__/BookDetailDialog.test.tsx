@@ -816,6 +816,7 @@ describe('BookDetailDialog download dialog', () => {
     await waitFor(() => expect(prepareBookFile).toHaveBeenCalledWith(
       { id: 'book-1', title: 'Test Book', sourceFormat: 'epub', format: 'txt', edited: false },
       expect.any(AbortSignal),
+      expect.any(Function),
     ))
   })
 
@@ -831,6 +832,7 @@ describe('BookDetailDialog download dialog', () => {
     await waitFor(() => expect(prepareBookFile).toHaveBeenCalledWith(
       { id: 'book-1', title: 'Test Book', sourceFormat: 'txt', format, edited: true },
       expect.any(AbortSignal),
+      expect.any(Function),
     ))
   })
 
@@ -846,6 +848,7 @@ describe('BookDetailDialog download dialog', () => {
     await waitFor(() => expect(prepareBookFile).toHaveBeenCalledWith(
       { id: 'book-1', title: 'Test Book', sourceFormat: 'epub', format: 'txt', edited: true },
       expect.any(AbortSignal),
+      expect.any(Function),
     ))
   })
 
@@ -1295,6 +1298,7 @@ describe('BookDetailDialog shared work mode', () => {
     await waitFor(() => expect(prepareBookFile).toHaveBeenCalledWith(
       { id: 'v2', title: '修订书名', sourceFormat: 'epub', format: 'epub', edited: false },
       expect.any(AbortSignal),
+      expect.any(Function),
     ))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: /^下载《/ })).not.toBeInTheDocument())
   })

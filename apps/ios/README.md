@@ -19,9 +19,9 @@ For device builds, sign the app and share extension with the same App Group. iOS
 
 | Area | Start here |
 | --- | --- |
-| Bookshelf, account connection, and catalog | [AppModel](BookDock/BookDock/App/AppModel.swift), [BookDockServer](BookDock/BookDock/BookDockServer.swift), and [CatalogSync](BookDock/BookDock/CatalogSync.swift) |
+| Bookshelf, account connection, and catalog | [AppModel](BookDock/BookDock/App/AppModel.swift), [BookDockServer](BookDock/BookDock/BookDockServer.swift), [CatalogCommands](BookDock/BookDock/CatalogCommands.swift), and [CatalogSync](BookDock/BookDock/CatalogSync.swift) |
 | Import and explicit book migration | [ReadingPublication](BookDock/BookDock/ReadingPublication.swift) and [BookTransfer](BookDock/BookDock/BookTransfer.swift) |
-| Reader and downloads | [PublicationReader](BookDock/BookDock/PublicationReader.swift), [shared reader core](../web/src/reader-core), and [RemoteReadingStore](BookDock/BookDock/RemoteReadingStore.swift) |
+| Reader and downloads | [PublicationReader](BookDock/BookDock/PublicationReader.swift), [shared reader core](../web/src/reader-core), [RemoteReadingStore](BookDock/BookDock/RemoteReadingStore.swift), and [ReaderContentCache](BookDock/BookDock/ReaderContentCache.swift) |
 
 ## Verification
 

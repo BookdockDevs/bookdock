@@ -187,11 +187,6 @@ function assertIdentityCurrent(path: string, identity: RequestIdentity): void {
   }
 }
 
-useAuthStore.subscribe((state, previous) => {
-  if (state.user?.id === previous.user?.id && state.user?.role === previous.user?.role) return
-  requestScheduler.cancelOtherSessions(getAuthSessionRevision())
-})
-
 async function request<T>(path: string, options?: RequestInit, boundIdentity?: RequestIdentity): Promise<T> {
   const identity = boundIdentity ?? captureIdentity()
   assertIdentityCurrent(path, identity)

@@ -122,7 +122,7 @@ describe('reader content route authorization', () => {
     expect(await response.json()).toMatchObject({ data: { publication: {
       mode: 'manifest', manifest: { revisionId: 'revision-1' }, initialEntry: { path, data: { text: '<p>Resume</p>' } },
     } } })
-    expect(readReaderEntryForWeb).toHaveBeenCalledWith(activeBook, path)
+    expect(readReaderEntryForWeb).toHaveBeenCalledWith(activeBook, path, true)
   })
 
   it('checks current read permission before consulting a warm content cache', async () => {

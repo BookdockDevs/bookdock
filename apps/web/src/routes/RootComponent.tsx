@@ -22,6 +22,25 @@ import { useUiStore } from '@/stores/ui.store'
 import type { MeRes } from '@bookdock/shared'
 
 const PUBLIC_PATHS = ['/login', '/register', '/setup']
+const GUEST_ALLOWED_CACHE_KEY = 'bd-instance-guest-allowed'
+
+function readCachedGuestAllowed(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(GUEST_ALLOWED_CACHE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeCachedGuestAllowed(allowed: boolean): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(GUEST_ALLOWED_CACHE_KEY, allowed ? '1' : '0')
+    }
+  } catch {
+    // Storage quota or private mode failures are non-fatal.
+  }
+}
 
 /** `/library/+<code>` carries its own code, so it is public by prefix. */
 function isPublicPath(pathname: string) {
@@ -68,7 +87,13 @@ export function RootComponent() {
     && !queryClient.getQueryData(ME_QUERY_KEY)
     && (typeof navigator === 'undefined' || navigator.onLine !== false),
   )
-  useInstanceInfo({ enabled: !waitingForHome })
+  const instanceQuery = useInstanceInfo({ enabled: !waitingForHome })
+  const instance = instanceQuery.data?.data
+  useEffect(() => {
+    if (instance?.initialized) {
+      writeCachedGuestAllowed(Boolean(instance.allowGuestAccess))
+    }
+  }, [instance])
   useEffect(() => {
     if (!waitingForHome || !homeKey || !authUser) return
     let active = true
@@ -82,9 +107,13 @@ export function RootComponent() {
     })
     return () => { active = false }
   }, [waitingForHome, homeKey, authUser, queryClient, pageSize, showHidden])
+  // The device vault is available to signed-in users (even offline/unreachable)
+  // and to guests when the instance enables guest access (live or cached).
+  const cachedGuestAllowed = readCachedGuestAllowed()
+  const vaultAllowed = authUser !== null || instance?.allowGuestAccess === true || (!instance && cachedGuestAllowed)
   if (waitingForHome) return <AppLoadingScreen />
   const bootstrapped = Boolean(homeKey && homeAttempt?.key === homeKey && homeAttempt.applied)
-  return <VaultAvailabilityContext.Provider value={true}><RemoteRootComponent bootstrapped={bootstrapped} /></VaultAvailabilityContext.Provider>
+  return <VaultAvailabilityContext.Provider value={vaultAllowed}><RemoteRootComponent bootstrapped={bootstrapped} /></VaultAvailabilityContext.Provider>
 }
 
 function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
@@ -120,6 +149,8 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
 
   const instanceQuery = useInstanceInfo()
   const instance = instanceQuery.data?.data
+  const cachedGuestAllowed = readCachedGuestAllowed()
+  const hasDeviceOfflineAuth = authUser !== null || instance?.allowGuestAccess === true || (!instance && cachedGuestAllowed)
   const epoch = useSyncExternalStore(onSessionScopeChange, getSessionEpoch)
   const readerBookId = currentReaderTarget && !window.location.search ? pathname.split('/').at(-1) : undefined
   const storedReaderUser = readerBookId && authUser && getContentAccountScope() === `u:${authUser.id}`
@@ -176,23 +207,14 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
     const onUnauthorized = () => {
       if (isPublic || recoveringUnauthorizedSession.current) return
       recoveringUnauthorizedSession.current = true
-      queryClient.removeQueries({
-        predicate: (query) => {
-          const root = query.queryKey[0]
-          return root !== 'auth' && root !== 'local-library' && root !== 'book-source-resolve'
-        },
-      })
+      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' })
       void queryClient.resetQueries({ queryKey: ME_QUERY_KEY, exact: true })
-      if (isDeviceSurface || resolvingLocalBook) {
-        clearAuth()
-        return
-      }
       rememberReaderTarget(pathname, window.location.search)
       navigate({ to: '/login', replace: true })
     }
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
-  }, [pathname, isPublic, isDeviceSurface, resolvingLocalBook, navigate, queryClient, clearAuth])
+  }, [pathname, isPublic, navigate, queryClient])
 
   useEffect(() => {
     const me = meQuery.data?.data
@@ -206,10 +228,8 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
     if (resolvingLocalBook) return
     if (storedReaderUser && meQuery.isError && isAccessRevocationError(meQuery.error)) {
       clearAuth()
-      if (!isLocalBook) {
-        rememberReaderTarget(pathname, window.location.search)
-        navigate({ to: '/login', replace: true })
-      }
+      rememberReaderTarget(pathname, window.location.search)
+      navigate({ to: '/login', replace: true })
       return
     }
     if (!instance) {
@@ -222,7 +242,7 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
     if (!instance.initialized) {
       // Setup is mandatory on first run: the instance always starts with an
       // owner account; guest access can be enabled by the owner afterwards.
-      if (pathname !== '/setup' && !isLocalBook) navigate({ to: '/setup' })
+      if (pathname !== '/setup') navigate({ to: '/setup' })
       return
     }
     if (pathname === '/setup') {
@@ -273,14 +293,14 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
       return
     }
     if (meUnavailable && canResumeBeforeProbe && (localReader.isPending || provisionalReader)) return
-    if (meUnavailable && isDeviceSurface) return
+    if (meUnavailable && isDeviceSurface && hasDeviceOfflineAuth) return
     clearAuth()
-    // No session: guests pass through on device-capable surfaces or when guest access is enabled.
-    if (!isDeviceSurface && (!instance.allowGuestAccess || expectedAccount)) {
+    // No session: guests pass through only when guest access is enabled.
+    if (!instance.allowGuestAccess || expectedAccount) {
       rememberReaderTarget(pathname, window.location.search)
       navigate({ to: '/login' })
     }
-  }, [instance, pathname, currentReaderTarget, expectedAccount, isPublic, isLibraryInvite, isLegadoLogin, isLocalBook, isDeviceSurface, resolvingLocalBook, meQuery.isPending, meQuery.isFetching, meQuery.isError, meQuery.error, meQuery.data, currentMe, storedReaderUser, meUnavailable, canResumeBeforeProbe, localReader.isPending, provisionalReader, navigate, setAuth, clearAuth])
+  }, [instance, pathname, currentReaderTarget, expectedAccount, isPublic, isLibraryInvite, isLegadoLogin, isLocalBook, isDeviceSurface, hasDeviceOfflineAuth, resolvingLocalBook, meQuery.isPending, meQuery.isFetching, meQuery.isError, meQuery.error, meQuery.data, currentMe, storedReaderUser, meUnavailable, canResumeBeforeProbe, localReader.isPending, provisionalReader, navigate, setAuth, clearAuth])
 
   if (expectedAccount && currentMe && currentMe.guest !== true && currentMe.id !== expectedAccount && !meQuery.isPending && !meQuery.isFetching) {
     return (
@@ -297,7 +317,7 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
     )
   }
 
-  if (instanceQuery.isError && !instance && !isDeviceSurface && !resolvingLocalBook && !provisionalReader && !(canResumeBeforeProbe && localReader.isPending)) {
+  if (instanceQuery.isError && !instance && !(isDeviceSurface && hasDeviceOfflineAuth) && !(resolvingLocalBook && hasDeviceOfflineAuth) && !provisionalReader && !(canResumeBeforeProbe && localReader.isPending)) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-stone-50 p-4 dark:bg-stone-950">
         <div className="w-full max-w-sm rounded-2xl border border-stone-200 bg-white p-6 text-center shadow-sm dark:border-stone-800 dark:bg-stone-900">
@@ -308,10 +328,12 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
     )
   }
 
+  const instanceBlocked = instanceQuery.isError || instanceQuery.fetchStatus === 'paused' || instanceQuery.failureCount > 0
   const meBlocked = meQuery.isError || meQuery.fetchStatus === 'paused' || meQuery.failureCount > 0
+  const deviceOfflineReady = isDeviceSurface && hasDeviceOfflineAuth
 
   let ready = false
-  if (isLocalBook) {
+  if (isLocalBook && hasDeviceOfflineAuth) {
     ready = true
   } else if (instance) {
     if (!instance.initialized) {
@@ -326,13 +348,13 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
       // background refetches (focus, reconnect, identity invalidation) and those
       // must not tear down the outlet: unmounting and remounting the reader
       // reads as the tool icons disappearing and growing back.
-      ready = isDeviceSurface && meBlocked
+      ready = deviceOfflineReady && meBlocked
     } else if (meQuery.data && !meQuery.isError) {
       ready = true
     } else {
-      ready = isDeviceSurface || instance.allowGuestAccess
+      ready = (deviceOfflineReady && meUnavailable) || instance.allowGuestAccess
     }
-  } else if (isDeviceSurface) {
+  } else if (deviceOfflineReady && instanceBlocked) {
     ready = true
   }
   // `setAuth` runs in an effect, so a deep link can paint one frame with
@@ -342,13 +364,13 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
   // Paths that never probe the session (/register, /setup) cannot seed the store,
   // so waiting there would only strand the page on this screen.
   const queriedMe = meQuery.data?.data
-  const identitySettled = isLocalBook || !shouldProbeSession || !queriedMe || (queriedMe.guest === true ? !authUser : authUser?.id === queriedMe.id)
+  const identitySettled = (isLocalBook && hasDeviceOfflineAuth) || !shouldProbeSession || !queriedMe || (queriedMe.guest === true ? !authUser : authUser?.id === queriedMe.id)
   if ((!ready && !provisionalReader) || !identitySettled) {
     return <AppLoadingScreen />
   }
 
   return (
-    <AppShell key={isLocalBook ? 'device-book' : authUser?.id ?? 'anonymous'}>
+    <AppShell key={isLocalBook && hasDeviceOfflineAuth ? 'device-book' : authUser?.id ?? 'anonymous'}>
       <Outlet />
     </AppShell>
   )

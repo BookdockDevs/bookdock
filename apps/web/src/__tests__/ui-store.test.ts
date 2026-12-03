@@ -34,7 +34,7 @@ describe('ui.store resetUserScopedPrefs', () => {
     expect(store.getState().coverRatio).toBe('2:3')
     expect(store.getState().ttsVoiceId).toBe('')
     expect(store.getState().readingTimerMode).toBe('auto')
-    expect(store.getState().fontSize).toBe(22)
+    expect(store.getState().fontSize).toBe(24)
     expect(store.getState().customThemes.map(({ id }) => id)).toEqual(['paper', 'cream', 'sepia', 'night'])
   })
 
@@ -62,8 +62,8 @@ describe('ui.store resetUserScopedPrefs', () => {
 
     const config = JSON.parse(store.getState().readingConfig) as { global: { fontSize: number }; presets: Array<{ name: string; snapshot: { fontSize: number } }> }
     expect(config.presets.map((preset) => preset.name)).toEqual(['护眼'])
-    expect(config.global.fontSize).toBe(22)
-    expect(config.presets[0]!.snapshot.fontSize).toBe(22)
-    expect(store.getState().fontSize).toBe(22)
+    expect(config.global.fontSize).toBe(24)
+    expect(config.presets[0]!.snapshot.fontSize).toBe(24)
+    expect(store.getState().fontSize).toBe(24)
   })
 })

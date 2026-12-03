@@ -61,7 +61,7 @@ describe('manual timer state machine', () => {
     await vi.waitFor(() => expect(mockPost).toHaveBeenCalledWith('/reading-records', expect.objectContaining({
       source: 'manual', durationSeconds: 60, startFraction: 0.25, endFraction: 0.5,
       revisionId: 'revision-1', wordCount: 1000, coverage: [[0.25, 0.5]],
-    })))
+    }), { priority: 'background' }))
   })
   it('start creates a running session with the given start position', () => {
     useManualTimerStore.getState().start('book-a', POS)
@@ -146,7 +146,7 @@ describe('manual timer state machine', () => {
         startFraction: 0.25,
         endFraction: 0.5,
         endChapterIndex: 4,
-      }))
+      }), { priority: 'background' })
     })
     await vi.waitFor(() => {
       expect(mockInvalidate).toHaveBeenCalledWith({ queryKey: ['reading-records'] })
@@ -158,7 +158,7 @@ describe('manual timer state machine', () => {
     vi.setSystemTime(1785000001000)
     useManualTimerStore.getState().terminate('book-a')
     expect(mockPut).not.toHaveBeenCalled()
-    await vi.waitFor(() => expect(mockPost).toHaveBeenCalledWith('/reading-records', expect.objectContaining({ source: 'manual', durationSeconds: 1 })))
+    await vi.waitFor(() => expect(mockPost).toHaveBeenCalledWith('/reading-records', expect.objectContaining({ source: 'manual', durationSeconds: 1 }), { priority: 'background' }))
     expect(mockPost.mock.calls[0][1]).not.toHaveProperty('startFraction')
     expect(session()).toBeUndefined()
   })
@@ -189,7 +189,7 @@ describe('manual timer state machine', () => {
         { startedAt: 1785000000000, endedAt: 1785000010000 },
         { startedAt: 1785000070000, endedAt: 1785000090000 },
       ],
-    })))
+    }), { priority: 'background' }))
   })
 
   it('does not cover skipped navigation or reading while paused', () => {

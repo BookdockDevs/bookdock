@@ -29,6 +29,7 @@ beforeEach(async () => {
 vi.mock('../features/library/hooks', () => ({
   useShelves: vi.fn(),
   useBooks: vi.fn(),
+  useSidebarBookCount: vi.fn(),
   // No device vault in these fixtures unless a test supplies counts.
   useDeviceMembershipCounts: vi.fn(),
   useTags: vi.fn(),
@@ -85,6 +86,7 @@ function mockHooks({ shelves = [], tags = [], uncategorizedTotal = 1, trashEnabl
   ;(libraryHooks.useBooks as ReturnType<typeof vi.fn>).mockReturnValue({
     data: { data: [], total: uncategorizedTotal },
   })
+  vi.mocked(libraryHooks.useSidebarBookCount).mockReturnValue({ data: uncategorizedTotal } as ReturnType<typeof libraryHooks.useSidebarBookCount>)
   ;(libraryHooks.useTags as ReturnType<typeof vi.fn>).mockReturnValue({
     data: { data: tags },
     isLoading: false,

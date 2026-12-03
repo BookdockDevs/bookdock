@@ -9,6 +9,7 @@ import { revokeLegadoAccessKey } from '../books/legado-access.service'
 
 vi.mock('./settings.service', () => ({
   getSettings: vi.fn(),
+  getSettingsProjection: vi.fn(),
   updateSettings: vi.fn(),
   getTrashSettings: vi.fn(() => ({ autoCleanDays: 30 })),
   updateTrashSettings: vi.fn(),
@@ -53,8 +54,8 @@ describe('Settings routes - Integrations', () => {
   })
 
   it('includes integrations in GET /api/v1/settings', async () => {
-    vi.mocked(settingsService.getIntegrationsSettings).mockReturnValue({
-      legado: { enabled: true, authMode: 'login' },
+    vi.mocked(settingsService.getSettingsProjection).mockReturnValueOnce({
+      integrations: { legado: { enabled: true, authMode: 'login' } },
     })
 
     const app = createApp()

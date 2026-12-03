@@ -167,10 +167,13 @@ describe('book changes refresh the taxonomy counts beside them', () => {
     // a title moves no book, so the counts cannot have changed.
     const { result } = renderHook(() => useUpdateBook(), { wrapper: wrapper(queryClient) })
 
-    result.current.mutate({ bookId: 'b1', data: { title: 'New title' } })
+    queryClient.setQueryData(['books'], { data: [{ id: 'b1', title: 'Old title' }] })
+    vi.mocked(apiClient.apiPatch).mockResolvedValueOnce({ data: { id: 'b1', title: 'New title' } })
+    result.current.mutate({ bookId: 'b1', title: 'New title' })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
 
-    expect(invalidated(queryClient, ['books'])).toBe(true)
+    expect(queryClient.getQueryData(['books'])).toEqual({ data: [{ id: 'b1', title: 'New title' }] })
+    expect(invalidated(queryClient, ['books'])).toBe(false)
     expect(invalidated(queryClient, ['shelves'])).toBe(false)
     expect(invalidated(queryClient, ['tags'])).toBe(false)
   })

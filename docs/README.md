@@ -22,7 +22,9 @@ A self-hosted web e-book library. pnpm monorepo — `@bookdock/shared` (contract
 | [Device books and the unified shelf](./architecture.md#dual-library-client-foundation) | Device vault storage, source-scoped references, the unified bookshelf direction (v0.8.0), and connected-service boundaries |
 | [Companion extension](./architecture.md#63-companion-browser-extension) | Independently versioned uploader, scoped access tokens, drop/upload workflow, and separation from the shelved local-reader prototype |
 | [Native iOS development](../apps/ios/README.md) | Build, source entry points, and workflow verification |
-| [Book transfer and offline cache](./architecture.md#explicit-local-server-upload-migration-and-browser-full-book-caching) | Explicit device-to-server upload migration (v0.8.1), removable server-book full-book cache, offline write replay, and the boundaries that keep both sources independent |
+| [Book transfer and offline cache](./architecture.md#explicit-local-server-upload-migration-and-browser-full-book-caching) | Explicit device-to-server upload migration (v0.8.1), removable server-book full-book cache, offline write replay, and offline app-shell boot for the device library (v0.8.13) |
+| [Catalog home and request scheduling](./architecture.md#global-request-scheduling-view-projections-write-receipts-and-dual-source-repositories) | The one-request default shelf projection, priority tiers, request dedupe and cancellation, write receipts, and the dual-source repositories |
+| [Architecture decisions](./architecture.md#10-architecture-decision-records-adr) | The ADR index, including ADR-30 for the offline app-shell Service Worker |
 
 ## Quick start
 
@@ -46,7 +48,7 @@ See [`docs/architecture.md`](./architecture.md) for the full blueprint.
 | API contracts | [Shared contracts](../packages/shared/src) and [server modules](../apps/server/src/modules) |
 | Account identity and library permissions | [Auth guard](../apps/server/src/middleware/auth.guard.ts), [library access](../apps/server/src/modules/libraries/library-access.ts), and [API design](./architecture.md#5-api-design) |
 | Persistence and file handling | [Database schema](../apps/server/src/db/schema.ts), [migrations](../apps/server/src/db/migrations), [storage driver](../apps/server/src/storage/driver.ts), and [format registry](../apps/server/src/formats/registry.ts) |
-| Web | [Routes](../apps/web/src/routes), [features](../apps/web/src/features), and [reader core](../apps/web/src/reader-core) |
+| Web | [Routes](../apps/web/src/routes), [features](../apps/web/src/features), [reader core](../apps/web/src/reader-core), [request scheduler](../apps/web/src/api/request-scheduler.ts), and [reading-data repositories](../apps/web/src/features/reading-data) |
 | iOS and browser extension | [iOS development guide](../apps/ios/README.md) and [extension guide](../apps/extension/README.md) |
 
 ## Documentation maintenance

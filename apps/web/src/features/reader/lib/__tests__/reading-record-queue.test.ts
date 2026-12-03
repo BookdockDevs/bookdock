@@ -53,7 +53,7 @@ describe('durable reading writes', () => {
     await vi.waitFor(() => expect(useReadingSaveState.getState().saveFailed).toBe(true))
     queueReadingRecord('reader-1', { ...record, bookId: 'book-2', requestId: 'later-record' })
     await vi.waitFor(() => expect(apiPost).toHaveBeenCalledTimes(2))
-    expect(apiPost).toHaveBeenLastCalledWith('/reading-records', expect.objectContaining({ bookId: 'book-2' }))
+    expect(apiPost).toHaveBeenLastCalledWith('/reading-records', expect.objectContaining({ bookId: 'book-2' }), { priority: 'background' })
     await vi.waitFor(() => expect(JSON.parse(localStorage.getItem('bd-reading-pending:reader-1')!)).toEqual([rejectedRecord]))
     await retryReadingRecords()
     expect(apiPost).toHaveBeenCalledTimes(2)
@@ -73,7 +73,7 @@ describe('durable reading writes', () => {
     expect(useReadingSaveState.getState().pending).toBe(1)
     expect(useReadingSaveState.getState().saveFailed).toBe(true)
     await retryReadingRecords()
-    expect(apiPost).toHaveBeenLastCalledWith('/reading-records', { ...record, expectedUserId: 'reader-1' })
+    expect(apiPost).toHaveBeenLastCalledWith('/reading-records', { ...record, expectedUserId: 'reader-1' }, { priority: 'background' })
     expect(JSON.parse(localStorage.getItem('bd-reading-pending:reader-1')!)).toEqual([])
     expect(useReadingSaveState.getState().saveFailed).toBe(false)
   })
@@ -111,7 +111,7 @@ describe('durable reading writes', () => {
     expect(useReadingSaveState.getState().pending).toBe(1)
     write.mockRestore()
     await retryReadingRecords()
-    expect(apiPost).toHaveBeenLastCalledWith('/reading-records', expect.objectContaining({ requestId: 'quota-record' }))
+    expect(apiPost).toHaveBeenLastCalledWith('/reading-records', expect.objectContaining({ requestId: 'quota-record' }), { priority: 'background' })
     expect(useReadingSaveState.getState().pending).toBe(0)
   })
 
@@ -135,7 +135,7 @@ describe('durable reading writes', () => {
     })
     await vi.waitFor(() => expect(apiPost).toHaveBeenCalledTimes(2))
     expect(vi.mocked(apiPost).mock.calls.map((call) => (call[1] as typeof record).durationSeconds)).toEqual([86400, 3600])
-    expect(apiPost).toHaveBeenNthCalledWith(2, '/reading-records', expect.objectContaining({ requestId: 'long-record.1', coverage: [] }))
+    expect(apiPost).toHaveBeenNthCalledWith(2, '/reading-records', expect.objectContaining({ requestId: 'long-record.1', coverage: [] }), { priority: 'background' })
   })
 
   it('recovers expired suspended sessions from closed tabs', async () => {
@@ -144,7 +144,7 @@ describe('durable reading writes', () => {
       'book-2': { userId: 'reader-1', phase: 'paused', pendingRecord: { ...record, requestId: 'paused' } },
     }))
     await retryReadingRecords()
-    expect(apiPost).toHaveBeenCalledWith('/reading-records', { ...record, expectedUserId: 'reader-1' })
+    expect(apiPost).toHaveBeenCalledWith('/reading-records', { ...record, expectedUserId: 'reader-1' }, { priority: 'background' })
     expect(JSON.parse(localStorage.getItem('bd-reading-manual:reader-1:closed-tab')!)).toHaveProperty('book-2')
     expect(JSON.parse(localStorage.getItem('bd-reading-manual:reader-1:closed-tab')!)).not.toHaveProperty('book-1')
   })
@@ -158,7 +158,7 @@ describe('durable reading writes', () => {
     }))
     await retryReadingRecords()
     expect(apiPost).toHaveBeenCalledTimes(1)
-    expect(apiPost).toHaveBeenCalledWith('/reading-records', { ...record, source: 'auto', expectedUserId: 'reader-1' })
+    expect(apiPost).toHaveBeenCalledWith('/reading-records', { ...record, source: 'auto', expectedUserId: 'reader-1' }, { priority: 'background' })
     expect(Object.keys(JSON.parse(localStorage.getItem(key)!))).toEqual(['pending'])
   })
 })

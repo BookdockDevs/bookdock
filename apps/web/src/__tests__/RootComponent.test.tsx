@@ -63,6 +63,7 @@ describe('RootComponent guard', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     currentPath = '/'
+    localStorage.removeItem('bd-instance-guest-allowed')
     vi.mocked(readerRepository.resolveBookIsLocal).mockResolvedValue(false)
     useAuthStore.getState().clearAuth()
   })
@@ -144,30 +145,29 @@ describe('RootComponent guard', () => {
     expect(screen.queryByTestId('outlet')).not.toBeInTheDocument()
   })
 
-  it('keeps the home shelf reachable with guest access off', async () => {
+  it('redirects home to /login when there is no session and guest access is off', async () => {
     mockApi({ instance: INITIALIZED })
     renderRoot()
-    await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/auth/me', expect.anything()))
+    await waitFor(() => {
+      expect(navigateMock).toHaveBeenCalledWith({ to: '/login' })
+    })
+    expect(screen.queryByTestId('outlet')).not.toBeInTheDocument()
+  })
+
+  it('opens the home shelf for a signed-in user when the instance is unreachable', async () => {
+    useAuthStore.getState().setAuth({ id: 'u1', username: 'reader', role: 'member' })
+    vi.mocked(apiGet).mockRejectedValue(new Error('network down'))
+    renderRoot()
     expect(await screen.findByTestId('outlet')).toBeInTheDocument()
     expect(navigateMock).not.toHaveBeenCalled()
   })
 
-  it('opens the home shelf before any instance response', () => {
-    vi.mocked(apiGet).mockImplementation(() => new Promise(() => {}))
-    renderRoot()
-    expect(screen.getByTestId('outlet')).toBeInTheDocument()
-  })
-
-  it('waits for the vault before redirecting an anonymous book deep link', async () => {
+  it('opens a local book deep link for a signed-in user when instance and session fail', async () => {
     currentPath = '/books/device-1'
-    let resolveLocal!: (local: boolean) => void
-    vi.mocked(readerRepository.resolveBookIsLocal).mockReturnValueOnce(new Promise((resolve) => { resolveLocal = resolve }))
-    mockApi({ instance: INITIALIZED })
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    renderRoot(client)
-    await waitFor(() => expect(client.getQueryState(ME_QUERY_KEY)?.status).toBe('error'))
-    expect(navigateMock).not.toHaveBeenCalled()
-    await act(async () => { resolveLocal(true) })
+    useAuthStore.getState().setAuth({ id: 'u1', username: 'reader', role: 'member' })
+    vi.mocked(readerRepository.resolveBookIsLocal).mockResolvedValue(true)
+    vi.mocked(apiGet).mockRejectedValue(new Error('network down'))
+    renderRoot()
     expect(await screen.findByTestId('outlet')).toBeInTheDocument()
     expect(navigateMock).not.toHaveBeenCalled()
   })

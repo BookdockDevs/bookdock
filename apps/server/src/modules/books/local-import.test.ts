@@ -29,6 +29,11 @@ import { getReaderBookSettings } from './reader-settings.service'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
+vi.mock('./reader-content.service', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./reader-content.service')>(),
+  enqueueReaderArchivePreparation: vi.fn(() => 'queued'),
+}))
+
 function createTestDb() {
   const sqlite = new Database(':memory:')
   sqlite.pragma('journal_mode = WAL')

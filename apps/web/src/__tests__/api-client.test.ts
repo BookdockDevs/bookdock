@@ -128,11 +128,14 @@ describe('undo receipt response session boundary', () => {
   it('ignores an undo receipt returned after the request account changes', async () => {
     useAuthStore.getState().setAuth({ id: 'account-a', username: 'a', role: 'member' })
     let respond!: (response: Response) => void
-    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { respond = resolve })))
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => { respond = resolve }))
+    vi.stubGlobal('fetch', fetchMock)
     const request = apiGet('/books')
+    const rejected = expect(request).rejects.toMatchObject({ name: 'AbortError' })
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
     useAuthStore.getState().setAuth({ id: 'account-b', username: 'b', role: 'member' })
     respond(new Response(JSON.stringify({ data: null, undo: { token: 'receipt-a', expiresAt: Date.now() + 120_000, generation: 1 } }), { status: 200 }))
-    await request
+    await rejected
     expect(hasUndoOpportunity()).toBe(false)
   })
 })
