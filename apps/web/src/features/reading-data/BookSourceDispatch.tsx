@@ -1,10 +1,9 @@
 import { lazy, Suspense } from 'react'
 import { useParams } from '@tanstack/react-router'
-import { useQuery } from '@tanstack/react-query'
 
 import ReaderPending from '@/features/reader/components/ReaderPending'
 import ContentEditorPending from '@/features/content-editor/components/ContentEditorPending'
-import { readerRepository } from './reader-repository'
+import { useRouteBookIsLocal } from './reader-repository'
 
 const Reader = lazy(() => import('@/features/reader/Reader'))
 const LocalReaderRoute = lazy(() => import('@/features/local-library/LocalReaderRoute'))
@@ -16,22 +15,11 @@ const ContentEditorPage = lazy(() => import('@/features/content-editor/ContentEd
  * vault, and the matching surface renders. Both branches stay lazily loaded so
  * remote readers never pull the vault bundle and vice versa.
  */
-function useRouteBookIsLocal(bookId: string | undefined) {
-  return useQuery({
-    queryKey: ['book-source-resolve', bookId],
-    queryFn: () => readerRepository.resolveBookIsLocal(bookId!),
-    enabled: Boolean(bookId),
-    // Vault resolution must settle offline; the default networkMode would
-    // pause it and leave the dispatch pending forever.
-    networkMode: 'always',
-    staleTime: 0,
-  })
-}
-
 export function BookReaderDispatch() {
   const { id } = useParams({ strict: false }) as { id: string }
-  const { data: isLocal, isPending } = useRouteBookIsLocal(id)
-  if (isPending) return <ReaderPending />
+  const accountPinned = new URLSearchParams(window.location.search).has('account')
+  const { data: isLocal, isPending } = useRouteBookIsLocal(accountPinned ? undefined : id)
+  if (!accountPinned && isPending) return <ReaderPending />
   return isLocal
     ? <Suspense fallback={<ReaderPending />}><LocalReaderRoute /></Suspense>
     : <Suspense fallback={<ReaderPending />}><Reader /></Suspense>

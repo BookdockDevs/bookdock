@@ -24,6 +24,7 @@ interface UseReaderRendererOptions {
   bookProvider?: ReaderBookProvider
   resolvedFonts?: FontListItem[]
   getOpeningFonts?: (signal: AbortSignal) => Promise<FontListItem[] | undefined>
+  nonBlockingFonts?: boolean
   ready?: boolean
   url: string
   mountGeneration?: number
@@ -106,6 +107,7 @@ export function useReaderRenderer({
   bookProvider,
   resolvedFonts,
   getOpeningFonts,
+  nonBlockingFonts = false,
   ready = true,
   url,
   mountGeneration = 0,
@@ -241,7 +243,9 @@ export function useReaderRenderer({
   // fallback; fontCss changing re-triggers the applyFont effect below.
   const fontsQuery = useFonts(resolvedFonts === undefined, getOpeningFonts)
   const { isError: fontsError } = fontsQuery
-  const fontsData = resolvedFonts === undefined ? fontsQuery.data ?? (fontsQuery.isError ? { data: [] } : undefined) : { data: resolvedFonts }
+  const fontsData = resolvedFonts === undefined
+    ? fontsQuery.data ?? (nonBlockingFonts || fontsError ? { data: [] } : undefined)
+    : { data: resolvedFonts }
   useEffect(() => {
     if (resolvedFonts === undefined && fontsError) {
       notify.warning({ key: 'reader.fontServiceUnavailable' }, { dedupeKey: 'reader-font-service' })

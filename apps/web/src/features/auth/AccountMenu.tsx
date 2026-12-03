@@ -68,7 +68,7 @@ export default function AccountMenu() {
   if (!user && !isGuest) return null
 
   if (isGuest) {
-    const isUninitialized = !local && !instance?.initialized
+    const isUninitialized = !local && instance?.initialized === false
     return (
       <button
         type="button"

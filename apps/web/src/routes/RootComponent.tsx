@@ -8,6 +8,7 @@ import { ApiError, apiGet, UNAUTHORIZED_EVENT } from '@/api/client'
 import { useInstanceInfo, useLogout, ME_QUERY_KEY } from '@/features/auth/hooks'
 import { clearReaderTarget, pendingReaderTarget, readerTarget, rememberReaderTarget } from '@/features/auth/reader-return'
 import { reportBrowserTimezone } from '@/features/auth/report-timezone'
+import { useRouteBookIsLocal } from '@/features/reading-data/reader-repository'
 import { VaultAvailabilityContext } from '@/features/reading-data/vault-availability'
 import { isOfflineOrNetworkError } from '@/features/remote-cache/offline-sync'
 import { libraryInviteParam, PENDING_INVITE_KEY } from '@/features/library/invite-link'
@@ -61,8 +62,13 @@ export function RootComponent() {
   const [homeAttempt, setHomeAttempt] = useState<{ key: string; applied: boolean }>()
   const homeKey = authUser && pathname === '/' && !window.location.search
     ? JSON.stringify([authUser.id, getAuthSessionRevision(), pageSize, showHidden]) : undefined
-  const waitingForHome = Boolean(homeKey && homeAttempt?.key !== homeKey && !queryClient.getQueryData(ME_QUERY_KEY))
-  const instanceQuery = useInstanceInfo({ enabled: !waitingForHome })
+  const waitingForHome = Boolean(
+    homeKey
+    && homeAttempt?.key !== homeKey
+    && !queryClient.getQueryData(ME_QUERY_KEY)
+    && (typeof navigator === 'undefined' || navigator.onLine !== false),
+  )
+  useInstanceInfo({ enabled: !waitingForHome })
   useEffect(() => {
     if (!waitingForHome || !homeKey || !authUser) return
     let active = true
@@ -76,13 +82,9 @@ export function RootComponent() {
     })
     return () => { active = false }
   }, [waitingForHome, homeKey, authUser, queryClient, pageSize, showHidden])
-  const instance = instanceQuery.data?.data
-  // The device vault is gated by the instance's guest-access setting; a signed-in
-  // session needs no server. Unreachable instance status counts as not allowed.
-  const vaultAllowed = authUser !== null || (instance?.initialized === true && instance.allowGuestAccess === true)
   if (waitingForHome) return <AppLoadingScreen />
   const bootstrapped = Boolean(homeKey && homeAttempt?.key === homeKey && homeAttempt.applied)
-  return <VaultAvailabilityContext.Provider value={vaultAllowed}><RemoteRootComponent bootstrapped={bootstrapped} /></VaultAvailabilityContext.Provider>
+  return <VaultAvailabilityContext.Provider value={true}><RemoteRootComponent bootstrapped={bootstrapped} /></VaultAvailabilityContext.Provider>
 }
 
 function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
@@ -97,11 +99,24 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
   const recoveringUnauthorizedSession = useRef(false)
   const pathname = location.pathname
   const currentReaderTarget = readerTarget(pathname, window.location.search)
-  const expectedAccount = currentReaderTarget ? new URLSearchParams(window.location.search).get('account') : null
+  const search = new URLSearchParams(location.searchStr ?? window.location.search)
+  const expectedAccount = currentReaderTarget ? search.get('account') : null
+  const bookRouteMatch = /^\/books\/([\w-]{1,128})(?:\/editor)?$/.exec(pathname)
+  const routeBookId = bookRouteMatch?.[1]
   const isLegadoLogin = pathname === '/login' && new URLSearchParams(window.location.search).get('legado') === '1'
   const isPublic = isPublicPath(pathname)
   const isLibraryInvite = pathname.startsWith('/library/')
   const shouldProbeSession = pathname === '/login' || isLibraryInvite || !isPublic
+
+  const candidateBookId = search.has('account') ? undefined : routeBookId
+  const localBookQuery = useRouteBookIsLocal(candidateBookId)
+  const isLocalBook = localBookQuery.data === true
+  const resolvingLocalBook = Boolean(candidateBookId) && localBookQuery.isPending
+  const requestedLibraryId = pathname === '/' ? search.get('libraryId') : null
+  const isDeviceSurface = isLocalBook
+    || (pathname === '/' && !requestedLibraryId)
+    || pathname === '/archive'
+    || pathname === '/settings'
 
   const instanceQuery = useInstanceInfo()
   const instance = instanceQuery.data?.data
@@ -138,13 +153,13 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
       signal.throwIfAborted()
       return !!opening
     },
-    enabled: canResumeBeforeProbe && (!instance || !currentMe || meUnavailable),
+    enabled: !isLocalBook && canResumeBeforeProbe && (!instance || !currentMe || meUnavailable),
     networkMode: 'always',
     retry: false,
     gcTime: 0,
     staleTime: 0,
   })
-  const provisionalReader = canResumeBeforeProbe && localReader.data === true
+  const provisionalReader = !isLocalBook && canResumeBeforeProbe && localReader.data === true
 
   useEffect(() => {
     const refreshAccount = (event: StorageEvent) => {
@@ -159,17 +174,25 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
 
   useEffect(() => {
     const onUnauthorized = () => {
-      if (PUBLIC_PATHS.includes(window.location.pathname) || window.location.pathname.startsWith('/library/') || recoveringUnauthorizedSession.current) return
-      // Several requests can fail together; only the fresh session probe may finish recovery.
+      if (isPublic || recoveringUnauthorizedSession.current) return
       recoveringUnauthorizedSession.current = true
-      rememberReaderTarget(window.location.pathname, window.location.search)
-      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' })
+      queryClient.removeQueries({
+        predicate: (query) => {
+          const root = query.queryKey[0]
+          return root !== 'auth' && root !== 'local-library' && root !== 'book-source-resolve'
+        },
+      })
       void queryClient.resetQueries({ queryKey: ME_QUERY_KEY, exact: true })
+      if (isDeviceSurface || resolvingLocalBook) {
+        clearAuth()
+        return
+      }
+      rememberReaderTarget(pathname, window.location.search)
       navigate({ to: '/login', replace: true })
     }
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
-  }, [navigate, queryClient])
+  }, [pathname, isPublic, isDeviceSurface, resolvingLocalBook, navigate, queryClient, clearAuth])
 
   useEffect(() => {
     const me = meQuery.data?.data
@@ -180,10 +203,13 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
   }, [meQuery.data])
 
   useEffect(() => {
+    if (resolvingLocalBook) return
     if (storedReaderUser && meQuery.isError && isAccessRevocationError(meQuery.error)) {
       clearAuth()
-      rememberReaderTarget(pathname, window.location.search)
-      navigate({ to: '/login', replace: true })
+      if (!isLocalBook) {
+        rememberReaderTarget(pathname, window.location.search)
+        navigate({ to: '/login', replace: true })
+      }
       return
     }
     if (!instance) {
@@ -196,7 +222,7 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
     if (!instance.initialized) {
       // Setup is mandatory on first run: the instance always starts with an
       // owner account; guest access can be enabled by the owner afterwards.
-      if (pathname !== '/setup') navigate({ to: '/setup' })
+      if (pathname !== '/setup' && !isLocalBook) navigate({ to: '/setup' })
       return
     }
     if (pathname === '/setup') {
@@ -238,6 +264,7 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
     }
     if (isPublic) return
     if (meQuery.isPending || meQuery.isFetching) return
+    recoveringUnauthorizedSession.current = false
     const me = meQuery.isError ? undefined : meQuery.data?.data
     if (me && me.guest !== true) {
       recoveringUnauthorizedSession.current = false
@@ -246,13 +273,14 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
       return
     }
     if (meUnavailable && canResumeBeforeProbe && (localReader.isPending || provisionalReader)) return
+    if (meUnavailable && isDeviceSurface) return
     clearAuth()
-    // No session: guests pass through only when guest access is enabled.
-    if (!instance.allowGuestAccess || expectedAccount) {
+    // No session: guests pass through on device-capable surfaces or when guest access is enabled.
+    if (!isDeviceSurface && (!instance.allowGuestAccess || expectedAccount)) {
       rememberReaderTarget(pathname, window.location.search)
       navigate({ to: '/login' })
     }
-  }, [instance, pathname, currentReaderTarget, expectedAccount, isPublic, isLibraryInvite, isLegadoLogin, meQuery.isPending, meQuery.isFetching, meQuery.isError, meQuery.error, meQuery.data, currentMe, storedReaderUser, meUnavailable, canResumeBeforeProbe, localReader.isPending, provisionalReader, navigate, setAuth, clearAuth])
+  }, [instance, pathname, currentReaderTarget, expectedAccount, isPublic, isLibraryInvite, isLegadoLogin, isLocalBook, isDeviceSurface, resolvingLocalBook, meQuery.isPending, meQuery.isFetching, meQuery.isError, meQuery.error, meQuery.data, currentMe, storedReaderUser, meUnavailable, canResumeBeforeProbe, localReader.isPending, provisionalReader, navigate, setAuth, clearAuth])
 
   if (expectedAccount && currentMe && currentMe.guest !== true && currentMe.id !== expectedAccount && !meQuery.isPending && !meQuery.isFetching) {
     return (
@@ -269,7 +297,7 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
     )
   }
 
-  if (instanceQuery.isError && !instance && !provisionalReader && !(canResumeBeforeProbe && localReader.isPending)) {
+  if (instanceQuery.isError && !instance && !isDeviceSurface && !resolvingLocalBook && !provisionalReader && !(canResumeBeforeProbe && localReader.isPending)) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-stone-50 p-4 dark:bg-stone-950">
         <div className="w-full max-w-sm rounded-2xl border border-stone-200 bg-white p-6 text-center shadow-sm dark:border-stone-800 dark:bg-stone-900">
@@ -280,8 +308,12 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
     )
   }
 
+  const meBlocked = meQuery.isError || meQuery.fetchStatus === 'paused' || meQuery.failureCount > 0
+
   let ready = false
-  if (instance) {
+  if (isLocalBook) {
+    ready = true
+  } else if (instance) {
     if (!instance.initialized) {
       ready = pathname === '/setup'
     } else if (isPublic) {
@@ -294,12 +326,14 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
       // background refetches (focus, reconnect, identity invalidation) and those
       // must not tear down the outlet: unmounting and remounting the reader
       // reads as the tool icons disappearing and growing back.
-      ready = false
+      ready = isDeviceSurface && meBlocked
     } else if (meQuery.data && !meQuery.isError) {
       ready = true
     } else {
-      ready = instance.allowGuestAccess
+      ready = isDeviceSurface || instance.allowGuestAccess
     }
+  } else if (isDeviceSurface) {
+    ready = true
   }
   // `setAuth` runs in an effect, so a deep link can paint one frame with
   // `authUser === null` while /auth/me already names the account. Rendering then
@@ -308,13 +342,13 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
   // Paths that never probe the session (/register, /setup) cannot seed the store,
   // so waiting there would only strand the page on this screen.
   const queriedMe = meQuery.data?.data
-  const identitySettled = !shouldProbeSession || !queriedMe || (queriedMe.guest === true ? !authUser : authUser?.id === queriedMe.id)
+  const identitySettled = isLocalBook || !shouldProbeSession || !queriedMe || (queriedMe.guest === true ? !authUser : authUser?.id === queriedMe.id)
   if ((!ready && !provisionalReader) || !identitySettled) {
     return <AppLoadingScreen />
   }
 
   return (
-    <AppShell key={authUser?.id ?? 'anonymous'}>
+    <AppShell key={isLocalBook ? 'device-book' : authUser?.id ?? 'anonymous'}>
       <Outlet />
     </AppShell>
   )

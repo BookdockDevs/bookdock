@@ -5,6 +5,7 @@ import { RootComponent } from '../routes/RootComponent'
 import { ApiError, apiGet } from '@/api/client'
 import { INSTANCE_QUERY_KEY, ME_QUERY_KEY } from '@/features/auth/hooks'
 import { readPersonalOpening } from '@/features/reading-data/remote-reader-opening'
+import { readerRepository } from '@/features/reading-data/reader-repository'
 import { writeStoredSettings } from '@/lib/settings-cache'
 import { useAuthStore } from '@/stores/auth.store'
 import type { InstanceInfoRes, SettingsRes } from '@bookdock/shared'
@@ -24,6 +25,11 @@ vi.mock('@/api/client', async (importOriginal) => ({
 }))
 
 vi.mock('@/features/reading-data/remote-reader-opening', () => ({ readPersonalOpening: vi.fn() }))
+vi.mock('@/features/reading-data/reader-repository', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/features/reading-data/reader-repository')>()
+  vi.spyOn(actual.readerRepository, 'resolveBookIsLocal')
+  return actual
+})
 
 function mockApi({ instance, me }: { instance: InstanceInfoRes; me?: { id: string; username: string; role: string; guest?: false } | { user: null; guest: true } }) {
   ;(apiGet as ReturnType<typeof vi.fn>).mockImplementation((path: string) => {
@@ -57,6 +63,7 @@ describe('RootComponent guard', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     currentPath = '/'
+    vi.mocked(readerRepository.resolveBookIsLocal).mockResolvedValue(false)
     useAuthStore.getState().clearAuth()
   })
 
@@ -128,12 +135,41 @@ describe('RootComponent guard', () => {
   })
 
   it('redirects to /login when there is no session and guest access is off', async () => {
+    currentPath = '/profile'
     mockApi({ instance: INITIALIZED })
     renderRoot()
     await waitFor(() => {
       expect(navigateMock).toHaveBeenCalledWith({ to: '/login' })
     })
     expect(screen.queryByTestId('outlet')).not.toBeInTheDocument()
+  })
+
+  it('keeps the home shelf reachable with guest access off', async () => {
+    mockApi({ instance: INITIALIZED })
+    renderRoot()
+    await waitFor(() => expect(apiGet).toHaveBeenCalledWith('/auth/me', expect.anything()))
+    expect(await screen.findByTestId('outlet')).toBeInTheDocument()
+    expect(navigateMock).not.toHaveBeenCalled()
+  })
+
+  it('opens the home shelf before any instance response', () => {
+    vi.mocked(apiGet).mockImplementation(() => new Promise(() => {}))
+    renderRoot()
+    expect(screen.getByTestId('outlet')).toBeInTheDocument()
+  })
+
+  it('waits for the vault before redirecting an anonymous book deep link', async () => {
+    currentPath = '/books/device-1'
+    let resolveLocal!: (local: boolean) => void
+    vi.mocked(readerRepository.resolveBookIsLocal).mockReturnValueOnce(new Promise((resolve) => { resolveLocal = resolve }))
+    mockApi({ instance: INITIALIZED })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderRoot(client)
+    await waitFor(() => expect(client.getQueryState(ME_QUERY_KEY)?.status).toBe('error'))
+    expect(navigateMock).not.toHaveBeenCalled()
+    await act(async () => { resolveLocal(true) })
+    expect(await screen.findByTestId('outlet')).toBeInTheDocument()
+    expect(navigateMock).not.toHaveBeenCalled()
   })
 
   it('passes through as guest when guest access is on and there is no session', async () => {
@@ -150,10 +186,8 @@ describe('RootComponent guard', () => {
     const me = { id: 'u1', username: 'admin', role: 'owner' }
     mockApi({ instance: INITIALIZED, me })
     renderRoot()
-    await waitFor(() => {
-      expect(screen.getByTestId('outlet')).toBeInTheDocument()
-    })
-    expect(useAuthStore.getState().user).toEqual(me)
+    await waitFor(() => expect(useAuthStore.getState().user).toEqual(me))
+    expect(await screen.findByTestId('outlet')).toBeInTheDocument()
     expect(navigateMock).not.toHaveBeenCalled()
   })
 
@@ -183,6 +217,7 @@ describe('RootComponent guard', () => {
   })
 
   it('clears stale session and user query caches after concurrent unauthorized responses', async () => {
+    currentPath = '/profile'
     const me = { id: 'u1', username: 'admin', role: 'owner' }
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     queryClient.setQueryData(INSTANCE_QUERY_KEY, { data: INITIALIZED })
@@ -249,6 +284,7 @@ describe('RootComponent guard', () => {
   })
 
   it('shows a retryable error when instance information cannot be loaded', async () => {
+    currentPath = '/profile'
     ;(apiGet as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('server unavailable'))
     renderRoot()
 

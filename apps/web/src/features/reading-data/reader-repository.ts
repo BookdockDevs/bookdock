@@ -1,4 +1,4 @@
-import type { QueryClient } from '@tanstack/react-query'
+import { useQuery, type QueryClient } from '@tanstack/react-query'
 import type { ClientBookRef } from '@bookdock/shared'
 
 import { localLibraryRepository } from '@/features/local-library/repository'
@@ -24,4 +24,14 @@ export const readerRepository = {
   openRemoteSession(bookId: string, guest: boolean, queryClient?: QueryClient, localOpeningUserId?: string) {
     return remoteReaderSession(bookId, guest, queryClient, localOpeningUserId)
   },
+}
+
+export function useRouteBookIsLocal(bookId: string | undefined) {
+  return useQuery({
+    queryKey: ['book-source-resolve', bookId],
+    queryFn: () => readerRepository.resolveBookIsLocal(bookId!),
+    enabled: Boolean(bookId),
+    networkMode: 'always',
+    staleTime: 0,
+  })
 }

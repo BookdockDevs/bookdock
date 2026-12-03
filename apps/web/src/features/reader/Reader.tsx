@@ -1427,6 +1427,7 @@ export default function Reader() {
     bookProvider: local?.provider ?? cachedRemoteProvider,
     resolvedFonts: local && !authUser ? [] : undefined,
     getOpeningFonts: local ? undefined : remote.getOpeningFonts,
+    nonBlockingFonts: Boolean(local),
     ready: settingsReady && resolvedBoundPresetId === boundPresetId && replacementsReady && !awaitingCacheHydration && !awaitingCachedBlob,
     url: !localAccessDenied && (local || isGuest || bookQuery.isFetchedAfterMount) ? rendererContentUrl : '',
     mountGeneration: revisionMountGeneration,

@@ -157,6 +157,9 @@ if (!existsSync(webDist) && existsSync(webPublic)) {
 if (existsSync(webDist)) {
   app.use('/*', async (c, next) => {
     if (c.req.path.startsWith('/api/')) return next()
+    if (c.req.path === '/sw.js') {
+      c.header('Cache-Control', 'no-cache')
+    }
     return serveStatic({ root: webDist })(c, next)
   })
   // SPA fallback: client-side routes (/setup, /books/:id, ...) get index.html;
