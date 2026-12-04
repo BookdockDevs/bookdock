@@ -578,7 +578,7 @@ export const computeBackgroundSegments = (views, scrollPos, bgSize, inset, conta
         const start = Math.max(segStart, containerStart)
         const end = Math.min(segEnd, containerEnd)
         if (end <= start) continue // entirely in an outer gutter
-        segments.push({ start, size: end - start, bg: view.bg })
+        segments.push({ start, size: end - start, bg: view.bg, wash: view.wash })
     }
     return segments
 }
@@ -605,6 +605,11 @@ export const textureAwareBackground = (resolved, hasTexture) => {
 const hasSizedPageBackground = style => style.backgroundRepeat === 'no-repeat'
     && /\burl\(/i.test(style.backgroundImage)
     && (style.backgroundAttachment === 'fixed' || Boolean(style.backgroundSize && style.backgroundSize !== 'auto'))
+
+const paintArtworkWash = (el, wash) => {
+    if (wash) el.style.boxShadow = `inset 0 0 0 9999px ${wash}`
+    else el.style.removeProperty('box-shadow')
+}
 
 // Painted book backgrounds fill their page box instead of tiling the reading
 // area: a book-declared `repeat` would otherwise tile across the whole spread,
@@ -641,7 +646,7 @@ export const paintBookBackground = (el, bg) => {
 // Runs on every background replace, so flow toggles without a section reload
 // still end in the right state — including scrubbing a previous theme's page
 // color and canvas pinning when switching flows or themes.
-export const syncDocumentBackgroundForFlow = (doc, docBackground, scrolled, canvasBackground, pageColor, transparentCanvas) => {
+export const syncDocumentBackgroundForFlow = (doc, docBackground, scrolled, canvasBackground, pageColor, transparentCanvas, artworkWash = '') => {
     if (!doc?.body) return
     const html = doc.documentElement
     if (scrolled) {
@@ -658,6 +663,11 @@ export const syncDocumentBackgroundForFlow = (doc, docBackground, scrolled, canv
         style.background = docBackground || ''
         if (style.backgroundAttachment === 'fixed' && style.backgroundRepeat === 'no-repeat')
             style.backgroundAttachment = 'scroll'
+        if (artworkWash && /\burl\(/i.test(docBackground ?? '')) {
+            style.setProperty('box-shadow', `inset 0 0 0 9999px ${artworkWash}`, 'important')
+        } else {
+            style.removeProperty('box-shadow')
+        }
         // Use the parsed longhands so gradients and other CSS images count as
         // authored backgrounds even when their base color is transparent.
         const { backgroundColor, backgroundImage } = style
@@ -671,9 +681,10 @@ export const syncDocumentBackgroundForFlow = (doc, docBackground, scrolled, canv
         html.style.removeProperty('background-color')
         html.style.removeProperty('background-image')
     }
-    // A leftover scrolled page color would make the body opaque and hide the
-    // paginated background segments behind the iframe.
+    // A leftover scrolled page color or wash would hide or tint the paginated
+    // background segments behind the iframe.
     doc.body.style.removeProperty('background-color')
+    doc.body.style.removeProperty('box-shadow')
     if (!docBackground) return
     doc.body.style.background = 'none'
 }
@@ -803,7 +814,7 @@ class View {
     get fullscreenCover() {
         return Boolean(this.#cover)
     }
-    paintPageSurfaces(background) {
+    paintPageSurfaces(background, wash = '') {
         const { width, height, columnCount } = this.#layout
         if (!this.#column || !width || !height || !this.#contentPages) {
             if (this.#pageSurfaceKey !== undefined) {
@@ -815,7 +826,7 @@ class View {
         }
         const pageWidth = this.#vertical ? width : width / columnCount
         const pageHeight = this.#vertical ? height / columnCount : height
-        const key = [background, pageWidth, pageHeight, this.#contentPages, this.#vertical].join('|')
+        const key = [background, wash, pageWidth, pageHeight, this.#contentPages, this.#vertical].join('|')
         if (key !== this.#pageSurfaceKey) {
             this.#pageSurfaceKey = key
             const surface = this.#pageSurfaces
@@ -833,6 +844,7 @@ class View {
                 page.style[this.#vertical ? 'top' : 'inset-inline-start'] =
                     `${index * (this.#vertical ? pageHeight : pageWidth)}px`
                 paintBookBackground(page, background)
+                paintArtworkWash(page, wash)
                 if (this.container.nativePageSurfaces && /^(?:100%(?: auto)?|auto 100%)$/.test(page.style.backgroundSize))
                     page.style.backgroundSize = 'cover'
                 return page
@@ -1350,7 +1362,13 @@ class View {
             // The image paints at body width (background-size: 100% auto), so
             // scale against the body — the view element is wider and would
             // leave a blank gap below the image.
-            if (this.#bgImageSize) {
+            // Only expand a scrolled section to the full scaled background image
+            // height when the section has no DOM text at all (an image-only
+            // plate or poster whose content is baked into the background);
+            // pages with even a short title/caption over a decorative paper
+            // texture stay bounded to text/viewport height.
+            const textLength = bodyEl?.textContent?.replace(/\s+/g, '').length ?? 0
+            if (this.#bgImageSize && textLength === 0) {
                 const crossSize = (bodyEl?.getBoundingClientRect()?.[otherSide] ?? 0)
                     || this.#element.getBoundingClientRect()[otherSide]
                 if (crossSize > 0) {
@@ -1360,6 +1378,9 @@ class View {
                         : imgH * crossSize / imgW
                     expandedSize = Math.max(expandedSize, scaledSize)
                 }
+            } else if (this.#bgImageSize) {
+                const viewportSize = (this.#vertical ? this.#layout.width : this.#layout.height) || 0
+                if (viewportSize > 0) expandedSize = Math.max(expandedSize, viewportSize)
             }
             this.#iframe.style[side] = `${expandedSize}px`
             this.#element.style[side] = `${expandedSize}px`
@@ -2381,6 +2402,10 @@ export class Paginator extends HTMLElement {
         const isDarkMode = htmlStyle.getPropertyValue('color-scheme') === 'dark'
         const fallbackBg = themeBgColor || ''
         const hasTexture = !!bgTextureId && bgTextureId !== 'none'
+        const artworkWash = isDarkMode && themeBgColor
+            ? `color-mix(in srgb, ${themeBgColor} 72%, transparent)`
+            : ''
+        const washFor = (background) => artworkWash && /\burl\(/i.test(background ?? '') ? artworkWash : ''
 
         const resolveBackground = (background) => {
             const isTransparent = !background || /^(?:transparent|rgba\(0,\s*0,\s*0,\s*0\))$/i.test(background.trim())
@@ -2395,7 +2420,7 @@ export class Paginator extends HTMLElement {
             }
             return background
         }
-        return { fallbackBg, hasTexture, resolveBackground }
+        return { fallbackBg, hasTexture, washFor, resolveBackground }
     }
     // Snapshot every input #paintPaginatedBackground needs that stays constant for
     // the duration of a scroll animation: the theme/texture style, the
@@ -2410,7 +2435,7 @@ export class Paginator extends HTMLElement {
         if (!doc?.documentElement) return null
         if (this.noBackground) return null
         if (this.scrolled || this.pageSurfaceBackgrounds) return null
-        const { fallbackBg, hasTexture, resolveBackground } = this.#readBackgroundStyle(doc)
+        const { fallbackBg, hasTexture, washFor, resolveBackground } = this.#readBackgroundStyle(doc)
         const bgRect = this.#background.getBoundingClientRect()
         const containerRect = this.#container.getBoundingClientRect()
         const startEdge = this.#vertical ? 'top' : 'left'
@@ -2420,6 +2445,7 @@ export class Paginator extends HTMLElement {
         const views = this.#sortedViews.map(([, view]) => ({
             size: view.element.getBoundingClientRect()[this.sideProp],
             bg: textureAwareBackground(resolveBackground(view.docBackground), hasTexture),
+            wash: washFor(view.docBackground),
         }))
         return { fallbackBg, hasTexture, bgSize, inset, containerSize, views }
     }
@@ -2454,7 +2480,7 @@ export class Paginator extends HTMLElement {
         const sizeProp = this.#vertical ? 'height' : 'width'
         const crossPosProp = this.#vertical ? 'left' : 'top'
         const crossSizeProp = this.#vertical ? 'width' : 'height'
-        for (const { start, size, bg } of segments) {
+        for (const { start, size, bg, wash } of segments) {
             if (!bg && ctx.hasTexture) continue
             const seg = document.createElement('div')
             seg.style.position = 'absolute'
@@ -2463,6 +2489,7 @@ export class Paginator extends HTMLElement {
             seg.style[crossPosProp] = '0'
             seg.style[crossSizeProp] = '100%'
             paintBookBackground(seg, bg)
+            paintArtworkWash(seg, wash)
             this.#background.appendChild(seg)
         }
     }
@@ -2478,14 +2505,14 @@ export class Paginator extends HTMLElement {
 
         if (this.pageSurfaceBackgrounds && !this.scrolled) {
             if (atPosition !== undefined || this.#isAnimating || this.#touchScrolled) return
-            const { fallbackBg, hasTexture, resolveBackground } = this.#readBackgroundStyle(doc)
+            const { fallbackBg, hasTexture, washFor, resolveBackground } = this.#readBackgroundStyle(doc)
             this.#background.style.background = hasTexture ? '' : fallbackBg
             this.#background.replaceChildren()
             this.#top.style.backgroundColor = hasTexture ? 'transparent' : ''
             for (const [, view] of this.#sortedViews) {
                 syncDocumentBackgroundForFlow(view.document, view.docBackground, false)
                 const artwork = textureAwareBackground(resolveBackground(view.docBackground), hasTexture)
-                view.paintPageSurfaces(artwork)
+                view.paintPageSurfaces(artwork, washFor(view.docBackground))
             }
             return
         }
@@ -2506,7 +2533,7 @@ export class Paginator extends HTMLElement {
             // and the section canvases turn transparent so it shows on both
             // sides of the page column. A failed image load falls back to the
             // outside color painted underneath.
-            const { hasTexture, resolveBackground } = this.#readBackgroundStyle(doc)
+            const { hasTexture, washFor, resolveBackground } = this.#readBackgroundStyle(doc)
             const canvasBg = this.getAttribute('background-color') ?? ''
             const outsideBg = this.getAttribute('scrolled-outside-color') || canvasBg
             const outsideImage = this.getAttribute('scrolled-outside-image') || ''
@@ -2531,6 +2558,7 @@ export class Paginator extends HTMLElement {
                     outsideBg,
                     pageColor,
                     transparentCanvas,
+                    washFor(view.docBackground),
                 )
                 view.element.style.background = ''
                 if (this.pageSurfaceBackgrounds) view.paintPageSurfaces('')
@@ -3863,6 +3891,7 @@ export class Paginator extends HTMLElement {
             if (visibleStart < offset + viewSize - (this.scrolled ? 1 : 0)) {
                 if (index !== this.#primaryIndex) {
                     this.#primaryIndex = index
+            if (this.scrolled) this.#replaceBackground()
                     if (this.hasAttribute('eink') && !this.scrolled) {
                         const position = this.containerPosition
                         let removed = 0
@@ -4234,6 +4263,7 @@ export class Paginator extends HTMLElement {
             const { index, src, data, anchor, onLoad, select } = await promise
             if (!isCurrent() || !Number.isInteger(index)) return
             this.#primaryIndex = index
+            if (this.scrolled) this.#replaceBackground()
             this.#syncA11y()
             const hasFocus = this.#primaryView?.document?.hasFocus()
             if (src) {
@@ -4317,6 +4347,7 @@ export class Paginator extends HTMLElement {
             if (!primaryView?.document || this.#views.get(index) !== primaryView)
                 throw new Error(`Section ${index} lost its view while loading`)
             this.#primaryIndex = index
+            if (this.scrolled) this.#replaceBackground()
             const resolvedAnchor = (typeof anchor === 'function'
                 ? anchor(primaryView.document) : anchor) ?? 0
             await this.scrollToAnchor(resolvedAnchor, select)
@@ -4463,6 +4494,7 @@ export class Paginator extends HTMLElement {
             }
             previousSize = loadedSize
             loaded = true
+            if (this.scrolled) this.#replaceBackground()
             this.dispatchEvent(new CustomEvent('create-overlayer', {
                 detail: {
                     doc: view.document, index,
@@ -4644,6 +4676,7 @@ export class Paginator extends HTMLElement {
             try {
                 const hasFocus = this.#primaryView?.document?.hasFocus()
                 this.#primaryIndex = index
+            if (this.scrolled) this.#replaceBackground()
                 this.#syncA11y()
                 this.#trimDistantViews()
                 // Same stale-view fix as #display below: the target may

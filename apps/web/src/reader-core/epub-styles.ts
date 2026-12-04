@@ -1,4 +1,56 @@
-import { isLightCssColor } from '../lib/color'
+import { hexToHsl, hslToHex, parseHex, relativeLuminance, toHex } from '../lib/color'
+
+function parseExplicitCssColor(value: string): string | null {
+  const normalized = value.trim().toLowerCase()
+  if (normalized === 'white') return '#ffffff'
+  if (normalized === 'black') return '#000000'
+  if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/.test(normalized)) {
+    const [r, g, b] = parseHex(normalized)
+    return toHex(r, g, b)
+  }
+  const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i.exec(normalized)
+  if (!rgb) return null
+  const alphaText = rgb[4]
+  if (alphaText !== undefined) {
+    const alpha = alphaText.endsWith('%') ? Number.parseFloat(alphaText) / 100 : Number.parseFloat(alphaText)
+    if (!Number.isFinite(alpha) || alpha < 0.5) return null
+  }
+  return toHex(Number(rgb[1]), Number(rgb[2]), Number(rgb[3]))
+}
+
+function isExplicitLightColor(value: string): boolean {
+  const hex = parseExplicitCssColor(value)
+  return hex !== null && relativeLuminance(hex) >= 0.5
+}
+
+function adaptDarkThemeTextColor(value: string): string | null {
+  const hex = parseExplicitCssColor(value)
+  if (!hex || relativeLuminance(hex) >= 0.25) return null
+  const { h, s, l } = hexToHsl(hex)
+  if (s < 0.15 || l < 0.12) return `var(--bd-theme-text, ${value.trim()})`
+  return hslToHex(h, Math.min(s, 0.7), 0.72)
+}
+
+function adaptDarkThemeBackground(property: string, value: string): string | null {
+  const trimmed = value.trim()
+  if (property.toLowerCase().startsWith('background-color')) {
+    return isExplicitLightColor(trimmed) ? `var(--bd-theme-bg, ${trimmed})` : null
+  }
+  if (/(?:url|gradient)\s*\(/i.test(trimmed)) {
+    let changed = false
+    const updated = trimmed.replace(
+      /(?<!\w)(#[0-9a-f]{3,6}|rgba?\([^)]+\)|white)\b/gi,
+      (token) => {
+        if (!isExplicitLightColor(token)) return token
+        changed = true
+        return `var(--bd-theme-bg, ${token})`
+      },
+    )
+    return changed ? updated : null
+  }
+  const firstToken = trimmed.split(/\s+/)[0] ?? ''
+  return isExplicitLightColor(firstToken) ? `var(--bd-theme-bg, ${firstToken})` : null
+}
 
 function findCssOpeningBrace(source: string, start: number, end: number): number {
   let quote = ''
@@ -303,12 +355,20 @@ export function transformEpubStylesheet(
     transformed = transformed.replace(/(\d*\.?\d+)vh/gi, (_match, value: string) => `${Number((Number(value) * viewportHeight / 100).toFixed(4))}px`)
   }
   if (options.darkTheme) {
-    transformed = transformed.replace(/(background(?:-color)?\s*:\s*)([^;!}]+?)(\s*!important)?(?=\s*(?:;|}|$))/gi, (match, prefix: string, value: string, important = '') => {
-      const color = value.trim().split(/\s+/)[0] ?? ''
-      return isLightCssColor(color)
-        ? `${prefix}var(--bd-theme-bg, ${color})${important}`
-        : match
-    })
+    transformed = transformed
+      .replace(/(^|[\s;{])(background(?:-color)?\s*:\s*)([^;!}]+?)(\s*!important)?(?=\s*(?:;|}|$))/gi, (match, lead: string, prefix: string, value: string, important = '') => {
+        const adapted = adaptDarkThemeBackground(prefix, value)
+        return adapted ? `${lead}${prefix}${adapted}${important}` : match
+      })
+      .replace(/(^|[\s;{])(color\s*:\s*)([^;!}\n]+?)(\s*!important)?(?=\s*(?:;|}|$))/gi, (match, lead: string, prefix: string, value: string, important = '') => {
+        const adapted = adaptDarkThemeTextColor(value)
+        return adapted ? `${lead}${prefix}${adapted}${important}` : match
+      })
+      .replace(/(^|[\s;{])(text-shadow\s*:\s*)([^;!}]+?)(\s*!important)?(?=\s*(?:;|}|$))/gi, (match, lead: string, prefix: string, value: string, important = '') => {
+        const hasLightShadow = /(?:^|[\s,])(#[0-9a-f]{3,6}|rgba?\([^)]+\)|white)\b/gi.test(value)
+          && Array.from(value.matchAll(/(?:^|[\s,])(#[0-9a-f]{3,6}|rgba?\([^)]+\)|white)\b/gi)).some((m) => isExplicitLightColor(m[1]!))
+        return hasLightShadow ? `${lead}${prefix}none${important}` : match
+      })
   }
   transformed = transformed.replace(/-epub-/gi, '')
   return transformed

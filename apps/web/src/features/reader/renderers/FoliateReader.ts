@@ -2326,6 +2326,7 @@ export class FoliateReader implements BookReader {
   // latest relocate state; the time field refreshes on a minute-aligned timer.
   private marginalConfig: MarginalConfig = DEFAULT_MARGINAL_CONFIG
   private lastTocLabel = ''
+  private lastTocHref = ''
   private lastChapterFraction: number | undefined
   private chapterWordCounts: (number | undefined)[] = []
   private marginalTimer: ReturnType<typeof setTimeout> | null = null
@@ -2414,6 +2415,24 @@ export class FoliateReader implements BookReader {
     })
   }
 
+  private currentChapterWordCount(): number | undefined {
+    if (!this.chapterWordCounts.length || this.currentSectionIndex == null) return undefined
+    if (this.bookFormat === 'epub' && Array.isArray(this.book?.toc) && this.book.toc.length > 0) {
+      if (this.lastTocHref) {
+        const items = this.tocItems()
+        let tocIdx = items.findIndex((item) => item.href === this.lastTocHref)
+        if (tocIdx < 0) {
+          const target = normalizeBookHref(this.lastTocHref)
+          tocIdx = items.findIndex((item) => normalizeBookHref(item.href) === target)
+        }
+        if (tocIdx >= 0) return this.chapterWordCounts[tocIdx]
+      }
+      const sectionIdx = this.aiCorpusSectionIndices().indexOf(this.currentSectionIndex)
+      return sectionIdx >= 0 ? this.chapterWordCounts[sectionIdx] : undefined
+    }
+    return this.chapterWordCounts[this.currentSectionIndex]
+  }
+
   private updateMarginals() {
     if (!this.view?.renderer?.setMarginals) return
     const ctx = {
@@ -2421,9 +2440,7 @@ export class FoliateReader implements BookReader {
       chapterTitle: this.lastTocLabel,
       chapterFraction: this.lastChapterFraction,
       bookFraction: this.lastFraction ?? undefined,
-      chapterWordCount: this.currentSectionIndex != null
-        ? this.chapterWordCounts[this.currentSectionIndex]
-        : undefined,
+      chapterWordCount: this.currentChapterWordCount(),
     }
     try {
       this.view.renderer.setMarginals({
@@ -2820,6 +2837,7 @@ export class FoliateReader implements BookReader {
       atEnd: this.isAtEnd(),
     }
     this.lastTocLabel = tocItem?.label ?? ''
+    this.lastTocHref = typeof tocItem?.href === 'string' ? tocItem.href : ''
     this.lastChapterFraction = chapterFraction
     if (frac != null) this.lastFraction = frac
     this.updateMarginals()

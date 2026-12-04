@@ -560,6 +560,23 @@ describe('transformEpubStylesheet', () => {
     expect(transformed).toContain('overflow: clip !important;')
     expect(transformed).toContain('font-size: max(1.5rem, var(--bd-min-font-size, 8px));')
   })
+
+  it('preserves background-image urls and lifts dark colored text in darkTheme', () => {
+    const css = `
+      body.ver1 { background: #fff url(../Images/ver-back1.png) no-repeat; }
+      body.ver2 { background: url(../Images/ver-back2.png) no-repeat; }
+      h2.head { color: #413245; text-shadow: 0 1px 1px #fff; }
+      span.num { color: #262727; }
+    `
+    const transformed = transformEpubStylesheet(css, 900, 0, 1, { darkTheme: true })
+
+    expect(transformed).toContain('url(../Images/ver-back1.png)')
+    expect(transformed).toContain('var(--bd-theme-bg, #fff)')
+    expect(transformed).toContain('url(../Images/ver-back2.png)')
+    expect(transformed).not.toContain('color: #413245')
+    expect(transformed).toContain('color: var(--bd-theme-text, #262727)')
+    expect(transformed).toContain('text-shadow: none')
+  })
 })
 
 describe('FoliateReader book-style overrides', () => {
