@@ -673,6 +673,42 @@ const makeMarginals = (length, part) => Array.from({ length }, () => {
     return div
 })
 
+// Page geometry as custom properties on the section root. The unprefixed names
+// are the ones the paginator has always published; the `--bd-` aliases are what
+// the reader's injected stylesheet consumes (see
+// apps/web/src/reader-core/epub-styles.ts), so `duokan-bleed` and the image
+// clamps resolve against the same numbers. Both sets must stay in sync.
+export const layoutVars = ({
+    vertical, marginTop, marginRight, marginBottom, marginLeft,
+    sidePaddingLeft, sidePaddingRight, fullWidth, fullHeight,
+    availableWidth, availableHeight,
+}) => {
+    const top = `${vertical ? marginTop * 1.5 : marginTop}px`
+    const right = `${vertical ? marginRight : sidePaddingRight}px`
+    const bottom = `${vertical ? marginBottom * 1.5 : marginBottom}px`
+    const left = `${vertical ? marginLeft : sidePaddingLeft}px`
+    const width = `${Math.trunc(fullWidth)}`
+    const height = `${Math.trunc(fullHeight)}`
+    return {
+        '--page-margin-top': top,
+        '--page-margin-right': right,
+        '--page-margin-bottom': bottom,
+        '--page-margin-left': left,
+        '--full-width': width,
+        '--full-height': height,
+        '--available-width': `${availableWidth}`,
+        '--available-height': `${availableHeight}`,
+        '--bd-page-margin-top': top,
+        '--bd-page-margin-right': right,
+        '--bd-page-margin-bottom': bottom,
+        '--bd-page-margin-left': left,
+        '--bd-full-width': width,
+        '--bd-full-height': height,
+        '--bd-available-width': `${availableWidth}`,
+        '--bd-available-height': `${availableHeight}`,
+    }
+}
+
 const setStyles = (el, styles) => {
     // el is doc.documentElement, which is null while a view's document is blank
     // or detached mid-render/teardown. Nothing to style then.
@@ -701,6 +737,10 @@ class View {
     #layout = {}
     #contentPages = 0
     #bgImageSize = null
+    // elements carrying a `duokan-bleed` (detected once, then trusted) and the
+    // subset whose top bleed was cancelled because they do not open a section
+    #bleeding = new WeakSet()
+    #bleedTopClamped = new WeakSet()
     #disposeDynamicResources
     #cancelLoad = null
     fontReady = Promise.resolve()
@@ -886,25 +926,29 @@ class View {
         const availableHeight = Math.trunc(height - marginTop - marginBottom)
         const sidePaddingLeft = marginLeft / 2 + gap / 2
         const sidePaddingRight = marginRight / 2 + gap / 2
-        setStyles(doc.documentElement, {
-            'padding': vertical
-                ? `${marginTop * 1.5}px 0px ${marginBottom * 1.5}px 0px`
-                : `0px ${sidePaddingRight}px 0px ${sidePaddingLeft}px`,
-            '--page-margin-top': `${vertical ? marginTop * 1.5 : marginTop}px`,
-            '--page-margin-right': `${vertical ? marginRight : sidePaddingRight}px`,
-            '--page-margin-bottom': `${vertical ? marginBottom * 1.5 : marginBottom}px`,
-            '--page-margin-left': `${vertical ? marginLeft : sidePaddingLeft}px`,
-            '--full-width': `${Math.trunc(width)}`,
-            '--full-height': `${Math.trunc(height)}`,
-            '--available-width': `${availableWidth}`,
-            '--available-height': `${availableHeight}`,
-        })
         setStylesImportant(doc.body, {
             [vertical ? 'max-height' : 'max-width']: `${columnWidth}px`,
             'margin': 'auto',
             // Prevent position:absolute/fixed on body from coupling its
             // size to the iframe, which causes diverging expand() loops
             'position': 'static',
+        })
+        const centeredCard = !vertical
+            && doc.body.offsetWidth > 0
+            && doc.body.offsetWidth < width - sidePaddingLeft - sidePaddingRight - 1
+        setStyles(doc.documentElement, {
+            'padding': vertical
+                ? `${marginTop * 1.5}px 0px ${marginBottom * 1.5}px 0px`
+                : `0px ${sidePaddingRight}px 0px ${sidePaddingLeft}px`,
+            ...layoutVars({
+                vertical, marginTop, marginRight, marginBottom, marginLeft,
+                sidePaddingLeft, sidePaddingRight,
+                fullWidth: width, fullHeight: height,
+                availableWidth, availableHeight,
+            }),
+            ...(centeredCard
+                ? { '--bd-page-margin-left': '0px', '--bd-page-margin-right': '0px' }
+                : null),
         })
         this.setImageSize(availableWidth, availableHeight)
         this.expand()
@@ -946,14 +990,12 @@ class View {
             'padding': vertical
                 ? `${marginTop * 1.5}px ${marginRight}px ${marginBottom * 1.5}px ${marginLeft}px`
                 : `${marginTop}px ${sidePaddingRight}px ${marginBottom}px ${sidePaddingLeft}px`,
-            '--page-margin-top': `${vertical ? marginTop * 1.5 : marginTop}px`,
-            '--page-margin-right': `${vertical ? marginRight : sidePaddingRight}px`,
-            '--page-margin-bottom': `${vertical ? marginBottom * 1.5 : marginBottom}px`,
-            '--page-margin-left': `${vertical ? marginLeft : sidePaddingLeft}px`,
-            '--full-width': `${Math.trunc(availableWidth)}`,
-            '--full-height': `${Math.trunc(availableHeight)}`,
-            '--available-width': `${availableWidth}`,
-            '--available-height': `${availableHeight}`,
+            ...layoutVars({
+                vertical, marginTop, marginRight, marginBottom, marginLeft,
+                sidePaddingLeft, sidePaddingRight,
+                fullWidth: availableWidth, fullHeight: availableHeight,
+                availableWidth, availableHeight,
+            }),
         })
         setStylesImportant(doc.body, {
             'max-height': 'none',
@@ -998,32 +1040,55 @@ class View {
         const vertical = this.#vertical
         const doc = this.document
         const pageFullscreen = doc.documentElement.hasAttribute('data-duokan-page-fullscreen')
+        const pageFitwindow = !pageFullscreen && doc.documentElement.hasAttribute('data-duokan-page-fitwindow')
         // The fullscreen treatment pins the image with position:absolute and
         // height:100% so it fills the fixed-height page. That only works in
         // paginated (columnized) mode; in scrolled mode the container height is
         // `auto`, so height:100% resolves to 0 and the cover collapses out of
         // sight (#4379). Apply it only when columnized.
         const applyFullscreen = pageFullscreen && this.#column
+        const applyFitwindow = pageFitwindow && this.#column
+        if (applyFitwindow && doc.body) {
+            setStylesImportant(doc.body, {
+                display: 'flex',
+                'flex-direction': 'column',
+                'justify-content': 'center',
+                'align-items': 'center',
+                'min-height': `${availableHeight}px`,
+            })
+        } else if (pageFitwindow && doc.body) {
+            for (const prop of ['display', 'flex-direction', 'justify-content', 'align-items', 'min-height']) {
+                doc.body.style.removeProperty(prop)
+            }
+        }
         for (const el of doc.body.querySelectorAll('img, svg, video')) {
             // clear previous inline constraints so we read CSS-authored values,
             // not stale pixel values from a previous resize (#3634)
             el.style.removeProperty('max-width')
             el.style.removeProperty('max-height')
             // preserve max size if they are already set in CSS
-            let { maxHeight, maxWidth } = doc.defaultView.getComputedStyle(el)
+            const computed = doc.defaultView.getComputedStyle(el)
+            let { maxHeight, maxWidth } = computed
             if (parseInt(maxWidth) > availableWidth) {
                 maxWidth = `${availableWidth}px`
             }
             if (parseInt(maxHeight) > availableHeight) {
                 maxHeight = `${availableHeight}px`
             }
+            // A `duokan-bleed` element is meant to be wider than the page box, so
+            // the width clamp below has to stand down for it. A top bleed only
+            // pins to the screen edge for an element that opens its section.
+            const bleeding = this.#isBleeding(el, computed)
+            if (bleeding) this.#clampBleedTop(el)
             setStylesImportant(el, {
                 'max-height': vertical
                     ? (maxHeight !== 'none' && maxHeight !== '0px' ? maxHeight : '100%')
                     : `${height - (applyFullscreen ? 0 : (marginTop + marginBottom))}px`,
-                'max-width': vertical
-                    ? `${width - (applyFullscreen ? 0 : (marginLeft + marginRight))}px`
-                    : (maxWidth !== 'none' && maxWidth !== '0px' ? maxWidth : '100%'),
+                'max-width': bleeding
+                    ? 'none'
+                    : vertical
+                        ? `${width - (applyFullscreen ? 0 : (marginLeft + marginRight))}px`
+                        : (maxWidth !== 'none' && maxWidth !== '0px' ? maxWidth : '100%'),
                 'object-fit': 'contain',
                 'page-break-inside': 'avoid',
                 'break-inside': 'avoid',
@@ -1039,11 +1104,22 @@ class View {
                     width: '100%',
                     height: '100%',
                     margin: '0',
-                    // stretch edge-to-edge, ignoring aspect ratio, so the cover
-                    // fills the whole page for full-page render
-                    // (overrides the 'contain' set for all images above)
-                    'object-fit': 'fill',
+                    // fit the page while keeping the aspect ratio; the bars left
+                    // over are filled black, like Duokan's own full-page render
+                    'object-fit': 'contain',
+                    'background-color': '#000',
                 })
+                // a page closer to a 20:9 phone than to a 4:3 print cover uses
+                // the tall `~slim` variant Duokan packs beside the image. The
+                // source can still be deferred on the first paint, so wait for it.
+                const slim = el.getAttribute('data-duokan-slim-src')
+                const current = el.getAttribute('src')
+                if (slim && current) {
+                    if (!el.hasAttribute('data-duokan-src'))
+                        el.setAttribute('data-duokan-src', current)
+                    const src = height / width > 1.7 ? slim : el.getAttribute('data-duokan-src')
+                    if (current !== src) el.setAttribute('src', src)
+                }
                 let ancestor = el.parentElement
                 while (ancestor && ancestor !== doc.body) {
                     setStylesImportant(ancestor, {
@@ -1051,12 +1127,23 @@ class View {
                         height: '100%',
                         margin: '0',
                         padding: '0',
+                        // a positioned wrapper (from a bleed or book style) would
+                        // become the containing block of the pinned image, whose
+                        // height:100% then resolves against a zero-height box and
+                        // the cover vanishes
+                        position: 'static',
                     })
                     ancestor = ancestor.parentElement
                 }
                 if (el.localName === 'svg') {
-                    el.setAttribute('preserveAspectRatio', 'none')
+                    el.setAttribute('preserveAspectRatio', 'xMidYMid meet')
                 }
+            } else if (applyFitwindow) {
+                setStylesImportant(el, {
+                    width: 'auto',
+                    height: 'auto',
+                    margin: 'auto',
+                })
             } else if (pageFullscreen) {
                 // Scrolled mode for a fullscreen-cover doc: undo any absolute
                 // pinning left over from a previous paginated render so the
@@ -1065,18 +1152,56 @@ class View {
                 // the stale position:absolute/height:100% and the cover stays
                 // collapsed.
                 doc.documentElement.style.removeProperty('position')
-                for (const prop of ['position', 'inset', 'width', 'height', 'margin']) {
+                for (const prop of ['position', 'inset', 'width', 'height', 'margin', 'background-color']) {
                     el.style.removeProperty(prop)
                 }
+                const original = el.getAttribute('data-duokan-src')
+                if (original) el.setAttribute('src', original)
                 let ancestor = el.parentElement
                 while (ancestor && ancestor !== doc.body) {
-                    for (const prop of ['width', 'height', 'margin', 'padding']) {
+                    for (const prop of ['width', 'height', 'margin', 'padding', 'position']) {
                         ancestor.style.removeProperty(prop)
                     }
                     ancestor = ancestor.parentElement
                 }
             }
         }
+    }
+    // `duokan-bleed` enlarges an element past the page box; the stylesheet marks
+    // it with `--bd-bleed` and the negative margin confirms the marker belongs
+    // to this element rather than to an ancestor (custom properties inherit).
+    #isBleeding(el, computed) {
+        if (this.#bleeding.has(el)) return true
+        if (!computed.getPropertyValue('--bd-bleed').trim()) return false
+        const negative = ['marginTop', 'marginLeft', 'marginRight']
+            .some(side => Number.parseFloat(computed[side]) < -0.5)
+        if (!negative) return false
+        this.#bleeding.add(el)
+        return true
+    }
+    // Duokan pins a bleeding element to the screen edge, which leaves no space
+    // above it at all. Only an element that opens its section can do that; a
+    // mid-page negative top margin would drag the image over the content (or the
+    // previous page) above it, so it degrades to plain zero spacing.
+    #clampBleedTop(el) {
+        if (this.#opensSection(el)) {
+            if (this.#bleedTopClamped.has(el)) {
+                el.style.removeProperty('margin-top')
+                this.#bleedTopClamped.delete(el)
+            }
+            return
+        }
+        this.#bleedTopClamped.add(el)
+        setStylesImportant(el, { 'margin-top': '0px' })
+    }
+    #opensSection(el) {
+        const { body } = this.document
+        let node = el
+        while (node && node !== body) {
+            if (node.previousElementSibling) return false
+            node = node.parentElement
+        }
+        return node === body
     }
     get #zoom() {
         // Safari does not zoom the client rects, while Chrome, Edge and Firefox does

@@ -164,7 +164,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     const bounded = (value, low, high, fallback) => Number.isFinite(value) ? Math.max(low, Math.min(high, value)) : fallback
     const fontSize = bounded(layout.fontSize, 12, 64, 20)
     const lineHeight = bounded(layout.lineHeight, 1, 3, 1.6)
-    const scrolling = layout.readingMode === 'scroll'
+    const scrolling = layout.readingMode === 'scroll' || Boolean(reader.book?.rendition?.duokanVerticalComic)
     const background = scrolling ? (pageBg ?? bg) : bg
     const outside = scrolling ? (outsideBg ?? bg) : bg
     document.documentElement.style.backgroundColor = outside
@@ -200,7 +200,8 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     lastFootnoteAppearance = currentThemeState
     const styles = `${fontFaces.join('\n')}
       html { background-color: ${background} !important; ${wallpaperCss} font-size: ${fontSize}px !important;
-        --bd-font-size: ${fontSize}px; --bd-min-font-size: 8px; --bd-theme-bg: ${background}; --bd-theme-text: ${fg}; --bd-font-weight: ${layout.fontWeight}; }
+        --bd-font-size: ${fontSize}px; --bd-min-font-size: 8px; --bd-theme-bg: ${background}; --bd-theme-text: ${fg}; --bd-font-weight: ${layout.fontWeight};
+        --bd-body-padding-top: ${scrolling ? `clamp(0px, ${vertical}px, 25vh)` : '0px'}; --bd-body-padding-left: ${scrolling ? `min(${inset}px, 20vw)` : '0px'}; --bd-body-padding-right: ${scrolling ? `min(${inset}px, 20vw)` : '0px'}; }
       body { background: transparent !important; color: ${fg} !important; font-size: ${fontSize}px !important; font-weight: ${layout.fontWeight};
         -webkit-text-size-adjust: none; text-size-adjust: none; }
       body { line-height: ${lineHeight}; ${fontFamily ? `font-family: ${fontFamily};` : ''} }
@@ -221,6 +222,18 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
         display: none !important; visibility: hidden !important; max-width: 0 !important; max-height: 0 !important; }` : ''}
       [data-bd-footnote-marker]::after { content: '※'; }
       [data-bd-inline-footnote] { cursor: pointer; }
+      .duokan-image-gallery {
+        display: flex !important; flex-direction: row !important; overflow-x: auto !important;
+        scroll-snap-type: x mandatory !important; gap: 12px !important; -webkit-overflow-scrolling: touch;
+      }
+      .duokan-image-gallery-cell {
+        flex: 0 0 100% !important; scroll-snap-align: center !important; box-sizing: border-box !important;
+        height: calc(var(--bd-available-height, 100%) * 1px);
+      }
+      .duokan-image-gallery-cell img { height: 90%; }
+      p.duokan-image-maintitle, p.duokan-image-subtitle {
+        font-size: 0.8em; opacity: 0.72; text-align: center; text-indent: 0; margin-top: 0.35em;
+      }
       ${forceFont && fontFamily ? `body *:not(pre, code, kbd):not(pre *, code *, kbd *) { font-family: ${fontFamily} !important; }` : ''}
       ${forceLayout ? `p, li, blockquote, dd { letter-spacing: ${layout.letterSpacing}px !important;
         text-indent: ${layout.indent}em !important; margin-top: 0 !important; margin-bottom: ${layout.paragraphSpacing}em !important;
@@ -339,6 +352,18 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
         display: none !important; visibility: hidden !important; max-width: 0 !important; max-height: 0 !important; }` : ''}
         [data-bd-footnote-marker]::after { content: '※'; }
         [data-bd-inline-footnote] { cursor: pointer; }
+      .duokan-image-gallery {
+        display: flex !important; flex-direction: row !important; overflow-x: auto !important;
+        scroll-snap-type: x mandatory !important; gap: 12px !important; -webkit-overflow-scrolling: touch;
+      }
+      .duokan-image-gallery-cell {
+        flex: 0 0 100% !important; scroll-snap-align: center !important; box-sizing: border-box !important;
+        height: calc(var(--bd-available-height, 100%) * 1px);
+      }
+      .duokan-image-gallery-cell img { height: 90%; }
+      p.duokan-image-maintitle, p.duokan-image-subtitle {
+        font-size: 0.8em; opacity: 0.72; text-align: center; text-indent: 0; margin-top: 0.35em;
+      }
         ${themeState.forceFont && themeState.fontFamily ? `body *:not(pre, code, kbd):not(pre *, code *, kbd *) { font-family: ${themeState.fontFamily} !important; }` : ''}
       `)
     },

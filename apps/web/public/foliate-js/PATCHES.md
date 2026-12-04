@@ -120,6 +120,7 @@
    - 需求：向 XHTML 根节点提供 `--bd-page-margin-*`、`--bd-full-width/height`、`--bd-available-width/height`、`--bd-page-break-margin`，供 `duokan-bleed` 和旧分页 CSS 使用。
    - 不能只放适配层：变量值来自每次 columnize/expand 的真实 iframe 尺寸，必须在文档重排前写入。
    - 影响/验证：普通流图片、出血和旧 `page-break-after`；Reader style transform tests、复杂 CSS 浏览器验收。
+   - 实现（2026-12-04）：导出 `layoutVars()` 作为唯一来源，一次产出无前缀（`--page-margin-*`、`--full-*`、`--available-*`，历史消费者）与 `--bd-*` 两套值，`#scrolled`/`#columnize` 两处 `setStyles` 都 spread 它。此前只有无前缀一套被真正写入，`--bd-*` 从未声明，导致注入样式里的出血负 margin 与图片适窗高度全部退化成 0 / 无效值。两套必须同步，改动时只改 `layoutVars()`。
 
 9. **`paginator.js` / `#demoteUnfragmentableBoxes` 与 body static**
    - 需求：超高 `inline-block/inline-flex/inline-grid/inline-table` 降级为可分页 display，body 避免 absolute layout 造成 expand 循环。
@@ -392,6 +393,33 @@
     - 实现：`nodeToParts` 开头拦截"元素容器 + 非空 offset"：下钻到 `childNodes[offset]` 以 offset 0 编码（指向子元素之后即越过末尾时，编码最后一个子节点的末尾）；空元素无子节点时退化为纯元素步。文本容器路径不变。
     - 影响/验证：影响所有 `fromRange` 产物（书签、视口范围定位、任何元素边界 Range）；`epubcfi-element-container.test.ts` 覆盖 setStartBefore/setEndAfter/空元素往返解析，cfi-overlap 与全量 Web 测试保持通过。历史数据中已丢失位置的 `,/4,...` 形态 CFI 无法恢复，需要用户重建书签。
 
+### 2.5 多看（Duokan）扩展适配（2026-12-04）
+
+30. **`paginator.js` / `duokan-bleed` 出血元素逃出页宽钳制与页中 top 退化**
+    - 对应版本：Upstream `foliate-js` submodule `74d8022c3700ea76088afd58c3ae6dabfcaf2cc4` 的 `View.setImageSize`。
+    - 根因：`setImageSize` 会把每张图的 `max-width` 夹到可用页宽，而出血图的定义就是宽于页宽（`epub-styles.ts` 已把它写成 `calc(100% + 页边距)`），钳制会把补偿吃掉；另一侧，作者规则里只要带 `duokan-bleed: …top…`，负 `margin-top` 在分页模式下会把页中图片拖进上一页压住正文。多看只在元素位于屏幕顶端时才真正顶格。
+    - 需求：出血元素不受页宽钳制；`top` 出血只在元素位于 section 起始位置时生效，页中退化为零间距；判断要廉价，且不能被自定义属性继承误导。
+    - 不能只放适配层：`max-width` 是核心逐元素写在 inline style 上的 `!important`，宿主 CSS 压不过；section 起始位置与重排时机也只有核心知道。
+    - 做法：`epub-styles.ts` 命中 bleed 时写 `--bd-bleed: 1`；`#isBleeding` 要求「读到 `--bd-bleed` **且** 自身某个 margin 为负」双重确认（自定义属性会继承给后代，只看标记会误判）；`#opensSection` 沿 `firstElementSibling` 链走到 body 判断是否开篇，`#clampBleedTop` 用 WeakSet 记住被降级的元素，重排时若位置变了会撤销降级。
+    - 影响/验证：只影响带 `duokan-bleed` 的图片/块，不改变普通图片、CFI 或正文顺序；`foliate-paginator.test.ts` 覆盖 `#isBleeding`/`#clampBleedTop`/`#opensSection` 与 `max-width: none`，`foliate-reader-load.test.ts` 覆盖转换产物。
+
+31. **`paginator.js` + `epub.js` / 全屏封面等比留黑、祖先定位归零、`cover~slim` 长屏换图**
+    - 对应版本：Upstream `foliate-js` submodule `74d8022c3700ea76088afd58c3ae6dabfcaf2cc4` 的 `View.setImageSize` 与 `Loader.loadReplaced`。
+    - 根因：上游全屏分支用 `object-fit: fill` 把封面拉满，4:3 封面铺到 20:9 屏幕上会变形；同时不给祖先归零 `position`，一旦祖先带定位（书籍 CSS 或出血处理留下的），绝对定位的封面 `height: 100%` 就相对高度为 0 的包裹层解析，整页空白（Readest #5263 同因）。另外多看为长屏设备在旁边放了 `cover~slim.jpg`，上游不认。
+    - 需求：封面等比铺满、留白填黑、任意祖先定位下不塌陷；细长屏幕（高宽比 > 1.7）自动换用 `~slim` 变体，并能在滚动模式回退时还原。
+    - 不能只放适配层：`object-fit`/`position` 是核心逐元素 inline `!important`；`~slim` 需要在 href 被改写成 blob URL **之前**、在同一份 zip 上探测。
+    - 做法：`object-fit: contain` + `background-color: #000`，SVG `xMidYMid meet`，祖先循环补 `position: static`；`Loader.loadItem` 增加第 4 参 `options`，spine 侧只在 `properties` 含 `duokan-page-fullscreen` 时置 `duokanFullscreen`，`loadReplaced` 在替换 href 前把 `x.ext` 试成 `x~slim.ext`（`loadHref` 对缺失条目会回显原 href，用 `url !== slimHref && url !== original` 排除），结果写 `data-duokan-slim-src`；`paginator` 按 `height / width > 1.7` 换图，原图存 `data-duokan-src` 供滚动回退还原。
+    - 影响/验证：只影响全屏封面章节，非全屏章节零额外请求（比 Readest 的全量探测更省）；`foliate-paginator.test.ts` 覆盖 `contain`/黑底/祖先 `static`/`meet`/slim 阈值与还原清理，`epub-compatibility.test.ts` 与真实样书需确认 slim 命中。
+    - 已知限制：首帧若图片仍处于延迟加载（只有 `data-bd-deferred-src`），本次跳过换图，等 `src` 注入后的下一次布局才切。
+
+32. **`tts.js` / 隐藏注释正文不参与朗读**
+    - 对应版本：Upstream `foliate-js` submodule `74d8022c3700ea76088afd58c3ae6dabfcaf2cc4` 的 `TTS` legacy 遍历。
+    - 根因：阅读器用 `display:none` 隐藏多看弹注容器与 EPUB3 注释 aside，但 legacy 遍历只按标签排除 `script/style/[hidden]/aria-hidden/inert`，不看 `display`。多看书几乎每条注释都是独立正文，结果是每章末尾把整章注文念一遍；章节字数与搜索结果同样被污染。
+    - 需求：注释正文与作者内联隐藏内容不进朗读；判定要廉价（大书几千条注释），不能逐节点 `getComputedStyle`。
+    - 不能只放适配层：句块枚举、SSML mark 与 Range 都由核心创建，宿主在拿到句子时已经晚了。
+    - 做法：新增 `hidden-content.js`（`HIDDEN_CONTENT_SELECTOR` / `isHiddenContent` / `isHiddenContentNode`），纯选择器 + 一次 `closest()`；`tts.js` 把它并入 `SKIP_ANCESTORS`，并在 `getBlocks` 里对块级节点额外判 `isHiddenContent`，避免隐藏块与相邻块合并成一句。宿主 `book-search.ts` 的 `isContentTextNode` 复用同一判定（搜索与章节文本/字数）。
+    - 影响/验证：不改变可见正文的句子边界与 CFI；`tts.test.ts` 与 `book-search.test.ts` 覆盖 `.duokan-footnote-content`、`aside[epub|type~=footnote]`、`[hidden]`、内联 `display:none`；`alt` 内联注（`footnotes.js` 的 `img alt` 路径）不受影响。
+
 ## 3. Bookdock 宿主适配（不属于第二套核心）
 
 这些行为保留在 `apps/web/src/features/reader/renderers/FoliateReader.ts`，不再复制进旧 renderer：
@@ -437,3 +465,4 @@
 - Sample EPUB（本地未入库的大体积真实书样本）：archive ~17 MB；OPF `OEBPS/content.opf`；server parser 776 chapters；first spine chapter `OEBPS/Text/cover.xhtml`，first non-cover TOC entry `版权声明`；cover ~1.5 MB, JPEG signature and `image/jpeg`.
 - Sample resource scan：manifest 791 items；2/2 CSS loaded；9/9 declared images loaded；CSS references include 5 missing font files, 5 missing decorative images and missing `regular.css`—these are explicit optional/missing-resource fallback cases in the sample, not parser failures.
 - Browser visual/interaction comparison with upstream baseline remains `[B]` and must be performed by the user.
+- 2026-12-04 多看适配（§2.5）：`foliate-reader-load`、`foliate-paginator`、`book-search`、`tts` 四个定向套件 194 例通过；`pnpm --filter @bookdock/web typecheck`、`pnpm lint` 通过。本轮按用户要求未跑全量测试。出血、全屏封面与 slim 换图的真机/浏览器观感对照仍为 `[B]`（建议样本：`D:\Download\重生之官道.epub`，以及 `duokan-epub` skill 生成带 `--head-pic` 的样书）。

@@ -16,6 +16,7 @@ const parseXhtml = (markup: string) =>
   new DOMParser().parseFromString(markup, 'application/xhtml+xml')
 
 const XHTML_HEAD = '<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body>'
+const XHTML_EPUB_HEAD = '<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>'
 const XHTML_TAIL = '</body></html>'
 
 describe('extractChapterText', () => {
@@ -46,6 +47,23 @@ describe('extractChapterText', () => {
   it('returns empty text for a document without body', () => {
     const doc = parseXhtml('<html xmlns="http://www.w3.org/1999/xhtml"></html>')
     expect(extractChapterText(doc)).toEqual({ text: '', nodeLengths: [] })
+  })
+
+  it('leaves out note bodies the reader never shows in the flow', () => {
+    const doc = parseXhtml(`${XHTML_EPUB_HEAD}
+      <p>正文</p>
+      <ol class="duokan-footnote-content"><li class="duokan-footnote-item"><p>多看注释</p></li></ol>
+      <aside epub:type="footnote"><p>尾注正文</p></aside>
+      <div class="epubtype-footnote"><p>标准脚注</p></div>
+      <p>可见<span style="display: none">内联隐藏</span><span aria-hidden="true">装饰</span></p>
+      ${XHTML_TAIL}`)
+    const { text } = extractChapterText(doc)
+
+    expect(text).toContain('正文')
+    expect(text).toContain('可见')
+    for (const hidden of ['多看注释', '尾注正文', '标准脚注', '内联隐藏', '装饰']) {
+      expect(text).not.toContain(hidden)
+    }
   })
 })
 

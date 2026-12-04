@@ -361,3 +361,63 @@ describe('foliate paginator renderer contract', () => {
     expect(top.style.getPropertyValue('--_background-color')).toBe('#E6D6B4')
   })
 })
+
+describe('foliate paginator Duokan layout contract', () => {
+  let layoutVars: typeof import('../../public/foliate-js/paginator.js').layoutVars
+
+  beforeAll(async () => {
+    vi.stubGlobal('ResizeObserver', ResizeObserverStub)
+    ;({ layoutVars } = await import('../../public/foliate-js/paginator.js'))
+  })
+
+  it('publishes the reader geometry under both the plain and the --bd- names', () => {
+    const vars = layoutVars({
+      vertical: false,
+      marginTop: 40, marginRight: 30, marginBottom: 50, marginLeft: 20,
+      sidePaddingLeft: 24, sidePaddingRight: 34,
+      fullWidth: 800, fullHeight: 1200,
+      availableWidth: 750, availableHeight: 1110,
+    })
+
+    expect(vars['--page-margin-top']).toBe('40px')
+    expect(vars['--bd-page-margin-top']).toBe(vars['--page-margin-top'])
+    expect(vars['--page-margin-left']).toBe('24px')
+    expect(vars['--bd-page-margin-left']).toBe(vars['--page-margin-left'])
+    expect(vars['--bd-page-margin-right']).toBe(vars['--page-margin-right'])
+    expect(vars['--bd-page-margin-bottom']).toBe(vars['--page-margin-bottom'])
+    expect(vars['--bd-full-width']).toBe('800')
+    expect(vars['--bd-full-height']).toBe('1200')
+    expect(vars['--bd-available-width']).toBe('750')
+    expect(vars['--bd-available-height']).toBe('1110')
+  })
+
+  it('fits a fullscreen cover without distorting it and fills the bars with black', () => {
+    expect(paginatorSource).toContain("'object-fit': 'contain'")
+    expect(paginatorSource).not.toContain("'object-fit': 'fill'")
+    expect(paginatorSource).toContain("'background-color': '#000'")
+    // ancestors must not stay positioned: their height:0 would collapse the
+    // pinned cover and the page renders empty
+    expect(paginatorSource).toContain("position: 'static'")
+    expect(paginatorSource).toContain("el.setAttribute('preserveAspectRatio', 'xMidYMid meet')")
+    expect(paginatorSource).toContain("['position', 'inset', 'width', 'height', 'margin', 'background-color']")
+  })
+
+  it('swaps in the tall ~slim cover variant only for tall pages', () => {
+    expect(paginatorSource).toContain("el.getAttribute('data-duokan-slim-src')")
+    expect(paginatorSource).toContain('height / width > 1.7')
+    expect(paginatorSource).toContain("el.setAttribute('data-duokan-src'")
+  })
+
+  it('lets a bleeding image escape the page-width clamp and only bleeds the top at a section start', () => {
+    expect(paginatorSource).toContain('#isBleeding(el, computed)')
+    expect(paginatorSource).toContain('#clampBleedTop(el)')
+    expect(paginatorSource).toContain('#opensSection(el)')
+    expect(paginatorSource).toContain("'max-width': bleeding")
+  })
+
+  it('centers duokan-page-fitwindow illustrations in paginated mode and cleans up in scrolled mode', () => {
+    expect(paginatorSource).toContain("doc.documentElement.hasAttribute('data-duokan-page-fitwindow')")
+    expect(paginatorSource).toContain("'justify-content': 'center'")
+    expect(paginatorSource).toContain("['display', 'flex-direction', 'justify-content', 'align-items', 'min-height']")
+  })
+})

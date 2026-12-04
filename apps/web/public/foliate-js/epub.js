@@ -961,7 +961,7 @@ export class Loader {
         this.#children.delete(parent)
     }
     // load manifest item, recursively loading all resources as needed
-    async loadItem(item, parents = [], signal) {
+    async loadItem(item, parents = [], signal, options) {
         this.assertReadable()
         if (signal?.aborted) throw signal.reason ?? new DOMException('Reader resource request was cancelled', 'AbortError')
         if (!item) return null
@@ -982,7 +982,7 @@ export class Loader {
             (isScript || [MIME.XHTML, MIME.HTML, MIME.CSS, MIME.SVG].includes(mediaType))
             // prevent circular references
             && parents.every(p => p !== href)
-        if (shouldReplace) return this.loadReplaced(item, parents, signal)
+        if (shouldReplace) return this.loadReplaced(item, parents, signal, options)
         // NOTE: this can be replaced with `Promise.try()`
         const blob = await Promise.resolve().then(() => this.loadBlob(href, mediaType, signal))
         if (!blob) return null
@@ -1159,7 +1159,7 @@ export class Loader {
             this.#releaseChildren(parent)
         }
     }
-    async loadReplaced(item, parents = [], signal) {
+    async loadReplaced(item, parents = [], signal, options) {
         const { href, mediaType } = item
         const parent = parents.at(-1)
         let str = ''
@@ -1205,6 +1205,23 @@ export class Loader {
                             child.target, replacedData))
                     }
                     child = child.nextSibling
+                }
+            }
+            // A Duokan full-page render packs a taller variant beside the image
+            // (`cover~slim.jpg` next to `cover.jpg`) for screens closer to a
+            // phone than to a printed page. Probe it here, where the authored
+            // href is still known, and let the paginator swap it in by aspect
+            // ratio. Only fullscreen sections pay for the extra lookup.
+            if (options?.duokanFullscreen) {
+                for (const el of doc.querySelectorAll('img[src], img[data-bd-deferred-src]')) {
+                    const original = el.getAttribute('src')
+                        ?? el.getAttribute('data-bd-deferred-src')
+                    const slimHref = original?.replace(/(\.\w+)$/, '~slim$1')
+                    if (!slimHref || slimHref === original) continue
+                    const url = await this.loadHref(slimHref, href, parents, undefined, signal)
+                    // loadHref echoes the href back when the archive has no entry
+                    if (url !== slimHref && url !== original)
+                        el.setAttribute('data-duokan-slim-src', url)
                 }
             }
             // replace hrefs (excluding anchors)
@@ -1435,7 +1452,9 @@ ${doc.querySelector('parsererror').innerText}`)
             }
             return {
                 id: item.href,
-                load: signal => this.#loader.loadItem(item, [], signal),
+                load: signal => this.#loader.loadItem(item, [], signal, {
+                    duokanFullscreen: properties.includes('duokan-page-fullscreen'),
+                }),
                 unload: () => this.#loader.unloadItem(item),
                 loadText: () => this.#loader.loadText(item.href),
                 loadContent: signal => this.#loader.loadItemXHTMLContent(item, [], signal),
@@ -1496,6 +1515,14 @@ ${doc.querySelector('parsererror').innerText}`)
             if (displayOptions.openToSpread === 'false') this.sections
                 .find(section => section.linear !== 'no').pageSpread ??=
                     this.dir === 'rtl' ? 'left' : 'right'
+        }
+        const $duokanExtension = await this.#loadXML('META-INF/duokan-extension.xml')
+        if ($duokanExtension) {
+            const layout = $duokanExtension.querySelector('layout')?.textContent?.trim()
+                ?? $duokanExtension.documentElement?.getAttribute('layout')?.trim()
+            if (layout?.toLowerCase() === 'vertical-comic') {
+                this.rendition.duokanVerticalComic = true
+            }
         }
         return this
     }

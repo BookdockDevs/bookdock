@@ -1,4 +1,5 @@
 import { textWalker as defaultTextWalker } from './text-walker.js'
+import { HIDDEN_CONTENT_SELECTOR, isHiddenContent } from './hidden-content.js'
 
 const NS = {
     XML: 'http://www.w3.org/XML/1998/namespace',
@@ -152,10 +153,15 @@ const isLegacyLocalLink = href => {
     return !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)
 }
 
+// Ancestors whose text never belongs to the narration. `HIDDEN_CONTENT_SELECTOR`
+// carries the note bodies the reader hides with `display:none` (Duokan popup
+// notes, EPUB3 footnote asides) plus authored inline hiding.
+const SKIP_ANCESTORS = `script, style, noscript, template, [inert], [cfi-inert], [data-tts-skip], ${HIDDEN_CONTENT_SELECTOR}`
+
 const shouldSkipLegacyTextNode = node => {
     const parent = node.parentElement
     if (!parent) return false
-    if (parent.closest('script, style, noscript, template, [hidden], [aria-hidden="true"], [inert], [cfi-inert], [data-tts-skip]')) return true
+    if (parent.closest(SKIP_ANCESTORS)) return true
     const anchor = parent.closest('a')
     return !!anchor && isLegacyLocalLink(anchor.getAttribute('href'))
 }
@@ -341,7 +347,7 @@ function* getBlocks(doc, nodeFilter) {
         // so its text doesn't leak into the adjacent block. Inline rejects are
         // left to the text walker in getFragmentWithMarks().
         if (blockTags.has(name)
-                && nodeFilter?.(node) === NodeFilter.FILTER_REJECT) {
+                && (nodeFilter?.(node) === NodeFilter.FILTER_REJECT || isHiddenContent(node))) {
             sawSkipped = true
             if (last) {
                 last.setEndBefore(node)

@@ -384,8 +384,8 @@ describe('transformEpubStylesheet', () => {
     expect(transformed).toContain('width: 100%; max-width: var(--bd-available-width, 100%); box-sizing: border-box;')
     expect(transformed).toContain('overflow: clip !important;')
     expect(transformed).toContain('margin-bottom: var(--bd-page-break-margin, 100vh);')
-    expect(transformed).toContain('margin-left: calc(-1 * var(--bd-page-margin-left, 0px)) !important;')
-    expect(transformed).toContain('margin-right: calc(-1 * var(--bd-page-margin-right, 0px)) !important;')
+    expect(transformed).toContain('margin-left: calc(-1 * calc(var(--bd-page-margin-left, 0px) + var(--bd-body-padding-left, 0px))) !important;')
+    expect(transformed).toContain('margin-right: calc(-1 * calc(var(--bd-page-margin-right, 0px) + var(--bd-body-padding-right, 0px))) !important;')
     expect(transformed).toContain('.title { font-size: max(1.5rem, var(--bd-min-font-size, 8px)); }')
     expect(transformed).toContain('.note { font-size: max(1rem, var(--bd-min-font-size, 8px)); }')
     expect(transformed).toContain('.small { font-size: max(0.875rem, var(--bd-min-font-size, 8px)); }')
@@ -393,6 +393,53 @@ describe('transformEpubStylesheet', () => {
     expect(transformed).toContain('font-family: var(--bd-sans-serif, sans-serif);')
     expect(transformed).toContain('.safe { width: 800px; }')
     expect(transformed).toContain('@font-face { font-family: Reader; src: url(font.woff2); }')
+  })
+
+  it('overrides the authored margin of a duokan-bleed element instead of adding to it', () => {
+    const transformed = transformEpubStylesheet(
+      'img.head-pic { width: 100%; margin-top: 0.5em; duokan-bleed: lefttopright }',
+      900,
+    )
+
+    expect(transformed).toContain('margin-top: calc(-1 * calc(var(--bd-page-margin-top, 0px) + var(--bd-body-padding-top, 0px))) !important;')
+    expect(transformed).toContain('margin-left: calc(-1 * calc(var(--bd-page-margin-left, 0px) + var(--bd-body-padding-left, 0px))) !important;')
+    expect(transformed).toContain('margin-right: calc(-1 * calc(var(--bd-page-margin-right, 0px) + var(--bd-body-padding-right, 0px))) !important;')
+    // Duokan ignores the authored margin when bleeding, so the appended
+    // declaration has to land after it and win the cascade
+    expect(transformed.indexOf('margin-top: calc(-1 * calc(var(--bd-page-margin-top, 0px) + var(--bd-body-padding-top, 0px)))'))
+      .toBeGreaterThan(transformed.indexOf('margin-top: 0.5em'))
+    expect(transformed).toContain('width: calc(100% + calc(var(--bd-page-margin-left, 0px) + var(--bd-body-padding-left, 0px)) + calc(var(--bd-page-margin-right, 0px) + var(--bd-body-padding-right, 0px))) !important;')
+    // a positioned element would become the containing block of a full-page cover
+    expect(transformed).not.toContain('position: relative')
+    expect(transformed).toContain('--bd-bleed: 1;')
+  })
+
+  it('widens only the sides a duokan-bleed rule names', () => {
+    const left = transformEpubStylesheet('.plate { duokan-bleed: left }', 900)
+
+    expect(left).toContain('width: calc(100% + calc(var(--bd-page-margin-left, 0px) + var(--bd-body-padding-left, 0px)) + 0px) !important;')
+    expect(left).not.toContain('margin-right: calc(-1')
+  })
+
+  it('maps Duokan DK-* font names to cross-platform serif/kaiti/fangsong/sans fallbacks', () => {
+    const css = `
+      body { font-family: "DK-SONGTI", sans-serif; }
+      p.kt { font-family: "DK-KAITI", serif; }
+      p.fs { font-family: "DK-FANGSONG", serif; }
+      p.ht { font-family: "DK-XIHEITI", sans-serif; }
+    `
+    const out = transformEpubStylesheet(css, 390, 844, 1)
+    expect(out).toContain('"DK-SONGTI", "Songti SC", "STSong", "SimSun", var(--bd-serif, serif)')
+    expect(out).toContain('"DK-KAITI", "Kaiti SC", "STKaiti", "KaiTi", var(--bd-serif, serif)')
+    expect(out).toContain('"DK-FANGSONG", "FangSong", "STFangsong", var(--bd-serif, serif)')
+    expect(out).toContain('"DK-XIHEITI", "PingFang SC", "Microsoft YaHei", var(--bd-sans-serif, sans-serif)')
+  })
+
+  it('ignores bleed sides the spec does not define', () => {
+    const transformed = transformEpubStylesheet('.plate { duokan-bleed: bottom }', 900)
+
+    expect(transformed).not.toContain('margin-bottom: calc(-1')
+    expect(transformed).not.toContain('--bd-bleed')
   })
 
   it('transforms nested media rules without corrupting the at-rule', () => {

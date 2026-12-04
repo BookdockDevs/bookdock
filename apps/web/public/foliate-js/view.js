@@ -500,14 +500,20 @@ export class View extends HTMLElement {
         } catch (e) {
             console.warn(e)
         }
+        const duokanContainer = image.closest('.duokan-image-single, .duokan-image-gallery-cell, figure')
+        const duokanCaption = duokanContainer
+            ? [
+                duokanContainer.querySelector('.duokan-image-maintitle')?.textContent?.trim(),
+                duokanContainer.querySelector('.duokan-image-subtitle')?.textContent?.trim(),
+            ].filter(Boolean).join(' — ')
+            : ''
         return {
             sectionIndex: index,
             cfi,
             src,
             alt: image.getAttribute('alt')
-                ?? image.closest('figure')?.querySelector('figcaption')?.textContent?.trim()
-                ?? '',
-            title: image.getAttribute('title') ?? '',
+                ?? (duokanCaption || image.closest('figure')?.querySelector('figcaption')?.textContent?.trim() || ''),
+            title: image.getAttribute('title') || duokanCaption,
             kind: svgImage ? 'svg-image' : 'image',
         }
     }

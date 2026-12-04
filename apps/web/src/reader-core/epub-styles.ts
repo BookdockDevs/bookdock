@@ -197,24 +197,36 @@ export function transformEpubStylesheet(
       declarations.push('margin-bottom: var(--bd-page-break-margin, 100vh);')
     }
 
-    const bleedDirections: string[] = []
-    for (const direction of ['top', 'bottom', 'left', 'right']) {
-      const hasBleed = new RegExp(`duokan-bleed\\s*:\\s*[^;]*${direction}[^;]*;`, 'i').test(block)
-      if (hasBleed && !new RegExp(`margin-${direction}\\s*:`, 'i').test(block)) {
-        bleedDirections.push(direction)
-        declarations.push(`margin-${direction}: calc(-1 * var(--bd-page-margin-${direction}, 0px)) !important;`)
+    // `duokan-bleed` is a Duokan-only shorthand whose value concatenates the
+    // sides it applies to (`lefttopright`, `topright`, ...; there is no
+    // `bottom`). Duokan ignores the author's margin on those sides and pins the
+    // element to the screen edge, so the translation drops the authored margin
+    // and offsets by the page margin in a single declaration instead of adding
+    // to whatever the book asked for.
+    const bleedValue = /(?:^|[;{])\s*duokan-bleed\s*:\s*([^;}]*)/i.exec(block)?.[1]?.toLowerCase() ?? ''
+    const bleedSides = (['top', 'left', 'right'] as const)
+      .filter((side) => bleedValue.includes(side))
+    if (bleedSides.length > 0) {
+      const horizontal = bleedSides.includes('left') || bleedSides.includes('right')
+      const bleedOffset = (side: 'top' | 'left' | 'right') =>
+        `calc(var(--bd-page-margin-${side}, 0px) + var(--bd-body-padding-${side}, 0px))`
+      for (const side of bleedSides) {
+        declarations.push(`margin-${side}: calc(-1 * ${bleedOffset(side)}) !important;`)
       }
-    }
-    if (bleedDirections.length > 0) {
-      if (!/position\s*:/i.test(block)) declarations.push('position: relative !important;')
-      if (!/overflow\s*:/i.test(block)) declarations.push('overflow: hidden !important;')
+      if (horizontal) {
+        // Widen by exactly the sides that bleed, so a one-sided bleed does not
+        // spill out of the opposite edge and a two-column layout never widens
+        // past its own column.
+        const left = bleedSides.includes('left') ? bleedOffset('left') : '0px'
+        const right = bleedSides.includes('right') ? bleedOffset('right') : '0px'
+        declarations.push(`width: calc(100% + ${left} + ${right}) !important; max-width: none !important;`)
+      }
+      if (!/overflow\s*:/i.test(block)) declarations.push('overflow: clip !important;')
       if (!/display\s*:/i.test(block)) declarations.push('display: flow-root !important;')
-      if (bleedDirections.includes('left') && bleedDirections.includes('right')) {
-        declarations.push('width: var(--bd-full-width, 100%) !important; min-width: var(--bd-full-width, 100%) !important; max-width: var(--bd-full-width, 100%) !important;')
-      }
-      if (bleedDirections.includes('top') && bleedDirections.includes('bottom')) {
-        declarations.push('height: var(--bd-full-height, 100%) !important; min-height: var(--bd-full-height, 100%) !important; max-height: var(--bd-full-height, 100%) !important;')
-      }
+      // Read back by the paginator: a bleeding element is exempt from the
+      // page-width clamp, and its top bleed only applies when it opens a
+      // section (see paginator.js #isBleeding / #clampBleedTop).
+      declarations.push('--bd-bleed: 1;')
     }
 
     const widthMatch = /(?:^|[;{])\s*width\s*:\s*(\d+(?:\.\d+)?)px(?:\s*!important)?\s*(?:;|$)/i.exec(block)
@@ -247,13 +259,27 @@ export function transformEpubStylesheet(
     .replace(/(font-family\s*:\s*)([^;{}]*)/gi, (_match: string, prefix: string, value: string) => {
       const important = /\s*!\s*important\s*$/i.exec(value)
       const families = important ? value.slice(0, important.index) : value
+      const duokanFontFallbacks: Record<string, string> = {
+        'dk-songti': '"Songti SC", "STSong", "SimSun", var(--bd-serif, serif)',
+        'dk-xiaobiaosong': '"Songti SC", "STSong", "SimSun", var(--bd-serif, serif)',
+        'zy-xiaobiaosong': '"Songti SC", "STSong", "SimSun", var(--bd-serif, serif)',
+        'dk-kaiti': '"Kaiti SC", "STKaiti", "KaiTi", var(--bd-serif, serif)',
+        'dk-fangsong': '"FangSong", "STFangsong", var(--bd-serif, serif)',
+        'dk-heiti': '"PingFang SC", "Microsoft YaHei", var(--bd-sans-serif, sans-serif)',
+        'dk-xiheiti': '"PingFang SC", "Microsoft YaHei", var(--bd-sans-serif, sans-serif)',
+      }
       const rewritten = families
         .split(',')
         .map((family: string) => {
-          const generic = /^(serif|sans-serif|monospace)$/i.exec(family.trim())
-          if (!generic) return family
-          const name = generic[1]!.toLowerCase()
-          return family.replace(generic[1]!, `var(--bd-${name}, ${name})`)
+          const trimmed = family.trim()
+          const generic = /^(serif|sans-serif|monospace)$/i.exec(trimmed)
+          if (generic) {
+            const name = generic[1]!.toLowerCase()
+            return family.replace(generic[1]!, `var(--bd-${name}, ${name})`)
+          }
+          const unquoted = trimmed.replace(/^["']|["']$/g, '').toLowerCase()
+          const dkFallback = duokanFontFallbacks[unquoted]
+          return dkFallback ? `${family}, ${dkFallback}` : family
         })
         .join(',')
       return prefix + rewritten + (important ? important[0] : '')

@@ -9,6 +9,8 @@
 // the live transformed document.
 
 import type { ChineseConversion, SearchStatus } from '../types'
+// @ts-expect-error vendored foliate-js modules are untyped JS
+import { isHiddenContentNode } from '../../../../public/foliate-js/hidden-content.js'
 import { findMatches, type SearchMatchOptions } from './book-search-match'
 import { convertChinese } from '@/lib/chinese'
 import { applyBrowserTextReplacements } from './browser-text-replacements'
@@ -70,8 +72,12 @@ export interface ChapterTextOptions {
 }
 
 // Script/style/noscript subtrees are markup, not book text — same exclusion
-// foliate's textWalker applies.
+// foliate's textWalker applies. Note bodies the reader hides (Duokan popup
+// notes, EPUB3 footnote asides) are excluded too: they are never visible in the
+// flow, so a hit inside them would navigate to an invisible spot, and their text
+// would inflate chapter word counts.
 function isContentTextNode(node: Node): boolean {
+  if (isHiddenContentNode(node)) return false
   return !(node.parentElement?.closest('script,style,noscript'))
 }
 

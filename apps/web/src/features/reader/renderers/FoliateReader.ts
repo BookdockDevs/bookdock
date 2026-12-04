@@ -3261,10 +3261,11 @@ export class FoliateReader implements BookReader {
   }
 
   applyReadingMode(mode: ReadingMode) {
-    this.readingMode = mode
+    const effectiveMode = this.book?.rendition?.duokanVerticalComic ? 'scroll' : mode
+    this.readingMode = effectiveMode
     this.emit('readingSettingsChanged')
     if (!this.view?.renderer) return
-    this.view.renderer.setAttribute('flow', mode === 'page' ? 'paginated' : 'scrolled')
+    this.view.renderer.setAttribute('flow', effectiveMode === 'page' ? 'paginated' : 'scrolled')
     this.updateLayout()
     this.applyStyles()
     const repaintHighlights = () => {
@@ -5808,11 +5809,29 @@ export class FoliateReader implements BookReader {
         height: auto;
         vertical-align: unset;
       }
+      .duokan-image-gallery {
+        display: flex !important;
+        flex-direction: row !important;
+        overflow-x: auto !important;
+        scroll-snap-type: x mandatory !important;
+        gap: 12px !important;
+        -webkit-overflow-scrolling: touch;
+      }
       .duokan-image-gallery-cell {
+        flex: 0 0 100% !important;
+        scroll-snap-align: center !important;
+        box-sizing: border-box !important;
         height: calc(var(--bd-available-height, 100%) * 1px);
       }
       .duokan-image-gallery-cell img {
         height: 90%;
+      }
+      p.duokan-image-maintitle, p.duokan-image-subtitle {
+        font-size: 0.8em;
+        opacity: 0.72;
+        text-align: center;
+        text-indent: 0;
+        margin-top: 0.35em;
       }
       .duokan-footnote img:not([class]) {
         width: 0.8em;
@@ -5840,7 +5859,7 @@ export class FoliateReader implements BookReader {
         overflow: unset !important;
       }
       div:has(> img, > svg) {
-        max-width: 100% !important;
+        max-width: 100%;
       }
       p img.has-text-siblings, span img.has-text-siblings, sup img.has-text-siblings {
         mix-blend-mode: ${isDarkTheme ? 'screen' : 'multiply'};
@@ -6263,6 +6282,9 @@ export class FoliateReader implements BookReader {
         --theme-bg-color: ${this.theme.bg};
         --bd-theme-text: ${this.theme.text};
         --bd-theme-primary: ${this.theme.primary ?? this.theme.text};
+        --bd-body-padding-top: ${vPad}px;
+        --bd-body-padding-left: ${this.readingMode === 'page' ? 0 : this.paragraph.horizontalPadding}px;
+        --bd-body-padding-right: ${this.readingMode === 'page' ? 0 : this.paragraph.horizontalPadding}px;
         ${(this.theme as { wallpaper?: { url: string } }).wallpaper?.url ? '--bg-texture-id: custom-wallpaper;' : ''}
         ${APP_STYLE_MARKER}: 1;
         color-scheme: ${isDarkTheme ? 'dark' : 'light'};

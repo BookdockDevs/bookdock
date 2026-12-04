@@ -67,6 +67,25 @@ describe('foliate TTS positioning', () => {
     expect(tts.next()).toBe('第二句。')
   })
 
+  it('keeps Duokan note bodies out of legacy TTS', () => {
+    const doc = document.implementation.createHTMLDocument()
+    doc.body.innerHTML = '<p>第一句。</p><p>第二句。</p>'
+      + '<ol class="duokan-footnote-content"><li class="duokan-footnote-item">'
+      + '<p>1. 注释正文，朗读时不该出现。</p></li></ol>'
+    const tts = new TTS(doc, undefined, () => undefined, () => '')
+
+    const spoken: string[] = []
+    let text = tts.start({ highlight: false })
+    while (text && spoken.length < 10) {
+      spoken.push(text)
+      text = tts.next()
+    }
+
+    expect(spoken).toContain('第一句。')
+    expect(spoken).toContain('第二句。')
+    expect(spoken.join('')).not.toContain('注释正文')
+  })
+
   it('highlights an arbitrary word range through the legacy TTS highlighter', () => {
     const doc = document.implementation.createHTMLDocument()
     doc.body.innerHTML = '<p>上午，四城科技总部大楼。</p>'
