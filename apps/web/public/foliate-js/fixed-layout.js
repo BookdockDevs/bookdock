@@ -404,6 +404,7 @@ export class FixedLayout extends HTMLElement {
         element.setAttribute('dir', 'ltr')
         element.style.position = 'relative'
         const iframe = document.createElement('iframe')
+        if (this.hasAttribute('native-inline-media')) iframe.allowFullscreen = true
         element.append(iframe)
         Object.assign(iframe.style, {
             border: '0',
@@ -865,6 +866,7 @@ export class FixedLayout extends HTMLElement {
         element.setAttribute('dir', 'ltr')
         element.style.position = 'relative'
         const iframe = document.createElement('iframe')
+        if (this.hasAttribute('native-inline-media')) iframe.allowFullscreen = true
         element.append(iframe)
         Object.assign(iframe.style, {
             border: '0',

@@ -97,7 +97,8 @@ describe('foliate paginator renderer contract', () => {
     expect(shadowText).toMatch(/#header\s*\{[\s\S]*grid-row:\s*1/)
     expect(shadowText).toMatch(/#footer\s*\{[\s\S]*grid-row:\s*3/)
     expect(shadowText).toContain('grid-template-columns: minmax(0, 1fr) minmax(0, 1.8fr) minmax(0, 1fr);')
-    expect(shadowText).toMatch(/grid-template-rows:\s*max\([\s\S]*minmax\(0, 1fr\)[\s\S]*max\(/)
+    expect(shadowText).toMatch(/:host\(\[show-header\]:not\(\[flow="scrolled"\]\)\) #top\s*\{[\s\S]*grid-template-rows:\s*calc\(var\(--_safe-top\)[\s\S]*minmax\(0, 1fr\)[\s\S]*calc\(var\(--_safe-bottom\)/)
+    expect(shadowText).toContain(':host([show-footer]:not([show-header]):not([flow="scrolled"])) #top')
     expect(shadowText).not.toContain('calc(var(--_max-inline-size) * var(--_max-column-count-spread))')
   })
 
@@ -121,7 +122,8 @@ describe('foliate paginator renderer contract', () => {
     expect(top.style.getPropertyValue('--_marginal-band')).toBe('40px')
     expect(renderer.shadowRoot?.textContent).toContain('grid-template-rows: 0 minmax(0, 1fr) 0;')
     expect(renderer.shadowRoot?.textContent).toContain('> * > *:empty')
-    expect(renderer.shadowRoot?.textContent).toContain('padding-top: max(var(--_margin-top), calc(var(--_header-band, 0px) + env(safe-area-inset-top, 0px)))')
+    expect(renderer.shadowRoot?.textContent).toContain('padding-top: max(var(--_margin-top), calc(var(--_header-band, 0px) + var(--_safe-top)))')
+    expect(renderer.shadowRoot?.textContent).toContain('data-page-fullscreen')
     expect(renderer.shadowRoot?.textContent).not.toContain('padding-inline-start: max(var(--_margin-top)')
   })
 
@@ -182,6 +184,15 @@ describe('foliate paginator renderer contract', () => {
     expect(el.style.backgroundRepeat).toBe('no-repeat')
     expect(el.style.backgroundPosition).toBe('center center')
     expect(el.style.backgroundSize).toBe('cover')
+  })
+
+  it('keeps the original scale of fixed, non-repeating page artwork', () => {
+    const el = document.createElement('div')
+    paintBookBackground(el, 'url(bg.jpg) center top / auto 100% no-repeat fixed')
+
+    expect(el.style.backgroundImage).toBe('url("bg.jpg")')
+    expect(el.style.backgroundSize).toBe('auto 100%')
+    expect(el.style.backgroundAttachment).toBe('initial')
   })
 
   it('syncs document backgrounds with the active flow', () => {
@@ -391,21 +402,21 @@ describe('foliate paginator Duokan layout contract', () => {
     expect(vars['--bd-available-height']).toBe('1110')
   })
 
-  it('fits a fullscreen cover without distorting it and fills the bars with black', () => {
-    expect(paginatorSource).toContain("'object-fit': 'contain'")
+  it('uses proportional cropping for native fullscreen covers and proportional fitting elsewhere', () => {
+    expect(paginatorSource).toContain("this.container.nativePageSurfaces ? 'cover' : 'contain'")
     expect(paginatorSource).not.toContain("'object-fit': 'fill'")
     expect(paginatorSource).toContain("'background-color': '#000'")
     // ancestors must not stay positioned: their height:0 would collapse the
     // pinned cover and the page renders empty
     expect(paginatorSource).toContain("position: 'static'")
-    expect(paginatorSource).toContain("el.setAttribute('preserveAspectRatio', 'xMidYMid meet')")
-    expect(paginatorSource).toContain("['position', 'inset', 'width', 'height', 'margin', 'background-color']")
+    expect(paginatorSource).toContain("this.container.nativePageSurfaces ? 'xMidYMid slice' : 'xMidYMid meet'")
+    expect(paginatorSource).toContain('this.#contentPages = 1')
   })
 
   it('swaps in the tall ~slim cover variant only for tall pages', () => {
-    expect(paginatorSource).toContain("el.getAttribute('data-duokan-slim-src')")
-    expect(paginatorSource).toContain('height / width > 1.7')
-    expect(paginatorSource).toContain("el.setAttribute('data-duokan-src'")
+    expect(paginatorSource).toContain("image.getAttribute('data-duokan-slim-src')")
+    expect(paginatorSource).toContain('pageHeight / pageWidth > 1.7')
+    expect(paginatorSource).toContain("image.setAttribute('data-duokan-src'")
   })
 
   it('lets a bleeding image escape the page-width clamp and only bleeds the top at a section start', () => {

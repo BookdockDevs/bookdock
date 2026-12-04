@@ -26,6 +26,7 @@ struct ReadingScreen: View {
     @Environment(\.undoManager) private var undoManager
     @StateObject private var controls = ReaderControls()
     @State private var initialized = false
+    @State private var showLoadingIndicator = false
     @State private var failure: String?
     @State private var notice: String?
     @State private var navigationFailed = false
@@ -185,8 +186,13 @@ struct ReadingScreen: View {
         "bookdock.reader.lastBg.\(publication.content.bookKey).\(effectiveSystemDark ? "dark" : "light")"
     }
 
+    private var globalBackgroundCacheKey: String {
+        "bookdock.reader.lastGlobalBg.\(effectiveSystemDark ? "dark" : "light")"
+    }
+
     private var fallbackBackgroundColor: Color {
-        if let hex = UserDefaults.standard.string(forKey: backgroundCacheKey),
+        if let hex = UserDefaults.standard.string(forKey: backgroundCacheKey)
+            ?? UserDefaults.standard.string(forKey: globalBackgroundCacheKey),
            let cached = ReaderControls.Layout.color(hex) {
             return cached
         }
@@ -229,13 +235,14 @@ struct ReadingScreen: View {
                         pauseAutomatic()
                         controls.pauseAutoReading()
                         controls.speech.stop()
+                        controls.pauseMediaOverlay()
                         mediaPlayback = MediaPlayback(player: AVPlayer(playerItem: item))
                     },
                     active: scenePhase == .active,
                     replacementRules: replacementRules
                 )
                 .id("\(controls.chineseConversion.rawValue):\(controls.cleanReading):\(replacementVersion)")
-                .ignoresSafeArea(edges: .horizontal)
+                .ignoresSafeArea()
                 .allowsHitTesting(controls.ready)
                 .accessibilityHidden(!controls.ready)
             }
@@ -253,15 +260,23 @@ struct ReadingScreen: View {
                 } description: {
                     Text(failure)
                 } actions: {
+                    Button(bookDockText("重试")) {
+                        controls.preparePublicationReload()
+                        self.failure = nil
+                        replacementVersion += 1
+                    }
                     Button(String(localized: "关闭"), action: close)
                 }
                 .padding()
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .padding()
-            } else if !controls.ready {
-                ProgressView(String(localized: "正在打开…"))
+            } else if controls.sectionLoading || (!controls.ready && showLoadingIndicator) {
+                ProgressView(controls.coverLoading ? bookDockText("正在加载封面…")
+                    : controls.sectionLoading && controls.ready ? bookDockText("正在加载章节…") : bookDockText("正在打开…"))
                     .padding(20)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
             }
 
             if let selection = controls.selection {
@@ -391,6 +406,46 @@ struct ReadingScreen: View {
                 .transition(.opacity)
             }
 
+            if controls.ready, !speechPlaying,
+               controls.mediaOverlayAvailable || (chromeVisible && (controls.mediaOverlayPlaying || controls.mediaOverlayPaused)) {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        if controls.mediaOverlayLoading {
+                            ProgressView()
+                                .frame(width: 44, height: 44)
+                                .background(.regularMaterial, in: Circle())
+                                .accessibilityLabel(bookDockText("正在加载音频…"))
+                        } else {
+                            Menu {
+                                Button {
+                                    controls.toggleMediaOverlay()
+                                } label: {
+                                    Label(controls.mediaOverlayPlaying ? bookDockText("暂停") : bookDockText("播放"),
+                                          systemImage: controls.mediaOverlayPlaying ? "pause.fill" : "play.fill")
+                                }
+                                if controls.mediaOverlayPlaying || controls.mediaOverlayPaused {
+                                    Button {
+                                        controls.stopMediaOverlay()
+                                    } label: {
+                                        Label(bookDockText("停止"), systemImage: "stop.fill")
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: controls.mediaOverlayPlaying ? "waveform" : "music.note")
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 44, height: 44)
+                                    .background(.regularMaterial, in: Circle())
+                            }
+                            .accessibilityLabel(controls.mediaOverlayLabel.isEmpty ? bookDockText("随书音频") : controls.mediaOverlayLabel)
+                        }
+                    }
+                    .padding(.trailing, 16)
+                    .padding(.bottom, chromeVisible ? 118 : (searchNavigatorVisible ? 70 : 12))
+                }
+            }
+
             if let summary = completionSummary, !dismissedEndOfBook {
                 ReaderEndOfBookOverlay(
                     bookTitle: publication.title,
@@ -456,7 +511,10 @@ struct ReadingScreen: View {
         }
         .onReceive(controls.speech.$state.removeDuplicates()) { state in
             let speaking = state == .playing || state == .preparing
-            if speaking && !speechPlaying { pauseAutomatic() }
+            if speaking && !speechPlaying {
+                pauseAutomatic()
+                controls.pauseMediaOverlay()
+            }
             speechState = state
         }
         .onChange(of: speechPrefs) { _, preferences in
@@ -525,6 +583,20 @@ struct ReadingScreen: View {
         .onChange(of: controls.layout?.backgroundHex) { _, hex in
             if let hex {
                 UserDefaults.standard.set(hex, forKey: backgroundCacheKey)
+                UserDefaults.standard.set(hex, forKey: globalBackgroundCacheKey)
+            }
+        }
+        .task(id: controls.ready) {
+            if controls.ready {
+                showLoadingIndicator = false
+                return
+            }
+            showLoadingIndicator = false
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            if !Task.isCancelled && !controls.ready {
+                withAnimation(.easeIn(duration: 0.15)) {
+                    showLoadingIndicator = true
+                }
             }
         }
         .onChange(of: controls.selectedMarkID) { _, markID in
@@ -575,10 +647,8 @@ struct ReadingScreen: View {
 
     var body: some View {
         readerLifecycle
-        .sheet(item: $mediaPlayback) { playback in
-            VideoPlayer(player: playback.player)
-                .onAppear { playback.player.play() }
-                .onDisappear { playback.player.replaceCurrentItem(with: nil) }
+        .fullScreenCover(item: $mediaPlayback) { playback in
+            ReaderVideoPlayer(player: playback.player)
         }
         .sheet(item: $panel, onDismiss: {
             if let queuedDraft {

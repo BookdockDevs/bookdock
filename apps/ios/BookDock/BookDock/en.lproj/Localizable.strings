@@ -104,6 +104,7 @@
 "搜索失败" = "Search failed";
 "仅显示部分搜索结果" = "Showing partial search results";
 "播放媒体" = "Play Media";
+"全屏播放" = "Play Fullscreen";
 "文件为空或超出大小限制。" = "The file is empty or exceeds the size limit.";
 "文件大小" = "File size";
 "无法打开此出版物。" = "Could not open this publication.";
@@ -129,6 +130,10 @@
 "格式" = "Format";
 "正在同步书库…" = "Syncing library…";
 "正在打开…" = "Opening…";
+"正在加载封面…" = "Loading cover…";
+"正在加载章节…" = "Loading chapter…";
+"正在加载视频…" = "Loading video…";
+"正在加载音频…" = "Loading audio…";
 "本机导入的书籍和已缓存的服务器书籍会显示在这里。" = "Imported books and cached server books appear here.";
 "服务器书籍缓存" = "Cached Server Books";
 "清空书籍缓存" = "Clear Book Cache";

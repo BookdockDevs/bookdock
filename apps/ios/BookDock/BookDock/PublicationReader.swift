@@ -84,6 +84,8 @@ final class ReaderControls: ObservableObject {
 
     @Published var layout: Layout?
     @Published var ready = false
+    @Published var coverLoading = false
+    @Published var sectionLoading = false
     @Published var chapters: [Chapter] = []
     @Published var position: ReaderAnchor?
     struct BookmarkState: Equatable {
@@ -120,6 +122,11 @@ final class ReaderControls: ObservableObject {
     @Published fileprivate(set) var canGoForward = false
     @Published fileprivate(set) var footnoteOpen = false
     @Published fileprivate(set) var autoReadingState: AutoReadingState?
+    @Published fileprivate(set) var mediaOverlayAvailable = false
+    @Published fileprivate(set) var mediaOverlayPlaying = false
+    @Published fileprivate(set) var mediaOverlayPaused = false
+    @Published fileprivate(set) var mediaOverlayLoading = false
+    @Published fileprivate(set) var mediaOverlayLabel = ""
     @Published private(set) var chineseConversion = ChineseConversion(rawValue:
         UserDefaults.standard.string(forKey: "bookdock.reader.chineseConversion") ?? "") ?? .off
     @Published private(set) var cleanReading = false
@@ -143,15 +150,34 @@ final class ReaderControls: ObservableObject {
         command("goForward", "")
     }
 
+    func toggleMediaOverlay() {
+        command("mediaOverlay", "toggle")
+    }
+
+    func stopMediaOverlay() {
+        command("mediaOverlay", "stop")
+    }
+
+    func pauseMediaOverlay() {
+        command("mediaOverlay", "pause")
+    }
+
     func preparePublicationReload() {
         if let position { conversionPosition = position.cfi }
         ready = false
+        coverLoading = false
+        sectionLoading = false
         bookmarkState = nil
         atBookEnd = false
         canGoBack = false
         canGoForward = false
         footnoteOpen = false
         autoReadingState = nil
+        mediaOverlayAvailable = false
+        mediaOverlayPlaying = false
+        mediaOverlayPaused = false
+        mediaOverlayLoading = false
+        mediaOverlayLabel = ""
         selection = nil
         selectionRect = nil
         currentChapterHref = nil
@@ -364,6 +390,59 @@ final class ReaderControls: ObservableObject {
 }
 
 private final class ReaderWKWebView: WKWebView {
+    private var lastOrientationIsLandscape: Bool?
+    private var lockedSafeAreaInsets: UIEdgeInsets = .zero
+    private var appliedSafeAreaInsets: UIEdgeInsets?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateLockedSafeAreaInsets(force: false)
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        updateLockedSafeAreaInsets(force: false)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateLockedSafeAreaInsets(force: false)
+    }
+
+    func applySafeAreaCSS(force: Bool) {
+        updateLockedSafeAreaInsets(force: force)
+    }
+
+    private func updateLockedSafeAreaInsets(force: Bool) {
+        guard window != nil, bounds.width > 0, bounds.height > 0 else { return }
+        let isLandscape = bounds.width > bounds.height
+        if lastOrientationIsLandscape != isLandscape {
+            lastOrientationIsLandscape = isLandscape
+            lockedSafeAreaInsets = .zero
+        }
+        let raw = window?.safeAreaInsets ?? safeAreaInsets
+        lockedSafeAreaInsets = UIEdgeInsets(
+            top: max(lockedSafeAreaInsets.top, raw.top),
+            left: max(lockedSafeAreaInsets.left, raw.left),
+            bottom: max(lockedSafeAreaInsets.bottom, raw.bottom),
+            right: max(lockedSafeAreaInsets.right, raw.right)
+        )
+        guard force || appliedSafeAreaInsets != lockedSafeAreaInsets else { return }
+        appliedSafeAreaInsets = lockedSafeAreaInsets
+        let insets = lockedSafeAreaInsets
+        let script = """
+        (() => {
+          const root = document.documentElement.style;
+          root.setProperty('--bd-safe-area-top', '\(insets.top)px');
+          root.setProperty('--bd-safe-area-right', '\(insets.right)px');
+          root.setProperty('--bd-safe-area-bottom', '\(insets.bottom)px');
+          root.setProperty('--bd-safe-area-left', '\(insets.left)px');
+          document.querySelector('foliate-view')?.renderer?.render?.();
+        })();
+        """
+        evaluateJavaScript(script)
+    }
+
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         false
     }
@@ -413,7 +492,7 @@ struct PublicationReader: UIViewRepresentable {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.allowsInlineMediaPlayback = true
-        configuration.mediaTypesRequiringUserActionForPlayback = .all
+        configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.setURLSchemeHandler(coordinator, forURLScheme: "bookdock-reader")
         configuration.userContentController.addScriptMessageHandler(coordinator, contentWorld: .page, name: "reader")
 
@@ -433,14 +512,20 @@ struct PublicationReader: UIViewRepresentable {
             let searchHistory: [String]
             let revisionId: String
             let playMediaLabel: String
+            let retryMediaLabel: String
+            let fullscreenMediaLabel: String
             let chineseConversion: ReaderControls.ChineseConversion
             let cleanReading: Bool
             let active: Bool
             let tocRule: DeviceTocSelection?
             let replacements: [ReaderReplacementRule]
             let conversionOnly: Bool
+            let localArchiveSize: Int?
         }
         let serverSearch = !publication.usingDownload && (try? server?.readingScope(publication.content)) != nil
+        let localArchiveSize: Int? = (publication.manifest == nil && publication.conversion == nil)
+            ? (try? publication.input?.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+            : nil
         let input = Input(conversion: publication.conversion, title: publication.title, format: publication.format,
                           position: pendingPosition ?? UserDefaults.standard.string(forKey: publication.positionKey) ?? "",
                           appearance: appearance, progress: pendingPosition == nil ? progress : nil, theme: theme,
@@ -450,11 +535,14 @@ struct PublicationReader: UIViewRepresentable {
                           searchHistory: UserDefaults.standard.stringArray(forKey: publication.searchHistoryKey) ?? [],
                           revisionId: publication.content.revisionID,
                           playMediaLabel: bookDockText("播放媒体"),
+                          retryMediaLabel: bookDockText("重试"),
+                          fullscreenMediaLabel: bookDockText("全屏播放"),
                           chineseConversion: coordinator.importDirectory == nil ? controls.chineseConversion : .off,
                           cleanReading: coordinator.importDirectory == nil ? controls.cleanReading : false,
                           active: active,
                           tocRule: publication.tocRule, replacements: replacementRules ?? publication.replacements,
-                          conversionOnly: publication.conversionOnly)
+                          conversionOnly: publication.conversionOnly,
+                          localArchiveSize: localArchiveSize)
         configuration.userContentController.addUserScript(WKUserScript(
             source: """
             if (typeof Object.groupBy !== 'function') {
@@ -504,6 +592,7 @@ struct PublicationReader: UIViewRepresentable {
         view.isOpaque = false
         view.backgroundColor = .clear
         view.scrollView.backgroundColor = .clear
+        view.scrollView.contentInsetAdjustmentBehavior = .never
         let pinch = UIPinchGestureRecognizer(target: coordinator, action: #selector(Coordinator.zoomFixedLayout(_:)))
         pinch.delegate = coordinator
         view.addGestureRecognizer(pinch)
@@ -621,6 +710,8 @@ struct PublicationReader: UIViewRepresentable {
                 finishValidation(.failure(PublicationError.invalid))
             } else if !closed {
                 reader.controls.ready = false
+                reader.controls.coverLoading = false
+                reader.controls.sectionLoading = false
                 let detail = message?.trimmingCharacters(in: .whitespacesAndNewlines)
                 reader.onFailure(detail?.isEmpty == false ? detail! : PublicationError.invalid.localizedDescription)
             }
@@ -632,6 +723,10 @@ struct PublicationReader: UIViewRepresentable {
                 return
             }
             fail("WebContent process terminated")
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            (webView as? ReaderWKWebView)?.applySafeAreaCSS(force: true)
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -696,6 +791,29 @@ struct PublicationReader: UIViewRepresentable {
                         return
                     }
                 }
+            } else if path == "publication-range",
+                      task.request.httpMethod == "GET",
+                      reader.publication.conversion == nil,
+                      let input = reader.publication.input,
+                      let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                      let offset = query.first(where: { $0.name == "offset" })?.value.flatMap(Int.init),
+                      let length = query.first(where: { $0.name == "length" })?.value.flatMap(Int.init) {
+                do {
+                    let size = try input.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                    guard size > 0, size <= ReadingPublication.maxFileSize,
+                          offset >= 0, offset < size, length > 0,
+                          length <= min(1024 * 1024, size - offset) else {
+                        throw PublicationError.size
+                    }
+                    let handle = try FileHandle(forReadingFrom: input)
+                    defer { try? handle.close() }
+                    try handle.seek(toOffset: UInt64(offset))
+                    let data = try handle.read(upToCount: length) ?? Data()
+                    send(data: data, mime: "application/octet-stream", to: task, url: url)
+                } catch {
+                    task.didFailWithError(error)
+                }
+                return
             }
             let file = root.appendingPathComponent(path).resolvingSymlinksInPath().standardizedFileURL
             let asset: URL
@@ -914,6 +1032,12 @@ struct PublicationReader: UIViewRepresentable {
                     reader.controls.searchHistory = UserDefaults.standard.stringArray(forKey: reader.publication.searchHistoryKey) ?? []
                     reader.controls.ready = true
                     log.info("Publication ready")
+                case "section-loading":
+                    if importDirectory == nil {
+                        let loading = body["loading"] as? Bool == true
+                        reader.controls.coverLoading = loading && body["cover"] as? Bool == true
+                        reader.controls.sectionLoading = loading
+                    }
                 case "position":
                     guard ready, reader.controls.ready, let position = body["position"] as? String, position.count <= 16_384,
                           position.hasPrefix("epubcfi(") else { throw PublicationError.invalid }
@@ -980,16 +1104,19 @@ struct PublicationReader: UIViewRepresentable {
                 case "auto-reading-state":
                     let data = try JSONSerialization.data(withJSONObject: body)
                     reader.controls.autoReadingState = try JSONDecoder().decode(ReaderControls.AutoReadingState.self, from: data)
+                case "media-overlay-state":
+                    reader.controls.mediaOverlayAvailable = body["available"] as? Bool == true
+                    reader.controls.mediaOverlayPlaying = body["playing"] as? Bool == true
+                    reader.controls.mediaOverlayPaused = body["paused"] as? Bool == true
+                    reader.controls.mediaOverlayLoading = body["loading"] as? Bool == true
+                    reader.controls.mediaOverlayLabel = (body["label"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 case "inline-media-failed":
                     if ready { reader.onInlineMediaFailure?() }
                 case "open-publication-media":
-                    if ready, let manifest = reader.publication.manifest, let server = reader.server,
-                       let index = body["index"] as? Int, manifest.entries.indices.contains(index) {
-                        let entry = manifest.entries[index]
-                        if entry.isMedia, entry.size > ServerPublicationManifest.Entry.entryLimit {
-                            reader.onPlayMedia?(try server.publicationPlayerItem(entry, content: reader.publication.content))
-                        }
-                    }
+                    guard ready, let manifest = reader.publication.manifest, let server = reader.server,
+                          let index = body["index"] as? Int, manifest.entries.indices.contains(index),
+                          manifest.entries[index].isMedia else { throw PublicationError.invalid }
+                    reader.onPlayMedia?(try server.publicationPlayerItem(manifest.entries[index], content: reader.publication.content))
                 case "speech-interrupted":
                     if ready { reader.controls.speech.stop(clearReader: false) }
                 case "footnote-state":

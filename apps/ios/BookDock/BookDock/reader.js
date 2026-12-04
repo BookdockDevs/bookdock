@@ -35,68 +35,140 @@ function pauseInlineMedia() {
   }
 }
 
-function prepareInlineMedia(doc, section) {
-  if (!doc) return
+let preparingEmbeddedMedia = false
+let activeInlineMedia
+let mediaVisibility
+
+function prepareInlineMedia(doc, section, index, remoteMediaTarget) {
+  if (!doc || window.publicationInput.cleanReading) return
   const isMounted = () => doc.defaultView?.frameElement?.isConnected
+  const isCurrent = () => isMounted() && reader.lastLocation?.section?.current === index
   const reportFailure = () => { if (isMounted()) void send('inline-media-failed').catch(() => {}) }
   for (const media of doc.querySelectorAll('audio, video')) {
     media.autoplay = false
-    media.controls = true
-    media.preload = 'metadata'
-    if (media.localName === 'video') media.setAttribute('playsinline', '')
-    if (!section?.loadHref || !doc.defaultView) continue
-    let nativeButton
-    const hydrate = async element => {
-      const href = element.getAttribute('data-bd-deferred-src')
-      if (!href || !isMounted()) return false
-      const url = await section.loadHref(href)
-      if (!isMounted() || !url) return false
-      const nativeIndex = /^bookdock-media:([0-9]+)$/.exec(url)?.[1]
-      if (nativeIndex !== undefined) {
-        if (nativeButton || (element.type && !media.canPlayType(element.type))) return false
-        nativeButton = doc.createElement('button')
-        nativeButton.type = 'button'
-        nativeButton.textContent = window.publicationInput.playMediaLabel
-        nativeButton.addEventListener('click', event => {
-          if (event.isTrusted) void send('open-publication-media', { index: Number(nativeIndex) }).catch(reportFailure)
-        })
-        media.after(nativeButton)
-        if (!media.getAttribute('poster')) media.hidden = true
-        media.controls = false
-        return true
+    const sources = [media, ...media.querySelectorAll('source')].flatMap(element => {
+      const href = element.getAttribute('data-bd-deferred-src') ?? element.getAttribute('src')
+      if (!href || (element.type && !media.canPlayType(element.type))) return []
+      return [{ href, fallback: remoteMediaTarget?.(section?.resolveHref?.(href) ?? href) }]
+    })
+    const loadSource = async () => {
+      for (const { href, fallback } of sources) {
+        if (fallback) continue
+        const url = await section.loadHref(href)
+        if (url?.startsWith('blob:')) return url
       }
-      if (!url.startsWith('blob:')) return false
-      if (nativeButton) return false
-      element.setAttribute('src', url)
-      element.removeAttribute('data-bd-deferred-src')
-      return true
+      throw new Error('No playable source')
     }
-    // Foliate defers heavy media until the chapter is visible to avoid blocking text.
-    doc.defaultView.setTimeout(() => {
-      const sources = [media, ...media.querySelectorAll('source')].filter(
-        element => element.hasAttribute('data-bd-deferred-src'),
-      )
-      if (sources.length) {
-        void Promise.allSettled(sources.map(hydrate)).then(results => {
-          if (!isMounted()) return
-          const loaded = results.some(result => result.status === 'fulfilled' && result.value)
-          if (loaded && !nativeButton && !media.hasAttribute('src')) media.load()
-          if (!loaded && !media.querySelector('source[src]') && !media.hasAttribute('src')) reportFailure()
-        })
+    if (!section?.loadHref || !sources.length) continue
+
+    const fallback = sources.every(source => source.fallback)
+      ? Number(sources[0].fallback.slice('bookdock-media:'.length)) : null
+    if (media.localName === 'audio' && fallback === null) {
+      media.controls = true
+      media.preload = 'none'
+      void loadSource().then(url => {
+        if (isMounted()) media.src = url
+      }).catch(reportFailure)
+      continue
+    }
+
+    media.controls = false
+    media.preload = 'none'
+    media.setAttribute('playsinline', '')
+    const frame = doc.createElement('div')
+    frame.className = 'bd-native-video'
+    if (!media.getAttribute('poster')) frame.setAttribute('data-no-poster', '')
+    media.replaceWith(frame)
+    frame.append(media)
+    const button = doc.createElement('button')
+    button.type = 'button'
+    if (fallback !== null) button.setAttribute('data-fullscreen', '')
+    const label = fallback === null ? window.publicationInput.playMediaLabel : window.publicationInput.fullscreenMediaLabel
+    button.setAttribute('aria-label', label)
+    const glyph = doc.createElement('span')
+    glyph.setAttribute('aria-hidden', 'true')
+    button.append(glyph)
+    frame.append(button)
+
+    const showFailure = () => {
+      if (!isCurrent()) return
+      media.controls = false
+      button.hidden = false
+      button.setAttribute('data-play-failed', '')
+      button.setAttribute('aria-label', fallback === null ? window.publicationInput.retryMediaLabel : label)
+      reportFailure()
+    }
+    media.addEventListener('error', () => {
+      if (!button.hidden) return
+      media.removeAttribute('src')
+      showFailure()
+    })
+    button.addEventListener('click', async event => {
+      event.stopPropagation()
+      if (!event.isTrusted || preparingEmbeddedMedia) return
+      preparingEmbeddedMedia = true
+      button.removeAttribute('data-play-failed')
+      button.setAttribute('aria-label', label)
+      button.setAttribute('aria-busy', 'true')
+      try {
+        if (fallback !== null) {
+          pauseInlineMedia()
+          await send('open-publication-media', { index: fallback })
+          return
+        }
+        const url = media.getAttribute('src') ?? await loadSource()
+        if (!isCurrent()) return
+        const { width, height } = media.getBoundingClientRect()
+        if (width > 0 && height > 0 && media.getAttribute('poster'))
+          media.style.aspectRatio = `${width} / ${height}`
+        if (!media.hasAttribute('src')) media.src = url
+        await media.play()
+        if (!isCurrent()) { media.pause(); return }
+        media.controls = true
+        button.hidden = true
+        for (const track of media.querySelectorAll('track[data-bd-deferred-src]')) {
+          const href = track.getAttribute('data-bd-deferred-src')
+          void section.loadHref(href).then(src => {
+            if (isMounted() && src?.startsWith('blob:')) {
+              track.src = src
+              track.removeAttribute('data-bd-deferred-src')
+            }
+          }).catch(() => {})
+        }
+      } catch {
+        media.removeAttribute('src')
+        showFailure()
+      } finally {
+        preparingEmbeddedMedia = false
+        button.removeAttribute('aria-busy')
       }
-      for (const track of media.querySelectorAll('track[data-bd-deferred-src]')) void hydrate(track).catch(() => {})
-    }, 0)
+    })
   }
   doc.addEventListener('play', event => {
-    if (!event.target?.matches?.('audio, video')) return
-    if (!prefetchActive || document.hidden) event.target.pause()
-    else {
-      void autoReading?.pause()
-      if (speechActive) stopSpeech()
+    const media = event.target
+    if (!media?.matches?.('audio, video')) return
+    if (!prefetchActive || document.hidden || !isCurrent()) { media.pause(); return }
+    if (activeInlineMedia !== media) activeInlineMedia?.pause()
+    activeInlineMedia = media
+    if (media.localName === 'video' && globalThis.IntersectionObserver) {
+      mediaVisibility ??= new IntersectionObserver(([entry]) => {
+        const video = entry.target
+        if (!entry.isIntersecting && !video.webkitDisplayingFullscreen
+          && video.ownerDocument.fullscreenElement !== video) video.pause()
+      })
+      mediaVisibility.observe(media)
     }
+    void autoReading?.pause()
+    if (speechActive) stopSpeech()
+    void window.bookdockReader?.mediaOverlay('pause')
+  }, true)
+  doc.addEventListener('pause', event => {
+    if (activeInlineMedia !== event.target) return
+    mediaVisibility?.unobserve(activeInlineMedia)
+    activeInlineMedia = undefined
   }, true)
   doc.addEventListener('error', event => {
-    if (event.target?.matches?.('audio, video') && event.target.currentSrc) reportFailure()
+    if (event.target?.localName === 'audio' && event.target.currentSrc) reportFailure()
   }, true)
 }
 
@@ -633,10 +705,15 @@ async function openOversizedArchive(size) {
 }
 
 async function openArchive() {
+  const conversion = window.publicationInput.conversion
+  if (!conversion && window.publicationInput.localArchiveSize > 0) {
+    try {
+      return { source: await openOversizedArchive(window.publicationInput.localArchiveSize) }
+    } catch {}
+  }
   const response = await fetch('publication')
   if (!response.ok) throw new Error('Publication request failed')
   let publication = await response.blob()
-  const conversion = window.publicationInput.conversion
   const { normalizeTitle } = window.publicationInput
   let sourceMetadata
   if (conversion) {
@@ -786,6 +863,60 @@ async function loadPublication() {
   }
   const jumpThreshold = Math.min(0.02, 2 / Math.max(1, book.sections.length))
   let lastRelocatePos
+  let mediaOverlayStatus = 'stopped'
+  let mediaOverlayPreparing = false
+  let mediaOverlayRequest = 0
+  let activeMediaOverlayTitle = ''
+  let bgAudio = null
+  let bgAudioUrl = null
+  const stopBgAudio = () => {
+    if (bgAudio) {
+      bgAudio.pause()
+      bgAudio.src = ''
+      bgAudio = null
+    }
+    if (bgAudioUrl) {
+      URL.revokeObjectURL(bgAudioUrl)
+      bgAudioUrl = null
+    }
+    mediaOverlayStatus = 'stopped'
+    activeMediaOverlayTitle = ''
+  }
+  const currentSectionMediaTitle = idx => {
+    const doc = reader.renderer?.getContents?.()?.find(item => item.index === idx)?.doc
+    const heading = doc?.querySelector?.('.musicname, h1, h2, h3')?.textContent?.trim()
+    return (heading || reader.lastLocation?.tocItem?.label || '').trim()
+  }
+  const resolveSmilAudioHref = async section => {
+    const smilHref = section?.mediaOverlay?.href
+    if (!smilHref) return null
+    const xml = await source.loadText(smilHref)
+    if (!xml) return null
+    const doc = new DOMParser().parseFromString(xml, 'application/xml')
+    const audioEl = doc.querySelector('audio[src]')
+    const rawSrc = audioEl?.getAttribute('src')?.trim()
+    if (!rawSrc) return null
+    const root = 'https://book.local'
+    const url = new URL(rawSrc, `${root}/${smilHref.replace(/^\/+/, '')}`)
+    if (url.origin !== root) return null
+    return decodeURIComponent(url.pathname.slice(1).replace(/%2f/gi, '%252f'))
+  }
+  const publishMediaOverlayState = () => {
+    const currentIdx = reader.lastLocation?.section?.current
+    const section = typeof currentIdx === 'number' ? book.sections?.[currentIdx] : null
+    const available = Boolean(section?.mediaOverlay)
+    const label = mediaOverlayStatus !== 'stopped' && activeMediaOverlayTitle
+      ? activeMediaOverlayTitle
+      : (available ? currentSectionMediaTitle(currentIdx) : '')
+    void send('media-overlay-state', {
+      available,
+      playing: mediaOverlayStatus === 'playing',
+      loading: mediaOverlayPreparing,
+      paused: mediaOverlayStatus === 'paused',
+      label,
+    }).catch(() => {})
+  }
+  window.addEventListener('pagehide', stopBgAudio, { once: true })
   reader.addEventListener('relocate', ({ detail }) => {
     appearance.updateMarginals()
     const chapterIndex = detail.section?.current
@@ -803,6 +934,9 @@ async function loadPublication() {
         movedScreens = Math.abs(page - lastRelocatePos.page)
       }
     }
+    if (lastRelocatePos && chapterIndex !== lastRelocatePos.chapterIndex
+        && !activeInlineMedia?.webkitDisplayingFullscreen
+        && activeInlineMedia?.ownerDocument.fullscreenElement !== activeInlineMedia) activeInlineMedia?.pause()
     lastRelocatePos = { chapterIndex, start, page }
     if (loaded) historyAutoHide?.trackRelocate(movedScreens, chapterIndex)
     const interactive = performance.now() - gestureAt < 1800
@@ -815,6 +949,7 @@ async function loadPublication() {
     if (loaded && position.position) {
       void send('position', position).catch(() => {})
       publishBookmarkState()
+      publishMediaOverlayState()
       schedulePrefetch()
     }
   })
@@ -908,12 +1043,18 @@ async function loadPublication() {
         })
       })
     }
-    prepareInlineMedia(doc, book.sections[index])
+    prepareInlineMedia(doc, book.sections[index], index, remote?.nativeMediaTarget)
     for (const name of ['touchmove', 'touchend', 'wheel']) {
       doc?.addEventListener(name, observeGesture, { passive: true, capture: true })
     }
   })
   reader.addEventListener('click-view', ({ detail: { x } }) => {
+    const ratio = x / (window.innerWidth || 1)
+    const zone = ratio < 0.28 ? 'left' : ratio > 0.72 ? 'right' : 'center'
+    void send('tap', { zone }).catch(() => {})
+  })
+  reader.addEventListener('open-media', ({ detail }) => {
+    const x = typeof detail?.x === 'number' ? detail.x : (window.innerWidth || 1) * 0.5
     const ratio = x / (window.innerWidth || 1)
     const zone = ratio < 0.28 ? 'left' : ratio > 0.72 ? 'right' : 'center'
     void send('tap', { zone }).catch(() => {})
@@ -1011,6 +1152,7 @@ async function loadPublication() {
   footnoteOverlay = createFootnoteOverlay(jumpToBookLink)
   reader.addEventListener('link', footnoteOverlay.onLink)
   await reader.open(book)
+  reader.renderer.setAttribute('native-inline-media', '')
   for (const name of ['touchmove', 'touchend', 'wheel']) {
     reader.renderer.addEventListener(name, observeGesture, { passive: true, capture: true })
   }
@@ -1019,6 +1161,25 @@ async function loadPublication() {
   reader.renderer.style.setProperty('--bd-tts-word-highlight', '#4282cf')
   const layout = await appearance.apply(window.publicationInput.appearance, false)
   if (layout) await send('appearance-layout', { layout })
+  let sectionLoadGeneration
+  let failedNavigation
+  let publicationReady = false
+  reader.renderer.addEventListener('cover-load', ({ detail: { index, generation, state, cover } }) => {
+    if (state === 'loading') {
+      sectionLoadGeneration = generation
+      void send('section-loading', { loading: true, cover }).catch(() => {})
+      return
+    }
+    if (generation !== sectionLoadGeneration) return
+    if (state === 'failed' && publicationReady && !navigationKind) {
+      failedNavigation = { kind: 'continuous', operation: () => reader.goTo(index) }
+      void send('navigation-failed').catch(() => {})
+    }
+    if (state === 'finished') {
+      sectionLoadGeneration = undefined
+      void send('section-loading', { loading: false }).catch(() => {})
+    }
+  })
   const progress = getProgressRestoreTarget(window.publicationInput.progress)
   const lastLocation = progress.contentCfi || (progress.fraction === undefined ? window.publicationInput.position : '')
   await reader.init({ lastLocation, showTextStart: true })
@@ -1026,7 +1187,6 @@ async function loadPublication() {
   if (!reader.lastLocation?.cfi) throw new Error('No readable page')
   nextSection = remote?.prefetchSections(book.sections)
   let fixedScale = 1
-  let failedNavigation
 
   async function navigate(kind, operation) {
     if (navigationKind) return
@@ -1126,6 +1286,80 @@ async function loadPublication() {
       sendHistory()
     },
     closeFootnote: () => footnoteOverlay?.closeAll(),
+    mediaOverlay: async action => {
+      if (action === 'toggle') {
+        if (mediaOverlayStatus === 'playing' && bgAudio) {
+          bgAudio.pause()
+          mediaOverlayStatus = 'paused'
+        } else if (mediaOverlayStatus === 'paused' && bgAudio) {
+          await bgAudio.play().catch(() => {
+            stopBgAudio()
+            void send('inline-media-failed').catch(() => {})
+          })
+          if (bgAudio) mediaOverlayStatus = 'playing'
+        } else {
+          const idx = reader.lastLocation?.section?.current ?? 0
+          const section = book.sections?.[idx]
+          if (!section?.mediaOverlay) return
+          await autoReading.stop()
+          if (speechActive) stopSpeech()
+          pauseInlineMedia()
+          if (mediaOverlayPreparing) return
+          const request = ++mediaOverlayRequest
+          mediaOverlayPreparing = true
+          publishMediaOverlayState()
+          let blob
+          try {
+            const audioHref = await resolveSmilAudioHref(section)
+            blob = audioHref ? await source.loadBlob(audioHref) : null
+          } catch {
+            blob = null
+          } finally {
+            if (request === mediaOverlayRequest) {
+              mediaOverlayPreparing = false
+              publishMediaOverlayState()
+            }
+          }
+          if (request !== mediaOverlayRequest) return
+          if (!blob) {
+            void send('inline-media-failed').catch(() => {})
+            return
+          }
+          stopBgAudio()
+          activeMediaOverlayTitle = currentSectionMediaTitle(idx)
+          bgAudioUrl = URL.createObjectURL(blob)
+          const audio = new Audio(bgAudioUrl)
+          bgAudio = audio
+          audio.addEventListener('ended', () => {
+            if (bgAudio !== audio) return
+            stopBgAudio()
+            publishMediaOverlayState()
+          })
+          audio.addEventListener('error', () => {
+            if (bgAudio !== audio) return
+            stopBgAudio()
+            publishMediaOverlayState()
+            void send('inline-media-failed').catch(() => {})
+          })
+          mediaOverlayStatus = 'playing'
+          publishMediaOverlayState()
+          await audio.play().catch(() => {
+            if (bgAudio !== audio) return
+            stopBgAudio()
+            void send('inline-media-failed').catch(() => {})
+          })
+        }
+      } else if (action === 'pause' || action === 'stop') {
+        mediaOverlayRequest++
+        mediaOverlayPreparing = false
+        if (action === 'stop') stopBgAudio()
+        else if (bgAudio && mediaOverlayStatus === 'playing') {
+          bgAudio.pause()
+          mediaOverlayStatus = 'paused'
+        }
+      }
+      publishMediaOverlayState()
+    },
     speech: async ({ action, segment, start, length }) => {
       if (action === 'stop') return stopSpeech(false)
       if (action === 'start') {
@@ -1267,6 +1501,7 @@ async function loadPublication() {
     },
   }
   await send('ready', { chapters: chapters(book.toc), layout, atBookEnd: reader.renderer?.atEnd === true })
+  publicationReady = true
   void send('auto-reading-state', autoReading.getSnapshot()).catch(() => {})
   void appearance.refresh()
   loaded = true
@@ -1293,6 +1528,7 @@ window.addEventListener('pagehide', () => {
   footnoteHandler?.disposeAll()
   autoReading?.dispose()
   pauseInlineMedia()
+  mediaVisibility?.disconnect()
   nextSection?.dispose()
   appearance.dispose()
   reader.close()

@@ -195,16 +195,54 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     const nextMarginals = { header, footer, fontSize: 0 }
     const gutter = scrolling ? 0 : Math.min(inset, window.innerWidth * 0.2)
     const pageMargin = scrolling ? 0 : Math.min(vertical, window.innerHeight * 0.25)
+    const scrolledTopPad = scrolling
+      ? `calc(var(--bd-safe-area-top, 0px) + max(${showHeader ? 22 : 0}px, clamp(0px, ${vertical}px, 25vh)))`
+      : '0px'
+    const scrolledBottomPad = scrolling ? `clamp(0px, ${vertical}px, 25vh)` : '0px'
     const nextGeometry = JSON.stringify([gutter, pageMargin, cap, showHeader, showFooter, nextMarginals, layout.pageAnimation, options.reduceMotion, outside])
     let currentThemeState = { bg, fg, fontSize, lineHeight, fontWeight: layout.fontWeight, fontFamily, forceFont, letterSpacing: layout.letterSpacing, fontFacesCss: fontFaces.join('\n') }
     lastFootnoteAppearance = currentThemeState
     const styles = `${fontFaces.join('\n')}
-      html { background-color: ${background} !important; ${wallpaperCss} font-size: ${fontSize}px !important;
+      html { background-color: transparent !important; ${wallpaperCss} font-size: ${fontSize}px !important;
         --bd-font-size: ${fontSize}px; --bd-min-font-size: 8px; --bd-theme-bg: ${background}; --bd-theme-text: ${fg}; --bd-font-weight: ${layout.fontWeight};
-        --bd-body-padding-top: ${scrolling ? `clamp(0px, ${vertical}px, 25vh)` : '0px'}; --bd-body-padding-left: ${scrolling ? `min(${inset}px, 20vw)` : '0px'}; --bd-body-padding-right: ${scrolling ? `min(${inset}px, 20vw)` : '0px'}; }
-      body { background: transparent !important; color: ${fg} !important; font-size: ${fontSize}px !important; font-weight: ${layout.fontWeight};
+        --bd-body-padding-top: ${scrolledTopPad}; --bd-body-padding-left: ${scrolling ? `min(${inset}px, 20vw)` : '0px'}; --bd-body-padding-right: ${scrolling ? `min(${inset}px, 20vw)` : '0px'}; }
+      body { color: ${fg} !important; font-size: ${fontSize}px !important; font-weight: ${layout.fontWeight};
         -webkit-text-size-adjust: none; text-size-adjust: none; }
       body { line-height: ${lineHeight}; ${fontFamily ? `font-family: ${fontFamily};` : ''} }
+      .bd-native-video { position: relative; display: grid; break-inside: avoid; }
+      .bd-native-video video { display: block; width: 100%; height: auto; object-fit: contain; }
+      .bd-native-video[data-no-poster] { min-height: 3rem; background: color-mix(in srgb, currentColor 12%, transparent); }
+      .bd-native-video button {
+        position: absolute; inset: 0; display: grid; place-items: center;
+        margin: 0; padding: 0; border: 0; background: transparent; cursor: pointer;
+      }
+      .bd-native-video button[hidden] { display: none; }
+      .bd-native-video button[data-fullscreen]::after {
+        content: attr(aria-label); position: absolute; top: calc(50% + 28px);
+        padding: 2px 8px; border-radius: 6px; background: rgb(0 0 0 / 65%); color: white;
+      }
+      .bd-native-video button span {
+        width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center;
+        background: rgb(0 0 0 / 65%); color: white;
+      }
+      .bd-native-video button span::after {
+        content: ''; margin-left: 3px; border-block: 8px solid transparent;
+        border-inline-start: 13px solid currentColor;
+      }
+      .bd-native-video button[aria-busy] span::after {
+        margin: 0; width: 16px; height: 16px; border: 2px solid currentColor;
+        border-top-color: transparent; border-radius: 50%; animation: bd-video-loading 0.8s linear infinite;
+      }
+      .bd-native-video button[data-play-failed] span::after {
+        margin: 0; width: 15px; height: 15px; border: 2px solid currentColor;
+        border-inline-end-color: transparent; border-radius: 50%;
+      }
+      .bd-native-video button[data-play-failed] span::before {
+        content: ''; position: absolute; transform: translate(7px, -6px);
+        border-inline: 4px solid transparent; border-block-end: 0; border-block-start: 5px solid currentColor;
+      }
+      @keyframes bd-video-loading { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion) { .bd-native-video button[aria-busy] span::after { animation: none; } }
       ${forceLayout ? `p, li, blockquote { line-height: ${lineHeight} !important; }` : ''}
       ${isText ? `p, li, div, pre, dd { font-size: max(var(--bd-font-size, ${fontSize}px), var(--bd-min-font-size, 8px)) !important; }` : ''}
       font[size="1"] { font-size: 8px; }
@@ -241,12 +279,13 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       [data-bd-chapter-title] { text-align: ${layout.chapterTitleAlign} !important;
         font-size: ${layout.chapterTitleSize}rem !important; margin: ${layout.chapterTitleTopSpacing}em 0 ${layout.chapterTitleBottomSpacing}em !important;
         text-indent: 0 !important; }` : ''}
-      body { padding: ${scrolling ? `clamp(0px, ${vertical}px, 25vh) min(${inset}px, 20vw)` : '0'} !important; }
+      body:not([data-bd-page-background]) { padding: ${scrolling ? `${scrolledTopPad} min(${inset}px, 20vw) ${scrolledBottomPad}` : '0'} !important; }
       ${contentCss}`
     const anchor = restore ? reader.lastLocation?.cfi : null
     const changed = currentStyles !== styles || currentFlow !== flow || geometry !== nextGeometry
     if (currentFlow !== flow || geometry !== nextGeometry) {
       const { renderer } = reader
+      renderer.setAttribute('page-surfaces', '')
       renderer.setAttribute('flow', flow)
       renderer.removeAttribute('snap-turn')
       renderer.removeAttribute('no-continuous-scroll')

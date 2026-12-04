@@ -1906,6 +1906,7 @@ describe('parseCache reuse across destroy and re-entry', () => {
     const host1 = document.createElement('div')
     const first = new FoliateReader(url, 'b1', 100, 'epub')
     await first.mount(host1)
+    expect((host1.querySelector('foliate-view') as any).renderer.hasAttribute('page-artwork')).toBe(true)
     await expect(createdBooks[0].loadText('OEBPS/text/ch1.xhtml')).resolves.toContain('Cached chapter')
     expect(epubInitCount).toBe(1)
     expect(fetchMock.mock.calls.filter(([req]) => String(req).includes('/reader/manifest'))).toHaveLength(1)

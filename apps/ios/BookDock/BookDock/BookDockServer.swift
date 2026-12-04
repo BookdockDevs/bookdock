@@ -1669,7 +1669,7 @@ final class BookDockServer {
         if !entry.isMedia, data.count <= 4 * 1024 * 1024 {
             publicationEntries.setObject(CachedPublicationEntry(data: data, mime: mime), forKey: key, cost: data.count)
         }
-        if let cacheGeneration, !entry.isMedia, data.count <= ServerPublicationManifest.Entry.entryLimit {
+        if let cacheGeneration, data.count <= ServerPublicationManifest.Entry.entryLimit {
             Task {
                 await cache.storeEntry(scope: accountKey, book: bookKey, revision: scope.revision,
                                        key: entryKey, data: data, mime: mime, generation: cacheGeneration)

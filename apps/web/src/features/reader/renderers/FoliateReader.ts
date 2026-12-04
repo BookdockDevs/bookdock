@@ -3304,6 +3304,7 @@ export class FoliateReader implements BookReader {
     this.emit('readingSettingsChanged')
     if (!this.view?.renderer) return
     this.view.renderer.toggleAttribute('show-header', enabled)
+    if (this.readingMode !== 'page') this.applyStyles()
   }
 
   applyShowFooter(enabled: boolean) {
@@ -5572,6 +5573,7 @@ export class FoliateReader implements BookReader {
 
   private applyAllSettings() {
     this.view?.renderer?.setAttribute('book-format', this.bookFormat)
+    if (!this.view?.isFixedLayout) this.view?.renderer?.setAttribute('page-artwork', '')
     this.applyReadingMode(this.readingMode)
     this.applyPageColumns(this.pageColumns)
     this.applyColumnGap(this.columnGap)
@@ -6270,6 +6272,9 @@ export class FoliateReader implements BookReader {
         max-width: 0 !important;
         max-height: 0 !important;
       }` : ''
+    const scrollTopPad = this.readingMode !== 'page' && !this.showHeader
+      ? `calc(var(--bd-safe-area-top, 0px) + ${vPad}px)`
+      : `${vPad}px`
     const fontVariables = `
       html {
         --bd-serif: ${fontStack};
@@ -6282,7 +6287,7 @@ export class FoliateReader implements BookReader {
         --theme-bg-color: ${this.theme.bg};
         --bd-theme-text: ${this.theme.text};
         --bd-theme-primary: ${this.theme.primary ?? this.theme.text};
-        --bd-body-padding-top: ${vPad}px;
+        --bd-body-padding-top: ${scrollTopPad};
         --bd-body-padding-left: ${this.readingMode === 'page' ? 0 : this.paragraph.horizontalPadding}px;
         --bd-body-padding-right: ${this.readingMode === 'page' ? 0 : this.paragraph.horizontalPadding}px;
         ${(this.theme as { wallpaper?: { url: string } }).wallpaper?.url ? '--bg-texture-id: custom-wallpaper;' : ''}
@@ -6355,7 +6360,7 @@ export class FoliateReader implements BookReader {
       html { background-color: transparent !important; }
       ${(this.readingMode === 'page' || Boolean((this.theme as { wallpaper?: { url: string } }).wallpaper?.url)) ? 'body { background-color: transparent !important; }' : ''}
       body {
-        padding-top: ${vPad}px !important;
+        padding-top: ${scrollTopPad} !important;
         padding-bottom: ${vPad}px !important;
         padding-left: ${this.readingMode === 'page' ? 0 : this.paragraph.horizontalPadding}px !important;
         padding-right: ${this.readingMode === 'page' ? 0 : this.paragraph.horizontalPadding}px !important;

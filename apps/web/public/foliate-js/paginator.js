@@ -540,10 +540,14 @@ const getBackground = doc => {
     // Blank/detached-document guard.
     if (!doc.defaultView || !doc.body) return ''
     const bodyStyle = doc.defaultView.getComputedStyle(doc.body)
-    return bodyStyle.backgroundColor === 'rgba(0, 0, 0, 0)'
+    const style = bodyStyle.backgroundColor === 'rgba(0, 0, 0, 0)'
         && bodyStyle.backgroundImage === 'none'
-        ? doc.defaultView.getComputedStyle(doc.documentElement).background
-        : bodyStyle.background
+        ? doc.defaultView.getComputedStyle(doc.documentElement) : bodyStyle
+    // WebKit can leave the computed shorthand empty even for a single image.
+    if (!style.background && style.backgroundImage && style.backgroundImage !== 'none'
+        && !style.backgroundImage.includes(','))
+        return `${style.backgroundImage} ${style.backgroundPosition} / ${style.backgroundSize} ${style.backgroundRepeat} ${style.backgroundAttachment} ${style.backgroundColor}`
+    return style.background
 }
 
 export const getDocumentBackground = getBackground
@@ -598,6 +602,10 @@ export const textureAwareBackground = (resolved, hasTexture) => {
     return hasTexture && isTransparent ? '' : resolved
 }
 
+const hasSizedPageBackground = style => style.backgroundRepeat === 'no-repeat'
+    && /\burl\(/i.test(style.backgroundImage)
+    && (style.backgroundAttachment === 'fixed' || Boolean(style.backgroundSize && style.backgroundSize !== 'auto'))
+
 // Painted book backgrounds fill their page box instead of tiling the reading
 // area: a book-declared `repeat` would otherwise tile across the whole spread,
 // wider than the reader's page-width setting. `cover` keeps the aspect ratio
@@ -607,9 +615,12 @@ export const textureAwareBackground = (resolved, hasTexture) => {
 // outer paint would be invisible.
 export const paintBookBackground = (el, bg) => {
     el.style.background = bg
+    const preserveGeometry = hasSizedPageBackground(el.style)
     el.style.backgroundRepeat = 'no-repeat'
-    el.style.backgroundPosition = 'center center'
-    el.style.backgroundSize = 'cover'
+    if (!preserveGeometry) {
+        el.style.backgroundPosition = 'center center'
+        el.style.backgroundSize = 'cover'
+    }
     el.style.backgroundAttachment = 'initial'
 }
 
@@ -645,6 +656,8 @@ export const syncDocumentBackgroundForFlow = (doc, docBackground, scrolled, canv
         }
         const style = doc.body.style
         style.background = docBackground || ''
+        if (style.backgroundAttachment === 'fixed' && style.backgroundRepeat === 'no-repeat')
+            style.backgroundAttachment = 'scroll'
         // Use the parsed longhands so gradients and other CSS images count as
         // authored backgrounds even when their base color is transparent.
         const { backgroundColor, backgroundImage } = style
@@ -727,6 +740,8 @@ class View {
     #observer = new ResizeObserver(() => this.expand())
     #element = document.createElement('div')
     #iframe = document.createElement('iframe')
+    #pageSurfaces = document.createElement('div')
+    #pageSurfaceKey
     #contentRange = document.createRange()
     #overlayer
     #vertical = false
@@ -736,6 +751,7 @@ class View {
     #columnCount = 1
     #layout = {}
     #contentPages = 0
+    #cover
     #bgImageSize = null
     // elements carrying a `duokan-bleed` (detected once, then trusted) and the
     // subset whose top bleed was cancelled because they do not open a section
@@ -748,6 +764,9 @@ class View {
         this.container = container
         this.onExpand = onExpand
         this.#iframe.setAttribute('part', 'filter')
+        this.#pageSurfaces.className = 'page-surfaces'
+        this.#pageSurfaces.setAttribute('aria-hidden', 'true')
+        if (container.pageSurfaceBackgrounds) this.#element.append(this.#pageSurfaces)
         this.#element.append(this.#iframe)
         Object.assign(this.#element.style, {
             boxSizing: 'content-box',
@@ -760,6 +779,7 @@ class View {
             alignItems: 'center',
         })
         Object.assign(this.#iframe.style, {
+            position: 'relative',
             overflow: 'hidden',
             border: '0',
             visibility: 'hidden',
@@ -768,6 +788,7 @@ class View {
         // `allow-scripts` is needed for events because of WebKit bug
         // https://bugs.webkit.org/show_bug.cgi?id=218086
         this.#iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts')
+        if (container.hasAttribute('native-inline-media')) this.#iframe.allowFullscreen = true
         this.#iframe.setAttribute('scrolling', 'no')
     }
     get element() {
@@ -778,6 +799,46 @@ class View {
     }
     get contentPages() {
         return this.#contentPages
+    }
+    get fullscreenCover() {
+        return Boolean(this.#cover)
+    }
+    paintPageSurfaces(background) {
+        const { width, height, columnCount } = this.#layout
+        if (!this.#column || !width || !height || !this.#contentPages) {
+            if (this.#pageSurfaceKey !== undefined) {
+                this.#pageSurfaces.style.background = ''
+                this.#pageSurfaces.replaceChildren()
+            }
+            this.#pageSurfaceKey = undefined
+            return
+        }
+        const pageWidth = this.#vertical ? width : width / columnCount
+        const pageHeight = this.#vertical ? height / columnCount : height
+        const key = [background, pageWidth, pageHeight, this.#contentPages, this.#vertical].join('|')
+        if (key !== this.#pageSurfaceKey) {
+            this.#pageSurfaceKey = key
+            const surface = this.#pageSurfaces
+            surface.style.background = background
+            if (!surface.style.backgroundImage || surface.style.backgroundImage === 'none') {
+                this.#pageSurfaces.replaceChildren()
+                return
+            }
+            surface.style.background = ''
+            const pages = Array.from({ length: this.#contentPages }, (_, index) => {
+                const page = document.createElement('div')
+                page.className = 'page-surface'
+                page.style.width = `${pageWidth}px`
+                page.style.height = `${pageHeight}px`
+                page.style[this.#vertical ? 'top' : 'inset-inline-start'] =
+                    `${index * (this.#vertical ? pageHeight : pageWidth)}px`
+                paintBookBackground(page, background)
+                if (this.container.nativePageSurfaces && /^(?:100%(?: auto)?|auto 100%)$/.test(page.style.backgroundSize))
+                    page.style.backgroundSize = 'cover'
+                return page
+            })
+            this.#pageSurfaces.replaceChildren(...pages)
+        }
     }
     refreshContent() {
         const doc = this.document
@@ -793,18 +854,18 @@ class View {
             // Reject so the caller's error/finally paths settle the pending
             // indicator instead of spinning forever.
             let settled = false
-            const timer = setTimeout(() => {
+            const finish = error => {
                 if (settled) return
                 settled = true
+                clearTimeout(timer)
                 this.#cancelLoad = null
                 this.#iframe.removeEventListener('load', onLoad)
-                reject(new Error('iframe load timed out'))
-            }, 10000)
-            const onLoad = async () => {
-                if (settled) return
-                settled = true
-                this.#cancelLoad = null
-                clearTimeout(timer)
+                if (error) reject(error)
+                else resolve()
+            }
+            const timer = setTimeout(() => finish(new Error('Section display timed out')), 10000)
+            const onLoad = () => { void loadDocument().then(() => finish(), finish) }
+            const loadDocument = async () => {
                 const doc = this.document
                 // afterLoad reports whether the section is still current. A
                 // superseded load skips the style injection, and showing that
@@ -822,7 +883,16 @@ class View {
                 const { vertical, rtl } = getDirection(doc)
                 const isTxt = this.container?.getAttribute('book-format') === 'txt'
                 this.docBackground = isTxt ? '' : getBackground(doc)
+                doc.body.toggleAttribute('data-bd-page-background',
+                    !isTxt && hasSizedPageBackground(doc.defaultView.getComputedStyle(doc.body)))
                 doc.body.style.background = 'none'
+                if (doc.documentElement.hasAttribute('data-duokan-page-fullscreen')) {
+                    const images = doc.body.querySelectorAll('img, svg')
+                    if (images.length === 1 && doc.defaultView.getComputedStyle(images[0]).display !== 'none'
+                        && (images[0].localName === 'svg'
+                            || images[0].hasAttribute('src') || images[0].hasAttribute('srcset')))
+                        this.#cover = images[0]
+                }
                 // Resolve the body background image's natural size BEFORE the
                 // first render so the scrolled-mode view is sized to fit it
                 // from the start. Sizing it lazily — expanding only once the
@@ -848,7 +918,7 @@ class View {
                         // already rendered (slower than the bounded wait
                         // below), grow to fit it now — the original lazy path,
                         // kept as a fallback rather than the norm.
-                        if (bgRendered && !this.#column) this.expand()
+                        if (bgRendered && !this.#column && this.document === doc) this.expand()
                         resolveWait()
                     }
                     // A missing or broken image just renders without the
@@ -869,7 +939,7 @@ class View {
                 // Awaiting the background image yields control, so the view may
                 // have been torn down or reloaded meanwhile — don't render into
                 // a stale document.
-                if (this.document !== doc) return resolve()
+                if (settled || this.document !== doc || !current) return
                 this.#iframe.style.visibility = 'hidden'
 
                 this.#vertical = vertical
@@ -877,27 +947,17 @@ class View {
 
                 this.#contentRange.selectNodeContents(doc.body)
                 const layout = beforeRender?.({ vertical, rtl })
-                // A stale section never becomes visible: it carries no reader
-                // styles, so showing it would flash the raw book layout.
-                this.#iframe.style.visibility = current ? 'visible' : 'hidden'
                 this.render(layout)
+                if (this.#cover) await this.#decodeCover()
+                if (settled || this.document !== doc) return
+                this.#iframe.style.visibility = 'visible'
                 bgRendered = true
                 this.#observer.observe(doc.body)
 
-                // the resize observer above doesn't work in Firefox
-                // (see https://bugzilla.mozilla.org/show_bug.cgi?id=1832939)
-                // until the bug is fixed we can at least account for font load
+                // Firefox does not always notify the resize observer after a font load.
                 this.fontReady = doc.fonts.ready.then(() => this.expand())
-
-                resolve()
             }
-            this.#cancelLoad = () => {
-                if (settled) return
-                settled = true
-                clearTimeout(timer)
-                this.#iframe.removeEventListener('load', onLoad)
-                reject(new DOMException('Reader view was destroyed', 'AbortError'))
-            }
+            this.#cancelLoad = () => finish(new DOMException('Reader view was destroyed', 'AbortError'))
             this.#iframe.addEventListener('load', onLoad, { once: true })
             if (data) {
                 this.#iframe.srcdoc = data
@@ -910,10 +970,85 @@ class View {
         if (!layout || !this.document?.documentElement) return
         this.#column = layout.flow !== 'scrolled'
         this.#layout = layout
-        if (this.#column) this.columnize(layout)
+        if (this.#cover) this.#layoutCover()
+        else if (this.#column) this.columnize(layout)
         else this.scrolled(layout)
     }
-    scrolled({ width, height, marginTop, marginRight, marginBottom, marginLeft, gap, columnWidth }) {
+    #layoutCover() {
+        const { width, height, columnCount } = this.#layout
+        const doc = this.document
+        const cover = this.#cover
+        const pageWidth = this.#column && !this.#vertical ? width / columnCount : width
+        const pageHeight = this.#column && this.#vertical ? height / columnCount : height
+        this.#contentPages = 1
+        this.#element.style.padding = '0'
+        const horizontalPaging = this.#column !== this.#vertical
+        this.#element.style.width = horizontalPaging ? `${pageWidth}px` : '100%'
+        this.#element.style.height = horizontalPaging ? '100%' : `${pageHeight}px`
+        this.#iframe.style.width = '100%'
+        this.#iframe.style.height = '100%'
+        setStylesImportant(doc.documentElement, {
+            position: 'relative', width: '100%', height: '100%',
+            padding: '0', margin: '0', overflow: 'hidden', 'column-width': 'auto',
+            'background-color': '#000',
+        })
+        setStylesImportant(doc.body, { margin: '0', padding: '0', position: 'static' })
+        // A positioned legacy wrapper would otherwise become the cover's containing block.
+        for (let ancestor = cover.parentElement; ancestor && ancestor !== doc.body; ancestor = ancestor.parentElement)
+            setStylesImportant(ancestor, { position: 'static' })
+        setStylesImportant(cover, {
+            position: 'absolute', inset: '0', width: '100%', height: '100%',
+            'max-width': 'none', 'max-height': 'none', margin: '0', padding: '0',
+            'object-fit': this.container.nativePageSurfaces ? 'cover' : 'contain',
+            'background-color': '#000',
+        })
+        const image = cover.localName === 'svg' ? cover.querySelector('image:only-child') : cover
+        if (!image) {
+            if (this.container.nativePageSurfaces) cover.setAttribute('preserveAspectRatio', 'xMidYMid slice')
+            return
+        }
+        if (image !== cover) {
+            // The authored SVG viewBox describes the standard raster, not its tall variant.
+            cover.removeAttribute('viewBox')
+            setStylesImportant(image, { x: '0', y: '0', width: '100%', height: '100%' })
+            image.setAttribute('preserveAspectRatio', this.container.nativePageSurfaces ? 'xMidYMid slice' : 'xMidYMid meet')
+        }
+        const original = image.getAttribute('data-duokan-src') ?? this.#coverSource(image)
+        const slim = image.getAttribute('data-duokan-slim-src')
+        if (original && slim) {
+            image.setAttribute('data-duokan-src', original)
+            this.#setCoverSource(image, pageHeight / pageWidth > 1.7 ? slim : original)
+        }
+    }
+    #coverSource(image) {
+        return image.localName === 'img' ? image.getAttribute('src')
+            : image.getAttribute('href') ?? image.getAttributeNS('http://www.w3.org/1999/xlink', 'href')
+    }
+    #setCoverSource(image, source) {
+        if (this.#coverSource(image) === source) return
+        image.setAttribute(image.localName === 'img' ? 'src' : 'href', source)
+    }
+    async #decodeCover() {
+        const cover = this.#cover
+        const image = cover.localName === 'svg' ? cover.querySelector('image:only-child') : cover
+        if (!image) return
+        const decode = () => {
+            if (image === cover) return cover.decode()
+            const probe = new Image()
+            probe.src = this.#coverSource(image) ?? ''
+            return probe.decode()
+        }
+        try {
+            await decode()
+        } catch (error) {
+            const original = image.getAttribute('data-duokan-src')
+            if (!original || original === this.#coverSource(image)) throw error
+            image.removeAttribute('data-duokan-slim-src')
+            this.#setCoverSource(image, original)
+            await decode()
+        }
+    }
+    scrolled({ width, height, marginTop, marginRight, marginBottom, marginLeft, safeAreaTop = 0, gap, columnWidth }) {
         const vertical = this.#vertical
         const doc = this.document
         setStylesImportant(doc.documentElement, {
@@ -937,6 +1072,7 @@ class View {
             && doc.body.offsetWidth > 0
             && doc.body.offsetWidth < width - sidePaddingLeft - sidePaddingRight - 1
         setStyles(doc.documentElement, {
+            '--bd-safe-area-top': `${safeAreaTop}px`,
             'padding': vertical
                 ? `${marginTop * 1.5}px 0px ${marginBottom * 1.5}px 0px`
                 : `0px ${sidePaddingRight}px 0px ${sidePaddingLeft}px`,
@@ -1039,14 +1175,7 @@ class View {
         const { width, height, marginTop, marginRight, marginBottom, marginLeft } = this.#layout
         const vertical = this.#vertical
         const doc = this.document
-        const pageFullscreen = doc.documentElement.hasAttribute('data-duokan-page-fullscreen')
-        const pageFitwindow = !pageFullscreen && doc.documentElement.hasAttribute('data-duokan-page-fitwindow')
-        // The fullscreen treatment pins the image with position:absolute and
-        // height:100% so it fills the fixed-height page. That only works in
-        // paginated (columnized) mode; in scrolled mode the container height is
-        // `auto`, so height:100% resolves to 0 and the cover collapses out of
-        // sight (#4379). Apply it only when columnized.
-        const applyFullscreen = pageFullscreen && this.#column
+        const pageFitwindow = doc.documentElement.hasAttribute('data-duokan-page-fitwindow')
         const applyFitwindow = pageFitwindow && this.#column
         if (applyFitwindow && doc.body) {
             setStylesImportant(doc.body, {
@@ -1079,91 +1208,36 @@ class View {
             // the width clamp below has to stand down for it. A top bleed only
             // pins to the screen edge for an element that opens its section.
             const bleeding = this.#isBleeding(el, computed)
-            if (bleeding) this.#clampBleedTop(el)
+            if (bleeding && (this.#bleedTopClamped.has(el) || parseFloat(computed.marginTop) < -0.5))
+                this.#clampBleedTop(el)
+            // Some books put the bleed on a heading or logo wrapper rather than its image.
+            for (let wrapper = el.parentElement; wrapper && wrapper !== doc.body; wrapper = wrapper.parentElement) {
+                const style = doc.defaultView.getComputedStyle(wrapper)
+                if (!style.getPropertyValue('--bd-bleed').trim()) continue
+                if (this.#bleedTopClamped.has(wrapper)
+                    || (parseFloat(style.marginTop) < -0.5 && this.#isBleeding(wrapper, style)))
+                    this.#clampBleedTop(wrapper)
+            }
             setStylesImportant(el, {
                 'max-height': vertical
                     ? (maxHeight !== 'none' && maxHeight !== '0px' ? maxHeight : '100%')
-                    : `${height - (applyFullscreen ? 0 : (marginTop + marginBottom))}px`,
+                    : `${height - marginTop - marginBottom}px`,
                 'max-width': bleeding
                     ? 'none'
                     : vertical
-                        ? `${width - (applyFullscreen ? 0 : (marginLeft + marginRight))}px`
+                        ? `${width - marginLeft - marginRight}px`
                         : (maxWidth !== 'none' && maxWidth !== '0px' ? maxWidth : '100%'),
                 'object-fit': 'contain',
                 'page-break-inside': 'avoid',
                 'break-inside': 'avoid',
                 'box-sizing': 'border-box',
             })
-            if (applyFullscreen) {
-                setStylesImportant(doc.documentElement, {
-                    position: 'relative',
-                })
-                setStylesImportant(el, {
-                    position: 'absolute',
-                    inset: '0',
-                    width: '100%',
-                    height: '100%',
-                    margin: '0',
-                    // fit the page while keeping the aspect ratio; the bars left
-                    // over are filled black, like Duokan's own full-page render
-                    'object-fit': 'contain',
-                    'background-color': '#000',
-                })
-                // a page closer to a 20:9 phone than to a 4:3 print cover uses
-                // the tall `~slim` variant Duokan packs beside the image. The
-                // source can still be deferred on the first paint, so wait for it.
-                const slim = el.getAttribute('data-duokan-slim-src')
-                const current = el.getAttribute('src')
-                if (slim && current) {
-                    if (!el.hasAttribute('data-duokan-src'))
-                        el.setAttribute('data-duokan-src', current)
-                    const src = height / width > 1.7 ? slim : el.getAttribute('data-duokan-src')
-                    if (current !== src) el.setAttribute('src', src)
-                }
-                let ancestor = el.parentElement
-                while (ancestor && ancestor !== doc.body) {
-                    setStylesImportant(ancestor, {
-                        width: '100%',
-                        height: '100%',
-                        margin: '0',
-                        padding: '0',
-                        // a positioned wrapper (from a bleed or book style) would
-                        // become the containing block of the pinned image, whose
-                        // height:100% then resolves against a zero-height box and
-                        // the cover vanishes
-                        position: 'static',
-                    })
-                    ancestor = ancestor.parentElement
-                }
-                if (el.localName === 'svg') {
-                    el.setAttribute('preserveAspectRatio', 'xMidYMid meet')
-                }
-            } else if (applyFitwindow) {
+            if (applyFitwindow) {
                 setStylesImportant(el, {
                     width: 'auto',
                     height: 'auto',
                     margin: 'auto',
                 })
-            } else if (pageFullscreen) {
-                // Scrolled mode for a fullscreen-cover doc: undo any absolute
-                // pinning left over from a previous paginated render so the
-                // image flows normally, bounded by the max-height set above
-                // (#4379). Without this, toggling paginated -> scrolled keeps
-                // the stale position:absolute/height:100% and the cover stays
-                // collapsed.
-                doc.documentElement.style.removeProperty('position')
-                for (const prop of ['position', 'inset', 'width', 'height', 'margin', 'background-color']) {
-                    el.style.removeProperty(prop)
-                }
-                const original = el.getAttribute('data-duokan-src')
-                if (original) el.setAttribute('src', original)
-                let ancestor = el.parentElement
-                while (ancestor && ancestor !== doc.body) {
-                    for (const prop of ['width', 'height', 'margin', 'padding', 'position']) {
-                        ancestor.style.removeProperty(prop)
-                    }
-                    ancestor = ancestor.parentElement
-                }
             }
         }
     }
@@ -1212,7 +1286,12 @@ class View {
     }
     expand() {
         if (!this.document?.documentElement) return
+        if (this.#cover) {
+            this.onExpand()
+            return
+        }
         const { documentElement } = this.document
+        const previousPages = this.#contentPages
         if (this.#column) {
             const side = this.#vertical ? 'height' : 'width'
             const otherSide = this.#vertical ? 'width' : 'height'
@@ -1303,7 +1382,7 @@ class View {
                 this.#overlayer.redraw()
             }
         }
-        this.onExpand()
+        this.onExpand(this.#contentPages !== previousPages)
     }
     set overlayer(overlayer) {
         this.#overlayer = overlayer
@@ -1633,6 +1712,10 @@ export class Paginator extends HTMLElement {
             --_margin-right: 48px;
             --_margin-bottom: 48px;
             --_margin-left: 48px;
+            --_safe-top: var(--bd-safe-area-top, env(safe-area-inset-top, 0px));
+            --_safe-right: var(--bd-safe-area-right, env(safe-area-inset-right, 0px));
+            --_safe-bottom: var(--bd-safe-area-bottom, env(safe-area-inset-bottom, 0px));
+            --_safe-left: var(--bd-safe-area-left, env(safe-area-inset-left, 0px));
             --_max-inline-size: 720px;
             --_max-block-size: 1440px;
             --_max-column-count: 2;
@@ -1644,9 +1727,9 @@ export class Paginator extends HTMLElement {
             background-color: var(--_background-color, Canvas);
             grid-template-columns: minmax(0, 1fr);
             grid-template-rows:
-                max(var(--_margin-top), var(--_header-band, 0px))
+                0px
                 minmax(0, 1fr)
-                max(var(--_margin-bottom), var(--_footer-band, 0px));
+                calc(var(--_safe-bottom) + var(--_margin-bottom));
             &.vertical {
                 --_max-column-count-spread: var(--_max-column-count-portrait);
             }
@@ -1672,6 +1755,21 @@ export class Paginator extends HTMLElement {
             display: flex;
             flex-direction: row;
             transition: opacity 50ms ease-in;
+        }
+        :host([page-surfaces]) #top {
+            grid-template-rows: 0 minmax(0, 1fr) 0 !important;
+        }
+        :host([page-surfaces][flow="scrolled"]) #container {
+            padding-block: 0;
+        }
+        .page-surfaces, .page-surface {
+            position: absolute;
+            inset: 0;
+            pointer-events: none;
+        }
+        .page-surface {
+            inset-inline-end: auto;
+            inset-block-end: auto;
         }
         #container.vertical {
             flex-direction: column;
@@ -1702,9 +1800,15 @@ export class Paginator extends HTMLElement {
                Scoped to scrolled mode to leave the paginated
                page-turn path un-composited. */
             transform: translateZ(0);
-            padding-top: max(var(--_margin-top), calc(var(--_header-band, 0px) + env(safe-area-inset-top, 0px)));
-            padding-bottom: max(var(--_margin-bottom), var(--_footer-band, 0px));
+            padding-top: max(var(--_margin-top), calc(var(--_header-band, 0px) + var(--_safe-top)));
+            padding-bottom: max(var(--_margin-bottom), calc(var(--_footer-band, 0px) + var(--_safe-bottom)));
             box-sizing: border-box;
+        }
+        :host([flow="scrolled"]:not([show-header])) #container {
+            padding-top: var(--_margin-top);
+        }
+        :host([flow="scrolled"]:not([show-footer])) #container {
+            padding-bottom: var(--_margin-bottom);
         }
         :host([flow="scrolled"]) #container.vertical {
             flex-direction: row;
@@ -1732,13 +1836,13 @@ export class Paginator extends HTMLElement {
             padding: 0 max(16px, min(28px, var(--_gutter, 16px)));
             pointer-events: none;
         }
-        :host([flow="scrolled"]) #header { top: env(safe-area-inset-top, 0px); }
+        :host([flow="scrolled"]) #header { top: var(--_safe-top); }
         :host([flow="scrolled"]) #footer { bottom: 0; }
         :host([flow="scrolled"]) :is(#header, #footer) > * {
             pointer-events: none;
             padding: 0;
         }
-        :host([flow="scrolled"]) #footer > * { padding-bottom: env(safe-area-inset-bottom, 0px); }
+        :host([flow="scrolled"]) #footer > * { padding-bottom: var(--_safe-bottom); }
         :host([flow="scrolled"]) :is(#header, #footer) > * > *:empty {
             display: none;
         }
@@ -1760,13 +1864,32 @@ export class Paginator extends HTMLElement {
         }
         :host([flow="scrolled"]) :is(#header, #footer) > :first-child { justify-content: flex-start; }
         :host([flow="scrolled"]) :is(#header, #footer) > :nth-child(2) { justify-content: center; }
+        :host([show-header]:not([flow="scrolled"])) #top {
+            grid-template-rows:
+                calc(var(--_safe-top) + max(var(--_margin-top), var(--_header-band, 0px)))
+                minmax(0, 1fr)
+                calc(var(--_safe-bottom) + max(var(--_margin-bottom), var(--_footer-band, 0px)));
+        }
+        :host([show-footer]:not([show-header]):not([flow="scrolled"])) #top {
+            grid-template-rows:
+                0px
+                minmax(0, 1fr)
+                calc(var(--_safe-bottom) + max(var(--_margin-bottom), var(--_footer-band, 0px)));
+        }
+        :host(:not([flow="scrolled"])) #top[data-page-fullscreen] {
+            background-color: #000;
+        }
+        :host(:not([flow="scrolled"])) #top[data-page-fullscreen] :is(#header, #footer) {
+            visibility: hidden;
+            pointer-events: none;
+        }
         #header {
             grid-row: 1;
-            height: max(var(--_margin-top), var(--_header-band, 0px));
+            height: calc(var(--_safe-top) + max(var(--_margin-top), var(--_header-band, 0px)));
         }
         #footer {
             grid-row: 3;
-            height: max(var(--_margin-bottom), var(--_footer-band, 0px));
+            height: calc(var(--_safe-bottom) + max(var(--_margin-bottom), var(--_footer-band, 0px)));
         }
         :host(:not([show-header])) #header {
             display: none;
@@ -1775,8 +1898,8 @@ export class Paginator extends HTMLElement {
             display: none;
         }
         :host([show-header]) #top[data-header-active] { --_header-band: var(--_marginal-band, 32px); }
-        :host([show-footer]) #top[data-footer-active] { --_footer-band: calc(var(--_marginal-band, 32px) + env(safe-area-inset-bottom, 0px)); }
-        :host([flow="scrolled"][show-footer]) #top[data-footer-active] { --_footer-band: calc(var(--_marginal-band, 32px) + env(safe-area-inset-bottom, 0px)); }
+        :host([show-footer]) #top[data-footer-active] { --_footer-band: var(--_marginal-band, 32px); }
+        :host([flow="scrolled"][show-footer]) #top[data-footer-active] { --_footer-band: var(--_marginal-band, 32px); }
         :is(#header, #footer) > * {
             display: flex;
             align-items: center;
@@ -1785,13 +1908,13 @@ export class Paginator extends HTMLElement {
         }
         #header > * {
             align-items: center;
-            padding-top: 2px;
+            padding-top: calc(2px + var(--_safe-top));
             padding-bottom: 4px;
         }
         #footer > * {
             align-items: center;
             padding-top: 4px;
-            padding-bottom: calc(2px + env(safe-area-inset-bottom, 0px));
+            padding-bottom: calc(2px + var(--_safe-bottom));
         }
         :is(#header, #footer) > * > * {
             width: 100%;
@@ -1823,6 +1946,39 @@ export class Paginator extends HTMLElement {
         }
         :host([flow="scrolled"]) #top[data-outside-gutters] #decoration {
             display: block;
+        }
+        :host([page-surfaces]) :is(#header, #footer) {
+            position: absolute;
+            left: max(12px, var(--_safe-left));
+            right: max(12px, var(--_safe-right));
+            z-index: 2;
+            height: auto;
+            padding: 0;
+            pointer-events: none;
+            background: transparent;
+            transition: opacity 140ms ease, visibility 140ms ease;
+        }
+        :host([page-surfaces]) #header { top: calc(var(--_safe-top) + 2px); }
+        :host([page-surfaces]) #footer { bottom: calc(var(--_safe-bottom) + 2px); }
+        :host([page-surfaces]) :is(#header, #footer) > * { padding: 0; justify-content: center; }
+        :host([page-surfaces]) :is(#header, #footer) > :first-child { justify-content: flex-start; }
+        :host([page-surfaces]) :is(#header, #footer) > :last-child { justify-content: flex-end; }
+        :host([page-surfaces]) :is(#header, #footer) > * > * {
+            width: auto;
+            max-width: 100%;
+            padding: 0;
+            background: transparent;
+            color: inherit;
+            font-size: var(--_marginal-font-size, 12px);
+            line-height: 1.4;
+            text-shadow: 0 0 4px var(--_background-color, Canvas);
+        }
+        :host([page-surfaces]) #top[data-cover-marginals-hidden] :is(#header, #footer) {
+            opacity: 0;
+            visibility: hidden;
+        }
+        @media (prefers-reduced-motion: reduce) {
+            :host([page-surfaces]) :is(#header, #footer) { transition: none; }
         }
         </style>
         <div id="top">
@@ -1883,11 +2039,8 @@ export class Paginator extends HTMLElement {
                     }
                 }
             }
-            // Keep the per-view backgrounds glued to the content while a swipe
-            // drag scrolls the container (no animation runs then). During the
-            // snap animation #isAnimating is set and the destination background
-            // is already in place, so the rebuild is skipped.
-            if (!this.scrolled && !this.#isAnimating) this.#replaceBackground()
+            // Only the legacy background segments need to follow scroll offsets.
+            if (!this.scrolled && !this.#isAnimating && !this.pageSurfaceBackgrounds) this.#replaceBackground()
             // Preload forward when fewer than minPages ahead. Skip while a finger
             // drag is in progress: loading a section runs columnize/expand on the
             // main thread, which drops frames mid-swipe. The buffer
@@ -2136,7 +2289,8 @@ export class Paginator extends HTMLElement {
         let view
         view = new View({
             container: this,
-            onExpand: () => {
+            onExpand: pagesChanged => {
+                if (pagesChanged && this.pageSurfaceBackgrounds && !this.scrolled) this.#replaceBackground()
                 if (expandHandler) {
                     expandHandler(view)
                     return
@@ -2144,6 +2298,7 @@ export class Paginator extends HTMLElement {
                 // Only the primary view's resize should adjust scroll;
                 // non-primary views (preloaded/adjacent) must not scroll
                 if (this.#filling || this.#stabilizing || this.scrolled) return
+                if (this.pageSurfaceBackgrounds && this.#touchScrolled) return
                 if (this.#primaryIndex === index)
                     this.#scrollToAnchor(this.#anchor)
                 // Consume a fill deferred for lack of layout: one shot,
@@ -2228,9 +2383,9 @@ export class Paginator extends HTMLElement {
         const hasTexture = !!bgTextureId && bgTextureId !== 'none'
 
         const resolveBackground = (background) => {
-            const isTransparent = !background
-                || /^\s*(transparent|rgba\(0,\s*0,\s*0,\s*0\))/.test(background)
+            const isTransparent = !background || /^(?:transparent|rgba\(0,\s*0,\s*0,\s*0\))$/i.test(background.trim())
             if (isTransparent) return hasTexture ? '' : fallbackBg
+            if (/\burl\(/i.test(background)) return background
             if (themeBgColor) {
                 const parsed = background.split(/\s(?=(?:url|rgb|hsl|#[0-9a-fA-F]{3,6}))/)
                 if ((isDarkMode || overrideColor) && (bgTextureId === 'none' || !bgTextureId)) {
@@ -2254,7 +2409,7 @@ export class Paginator extends HTMLElement {
         const doc = this.#primaryView?.document
         if (!doc?.documentElement) return null
         if (this.noBackground) return null
-        if (this.scrolled) return null
+        if (this.scrolled || this.pageSurfaceBackgrounds) return null
         const { fallbackBg, hasTexture, resolveBackground } = this.#readBackgroundStyle(doc)
         const bgRect = this.#background.getBoundingClientRect()
         const containerRect = this.#container.getBoundingClientRect()
@@ -2287,6 +2442,7 @@ export class Paginator extends HTMLElement {
         const segments = computeBackgroundSegments(
             ctx.views, scrollPos, ctx.bgSize, ctx.inset, ctx.containerSize)
 
+        this.#syncPageFullscreen(atPosition)
         this.#background.innerHTML = ''
         this.#background.style.display = ''
         this.#top.style.backgroundColor = ctx.hasTexture ? 'transparent' : ''
@@ -2320,6 +2476,20 @@ export class Paginator extends HTMLElement {
         if (!doc?.documentElement) return
         if (this.noBackground) return
 
+        if (this.pageSurfaceBackgrounds && !this.scrolled) {
+            if (atPosition !== undefined || this.#isAnimating || this.#touchScrolled) return
+            const { fallbackBg, hasTexture, resolveBackground } = this.#readBackgroundStyle(doc)
+            this.#background.style.background = hasTexture ? '' : fallbackBg
+            this.#background.replaceChildren()
+            this.#top.style.backgroundColor = hasTexture ? 'transparent' : ''
+            for (const [, view] of this.#sortedViews) {
+                syncDocumentBackgroundForFlow(view.document, view.docBackground, false)
+                const artwork = textureAwareBackground(resolveBackground(view.docBackground), hasTexture)
+                view.paintPageSurfaces(artwork)
+            }
+            return
+        }
+
         if (this.scrolled) {
             // In scrolled mode the book background lives inside the document
             // itself: the iframe canvas is opaque, so an outer paint on the
@@ -2343,6 +2513,7 @@ export class Paginator extends HTMLElement {
             const transparentCanvas = Boolean(outsideImage) || Boolean(this.#outsideStyle.textContent) || hasTexture
             const pageColor = hasTexture ? '' : (this.getAttribute('scrolled-page-color') || (transparentCanvas ? canvasBg : ''))
             this.#background.style.background = ''
+            this.#syncPageFullscreen(atPosition)
             this.#background.innerHTML = ''
             this.#background.style.display = ''
             this.#top.style.backgroundColor = hasTexture ? 'transparent' : ''
@@ -2362,6 +2533,7 @@ export class Paginator extends HTMLElement {
                     transparentCanvas,
                 )
                 view.element.style.background = ''
+                if (this.pageSurfaceBackgrounds) view.paintPageSurfaces('')
             }
             return
         }
@@ -2392,15 +2564,29 @@ export class Paginator extends HTMLElement {
         let marginRight = parseFloat(style.getPropertyValue('--_margin-right'))
         const marginBottom = parseFloat(style.getPropertyValue('--_margin-bottom'))
         let marginLeft = parseFloat(style.getPropertyValue('--_margin-left'))
-        // The shell owns the physical top and bottom rails. Keep the inner
-        // document margins at zero so a margin is reserved exactly once and
-        // the content viewport never extends underneath either rail.
-        const contentMarginTop = 0
-        const contentMarginBottom = 0
+        const safeTop = parseFloat(style.getPropertyValue('--_safe-top')) || 0
+        const safeRight = parseFloat(style.getPropertyValue('--_safe-right')) || 0
+        const safeLeft = parseFloat(style.getPropertyValue('--_safe-left')) || 0
+        const flow = this.getAttribute('flow')
+        const showHeader = this.hasAttribute('show-header')
+        this.#syncPageFullscreen()
+        // When the top header rail is visible, it owns the top safe area and
+        // user margin. When hidden in paginated mode, move safeTop + marginTop
+        // into the inner document so normal text clears the Dynamic Island
+        // while section-opening `duokan-bleed` banners can pull up to y = 0.
+        const pageMode = flow !== 'scrolled'
+        const contentMarginTop = pageMode ? (this.nativePageSurfaces
+            ? safeTop + Math.max(marginTop, showHeader ? 22 : 0)
+            : (!showHeader ? safeTop + marginTop : 0)) : 0
+        const safeBottom = parseFloat(style.getPropertyValue('--_safe-bottom')) || 0
+        const contentMarginBottom = pageMode && this.nativePageSurfaces
+            ? safeBottom + Math.max(marginBottom, this.hasAttribute('show-footer') ? 22 : 0)
+            : 0
         this.#marginTop = contentMarginTop
         this.#marginBottom = contentMarginBottom
+        marginLeft += safeLeft * 2
+        marginRight += safeRight * 2
 
-        const flow = this.getAttribute('flow')
         const { width, height } = this.#container.getBoundingClientRect()
         this.#top.toggleAttribute('data-outside-gutters', flow === 'scrolled' && !vertical && width > maxInlineSize + 32)
         const hostSize = vertical ? height : width
@@ -2445,13 +2631,7 @@ export class Paginator extends HTMLElement {
             this.#top.style.padding = '0'
             const columnWidth = maxInlineSize
 
-            const heads = makeMarginals(3, 'head')
-            const feet = makeMarginals(3, 'foot')
-            this.heads = heads.map(el => el.children[0])
-            this.feet = feet.map(el => el.children[0])
-            this.#header.replaceChildren(...heads)
-            this.#footer.replaceChildren(...feet)
-            this.#setMarginalTexts()
+            this.#ensureMarginals()
 
             this.columnCount = 1
             this.#replaceBackground()
@@ -2462,6 +2642,7 @@ export class Paginator extends HTMLElement {
                 marginRight,
                 marginBottom: contentMarginBottom,
                 marginLeft,
+                safeAreaTop: this.nativePageSurfaces || !showHeader ? safeTop : 0,
                 gap,
                 columnWidth,
                 columnCount: 1,
@@ -2483,13 +2664,7 @@ export class Paginator extends HTMLElement {
         this.columnCount = divisor
         this.#replaceBackground()
 
-        const heads = makeMarginals(3, 'head')
-        const feet = makeMarginals(3, 'foot')
-        this.heads = heads.map(el => el.children[0])
-        this.feet = feet.map(el => el.children[0])
-        this.#header.replaceChildren(...heads)
-        this.#footer.replaceChildren(...feet)
-        this.#setMarginalTexts()
+        this.#ensureMarginals()
 
         const layout = {
             width, height,
@@ -2504,15 +2679,29 @@ export class Paginator extends HTMLElement {
         this.#lastLayout = layout
         return layout
     }
+    #ensureMarginals() {
+        if (this.nativePageSurfaces && this.heads?.length === 3 && this.feet?.length === 3) return
+        const heads = makeMarginals(3, 'head')
+        const feet = makeMarginals(3, 'foot')
+        this.heads = heads.map(el => el.children[0])
+        this.feet = feet.map(el => el.children[0])
+        this.#header.replaceChildren(...heads)
+        this.#footer.replaceChildren(...feet)
+        this.#setMarginalTexts()
+    }
     #setMarginalTexts() {
         if (this.heads) {
-            for (const [i, el] of this.heads.entries())
-                el.textContent = this.#headerText[i] ?? ''
+            for (const [i, el] of this.heads.entries()) {
+                const text = this.#headerText[i] ?? ''
+                if (el.textContent !== text) el.textContent = text
+            }
             this.#header.dataset.layout = 'three-up'
         }
         if (this.feet) {
-            for (const [i, el] of this.feet.entries())
-                el.textContent = this.#footerText[i] ?? ''
+            for (const [i, el] of this.feet.entries()) {
+                const text = this.#footerText[i] ?? ''
+                if (el.textContent !== text) el.textContent = text
+            }
             this.#footer.dataset.layout = 'three-up'
         }
     }
@@ -2586,6 +2775,7 @@ export class Paginator extends HTMLElement {
         for (const [, view] of this.#views) {
             if (view.document) view.render(layout)
         }
+        if (this.pageSurfaceBackgrounds) this.#replaceBackground()
         // Mode-specific reader styles are applied after the flow attribute,
         // so restore the captured text after those styles have reflowed it.
         if (!this.#positioningSection) {
@@ -2634,6 +2824,12 @@ export class Paginator extends HTMLElement {
     }
     get noPreload() {
         return this.hasAttribute('no-preload')
+    }
+    get nativePageSurfaces() {
+        return this.hasAttribute('page-surfaces')
+    }
+    get pageSurfaceBackgrounds() {
+        return this.nativePageSurfaces || this.hasAttribute('page-artwork')
     }
     get noBackground() {
         return this.hasAttribute('no-background')
@@ -2850,14 +3046,16 @@ export class Paginator extends HTMLElement {
         this.#snapDrainUntil = 0
         this.#snapLockPosition = null
         const touch = e.changedTouches[0]
+        const mediaControl = this.hasAttribute('native-inline-media') && e.target?.closest?.('audio[controls], video[controls]')
         this.#touchState = {
             x: touch?.screenX, y: touch?.screenY,
             t: e.timeStamp,
             vx: 0, xy: 0,
             dx: 0, dy: 0,
             dt: 0,
-            blocked: Boolean(this.#vtFinishing || this.#vtProgrammatic),
+            blocked: Boolean(mediaControl || this.#vtFinishing || this.#vtProgrammatic),
         }
+        if (mediaControl) return
         // Hint to browser that scrolling will occur for better GPU layer management
         const pv = this.#primaryView
         if (pv?.element) {
@@ -3436,7 +3634,7 @@ export class Paginator extends HTMLElement {
                 && this.#renderedViewSize > RAF_ANIMATE_SCROLL_THRESHOLD) {
                 return rafAnimateScroll(startPosition, offset, 300, easeOutQuad, x => {
                     this.#container[this.scrollProp] = x
-                    if (!this.scrolled) this.#replaceBackground()
+                    if (!this.scrolled && !this.pageSurfaceBackgrounds) this.#replaceBackground()
                 }).then(() => {
                     this.#isAnimating = false
                     this.#bgAnimContext = null
@@ -3451,7 +3649,7 @@ export class Paginator extends HTMLElement {
             // destination instead made the outgoing page lose its background the
             // instant the animation started, flashing the wrong colour across
             // the part of the screen it still covered until it slid off.
-            if (!this.scrolled) {
+            if (!this.scrolled && !this.pageSurfaceBackgrounds) {
                 this.#replaceBackground(startPosition)
                 const child = this.#container.children[0]
                 const syncBackground = () => {
@@ -3544,6 +3742,9 @@ export class Paginator extends HTMLElement {
         return this.#scrollToAnchor(anchor, select ? 'selection' : 'navigation', smooth)
     }
     async #scrollToAnchor(anchor, reason = 'anchor', smooth = false) {
+        // A backward chapter turn normally targets the end of the previous
+        // section. In scroll mode the end of a one-screen cover is past the image.
+        if (this.#primaryView?.fullscreenCover) anchor = 0
         this.#anchor = anchor
         const rects = uncollapse(anchor)?.getClientRects?.()
         // if anchor is an element or a range
@@ -3755,6 +3956,11 @@ export class Paginator extends HTMLElement {
         }
     }
     #afterScroll(reason) {
+        if (this.nativePageSurfaces && reason === 'container-scroll') {
+            const offset = this.#renderedStart
+            if (this.#touchScrolled || this.#isAnimating || !this.size
+                || Math.abs(offset - Math.round(offset / this.size) * this.size) >= 1) return
+        }
         // In multi-view, detect which section is primary
         if (this.#views.size > 1 && reason !== 'anchor' && reason !== 'navigation') {
             this.#detectPrimaryView()
@@ -3807,11 +4013,40 @@ export class Paginator extends HTMLElement {
             const localColumn = localPage * this.columnCount
             detail.fraction = textPages > 0 ? Math.max(0, Math.min(1, localColumn / textPages)) : 0
             detail.size = textPages > 0 ? this.columnCount / textPages : 1
-            if (reason === 'container-scroll' && localPage === 0) return
+            if (!this.nativePageSurfaces && reason === 'container-scroll' && localPage === 0) return
         }
+        if (this.nativePageSurfaces)
+            this.#top.toggleAttribute('data-cover-marginals-hidden', Boolean(this.#views.get(index)?.fullscreenCover))
         // Update per-column backgrounds for the current scroll position
-        if (!this.scrolled) this.#replaceBackground()
+        if (!this.scrolled) {
+            this.#syncPageFullscreen()
+            this.#replaceBackground()
+        }
         this.dispatchEvent(new CustomEvent('relocate', { detail }))
+    }
+    #syncPageFullscreen(atPosition) {
+        if (this.scrolled || this.nativePageSurfaces) {
+            this.#top.removeAttribute('data-page-fullscreen')
+            return
+        }
+        const scrollPos = Math.abs(atPosition ?? this.#renderedStart)
+        const containerSize = this.#container.getBoundingClientRect()[this.sideProp]
+        let cursor = 0
+        let fullscreen = false
+        for (const [, view] of this.#sortedViews) {
+            const size = view.element.getBoundingClientRect()[this.sideProp]
+            if (size > 0 && cursor + size > scrollPos + 1 && cursor < scrollPos + containerSize - 1) {
+                if (view.document?.documentElement?.hasAttribute('data-duokan-page-fullscreen')) {
+                    fullscreen = true
+                    break
+                }
+            }
+            cursor += size
+        }
+        if (!fullscreen && !containerSize) {
+            fullscreen = Boolean(this.#primaryView?.document?.documentElement?.hasAttribute('data-duokan-page-fullscreen'))
+        }
+        this.#top.toggleAttribute('data-page-fullscreen', fullscreen)
     }
     get #continuous() {
         return this.scrolled && this.hasAttribute('continuous')
@@ -3987,7 +4222,8 @@ export class Paginator extends HTMLElement {
     }
     async #display(promise, generation) {
         const isCurrent = () => generation === this.#displayGeneration
-        const blank = !this.scrolled || this.noContinuousScroll
+        const stage = this.nativePageSurfaces && !this.scrolled && this.#views.size > 0
+        const blank = !stage && (!this.scrolled || this.noContinuousScroll)
         // Layout and scroll callbacks may still see the outgoing chapter
         // while the destination iframe is loading.
         this.#positioningSection = true
@@ -4002,6 +4238,7 @@ export class Paginator extends HTMLElement {
             const hasFocus = this.#primaryView?.document?.hasFocus()
             if (src) {
                 const view = this.#createView(index)
+                if (stage) Object.assign(view.element.style, { position: 'absolute', visibility: 'hidden' })
                 const afterLoad = doc => {
                     if (!isCurrent()) return false
                     if (doc.head) {
@@ -4031,6 +4268,7 @@ export class Paginator extends HTMLElement {
                     if (this.#views.get(index) === view) this.#destroyView(index)
                     return
                 }
+                if (stage) Object.assign(view.element.style, { position: 'relative', visibility: '' })
                 // Cache direction for future preload boundary checks
                 if (view.document) {
                     const dir = getDirection(view.document)
@@ -4298,7 +4536,8 @@ export class Paginator extends HTMLElement {
                 await this.#loadAdjacentSection(nextIdx)
                 if (!this.#views.has(nextIdx)) break
             }
-            if (reanchor) this.#scrollToAnchor(this.#anchor)
+            if (reanchor && !(this.pageSurfaceBackgrounds && this.#touchScrolled))
+                this.#scrollToAnchor(this.#anchor)
         } finally {
             this.#filling = false
             // Emit stabilized so post-layout processing (e.g. warichu)
@@ -4492,6 +4731,12 @@ export class Paginator extends HTMLElement {
             } else {
                 this.#clearViewsExcept(keep)
             }
+            const cover = this.sections[index].spineProperties?.includes('duokan-page-fullscreen')
+            const publishCoverLoad = (state) => {
+                if (cover || this.nativePageSurfaces)
+                    this.dispatchEvent(new CustomEvent('cover-load', { detail: { index, generation, state, cover } }))
+            }
+            publishCoverLoad('loading')
             try {
                 await this.#display(Promise.resolve(this.sections[index].load(navigationController.signal))
                     .then(async src => {
@@ -4517,7 +4762,10 @@ export class Paginator extends HTMLElement {
                     this.#container.style.opacity = '1'
                     this.#stabilizing = false
                 }
+                if (isCurrent() && error?.name !== 'AbortError') publishCoverLoad('failed')
                 throw error
+            } finally {
+                publishCoverLoad('finished')
             }
         }
     }

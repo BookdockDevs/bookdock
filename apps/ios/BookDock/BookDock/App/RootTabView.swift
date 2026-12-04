@@ -5,6 +5,7 @@ struct RootTabView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @State private var model: AppModel
     @State private var showConnectSheet = false
+    @State private var showOpeningIndicator = false
     private let isPreview: Bool
 
     init(model: AppModel? = nil, isPreview: Bool = false) {
@@ -80,13 +81,34 @@ struct RootTabView: View {
                     }
                     .id(book.id)
                 } else if let title = model.openingBookTitle {
-                    VStack(spacing: 16) {
-                        Text(title).font(.headline)
-                        ProgressView(bookDockText("正在打开…"))
-                        Button(bookDockText("取消")) { model.dismissReader() }
+                    let isDark = systemColorScheme == .dark
+                    let bgKey = "bookdock.reader.lastGlobalBg.\(isDark ? "dark" : "light")"
+                    let fallback = UserDefaults.standard.string(forKey: bgKey).flatMap(ReaderControls.Layout.color)
+                        ?? (isDark ? ReaderAppearance.Palette.night.swatchColor : ReaderAppearance.Palette.paper.swatchColor)
+                    ZStack {
+                        fallback.ignoresSafeArea()
+                        if showOpeningIndicator {
+                            VStack(spacing: 14) {
+                                Text(title).font(.headline).lineLimit(1)
+                                ProgressView(bookDockText("正在打开…"))
+                                Button(bookDockText("取消")) { model.dismissReader() }
+                                    .font(.subheadline)
+                            }
+                            .padding(20)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .padding()
+                            .transition(.opacity)
+                        }
                     }
-                    .padding()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .task(id: model.openingBookTitle) {
+                        showOpeningIndicator = false
+                        try? await Task.sleep(nanoseconds: 650_000_000)
+                        if !Task.isCancelled && model.publication == nil && model.openingBookTitle != nil {
+                            withAnimation(.easeIn(duration: 0.15)) {
+                                showOpeningIndicator = true
+                            }
+                        }
+                    }
                 }
             }
             .alert(

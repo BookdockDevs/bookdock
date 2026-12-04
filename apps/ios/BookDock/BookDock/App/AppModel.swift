@@ -2967,9 +2967,9 @@ extension AppModel {
         model.serverBooks = books
         model.downloadedBooks = [books[0], books[2]]
         model.cachedServerBooks = [
-            .init(book: books[0], bytes: 1024 * 1024, isComplete: true),
-            .init(book: books[1], bytes: 128 * 1024, isComplete: false),
-            .init(book: books[2], bytes: 2 * 1024 * 1024, isComplete: true),
+            .init(book: books[0], bytes: Int64(1024 * 1024), isComplete: true),
+            .init(book: books[1], bytes: Int64(128 * 1024), isComplete: false),
+            .init(book: books[2], bytes: Int64(2 * 1024 * 1024), isComplete: true),
         ]
         model.sharedLibraries = [
             ServerLibrary(id: "lib-1", name: "技术共读库", type: "shared", workCount: 38),

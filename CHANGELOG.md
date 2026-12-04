@@ -13,11 +13,14 @@ All notable changes to Bookdock are documented here.
 - Font management lists in Settings and the theme font library diff device font faces incrementally instead of tearing down and reloading every entry when one font is downloaded, imported, or removed, and unrenamed built-in fonts continue using their bundled preview subsets.
 - Downloaded built-in fonts keep their bundled preview subset in the CSS fallback stack, and the reader prewarms all enabled built-in preview subsets and local device fonts during idle time so expanding "More fonts" in reading settings no longer flickers.
 - Deferred EPUB images now start fetching immediately while still deferring DOM mutation until after first paint, and pending `alt` placeholder text is hidden until the image loads (for example when toggling Clean Reading off).
+- In Web EPUB pagination, book backgrounds move with their text during page turns. In a two-page spread, each page keeps its own background.
 
 ### Fixed
 
 - Fixed `duokan-bleed` chapter header images failing to bleed edge-to-edge due to mismatched CSS layout variables and authored margin guards; scroll mode now aligns bleeds with `body` padding and centered narrow page cards, while keeping mid-page top bleeds from overlapping preceding content.
 - Fixed `duokan-page-fullscreen` covers stretching out of aspect ratio or collapsing behind positioned ancestors; fullscreen covers now preserve aspect ratio with a black backdrop and clean up when switching to scroll mode.
+- Duokan fullscreen covers embedded in SVG can now use their tall-screen `~slim` artwork. Single-image covers in older table layouts occupy one page and load their artwork before the cover is shown.
+- On mobile browsers, scrolling with the page header hidden keeps text clear of the top safe area.
 - Excluded hidden footnote and endnote containers (such as `.duokan-footnote-content`, EPUB3 note asides, and inline hidden elements) from Web reader search, chapter word counts, and TTS narration.
 - Updated the download source for the built-in Chill Jinshu Song (`chill-jinshu-song-gb`) font to `ChillJinshuSongPro_Regular.otf` (~27 MB), resolving browser OpenType validation failures that caused downloads to fail after transferring.
 - Wait for local device/offline font blob URLs before revealing the initial reader page while loading the book in parallel, preventing a brief flash of the system fallback font when reopening a book.
@@ -1576,11 +1579,14 @@ All notable changes to Bookdock are documented here.
 - 设置页字体管理与主题字体库改为按字体 ID 增量更新设备字体样式，下载、导入或删除单个字体时不再卸载并重刷其他字体条目；未重命名的内置字体继续直接使用内置预览子集，减少不必要的加载与闪烁。
 - 已下载的内置字体在字体回退链中保留内置预览子集，阅读器也会在空闲时预热全部已启用的内置预览子集和本机导入字体，在阅读设置浮层展开「更多字体」时不再闪烁。
 - 延迟加载的 EPUB 图片改为立即并行发起网络拉取（仍等首帧绘制后写回 DOM），并在图片加载完成前隐藏原生 `alt` 占位文字，避免关闭纯净阅读等场景下短暂显示 `logo` 等字样。
+- Web 分页阅读 EPUB 时，书籍背景随正文一起翻动，双页模式下左右页各自保留自己的背景。
 
 #### 修复
 
 - 修复多看 `duokan-bleed` 章节头图因布局变量不匹配及原书 `margin` 守卫而无法贴边的问题；滚动模式下会同步抵消阅读器内边距并适配桌面居中窄版心齐平，同时限制页中元素的顶部负边距不顶穿正文。
 - 修复 `duokan-page-fullscreen` 全屏封面被拉伸变形或因祖先定位上下文塌陷空白的问题，改为等比 `contain` + 黑底展示，并在切回滚动模式时完整还原。
+- 多看 SVG 全屏封面也能使用长屏 `~slim` 图片。旧式表格布局中的单图封面独占一页，封面图片就绪后再展示。
+- 移动浏览器在滚动阅读中关闭页眉时，正文会避开屏幕顶部安全区。
 - 将多看弹出注释及隐藏正文容器（如 `.duokan-footnote-content`、EPUB3 注释 `aside` 与内联隐藏节点）排除出 Web 阅读器全文搜索、章节字数统计与 TTS 朗读。
 - 将内置字体「寒蝉锦书宋」（`chill-jinshu-song-gb`）的离线下载地址替换为可通过浏览器字体解码校验的 `ChillJinshuSongPro_Regular.otf`（约 27 MB），解决此前下载完成后仍提示下载失败的问题。
 - 在书籍加载的同时并行等待本机或已下载离线字体的 `blob:` URL 就绪后再展示阅读器首屏，避免退出重进书籍时正文短暂闪现系统默认字体。

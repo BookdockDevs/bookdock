@@ -1,5 +1,21 @@
 # foliate-js 本地差异与重放清单
 
+## Duokan opening pages
+
+- Baseline: Readest foliate-js `74d8022c3700ea76088afd58c3ae6dabfcaf2cc4`.
+- `epub.js` loads fullscreen cover images with their section. `paginator.js` sizes a single-image fullscreen section to one page independently of legacy wrappers and waits for its visible cover before positioning it.
+- The paginator preserves explicitly sized, non-repeating background geometry after the stylesheet normalizes fixed attachment to scroll. It treats an image over a transparent color as a book background. The native host preserves authored padding on those pages and observes foreground cover loading.
+- Replay with both an SVG raster cover and a legacy table-wrapped cover. Check the original and tall variants, entering the cover from the next chapter, and transparent fixed backgrounds with both width-based and height-based sizing.
+
+## BookDock page surfaces
+
+- Baseline: Readest foliate-js `74d8022c3700ea76088afd58c3ae6dabfcaf2cc4`.
+- `paginator.js` paints artwork inside the view that moves and clips the content iframe on iOS and in the regular Web reader. Image sizing uses the full column box. Plain colors fill the section directly. A drag moves the prepared view without synchronizing backgrounds.
+- iOS uses a full-viewport surface under the safe areas and crops full-bleed images proportionally. Its header and footer are viewport overlays and update after a paginated drag settles. Foreground navigation retains the outgoing view until the new chapter is ready to position.
+- The Web reader enables the shared artwork renderer with `page-artwork` and keeps its authored image fitting, marginals, and turn styles. The scrolled, fixed-layout, and e-ink paths retain their existing placement and interfaces.
+- The `paginator-page-backgrounds.html` fixture exercises a two-column spread during partial turns, wallpaper and solid themes, push/slide/curl animations, and switching between paginated and scrolled modes.
+- Replay with a fractional drag between a cover and an image-background chapter, between two image-background chapters, and between columns of a single chapter. Check reverse drag, rotation, and independent marginal settings.
+
 ## Foreground chapter positioning
 
 - Baseline: Readest foliate-js `74d8022c3700ea76088afd58c3ae6dabfcaf2cc4`, with Bookdock's current multi-view paginator.
@@ -358,6 +374,7 @@
     - 需求：静态 `<audio>`/`<video>` 及其 `source`/`track`/`poster` 资源必须保留浏览器原生控件；点击媒体不能触发阅读器翻页；资源解码失败不能阻断章节正文。
     - 实现：`View.#handleClick` 将 audio、video、object、embed 和 iframe 视为交互控件，不发出 `click-view`；`View.#handleMedia` 用文档捕获监听覆盖静态和脚本动态插入的媒体 `error` 事件，转成带 section、kind 和 source 的 `media-error`；`FoliateReader` 转发为 `mediaError`，Reader 以非阻塞 toast 提示。资源替换和 Blob 引用释放继续由 Loader 与 frame 生命周期负责。
     - 影响/验证：不创建自定义播放器，不改变 `controls`/`source`/`track`/`poster` 语义；静态媒体 fixture 与真实编码播放仍需浏览器回归。
+    - iOS opts its publication iframes into user-initiated fullscreen for the built-in video controls. The paginated touch handler leaves drags on active media controls to WebKit so seeking does not turn the page.
 
 40. **`view.js` / standalone image context-menu bridge**
     - 对应版本：Bookdock host boundary for image context-menu and long-press actions.

@@ -1213,12 +1213,19 @@ export class Loader {
             // href is still known, and let the paginator swap it in by aspect
             // ratio. Only fullscreen sections pay for the extra lookup.
             if (options?.duokanFullscreen) {
-                for (const el of doc.querySelectorAll('img[src], img[data-bd-deferred-src]')) {
+                for (const el of doc.querySelectorAll('img, image')) {
                     const original = el.getAttribute('src')
                         ?? el.getAttribute('data-bd-deferred-src')
+                        ?? el.getAttribute('href')
+                        ?? el.getAttribute('xlink:href')
+                        ?? el.getAttribute('data-bd-deferred-href')
                     const slimHref = original?.replace(/(\.\w+)$/, '~slim$1')
                     if (!slimHref || slimHref === original) continue
                     const url = await this.loadHref(slimHref, href, parents, undefined, signal)
+                        .catch(error => {
+                            if (signal?.aborted) throw error
+                            return slimHref
+                        })
                     // loadHref echoes the href back when the archive has no entry
                     if (url !== slimHref && url !== original)
                         el.setAttribute('data-duokan-slim-src', url)
@@ -1255,15 +1262,21 @@ export class Loader {
                 const imagePath = isImageElement(el) && el.getAttribute('src')
                     ? resolveURL(el.getAttribute('src'), href) : null
                 const imageIsCached = imagePath && this.isBlobCached?.(imagePath)
-                if (isHeavyMedia(el) || (isImageElement(el) && !imageIsCached)) {
+                if (isHeavyMedia(el) || (isImageElement(el) && !imageIsCached && !options?.duokanFullscreen)) {
                     deferAttribute(el, 'src', 'data-bd-deferred-src')
                     continue
                 }
                 srcElements.push(el)
             }
-            for (const el of doc.querySelectorAll('img[srcset], image[srcset]'))
-                deferAttribute(el, 'srcset', 'data-bd-deferred-srcset')
+            if (!options?.duokanFullscreen) {
+                for (const el of doc.querySelectorAll('img[srcset], image[srcset]'))
+                    deferAttribute(el, 'srcset', 'data-bd-deferred-srcset')
+            }
             for (const el of doc.querySelectorAll('image')) {
+                if (options?.duokanFullscreen) {
+                    if (el.hasAttribute('href')) await replace(el, 'href')
+                    continue
+                }
                 const xlink = el.getAttributeNS(NS.XLINK, 'href')
                 if (xlink) {
                     el.setAttribute('data-bd-deferred-xlink-href', xlink)
@@ -1276,9 +1289,11 @@ export class Loader {
             await Promise.all(srcElements.map(el => replace(el, 'src')))
             await Promise.all([...doc.querySelectorAll('[poster]')].map(el => replace(el, 'poster')))
             await Promise.all([...doc.querySelectorAll('object[data]')].map(el => replace(el, 'data')))
-            await Promise.all([...doc.querySelectorAll('[*|href]:not([href])')].map(async el =>
-                el.setAttributeNS(NS.XLINK, 'href', await this.loadHref(
-                    el.getAttributeNS(NS.XLINK, 'href'), href, parents, undefined, signal))))
+            await Promise.all([...doc.querySelectorAll('[*|href]:not([href])')].map(async el => {
+                const xlink = el.getAttributeNS(NS.XLINK, 'href')
+                if (xlink && !el.hasAttribute('href')) el.setAttributeNS(NS.XLINK, 'xlink:href',
+                    await this.loadHref(xlink, href, parents, undefined, signal))
+            }))
             await Promise.all([...doc.querySelectorAll('[srcset]')].map(async el =>
                 el.setAttribute('srcset', await replaceSeries(el.getAttribute('srcset'),
                     /(\s*)(.+?)\s*((?:\s[\d.]+[wx])+\s*(?:,|$)|,\s+|$)/g,

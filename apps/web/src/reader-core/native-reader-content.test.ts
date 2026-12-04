@@ -88,16 +88,21 @@ it('opens the ranged archive only when the oversized non-media entry is read', a
   expect(fetch).toHaveBeenCalledTimes(1)
 })
 
-it('offers native playback for oversized media without loading the entry', async () => {
+it('keeps bounded videos inline and routes oversized media to the native player', async () => {
   const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json({
-    data: { ...manifest, entries: manifest.entries.map(entry => entry.path === 'image.png'
-      ? { ...entry, path: 'chapter.mp4', mediaType: 'video/mp4', size: 33 * 1024 * 1024 }
-      : entry) },
-  }))
+    data: { ...manifest, entries: manifest.entries.map(entry => {
+      if (entry.path === 'image.png') return { ...entry, path: 'large.mp4', mediaType: 'video/mp4', size: 33 * 1024 * 1024 }
+      if (entry.path === 'two.xhtml') return { ...entry, path: 'inline.mp4', mediaType: 'video/mp4' }
+      return entry
+    }) },
+  })).mockResolvedValueOnce(new Response('video', { headers: { 'content-type': 'video/mp4' } }))
   const source = await openNativeReaderContent(fetch)
-  expect(source.nativeMediaTarget('CHAPTER.MP4')).toBe('bookdock-media:3')
+  expect(source.nativeMediaTarget('LARGE.MP4')).toBe('bookdock-media:3')
+  expect(source.nativeMediaTarget('inline.mp4')).toBeUndefined()
   expect(source.nativeMediaTarget('one.xhtml')).toBeUndefined()
   expect(fetch).toHaveBeenCalledTimes(1)
+  expect((await source.loadBlob('inline.mp4'))?.type).toBe('video/mp4')
+  expect(fetch.mock.calls[1]?.[0]).toBe('publication-entry?index=2')
 })
 
 it('gives slow prefetches a deadline before issuing a foreground request', async () => {

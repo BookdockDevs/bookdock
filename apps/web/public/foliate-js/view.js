@@ -619,7 +619,10 @@ export class View extends HTMLElement {
                 }
                 const control = image.closest(`a[href], ${INLINE_DUOKAN_NOTE}, button, input, select, textarea`)
                 if (control) return
-                this.#emit('open-media', this.#getImageDetail(index, image))
+                const frameRect = doc.defaultView?.frameElement?.getBoundingClientRect?.()
+                const x = e.clientX + (frameRect ? frameRect.left : 0)
+                const y = e.clientY + (frameRect ? frameRect.top : 0)
+                this.#emit('open-media', { ...this.#getImageDetail(index, image), x, y })
                 return
             }
             const target = e.target?.closest?.('a, button, input, select, textarea, audio, video, object, embed, iframe')
