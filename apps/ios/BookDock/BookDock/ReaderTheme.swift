@@ -169,22 +169,29 @@ struct ReaderTheme: Codable, Equatable {
         return items
     }
 
-    var chineseConversion: ReaderControls.ChineseConversion {
-        func mode(_ value: Any?) -> ReaderControls.ChineseConversion? {
-            (value as? String).flatMap(ReaderControls.ChineseConversion.init(rawValue:))
-        }
+    private func resolvedDisplayValue<T>(_ key: String, parse: (Any?) -> T?) -> T? {
         let book = Self.bookObject(bookSettings)
-        if let bookMode = mode((book["display"] as? [String: Any])?["chineseConversion"]) { return bookMode }
+        if let bookValue = parse((book["display"] as? [String: Any])?[key]) { return bookValue }
 
         if let active = availablePresets.first(where: { $0.id == activePresetId }),
            let config = try? Self.configObject(active.fromAccount == true ? readingConfig : deviceConfig),
            let presets = config["presets"] as? [[String: Any]],
            let preset = presets.first(where: { $0["id"] as? String == active.id }),
-           let presetMode = mode((preset["snapshot"] as? [String: Any])?["chineseConversion"]) {
-            return presetMode
+           let presetValue = parse((preset["snapshot"] as? [String: Any])?[key]) {
+            return presetValue
         }
         let device = try? Self.configObject(deviceConfig)
-        return mode((device?["global"] as? [String: Any])?["chineseConversion"]) ?? .off
+        return parse((device?["global"] as? [String: Any])?[key])
+    }
+
+    var chineseConversion: ReaderControls.ChineseConversion {
+        resolvedDisplayValue("chineseConversion") {
+            ($0 as? String).flatMap(ReaderControls.ChineseConversion.init(rawValue:))
+        } ?? .off
+    }
+
+    var cleanReading: Bool {
+        resolvedDisplayValue("cleanReading") { $0 as? Bool } ?? false
     }
 
     static func activePreset(for account: ServerAccount?) -> String? {

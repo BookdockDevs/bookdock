@@ -777,6 +777,7 @@
 
 /* Module 4A */
 "简繁转换" = "Chinese Conversion";
+"纯净阅读" = "Clean Reading";
 "自动阅读" = "Auto Reading";
 "暂停自动阅读" = "Pause Auto Reading";
 "继续自动阅读" = "Resume Auto Reading";

@@ -201,6 +201,7 @@ struct ReaderAppearanceSnapshot {
     let footerRight: ReaderMarginalField
     let marginalFontSize: Int
     let chineseConversion: ReaderControls.ChineseConversion
+    let cleanReading: Bool
 
     let themes: [ReaderThemeOption]
     let palettes: [ReaderThemeOption]
@@ -283,6 +284,7 @@ struct ReaderAppearanceSnapshot {
         marginalFontSize = Self.int(values["marginalFontSize"]) ?? 0
         self.chineseConversion = (values["chineseConversion"] as? String)
             .flatMap(ReaderControls.ChineseConversion.init(rawValue:)) ?? chineseConversion
+        cleanReading = values["cleanReading"] as? Bool ?? false
 
         selectedThemeId = values["selectedThemeId"] as? String
         effectivePaletteId = values["effectivePaletteId"] as? String ?? (values["slot"] as? String == "dark" ? "night" : "paper")
@@ -1794,6 +1796,14 @@ private struct ReaderDisplaySettingsView: View {
                     ForEach(ReaderControls.ChineseConversion.allCases) { mode in
                         Text(mode.label).tag(mode)
                     }
+                }
+
+                if snapshot.isReflowableEPUB {
+                    Toggle(bookDockText("纯净阅读"), isOn: Binding(
+                        get: { snapshot.cleanReading },
+                        set: { onUpdateFields(["cleanReading": $0]) }
+                    ))
+                    .tint(nil as Color?)
                 }
             }
 

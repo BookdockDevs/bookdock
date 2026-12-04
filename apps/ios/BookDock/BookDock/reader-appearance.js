@@ -180,8 +180,9 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       : ''
     const fontFamily = fontStacks.get(primaryFontId) ?? systemFonts.get(primaryFontId) ?? ''
     const isText = window.publicationInput.format === 'txt'
-    const forceFont = isText || layout.overrideBookFont
-    const forceLayout = isText || layout.overrideBookLayout
+    const cleanReading = Boolean(window.publicationInput.cleanReading) && window.publicationInput.format === 'epub' && !reader.isFixedLayout
+    const forceFont = isText || layout.overrideBookFont || cleanReading
+    const forceLayout = isText || layout.overrideBookLayout || cleanReading
     const inset = bounded(layout.horizontalPadding, 0, 120, 0)
     const vertical = bounded(layout.verticalPadding, 0, 120, 0)
     const cap = window.innerWidth >= 600 && layout.pageWidth > 0 ? Math.max(320, layout.pageWidth) : 100000
@@ -199,7 +200,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     lastFootnoteAppearance = currentThemeState
     const styles = `${fontFaces.join('\n')}
       html { background-color: ${background} !important; ${wallpaperCss} font-size: ${fontSize}px !important;
-        --bd-font-size: ${fontSize}px; --bd-min-font-size: 8px; --bd-theme-text: ${fg}; --bd-font-weight: ${layout.fontWeight}; }
+        --bd-font-size: ${fontSize}px; --bd-min-font-size: 8px; --bd-theme-bg: ${background}; --bd-theme-text: ${fg}; --bd-font-weight: ${layout.fontWeight}; }
       body { background: transparent !important; color: ${fg} !important; font-size: ${fontSize}px !important; font-weight: ${layout.fontWeight};
         -webkit-text-size-adjust: none; text-size-adjust: none; }
       body { line-height: ${lineHeight}; ${fontFamily ? `font-family: ${fontFamily};` : ''} }
@@ -215,6 +216,9 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       a:where(.duokan-footnote, [role~="doc-noteref"], [*|type~="noteref"], [epub\\:type~="noteref"]) { font-size: 0.9em; }
       :where(p.note, p.footnote, p.endnote, [role~="doc-footnote"], [role~="doc-endnote"], [*|type~="footnote"], [*|type~="endnote"]) { font-size: 0.9rem; }
       [data-bd-clean-hidden], [data-bd-footnote-marker] img { display: none !important; }
+      img:is([data-bd-deferred-src], [data-bd-deferred-srcset]):not([src]):not([srcset]) { font-size: 0 !important; color: transparent !important; }
+      ${cleanReading ? `:is(img, svg, video, audio, canvas, object, embed, iframe, source, track), [data-bd-clean-hidden] {
+        display: none !important; visibility: hidden !important; max-width: 0 !important; max-height: 0 !important; }` : ''}
       [data-bd-footnote-marker]::after { content: '※'; }
       [data-bd-inline-footnote] { cursor: pointer; }
       ${forceFont && fontFamily ? `body *:not(pre, code, kbd):not(pre *, code *, kbd *) { font-family: ${fontFamily} !important; }` : ''}
@@ -330,6 +334,9 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
           max-inline-size: 100% !important;
         }
         [data-bd-clean-hidden], [data-bd-footnote-marker] img { display: none !important; }
+      img:is([data-bd-deferred-src], [data-bd-deferred-srcset]):not([src]):not([srcset]) { font-size: 0 !important; color: transparent !important; }
+      ${cleanReading ? `:is(img, svg, video, audio, canvas, object, embed, iframe, source, track), [data-bd-clean-hidden] {
+        display: none !important; visibility: hidden !important; max-width: 0 !important; max-height: 0 !important; }` : ''}
         [data-bd-footnote-marker]::after { content: '※'; }
         [data-bd-inline-footnote] { cursor: pointer; }
         ${themeState.forceFont && themeState.fontFamily ? `body *:not(pre, code, kbd):not(pre *, code *, kbd *) { font-family: ${themeState.fontFamily} !important; }` : ''}

@@ -122,6 +122,7 @@ final class ReaderControls: ObservableObject {
     @Published fileprivate(set) var autoReadingState: AutoReadingState?
     @Published private(set) var chineseConversion = ChineseConversion(rawValue:
         UserDefaults.standard.string(forKey: "bookdock.reader.chineseConversion") ?? "") ?? .off
+    @Published private(set) var cleanReading = false
     fileprivate(set) var conversionPosition: String?
     private(set) var searchGeneration = 0
     weak var view: WKWebView?
@@ -162,6 +163,13 @@ final class ReaderControls: ObservableObject {
         speech.stop()
         preparePublicationReload()
         chineseConversion = mode
+    }
+
+    func setCleanReading(_ enabled: Bool) {
+        guard enabled != cleanReading else { return }
+        speech.stop()
+        preparePublicationReload()
+        cleanReading = enabled
     }
 
     func startAutoReading(mode: AutoReadingMode? = nil, speed: Int? = nil) {
@@ -426,6 +434,7 @@ struct PublicationReader: UIViewRepresentable {
             let revisionId: String
             let playMediaLabel: String
             let chineseConversion: ReaderControls.ChineseConversion
+            let cleanReading: Bool
             let active: Bool
             let tocRule: DeviceTocSelection?
             let replacements: [ReaderReplacementRule]
@@ -441,7 +450,9 @@ struct PublicationReader: UIViewRepresentable {
                           searchHistory: UserDefaults.standard.stringArray(forKey: publication.searchHistoryKey) ?? [],
                           revisionId: publication.content.revisionID,
                           playMediaLabel: bookDockText("播放媒体"),
-                          chineseConversion: coordinator.importDirectory == nil ? controls.chineseConversion : .off, active: active,
+                          chineseConversion: coordinator.importDirectory == nil ? controls.chineseConversion : .off,
+                          cleanReading: coordinator.importDirectory == nil ? controls.cleanReading : false,
+                          active: active,
                           tocRule: publication.tocRule, replacements: replacementRules ?? publication.replacements,
                           conversionOnly: publication.conversionOnly)
         configuration.userContentController.addUserScript(WKUserScript(

@@ -6326,6 +6326,10 @@ export class FoliateReader implements BookReader {
       ${themeCompatibilityStyles}
       ${templateCompatibilityStyles}
       ${cleanReadingStyles}
+      img:is([data-bd-deferred-src], [data-bd-deferred-srcset]):not([src]):not([srcset]) {
+        font-size: 0 !important;
+        color: transparent !important;
+      }
       html { background-color: transparent !important; }
       ${(this.readingMode === 'page' || Boolean((this.theme as { wallpaper?: { url: string } }).wallpaper?.url)) ? 'body { background-color: transparent !important; }' : ''}
       body {

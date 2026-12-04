@@ -1039,42 +1039,38 @@ export class Loader {
             const href = el.getAttribute('data-bd-deferred-href')
             const xlinkHref = el.getAttribute('data-bd-deferred-xlink-href')
             if (!src && !srcset && !href && !xlinkHref) return
-            afterFirstPaint(async () => {
-                if (disposed || !el.isConnected) return
+            const firstPaint = new Promise(resolve => afterFirstPaint(resolve))
+            ;(async () => {
                 try {
-                    if (src) {
-                        const resolved = await load(src, signal)
-                        if (disposed || signal.aborted || controllers.get(el)?.signal !== signal || !el.isConnected) return
-                        el.setAttribute('src', resolved)
+                    const resolvedSrc = src ? await load(src, signal) : null
+                    const replacedSrcset = srcset ? await replaceSeries(srcset,
+                        /(\s*)(.+?)\s*((?:\s[\d.]+[wx])+\s*(?:,|$)|,\s+|$)/g,
+                        (_, p1, p2, p3) => load(p2, signal).then(p2 => `${p1}${p2}${p3}`)) : null
+                    const resolvedHref = href ? await load(href, signal) : null
+                    const resolvedXlink = xlinkHref ? await load(xlinkHref, signal) : null
+                    await firstPaint
+                    if (disposed || signal.aborted || controllers.get(el)?.signal !== signal || !el.isConnected) return
+                    if (resolvedSrc) {
+                        el.setAttribute('src', resolvedSrc)
                         el.removeAttribute('data-bd-deferred-src')
                     }
-                    if (srcset) {
-                        const replaced = await replaceSeries(srcset,
-                            /(\s*)(.+?)\s*((?:\s[\d.]+[wx])+\s*(?:,|$)|,\s+|$)/g,
-                            (_, p1, p2, p3) => load(p2, signal).then(p2 => `${p1}${p2}${p3}`))
-                        if (!disposed && el.isConnected) {
-                            el.setAttribute('srcset', replaced)
-                            el.removeAttribute('data-bd-deferred-srcset')
-                        }
+                    if (replacedSrcset) {
+                        el.setAttribute('srcset', replacedSrcset)
+                        el.removeAttribute('data-bd-deferred-srcset')
                     }
-                    if (href) {
-                        const resolved = await load(href, signal)
-                        if (disposed || signal.aborted || controllers.get(el)?.signal !== signal || !el.isConnected) return
-                        el.setAttribute('href', resolved)
+                    if (resolvedHref) {
+                        el.setAttribute('href', resolvedHref)
                         el.removeAttribute('data-bd-deferred-href')
                     }
-                    if (xlinkHref) {
-                        const resolved = await load(xlinkHref, signal)
-                        if (!disposed && el.isConnected) {
-                            el.setAttributeNS(NS.XLINK, 'href', resolved)
-                            el.removeAttribute('data-bd-deferred-xlink-href')
-                        }
+                    if (resolvedXlink) {
+                        el.setAttributeNS(NS.XLINK, 'href', resolvedXlink)
+                        el.removeAttribute('data-bd-deferred-xlink-href')
                     }
                 } catch {
                     // Keep the deferred marker: a later retry can hydrate it,
                     // and a failed image must never take the text down with it.
                 }
-            })
+            })()
         }
         const process = async el => {
             if (disposed || !el.isConnected) return

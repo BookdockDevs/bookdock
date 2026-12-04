@@ -5,7 +5,7 @@ import { bookmarkContext, BOOKMARK_CONTEXT_MAX_LENGTH, defaultBookmarkTitle, fin
 import { createReaderAppearance } from './reader-appearance.js'
 import { ttsBoundaryRange } from './reader-core.js'
 import { applyReplacementsWithWorker, applyTitleReplacementsWithWorker } from './reader-core.js'
-import { transformEpubMarkup, transformEpubStylesheet } from './reader-core.js'
+import { transformEpubMarkup, transformEpubStylesheet, sanitizeCleanReadingMarkup, shouldSkipCleanReadingResource } from './reader-core.js'
 import { READER_SEARCH_RESULT_LIMIT, createExcerptBuilder, findMatches, findUniqueQuoteRange, prepareSearchDocument, pushSearchTerm, readerSearchEventSchema, readerSearchRequestSchema } from './reader-core.js'
 
 const reader = document.querySelector('foliate-view')
@@ -679,15 +679,23 @@ async function loadPublication() {
   }
   const worker = () => new Worker(workerURL)
   const reflowable = window.publicationInput.format === 'epub' && book.rendition?.layout !== 'pre-paginated'
+  const cleanReading = Boolean(window.publicationInput.cleanReading) && reflowable
+  if (cleanReading) book.transformTarget.addEventListener('load', ({ detail }) => {
+    if (!shouldSkipCleanReadingResource(detail.type, detail.href)) return
+    detail.allow = true
+    detail.url = 'data:text/plain,'
+  })
   function normalizeStyles(source, type) {
-    const options = { responsiveWidth: true, verticalWriting: /(?:-epub-)?writing-mode\s*:\s*vertical-(?:rl|lr)\b/i.test(source) }
+    const options = { responsiveWidth: true, darkTheme: darkAnnotationTheme, verticalWriting: /(?:-epub-)?writing-mode\s*:\s*vertical-(?:rl|lr)\b/i.test(source) }
     return type === 'text/css'
       ? transformEpubStylesheet(source, 0, 0, 1, options)
       : transformEpubMarkup(source, 0, 0, 1, options)
   }
   const rewrite = async (markup, type, href) => {
     const secured = securePublicationMarkup(markup, type)
-    const safe = reflowable ? normalizeStyles(secured, type) : secured
+    const safe = reflowable
+      ? (cleanReading ? sanitizeCleanReadingMarkup(secured, type) : normalizeStyles(secured, type))
+      : secured
     const replaced = replacements.length ? await applyReplacementsWithWorker(worker, safe, replacements, type, href) : safe
     if (!convert) return replaced
     const doc = new DOMParser().parseFromString(replaced, type)
@@ -735,7 +743,7 @@ async function loadPublication() {
       && !(reflowable && detail.type === 'text/css')) return
     detail.data = Promise.resolve(detail.data).then(source => {
       if (typeof source !== 'string') return source
-      if (detail.type === 'text/css') return normalizeStyles(source, detail.type)
+      if (detail.type === 'text/css') return cleanReading ? '' : normalizeStyles(source, detail.type)
       if (detail.type === 'image/svg+xml') return securePublicationMarkup(source, detail.type)
       return rewrite(source, detail.type, detail.name)
     })

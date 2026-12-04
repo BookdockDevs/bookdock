@@ -234,7 +234,7 @@ struct ReadingScreen: View {
                     active: scenePhase == .active,
                     replacementRules: replacementRules
                 )
-                .id("\(controls.chineseConversion.rawValue):\(replacementVersion)")
+                .id("\(controls.chineseConversion.rawValue):\(controls.cleanReading):\(replacementVersion)")
                 .ignoresSafeArea(edges: .horizontal)
                 .allowsHitTesting(controls.ready)
                 .accessibilityHidden(!controls.ready)
@@ -1355,6 +1355,7 @@ struct ReadingScreen: View {
 
     private func syncChineseConversionFromTheme(_ theme: ReaderTheme?) {
         controls.setChineseConversion(theme?.chineseConversion ?? .off)
+        controls.setCleanReading(theme?.cleanReading ?? false)
     }
 
     private func loadRemoteSnapshot() throws {
