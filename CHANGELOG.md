@@ -7,6 +7,7 @@ All notable changes to Bookdock are documented here.
 ### Changed
 
 - Prewarm bundled built-in font preview subsets immediately after the reader mounts while serializing full device and uploaded font decoding in the background, preventing lag when opening the reading settings popover directly to the font tab.
+- Pool local book cover `blob:` URLs in a bounded LRU cache with `staleTime: Infinity` on immutable cover queries so returning from the reader to the library reuses decoded cover images without flickering placeholders.
 
 ### Fixed
 
@@ -1592,6 +1593,7 @@ All notable changes to Bookdock are documented here.
 #### 优化
 
 - 阅读器挂载后立即预热轻量级内置字体预览子集，同时将本机导入字体与用户上传字体的完整解码收口为串行队列，避免首次点开阅读设置并直接进入「字体」标签页时发生卡顿。
+- 为本机书籍封面引入有界 LRU `blob:` URL 复用池并为不可变封面查询启用 `staleTime: Infinity`，从阅读器返回书架首页时直接复用已解码图像缓存，消除封面占位闪烁与延迟重绘。
 
 #### 修复
 

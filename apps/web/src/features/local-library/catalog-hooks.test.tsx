@@ -22,6 +22,7 @@ import BookCardShell from '../library/components/BookCardShell'
 import SelectionBar from '../library/components/SelectionBar'
 import { privateBookRow } from '../library/book-row'
 import { localCatalogOperations } from './catalog'
+import { clearLocalCoverUrlPool } from '../reading-data/local-cover-url-pool'
 import { localCatalogBookView } from './catalog-view'
 import { LocalLibraryRepository } from './repository'
 
@@ -202,10 +203,11 @@ describe('common catalog hooks with local authority', () => {
     expect(apiGet).not.toHaveBeenCalled(); expect(apiPost).not.toHaveBeenCalled(); expect(apiPut).not.toHaveBeenCalled()
   })
 
-  it('uses the common cover placeholder and releases source-owned image URLs', async () => {
+  it('reuses pooled source-owned cover URLs across remounts and revokes superseded ones', async () => {
     const originalCreate = URL.createObjectURL
     const originalRevoke = URL.revokeObjectURL
-    const create = vi.fn(() => 'blob:local-cover')
+    let counter = 0
+    const create = vi.fn(() => `blob:local-cover-${++counter}`)
     const revoke = vi.fn()
     URL.createObjectURL = create; URL.revokeObjectURL = revoke
     try {
@@ -218,11 +220,29 @@ describe('common catalog hooks with local authority', () => {
         await repository.updateMetadata(ref, {}, 0, new Blob(['cover'], { type: 'image/png' }))
         await client.invalidateQueries({ queryKey: ['client-catalog'] })
       })
-      await waitFor(() => expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:local-cover'))
+      await waitFor(() => expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:local-cover-1'))
       card.unmount()
-      expect(revoke).toHaveBeenCalledWith('blob:local-cover')
+      expect(revoke).not.toHaveBeenCalled()
+
+      // Remounting reuses the warm pooled URL without creating or decoding a new one.
+      const reopened = render(<BookCardShell row={privateBookRow(view)} />, { wrapper })
+      expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:local-cover-1')
+      expect(create).toHaveBeenCalledTimes(1)
+      reopened.unmount()
+
+      // Updating the cover creates a new URL and revokes the superseded idle URL.
+      await act(async () => {
+        await repository.updateMetadata(ref, {}, 1, new Blob(['cover-v2'], { type: 'image/png' }))
+        await client.invalidateQueries({ queryKey: ['client-catalog'] })
+      })
+      const updated = localCatalogBookView({ ...book, version: 2 }, null, { version: 0, shelves: [], valueState: [] })
+      const updatedCard = render(<BookCardShell row={privateBookRow(updated)} />, { wrapper })
+      await waitFor(() => expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:local-cover-2'))
+      expect(revoke).toHaveBeenCalledWith('blob:local-cover-1')
+      updatedCard.unmount()
       expect(apiGet).not.toHaveBeenCalled()
     } finally {
+      clearLocalCoverUrlPool()
       URL.createObjectURL = originalCreate; URL.revokeObjectURL = originalRevoke
     }
   })
