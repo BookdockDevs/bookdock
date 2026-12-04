@@ -94,6 +94,22 @@ describe('chapter font readiness', () => {
     Reflect.deleteProperty(document, 'fonts')
   })
 
+  it('honors a longer caller-supplied timeout for local font decoding', async () => {
+    vi.useFakeTimers()
+    let resolveFont!: () => void
+    const load = vi.fn(() => new Promise<void>((resolve) => { resolveFont = resolve }))
+    Object.defineProperty(document, 'fonts', { configurable: true, value: { load } })
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1 })
+    const done = vi.fn()
+    const wait = waitForReaderFonts(document, new AbortController().signal, undefined, 1500).then(done)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(done).not.toHaveBeenCalled()
+    resolveFont()
+    await wait
+    expect(done).toHaveBeenCalledWith(true)
+    Reflect.deleteProperty(document, 'fonts')
+  })
+
   it('waits for the selected glyphs rather than only stylesheet readiness', async () => {
     let resolveFont!: () => void
     const load = vi.fn(() => new Promise<void>((resolve) => { resolveFont = resolve }))

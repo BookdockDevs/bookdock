@@ -6674,6 +6674,19 @@ export class FoliateReader implements BookReader {
     }
   }
 
+  private fontWaitTimeoutMs(): number {
+    const css = this.fontStyleSheet
+    if (!css) return 400
+    const hasRemoteUrl = /https?:\/\//i.test(css) || css.includes('@import')
+    if (!hasRemoteUrl) return 1500
+    const origin = typeof window !== 'undefined' ? window.location.origin : ''
+    const urls = Array.from(css.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/gi), (m) => m[1])
+    const allSameOrigin = urls.length > 0 && urls.every((url) =>
+      url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('/') || (origin && url.startsWith(origin)),
+    )
+    return allSameOrigin ? 800 : 400
+  }
+
   private async prepareVisibleContents(prepared?: { doc: Document; fontCss: string }) {
     while (!this.destroyed) {
       if (this.shouldForceBookdockFont() && this.fontReadyWaiter) {
@@ -6692,7 +6705,7 @@ export class FoliateReader implements BookReader {
       // When book typography remains authoritative, a slow or device-specific
       // book font must not be reported as a failed Bookdock font.
       if (!this.shouldForceBookdockFont()) return snapshot
-      await waitForReaderFonts(doc, this.startupAbort.signal, this.container?.getBoundingClientRect())
+      await waitForReaderFonts(doc, this.startupAbort.signal, this.container?.getBoundingClientRect(), this.fontWaitTimeoutMs())
       if (this.destroyed) return
       // Font loading can finish after this bounded startup wait; the browser
       // applies the loaded face automatically, so keep the fallback silent.

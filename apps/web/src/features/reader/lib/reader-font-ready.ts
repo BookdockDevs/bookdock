@@ -1,13 +1,18 @@
 /** Wait briefly for font styles; core reader CSS is independent. */
-const FONT_WAIT_MS = 200
+const DEFAULT_FONT_WAIT_MS = 400
 
-export async function waitForReaderFonts(doc: Document, signal: AbortSignal, viewport?: { top: number; bottom: number }): Promise<boolean> {
+export async function waitForReaderFonts(
+  doc: Document,
+  signal: AbortSignal,
+  viewport?: { top: number; bottom: number },
+  timeoutMs = DEFAULT_FONT_WAIT_MS,
+): Promise<boolean> {
   if (!doc.fonts?.load || signal.aborted) return true
   let timer: ReturnType<typeof setTimeout> | undefined
   let stop: () => void = () => {}
   const deadline = new Promise<boolean>((resolve) => {
     stop = () => resolve(false)
-    timer = setTimeout(stop, FONT_WAIT_MS)
+    timer = setTimeout(stop, timeoutMs)
     signal.addEventListener('abort', stop, { once: true })
   })
   const load = async () => {

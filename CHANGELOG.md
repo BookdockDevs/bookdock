@@ -2,6 +2,16 @@
 
 All notable changes to Bookdock are documented here.
 
+## [Unreleased]
+
+### Changed
+
+- Prewarm bundled built-in font preview subsets immediately after the reader mounts while serializing full device and uploaded font decoding in the background, preventing lag when opening the reading settings popover directly to the font tab.
+
+### Fixed
+
+- Use source-aware font readiness timeouts in the Web reader (up to 1500 ms for local `blob:` fonts and 800 ms for same-origin server fonts, keeping a 400 ms cap for external `@import` stylesheets) so reopening a fast-loading book waits for font decoding before dismissing the loading overlay instead of flashing the default fallback font.
+
 ## [0.8.14] - 2026-12-05
 
 ### Highlights
@@ -1576,6 +1586,16 @@ All notable changes to Bookdock are documented here.
 - This release does not include an in-app backup center or online restore.
 
 ## 中文
+
+### [未发布]
+
+#### 优化
+
+- 阅读器挂载后立即预热轻量级内置字体预览子集，同时将本机导入字体与用户上传字体的完整解码收口为串行队列，避免首次点开阅读设置并直接进入「字体」标签页时发生卡顿。
+
+#### 修复
+
+- Web 阅读器改用按字体来源分级的首屏字体就绪超时预算（本地 `blob:` 字体放宽至 1500 ms，同源服务端字体 800 ms，外部 `@import` 保持 400 ms 上限），解决退出后重进加载较快的书籍时因 200 ms 超时过早撤掉遮罩而先闪现默认字体的问题。
 
 ### [0.8.14] - 2026-12-05
 
