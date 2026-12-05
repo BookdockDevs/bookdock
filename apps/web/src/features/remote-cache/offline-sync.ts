@@ -282,11 +282,16 @@ export async function flushRemoteOfflineOutbox(
 }
 
 export function initRemoteOfflineSync(): () => void {
-  const userId = useAuthStore.getState().user?.id ?? null
-  void useRemoteCacheStore.getState().hydrate(userId)
-  if (userId) void flushRemoteOfflineOutbox(userId)
   if (initialized || typeof window === 'undefined') return () => {}
   initialized = true
+
+  const startAccountSync = (userId: string | null) => {
+    const cache = useRemoteCacheStore.getState()
+    cache.setScope(userId)
+    void cache.refreshPendingSync(userId)
+    if (userId) void flushRemoteOfflineOutbox(userId)
+  }
+  startAccountSync(useAuthStore.getState().user?.id ?? null)
 
   const onOnlineOrVisible = () => {
     if (document.visibilityState === 'hidden') return
@@ -299,8 +304,7 @@ export function initRemoteOfflineSync(): () => void {
   const unsubscribeAuth = useAuthStore.subscribe((state, previous) => {
     const nextId = state.user?.id ?? null
     if (nextId === (previous.user?.id ?? null)) return
-    void useRemoteCacheStore.getState().hydrate(nextId)
-    if (nextId) void flushRemoteOfflineOutbox(nextId)
+    startAccountSync(nextId)
   })
 
   return () => {

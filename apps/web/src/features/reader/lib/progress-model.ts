@@ -11,6 +11,7 @@ export const RATE_SAMPLE_MIN_INTERVAL_MS = 60_000
 export const RATE_SAMPLE_PAIR_MIN_MS = 30_000
 export const RATE_SAMPLE_PAIR_MAX_MS = 10 * 60_000
 export const RATE_SAMPLE_MIN_PAIRS = 5
+export const MIN_READING_CHARS_PER_MIN = 100
 
 export interface RateSample {
   /** Book-wide position 0-1 at sample time */
@@ -25,7 +26,7 @@ export interface RateSample {
 // small, backward movement), then the median — robust to fling bursts. Returns
 // null until enough valid pairs accumulated, so callers fall back to a fixed
 // chars-per-minute assumption.
-export function readingRateOf(samples: RateSample[] | undefined): number | null {
+export function readingRateOf(samples: RateSample[] | undefined, minRate = 0): number | null {
   if (!samples || samples.length < RATE_SAMPLE_MIN_PAIRS + 1) return null
   const rates: number[] = []
   for (let i = 1; i < samples.length; i++) {
@@ -33,7 +34,9 @@ export function readingRateOf(samples: RateSample[] | undefined): number | null 
     if (dt < RATE_SAMPLE_PAIR_MIN_MS || dt > RATE_SAMPLE_PAIR_MAX_MS) continue
     const df = samples[i].fraction - samples[i - 1].fraction
     if (df <= 0) continue
-    rates.push(df / dt)
+    const pairRate = df / dt
+    if (pairRate <= minRate) continue
+    rates.push(pairRate)
   }
   if (rates.length < RATE_SAMPLE_MIN_PAIRS) return null
   rates.sort((a, b) => a - b)

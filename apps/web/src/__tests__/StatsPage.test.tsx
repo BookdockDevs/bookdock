@@ -1,19 +1,20 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 import { render as baseRender, screen, fireEvent } from '@testing-library/react'
 import i18n from '../i18n/i18n'
 
 import Stats from '../features/stats/Stats'
 import { useAuthStore } from '../stores/auth.store'
-import { localDateString, useReadingByTag, useReadingDaily, useReadingHourly, useReadingSummary } from '@/api/hooks/reading-records'
+import { localDateString, usePreviousReadingSummary, useReadingByTag, useReadingDaily, useReadingHourly, useReadingSummary } from '@/api/hooks/reading-records'
 import { eachDay, periodRange } from '../features/stats/date-utils'
+import { useUiStore } from '../stores/ui.store'
 
 vi.mock('@/api/hooks/reading-records', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/api/hooks/reading-records')>()
   return {
     ...original,
     useReadingSummary: vi.fn(),
-    usePreviousReadingSummary: vi.fn(() => ({ data: undefined, isLoading: false })),
+    usePreviousReadingSummary: vi.fn(),
     useReadingDaily: vi.fn(),
     useReadingByTag: vi.fn(),
     useReadingHourly: vi.fn(),
@@ -122,6 +123,7 @@ describe('Stats page', () => {
     )
     await i18n.changeLanguage('zh-CN')
     ;(useReadingSummary as Mock).mockReturnValue({ data: { data: SUMMARY } })
+    ;(usePreviousReadingSummary as Mock).mockReturnValue({ data: undefined, isLoading: false })
     ;(useReadingDaily as Mock).mockImplementation((from?: string, to?: string) => ({
       data: { data: DAILY.filter((d) => (!from || d.date >= from) && (!to || d.date <= to)) },
     }))
@@ -129,6 +131,28 @@ describe('Stats page', () => {
       data: { data: [{ hour: 21, durationSeconds: 1200 }] },
     }))
     ;(useReadingByTag as Mock).mockReturnValue({ data: { data: [] } })
+  })
+
+  afterEach(() => {
+    useUiStore.setState({ showStatsPeriodComparison: true })
+    localStorage.removeItem('bd-stats-period-comparison')
+  })
+
+  it('hides period comparisons and disables previous-period reads when switched off', () => {
+    ;(usePreviousReadingSummary as Mock).mockReturnValue({ data: { data: SUMMARY } })
+    render(<Stats period="week" range={weekRange} />)
+
+    expect(screen.getAllByText(/较上周/).length).toBeGreaterThan(0)
+    fireEvent.click(screen.getByRole('button', { name: '阅读数据设置' }))
+    const toggle = screen.getByRole('switch', { name: '显示同期对比' })
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(toggle)
+
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    expect(screen.queryByText(/较上周/)).not.toBeInTheDocument()
+    expect(screen.getByText('stats.totalTime')).toBeInTheDocument()
+    expect(usePreviousReadingSummary).toHaveBeenLastCalledWith(undefined, undefined, undefined)
+    expect(localStorage.getItem('bd-stats-period-comparison')).toBe('false')
   })
 
   it('drills into a day when its bar is clicked', () => {

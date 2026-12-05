@@ -12,9 +12,10 @@ import { withReveal } from '@/lib/reveal-hidden'
 import { getAuthSessionRevision, useAuthStore } from '@/stores/auth.store'
 import { remoteBookCache, remoteCacheScopeKey } from '@/features/remote-cache/remote-book-cache'
 import { useRemoteCacheStore } from '@/features/remote-cache/remote-cache.store'
+import { remoteBookCacheQueryKey } from '@/features/remote-cache/use-cached-remote-book'
 import { createPendingProgressBody, flushRemoteOfflineOutbox, flushRemotePendingProgress, isOfflineOrNetworkError, mergePendingProgress } from '@/features/remote-cache/offline-sync'
 import { getGuestProgress, saveGuestProgress } from '../reader/lib/guest-progress'
-import { fetchRemoteReaderOpening, readPersonalOpening, revokePersonalOpening, savePersonalOpeningProgress } from './remote-reader-opening'
+import { fetchRemoteReaderOpening, loadPersonalOpening, revokePersonalOpening, savePersonalOpeningProgress } from './remote-reader-opening'
 import { calibrateProgressInCaches } from './write-receipt-calibration'
 
 export function remoteReaderSession(bookId: string, guest: boolean, queryClient?: QueryClient, localOpeningUserId?: string) {
@@ -28,9 +29,9 @@ export function remoteReaderSession(bookId: string, guest: boolean, queryClient?
   let readInitialProgress = false
   let readInitialFonts = false
   let readInitialReplacements = false
-  let localOpening: ReturnType<typeof readPersonalOpening> | undefined
+  let localOpening: ReturnType<typeof loadPersonalOpening> | undefined
   const getLocalOpening = (userId: string) => localOpeningUserId === userId
-    ? localOpening ??= readPersonalOpening(bookId, userId) : Promise.resolve(null)
+    ? localOpening ??= loadPersonalOpening(bookId, userId, queryClient) : Promise.resolve(null)
 
   async function readServerProgress(userId: string | null, signal?: AbortSignal) {
     const before = observed
@@ -121,7 +122,9 @@ export function remoteReaderSession(bookId: string, guest: boolean, queryClient?
             void remoteBookCache.updateCachedSnapshot(scope, bookId, (curr) => ({ ...curr, detail: res.data })).catch(() => {})
           } else if (remoteRev && cached.revisionId !== remoteRev && cached.promptedUpdateRevisionId !== remoteRev) {
             notify.info({ key: 'reader.cachedBookUpdateAvailable' }, { dedupeKey: `cached-update:${bookId}:${remoteRev}` })
-            void useRemoteCacheStore.getState().markUpdatePrompted(bookId, remoteRev, userId).catch(() => {})
+            void remoteBookCache.markUpdatePrompted(scope, bookId, remoteRev).then(() =>
+              queryClient?.invalidateQueries({ queryKey: remoteBookCacheQueryKey(scope, bookId), exact: true }),
+            ).catch(() => {})
           }
         }
         return res

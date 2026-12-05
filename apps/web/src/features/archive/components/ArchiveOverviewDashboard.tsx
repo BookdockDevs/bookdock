@@ -9,6 +9,7 @@ import { periodDelta, periodRange, shiftPeriod, type DayRange, type DeltaInfo, t
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import type { ArchiveSearch } from '@/routes/archive'
+import { useUiStore } from '@/stores/ui.store'
 
 import { localDateString } from '@/api/hooks/reading-records'
 import QueryErrorState from '@/components/ui/QueryErrorState'
@@ -59,6 +60,7 @@ export default function ArchiveOverviewDashboard({
   onSelectBook,
 }: ArchiveOverviewDashboardProps) {
   const _ = useTranslation()
+  const showStatsPeriodComparison = useUiStore((s) => s.showStatsPeriodComparison)
   const archivePath = '/archive' as const
   const resolved = resolveArchiveScope({
     period,
@@ -68,18 +70,18 @@ export default function ArchiveOverviewDashboard({
   const query = externalQuery ?? resolved.query
   const activeRange = range ?? resolved.range
   const isAll = !query.from && !query.to
-  const isScoped = !isAll && period !== undefined && period !== 'all' && !selectedDate
-  const prevRange = isScoped ? periodRange(period, shiftPeriod(period, activeRange.from, -1)) : null
+  const showComparison = showStatsPeriodComparison && !isAll && period !== undefined && period !== 'all' && !selectedDate
+  const prevRange = showComparison ? periodRange(period, shiftPeriod(period, activeRange.from, -1)) : null
   const prevScope = prevRange ? resolveArchiveScope({ period, anchor: localDateString(prevRange.from), timezone: query.timezone }) : null
-  const overview = useArchiveOverview(query, true, isScoped ? prevScope?.query : undefined)
+  const overview = useArchiveOverview(query, true, prevScope?.query)
   const bundledPrevious = overview.data?.data.previous
-  const needsPreviousFallback = isScoped && !overview.isPending && !bundledPrevious
+  const needsPreviousFallback = showComparison && !overview.isPending && !bundledPrevious
   const prevOverview = usePreviousArchiveOverview(prevScope?.query, needsPreviousFallback)
   const counts = overview.data?.data.counts
   const prevCounts = bundledPrevious?.counts ?? prevOverview.data?.data.counts
 
   function calcNoteDelta(current: number | undefined, previous: number | undefined, unit: string): DeltaInfo | undefined {
-    if (!isScoped || current === undefined || previous === undefined || !period) return undefined
+    if (!showComparison || current === undefined || previous === undefined || !period) return undefined
     return periodDelta(current, previous, (v) => `${v} ${unit}`, _, period)
   }
 
@@ -155,7 +157,7 @@ export default function ArchiveOverviewDashboard({
             {isOverviewLoading ? (
               <div className="space-y-1.5">
                 <div className="h-6 w-12 animate-pulse rounded bg-stone-200/70 dark:bg-stone-800 motion-reduce:animate-none" />
-                {isScoped && (
+                {showComparison && (
                   <div className="h-4.5 w-14 animate-pulse rounded bg-stone-200/50 dark:bg-stone-800/80 motion-reduce:animate-none" />
                 )}
               </div>
@@ -164,7 +166,7 @@ export default function ArchiveOverviewDashboard({
                 <p className="text-xl font-bold tabular-nums tracking-tight text-stone-900 sm:text-2xl dark:text-stone-50">
                   {card.value ?? '—'}
                 </p>
-                <DeltaDisplay delta={card.delta} isScoped={isScoped} />
+                <DeltaDisplay delta={card.delta} isScoped={showComparison} />
               </>
             )}
           </div>

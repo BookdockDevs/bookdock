@@ -15,6 +15,7 @@ import { useLocalReader } from '../../reading-data/reader-source-context'
 import { localRecordId } from '../../local-library/reader-session'
 import { remoteBookCache, remoteCacheScopeKey } from '@/features/remote-cache/remote-book-cache'
 import { useRemoteCacheStore } from '@/features/remote-cache/remote-cache.store'
+import { useCachedRemoteBook } from '@/features/remote-cache/use-cached-remote-book'
 import { applyOfflineNoteOps, flushRemoteOfflineOutbox, isOfflineOrNetworkError } from '@/features/remote-cache/offline-sync'
 import {
   applyAnnotationCreateReceipt,
@@ -24,15 +25,16 @@ import {
 
 type AnnotationsCache = { data: AnnotationRes[] }
 
-function useAnnotationSource(bookId: string) {
+function useAnnotationSource(bookId: string, enabled = true) {
   const local = useLocalReader()
   const user = useAuthStore((state) => state.user)
-  const cachedRemote = useRemoteCacheStore((state) => Boolean(!local && state.cached[bookId]))
+  const cache = useCachedRemoteBook(bookId, user?.id, enabled && !local)
+  const cachedRemote = !local && Boolean(cache.data)
   const canQueueOffline = Boolean(cachedRemote && user?.id)
   const scopeKey = remoteCacheScopeKey(user?.id ?? null)
   const revision = getAuthSessionRevision()
   const key = local ? ['annotations', local.namespace, bookId] : ['annotations', bookId]
-  return { local, cachedRemote, canQueueOffline, scopeKey, userId: user?.id ?? null, key,
+  return { local, cachedRemote, cacheLoading: !local && cache.isLoading, canQueueOffline, scopeKey, userId: user?.id ?? null, key,
     mutationKey: ['annotation-command', local?.namespace ?? 'remote', bookId, ...(local ? [] : [user?.id ?? null, revision])],
     isCurrent: () => Boolean(local) || getAuthSessionRevision() === revision,
     assertOwner() {
@@ -42,7 +44,7 @@ function useAnnotationSource(bookId: string) {
 }
 
 export function useAnnotations(bookId: string, options: { enabled?: boolean } = {}) {
-  const { local, cachedRemote, scopeKey, userId, key, assertOwner } = useAnnotationSource(bookId)
+  const { local, cachedRemote, cacheLoading, scopeKey, userId, key, assertOwner } = useAnnotationSource(bookId, options.enabled !== false)
   return useQuery({
     queryKey: key,
     networkMode: local || cachedRemote ? 'always' : 'online',
@@ -73,7 +75,7 @@ export function useAnnotations(bookId: string, options: { enabled?: boolean } = 
         return { data: applyOfflineNoteOps(cached?.notes ?? [], pendingOps) }
       }
     },
-    enabled: !!bookId && options.enabled !== false,
+    enabled: !!bookId && options.enabled !== false && !cacheLoading,
   })
 }
 

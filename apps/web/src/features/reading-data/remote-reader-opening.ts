@@ -29,6 +29,10 @@ function personalOpeningKey(bookId: string, userId: string): string {
   return `u:${userId}|personal-opening-v1|${bookId}`
 }
 
+export function personalOpeningQueryKey(epoch: number, userId: string | undefined, bookId: string | undefined) {
+  return ['reader-route-local', epoch, userId, bookId] as const
+}
+
 function isPersonal(details: BookDetailRes | undefined): boolean {
   return details?.kind === 'personal' && !details.source && details.collected !== false
 }
@@ -77,6 +81,25 @@ export async function readPersonalOpening(bookId: string, userId: string) {
     }
   }
   return null
+}
+
+export async function loadPersonalOpening(bookId: string, userId: string, client?: QueryClient) {
+  const epoch = getSessionEpoch()
+  const key = personalOpeningKey(bookId, userId)
+  if (getContentAccountScope() !== `u:${userId}` || denied.get(key) === epoch) return null
+  if (!client) return readPersonalOpening(bookId, userId)
+
+  const opening = await client.fetchQuery({
+    queryKey: personalOpeningQueryKey(epoch, userId, bookId),
+    queryFn: () => readPersonalOpening(bookId, userId),
+    networkMode: 'always',
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+  })
+  assertSessionEpoch(epoch)
+  if (denied.get(key) === epoch || (opening?.snapshot.details.effectiveHidden && !withReveal('/').includes('showHidden=1'))) return null
+  return opening
 }
 
 export async function savePersonalOpeningProgress(userId: string, bookId: string, progress: ReadingProgressRes, epoch: number) {

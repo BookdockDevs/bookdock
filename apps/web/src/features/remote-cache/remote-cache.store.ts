@@ -16,7 +16,6 @@ import { withReveal } from '@/lib/reveal-hidden'
 import {
   remoteBookCache,
   remoteCacheScopeKey,
-  type CachedRemoteBookSummary,
   type RemoteBookCacheRepository,
 } from './remote-book-cache'
 
@@ -28,11 +27,9 @@ export interface RemoteCacheTask {
 
 interface RemoteCacheStoreState {
   scopeKey: string
-  hydrated: boolean
-  cached: Record<string, CachedRemoteBookSummary>
   tasks: Record<string, RemoteCacheTask>
   pendingSync: Record<string, number>
-  hydrate: (userId: string | null | undefined, repository?: RemoteBookCacheRepository) => Promise<void>
+  setScope: (userId: string | null | undefined) => void
   refreshPendingSync: (userId: string | null | undefined, repository?: RemoteBookCacheRepository) => Promise<void>
   cacheBook: (
     book: { id: string; title: string; format: BookFormat; size?: number | null; revisionId?: string },
@@ -42,7 +39,6 @@ interface RemoteCacheStoreState {
   ) => Promise<boolean>
   cancelCache: (bookId: string) => void
   removeCache: (bookId: string, userId: string | null | undefined, repository?: RemoteBookCacheRepository) => Promise<void>
-  markUpdatePrompted: (bookId: string, revisionId: string, userId: string | null | undefined, repository?: RemoteBookCacheRepository) => Promise<void>
 }
 
 const activeControllers = new Map<string, AbortController>()
@@ -93,24 +89,12 @@ async function downloadFileWithProgress(
 
 export const useRemoteCacheStore = create<RemoteCacheStoreState>((set, get) => ({
   scopeKey: 'guest',
-  hydrated: false,
-  cached: {},
   tasks: {},
   pendingSync: {},
 
-  async hydrate(userId, repository = remoteBookCache) {
+  setScope(userId) {
     const scopeKey = remoteCacheScopeKey(userId)
-    try {
-      const [summaries, pendingSync] = await Promise.all([
-        repository.listSummaries(scopeKey),
-        repository.getOutboxSummary(scopeKey),
-      ])
-      const cached: Record<string, CachedRemoteBookSummary> = {}
-      for (const item of summaries) cached[item.bookId] = item
-      set({ scopeKey, hydrated: true, cached, pendingSync })
-    } catch {
-      set({ scopeKey, hydrated: true, cached: {}, pendingSync: {} })
-    }
+    if (get().scopeKey !== scopeKey) set({ scopeKey, pendingSync: {} })
   },
 
   async refreshPendingSync(userId, repository = remoteBookCache) {
@@ -215,20 +199,7 @@ export const useRemoteCacheStore = create<RemoteCacheStoreState>((set, get) => (
       set((state) => {
         const tasks = { ...state.tasks }
         delete tasks[book.id]
-        const summary: CachedRemoteBookSummary = {
-          bookId: record.bookId,
-          scopeKey: record.scopeKey,
-          revisionId: record.revisionId,
-          contentUpdatedAt: record.contentUpdatedAt,
-          cachedAt: record.cachedAt,
-          size: record.size,
-          promptedUpdateRevisionId: record.promptedUpdateRevisionId,
-          title: record.title,
-        }
-        return {
-          tasks,
-          ...(state.scopeKey === scopeKey ? { cached: { ...state.cached, [book.id]: summary } } : {}),
-        }
+        return { tasks }
       })
       notify.success({ key: 'library.cacheSuccess', params: { title: detail.title } })
       return true
@@ -250,27 +221,6 @@ export const useRemoteCacheStore = create<RemoteCacheStoreState>((set, get) => (
   async removeCache(bookId, userId, repository = remoteBookCache) {
     const scopeKey = remoteCacheScopeKey(userId)
     await repository.removeBook(scopeKey, bookId)
-    set((state) => {
-      if (state.scopeKey !== scopeKey) return state
-      const cached = { ...state.cached }
-      delete cached[bookId]
-      return { cached }
-    })
     notify.info({ key: 'library.cacheCleared' })
-  },
-
-  async markUpdatePrompted(bookId, revisionId, userId, repository = remoteBookCache) {
-    const scopeKey = remoteCacheScopeKey(userId)
-    await repository.markUpdatePrompted(scopeKey, bookId, revisionId)
-    set((state) => {
-      const item = state.cached[bookId]
-      if (state.scopeKey !== scopeKey || !item) return state
-      return {
-        cached: {
-          ...state.cached,
-          [bookId]: { ...item, promptedUpdateRevisionId: revisionId },
-        },
-      }
-    })
   },
 }))

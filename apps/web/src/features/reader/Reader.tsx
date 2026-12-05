@@ -44,8 +44,8 @@ import { mergeProgressSaveCache } from './lib/progress-cache'
 import { buildRevisionContentUrl, prepareRevisionNavigation } from './lib/revision-navigation'
 import { clearPreparedReaderContentText, primeReaderContentText, ReaderContentError } from './lib/reader-content-client'
 import { localEpubProvider } from './content/local-epub-provider'
-import { remoteBookCache } from '../remote-cache/remote-book-cache'
-import { useRemoteCacheStore } from '../remote-cache/remote-cache.store'
+import { remoteBookCache, remoteCacheScopeKey } from '../remote-cache/remote-book-cache'
+import { remoteBookCacheQueryKey, useCachedRemoteBook } from '../remote-cache/use-cached-remote-book'
 import { useLocalReader } from '../reading-data/reader-source-context'
 import { remoteReaderSession } from '../reading-data/remote-reader-session'
 import { takeWarmReaderBook } from '../reading-data/reader-entry-prefetch'
@@ -76,7 +76,7 @@ import ReplacementForm from '../settings/components/ReplacementForm'
 import { ViewSettingsContext } from './view-settings-context'
 import { mergeBookSettings, settingPatchForKey, type BookSettingGroups, type GlobalReadingSettings } from './lib/view-settings'
 import { getBookDeviceFonts, setBookDeviceFonts, type BookDeviceFontSelection } from './lib/book-device-fonts'
-import { readingRateOf, RATE_SAMPLE_MIN_INTERVAL_MS } from './lib/progress-model'
+import { readingRateOf, RATE_SAMPLE_MIN_INTERVAL_MS, MIN_READING_CHARS_PER_MIN } from './lib/progress-model'
 import { estimateRemainingMinutes } from './lib/marginals'
 import type { EpubChapterMetrics } from '@/reader-core/epub-chapter-metrics'
 import { getSessionEpoch } from '@/lib/session-scope'
@@ -162,11 +162,11 @@ export default function Reader() {
   const localOpeningUserId = !local && !deepLinkAnnotation && !deepLinkCfi ? authUser?.id : undefined
   const remote = useMemo(() => remoteReaderSession(id, isGuest, queryClient, localOpeningUserId), [id, isGuest, queryClient, localOpeningUserId])
   const dataSource = local ?? remote
-  const cacheHydrated = useRemoteCacheStore((s) => s.hydrated)
-  const cachedSummary = useRemoteCacheStore((s) => (!local && id ? s.cached[id] : undefined))
-  useEffect(() => {
-    if (!local && !cacheHydrated) void useRemoteCacheStore.getState().hydrate(authUser?.id ?? null)
-  }, [local, cacheHydrated, authUser?.id])
+  const cacheScope = remoteCacheScopeKey(authUser?.id)
+  const cachedBook = useCachedRemoteBook(id, authUser?.id, !local)
+  const cachedRevisionId = local ? undefined : cachedBook.data?.revisionId
+  const awaitingCacheRecord = !local && cachedBook.isLoading
+  const awaitingCacheForOnlineQuery = !localOpeningUserId && awaitingCacheRecord
   const [localSaveError, setLocalSaveError] = useState<string | null>(null)
   const [localTimerError, setLocalTimerError] = useState<string | null>(null)
   const navigate = useNavigate()
@@ -476,15 +476,15 @@ export default function Reader() {
 
   const bookQuery = useQuery({
     queryKey: ['book', cacheId],
-    networkMode: local || cachedSummary || localOpeningUserId ? 'always' : 'online',
+    networkMode: local || cachedRevisionId !== undefined || localOpeningUserId ? 'always' : 'online',
     queryFn: ({ signal }) => local ? local.getBook() : remote.getBook(takeWarmReaderBook(queryClient, id), signal),
-    enabled: !!id && !revisionQuarantined,
+    enabled: !!id && !revisionQuarantined && !awaitingCacheForOnlineQuery,
     staleTime: 0,
     refetchOnMount: 'always',
   })
   const bookNotFound = bookQuery.error instanceof ApiError &&
     (bookQuery.error.code === 'BOOK_NOT_FOUND' || bookQuery.error.status === 404)
-  const bookMissing = !bookQuery.isLoading && !bookQuery.data?.data
+  const bookMissing = !awaitingCacheForOnlineQuery && !bookQuery.isLoading && !bookQuery.data?.data
   const pageTitle = bookQuery.isError
     ? _(bookNotFound ? 'reader.notFound' : 'reader.openFailedTitle')
     : bookMissing
@@ -892,16 +892,16 @@ export default function Reader() {
 
   const progressQuery = useQuery({
     queryKey: ['progress', cacheId, isGuest ? 'guest' : 'user'],
-    networkMode: local || cachedSummary || localOpeningUserId ? 'always' : 'online',
+    networkMode: local || cachedRevisionId !== undefined || localOpeningUserId ? 'always' : 'online',
     queryFn: ({ signal }) => local ? local.getProgress() : remote.getProgress(signal),
-    enabled: !!id,
+    enabled: !!id && !awaitingCacheForOnlineQuery,
     refetchOnWindowFocus: false,
     refetchOnReconnect: !local,
   })
 
 
   const progressMutation = useMutation({
-    networkMode: local || cachedSummary ? 'always' : 'online',
+    networkMode: local || cachedRevisionId !== undefined ? 'always' : 'online',
     mutationFn: async (body: ReadingProgressUpdateReq) => {
       if (!local && !isGuest && useAuthStore.getState().user?.id !== authUser?.id) {
         throw new DOMException('Progress account changed', 'AbortError')
@@ -1369,24 +1369,23 @@ export default function Reader() {
   }, [bookQuery.data, contentUrl, id, setSidebarOpen, setTocItems])
 
   const cachedMatchesRevision = Boolean(
-    !local && cachedSummary && (!bookQuery.data?.data.revisionId || cachedSummary.revisionId === bookQuery.data.data.revisionId),
+    cachedRevisionId !== undefined && (!bookQuery.data?.data.revisionId || cachedRevisionId === bookQuery.data.data.revisionId),
   )
   const cachedBlobQuery = useQuery({
-    queryKey: ['remote-cache-blob', cachedSummary?.scopeKey ?? null, id, cachedSummary?.revisionId ?? null],
+    queryKey: [...remoteBookCacheQueryKey(cacheScope, id), 'file', cachedRevisionId],
     networkMode: 'always',
     enabled: Boolean(!local && id && cachedMatchesRevision),
-    queryFn: () => remoteBookCache.getBook(cachedSummary!.scopeKey, id!),
+    queryFn: () => remoteBookCache.getBook(cacheScope, id),
     staleTime: Infinity,
   })
   const cachedRemoteProvider = useMemo(() => {
-    if (!cachedMatchesRevision || !cachedBlobQuery.data?.file || !cachedSummary || !id) return undefined
+    if (!cachedMatchesRevision || !cachedBlobQuery.data?.file || cachedBlobQuery.data.record.revisionId !== cachedRevisionId) return undefined
     return localEpubProvider(
-      `remote-cache:${cachedSummary.scopeKey}:${id}:${cachedBlobQuery.data.record.revisionId}`,
+      `remote-cache:${cacheScope}:${id}:${cachedRevisionId}`,
       cachedBlobQuery.data.file,
       { cache: true },
     )
-  }, [cachedBlobQuery.data, cachedMatchesRevision, cachedSummary, id])
-  const awaitingCacheHydration = Boolean(!local && typeof indexedDB !== 'undefined' && !cacheHydrated)
+  }, [cachedBlobQuery.data, cachedMatchesRevision, cachedRevisionId, cacheScope, id])
   const awaitingCachedBlob = Boolean(!local && cachedMatchesRevision && cachedBlobQuery.isLoading)
   const warmBook = bookQuery.data?.data
   const warmAnchor = progressQuery.data?.data?.positionAnchor
@@ -1394,13 +1393,13 @@ export default function Reader() {
   const warmCleanReading = !!warmBook && !!effectiveSettings.cleanReading && canUseCleanReading(warmBook.format)
   useEffect(() => {
     if (import.meta.env.MODE === 'test' || local || bookQuery.isError || (!isGuest && !bookQuery.isFetchedAfterMount) || !warmBook?.revisionId
-      || !contentUrl || revisionUrlOverride || revisionQuarantined || awaitingCacheHydration || cachedMatchesRevision) return
+      || !contentUrl || revisionUrlOverride || revisionQuarantined || awaitingCacheRecord || cachedMatchesRevision) return
     const controller = new AbortController()
     void warmRemotePublication(contentUrl, warmBook.size ?? undefined, warmCleanReading, warmPath, controller.signal)
       .catch(() => {})
     return () => controller.abort()
   }, [local, isGuest, bookQuery.isError, bookQuery.isFetchedAfterMount, warmBook?.revisionId, warmBook?.size, contentUrl, revisionUrlOverride,
-    revisionQuarantined, awaitingCacheHydration, cachedMatchesRevision, warmCleanReading, warmPath])
+    revisionQuarantined, awaitingCacheRecord, cachedMatchesRevision, warmCleanReading, warmPath])
 
   const shortcutOwner = local ? LOCAL_READER_SHORTCUT_SCOPE : authUser?.id ?? null
   const resolvedShortcuts = useCallback(() => readReaderShortcuts(shortcutOwner), [shortcutOwner])
@@ -1430,7 +1429,7 @@ export default function Reader() {
     resolvedFonts: local && !authUser ? [] : undefined,
     getOpeningFonts: local ? undefined : remote.getOpeningFonts,
     nonBlockingFonts: Boolean(local),
-    ready: settingsReady && resolvedBoundPresetId === boundPresetId && replacementsReady && !awaitingCacheHydration && !awaitingCachedBlob,
+    ready: settingsReady && resolvedBoundPresetId === boundPresetId && replacementsReady && !awaitingCacheRecord && !awaitingCachedBlob,
     url: !localAccessDenied && (local || isGuest || bookQuery.isFetchedAfterMount) ? rendererContentUrl : '',
     mountGeneration: revisionMountGeneration,
     bookId: id,
@@ -1591,8 +1590,12 @@ export default function Reader() {
       const eventRevisionId = local ? bookQuery.data?.data.revisionId : e.revisionId
       const expectedRevisionId = revisionSwitchRef.current?.revisionId || displayedRevisionIdRef.current
       if (revisionQuarantinedRef.current || !expectedRevisionId || eventRevisionId !== expectedRevisionId) return
-      // Navigation-aware coverage belongs to the record, independently of position saves.
-      const segmentStartFraction = readingTimerMode !== 'off' && e.fraction !== undefined
+      // Navigation-aware coverage and speed sampling only run while timing is active
+      // (auto timer enabled, or manual timer actively running).
+      const timerActive = readingTimerMode === 'auto'
+        || readingTimerMode === 'both'
+        || manualTimerStore.getState().sessions[id]?.phase === 'running'
+      const segmentStartFraction = timerActive && e.fraction !== undefined
         ? trackPosition(segmentTrackerRef.current, e.fraction)
         : undefined
       const now = Date.now()
@@ -2115,7 +2118,12 @@ export default function Reader() {
   // Chapter remaining time: measured reading speed when samples exist,
   // otherwise the fixed 800 chars/min assumption.
   const rateSamples = progressQuery.data?.data?.rateSamples
-  const rate = useMemo(() => readingRateOf(rateSamples), [rateSamples])
+  const totalChars = useMemo(
+    () => chapterWordCounts?.reduce<number>((sum, n) => sum + (n ?? 0), 0) ?? 0,
+    [chapterWordCounts],
+  )
+  const minRate = totalChars > 0 ? MIN_READING_CHARS_PER_MIN / totalChars / 60_000 : 0
+  const rate = useMemo(() => readingRateOf(rateSamples, minRate), [rateSamples, minRate])
   const reflowableEpub = bookQuery.data?.data?.format === 'epub' && !renderer?.isFixedLayout
   const [chapterMetrics, setChapterMetrics] = useState<{
     renderer: BookReader
@@ -2132,10 +2140,6 @@ export default function Reader() {
   }, [renderer, currentContentCfi, reflowableEpub])
   const currentMetrics = chapterMetrics && chapterMetrics.renderer === renderer && chapterMetrics.cfi === currentContentCfi
     ? chapterMetrics.value : undefined
-  const totalChars = useMemo(
-    () => chapterWordCounts?.reduce<number>((sum, n) => sum + (n ?? 0), 0) ?? 0,
-    [chapterWordCounts],
-  )
   const estimatedMinutes = useMemo(() => {
     const storedCount = currentChapterIndex == null ? undefined : chaptersQuery.data?.data[currentChapterIndex]?.wordCount
     const epubRemainingWords = currentMetrics && currentMetrics.wordCount > 0 ? currentMetrics.remainingWords : undefined

@@ -24,7 +24,10 @@ vi.mock('@/api/client', async (importOriginal) => ({
   apiGet: vi.fn(),
 }))
 
-vi.mock('@/features/reading-data/remote-reader-opening', () => ({ readPersonalOpening: vi.fn() }))
+vi.mock('@/features/reading-data/remote-reader-opening', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/features/reading-data/remote-reader-opening')>(),
+  readPersonalOpening: vi.fn(),
+}))
 vi.mock('@/features/reading-data/reader-repository', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/features/reading-data/reader-repository')>()
   vi.spyOn(actual.readerRepository, 'resolveBookIsLocal')

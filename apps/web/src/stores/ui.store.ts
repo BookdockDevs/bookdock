@@ -237,6 +237,8 @@ interface UiState {
   setAutoReadingMode: (v: AutoReadingMode) => void
   setAutoReadingSpeed: (v: number) => void
   setAutoReadingProgressBar: (v: boolean) => void
+  showStatsPeriodComparison: boolean
+  setShowStatsPeriodComparison: (show: boolean) => void
   statsModuleOrder: StatsModuleKey[]
   statsHiddenModules: StatsModuleKey[]
   setStatsModuleOrder: (order: StatsModuleKey[]) => void
@@ -749,6 +751,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   footerRight: getInitial<MarginalField>('bd-footer-right', READING_PROFILE_DEFAULTS.footerRight),
   marginalFontSize: getInitialNumber('bd-marginal-font-size', READING_PROFILE_DEFAULTS.marginalFontSize, 0, 24),
   readingTimerMode: getInitialTimerMode(),
+  showStatsPeriodComparison: getInitialBoolean('bd-stats-period-comparison', true),
   statsModuleOrder: getInitialStatsModuleOrder(),
   statsHiddenModules: getInitialStatsHiddenModules(),
   selectionToolbarOrder: getInitialSelectionToolbarOrder(),
@@ -989,6 +992,10 @@ export const useUiStore = create<UiState>((set, get) => ({
   setAutoReadingProgressBar: (autoReadingProgressBar) => {
     setStorage('bd-auto-reading-progress-bar', String(autoReadingProgressBar))
     set({ autoReadingProgressBar })
+  },
+  setShowStatsPeriodComparison: (showStatsPeriodComparison) => {
+    setStorage('bd-stats-period-comparison', String(showStatsPeriodComparison))
+    set({ showStatsPeriodComparison })
   },
   setStatsModuleOrder: (statsModuleOrder) => {
     persistStatsModuleOrder(statsModuleOrder)

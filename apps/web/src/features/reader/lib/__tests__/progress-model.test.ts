@@ -138,6 +138,12 @@ describe('readingRateOf', () => {
     // median of 9 pairs: 4 below, 4 above the steady value -> still steady
     expect(rate).toBeCloseTo(0.01 / 60_000)
   })
+
+  it('drops idle-slow pairs below minRate and returns null if too few remain', () => {
+    const slowSamples = steadySamples(8, 0.0002)
+    // 0.0002/min vs minRate 0.001/min: all slow pairs dropped -> null
+    expect(readingRateOf(slowSamples, 0.001 / 60_000)).toBeNull()
+  })
 })
 
 describe('page math', () => {

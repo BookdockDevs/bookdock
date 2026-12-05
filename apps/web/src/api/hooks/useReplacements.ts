@@ -9,7 +9,7 @@ import { DEVICE_VAULT_SCOPE } from '@/features/local-library/catalog'
 import { localLibraryRepository as repository } from '@/features/local-library/repository'
 import { localRecordId } from '@/features/local-library/id'
 import { remoteBookCache, remoteCacheScopeKey } from '@/features/remote-cache/remote-book-cache'
-import { useRemoteCacheStore } from '@/features/remote-cache/remote-cache.store'
+import { useCachedRemoteBook } from '@/features/remote-cache/use-cached-remote-book'
 import { isOfflineOrNetworkError } from '@/features/remote-cache/offline-sync'
 import { getAuthSessionRevision, useAuthStore } from '@/stores/auth.store'
 
@@ -126,8 +126,9 @@ export function useBookReplacements(bookId: string | undefined, ref?: ClientBook
   // reads the account even for a guest.
   const scope = source.deviceFor(bookId, ref)
   const local = scope ? { scope } : null
-  const isCachedRemote = useRemoteCacheStore((s) => Boolean(!local && bookId && s.cached[bookId]))
   const userId = useAuthStore((s) => s.user?.id ?? null)
+  const cache = useCachedRemoteBook(bookId, userId, !local)
+  const isCachedRemote = !local && Boolean(cache.data)
   const key = scope ? ['client-replacements', scope.vaultId] : REPLACEMENTS_KEY
   return useQuery({
     queryKey: [...key, 'book', bookId], networkMode: local || isCachedRemote || getOpeningReplacements ? 'always' : 'online',
@@ -174,7 +175,7 @@ export function useBookReplacements(bookId: string | undefined, ref?: ClientBook
           : { ...row, hasOverride: true, effectiveEnabled: overrides[row.id] }))
       return { data: [...globals, ...vaultRows.data.filter((row) => row.bookId !== null)] }
     },
-    enabled: !!bookId,
+    enabled: !!bookId && (!!local || !!getOpeningReplacements || !cache.isLoading),
   })
 }
 

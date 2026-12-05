@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, apiGet } from '@/api/client'
 import Reader from '@/features/reader/Reader'
 import { useReaderState } from '@/features/reader/state/reader-state'
+import { remoteBookCache } from '@/features/remote-cache/remote-book-cache'
 import { useAuthStore } from '@/stores/auth.store'
 import { useSettingsSyncStore } from '@/stores/settings-sync.store'
 import { useToastStore } from '@/stores/toast.store'
@@ -13,6 +14,7 @@ import { useUiStore } from '@/stores/ui.store'
 
 const sidebarPropsSpy = vi.hoisted(() => vi.fn())
 const headerPropsSpy = vi.hoisted(() => vi.fn())
+const rendererPropsSpy = vi.hoisted(() => vi.fn())
 const chapterQuery = vi.hoisted(() => vi.fn(() => ({ data: undefined, isLoading: true, isError: false, error: null as Error | null })))
 
 vi.mock('@tanstack/react-router', () => ({
@@ -74,7 +76,10 @@ vi.mock('@/features/reader/hooks/useManualTimerSource', () => {
 })
 vi.mock('@/features/reader/hooks/useIsTouch', () => ({ useIsTouch: () => false }))
 vi.mock('@/features/reader/hooks/useReaderRenderer', () => ({
-  useReaderRenderer: () => ({ containerRef: vi.fn(), rendererRef: { current: null }, bookReady: false }),
+  useReaderRenderer: (props: unknown) => {
+    rendererPropsSpy(props)
+    return { containerRef: vi.fn(), rendererRef: { current: null }, bookReady: false }
+  },
 }))
 vi.mock('@/features/reader/components/ReaderSidebar', () => ({
   ReaderSidebar: (props: Record<string, unknown>) => {
@@ -105,6 +110,7 @@ describe('Reader loading shell', () => {
   beforeEach(() => {
     sidebarPropsSpy.mockClear()
     headerPropsSpy.mockClear()
+    rendererPropsSpy.mockClear()
     client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     useAuthStore.setState({ user: { id: 'reader', username: 'reader', role: 'user' } as never })
     useSettingsSyncStore.setState({ userId: 'reader', ready: true, failed: false })
@@ -123,6 +129,7 @@ describe('Reader loading shell', () => {
     client.clear()
     useUiStore.setState(initialUi)
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it('keeps ReaderSidebar mounted and open on first paint while bookQuery is still loading', async () => {
@@ -139,6 +146,27 @@ describe('Reader loading shell', () => {
     expect(sidebar).toHaveAttribute('data-open', 'true')
     expect(sidebar).toHaveAttribute('data-tab', 'toc')
     expect(screen.getByTestId('reader-loading-surface')).toBeInTheDocument()
+  })
+
+  it('prepares the current book after checking its scoped offline cache record', async () => {
+    vi.stubGlobal('indexedDB', {})
+    const readRecord = vi.spyOn(remoteBookCache, 'getBookRecord').mockResolvedValue(null)
+    const book = { id: 'book-b', title: 'Book B', revisionId: 'rev-1', format: 'epub', cfi: null }
+    vi.mocked(apiGet).mockImplementation(async (path) => path.startsWith('/books/book-b/reader/open?')
+      ? { data: { book, details: book, progress: null, fonts: [], replacements: [], publication: { mode: 'file' } } } as never
+      : { data: null } as never)
+
+    render(
+      <QueryClientProvider client={client}>
+        <Reader />
+      </QueryClientProvider>,
+    )
+
+    await waitFor(() => expect(rendererPropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+      ready: true,
+      url: expect.stringContaining('/books/book-b/file'),
+    })))
+    expect(readRecord).toHaveBeenCalledWith('user:reader', 'book-b')
   })
 
   it('keeps ReaderSidebar mounted and open on first paint when toolbar is unlocked (floating) and remembered open', async () => {

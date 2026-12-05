@@ -29,6 +29,8 @@ export default function StatsSettingsButton({ bookId: _bookId, onBookDeleted: _o
   const setReadingTimerMode = useUiStore((s) => s.setReadingTimerMode)
   const manualTimerGraceMinutes = useUiStore((s) => s.manualTimerGraceMinutes)
   const setManualTimerGraceMinutes = useUiStore((s) => s.setManualTimerGraceMinutes)
+  const showStatsPeriodComparison = useUiStore((s) => s.showStatsPeriodComparison)
+  const setShowStatsPeriodComparison = useUiStore((s) => s.setShowStatsPeriodComparison)
 
   const isAuto = readingTimerMode === 'auto' || readingTimerMode === 'both'
   const isManual = readingTimerMode === 'manual' || readingTimerMode === 'both'
@@ -157,8 +159,25 @@ export default function StatsSettingsButton({ bookId: _bookId, onBookDeleted: _o
 
             {/* 模块显示与排序 (仅在总览页生效，放置在计时设置下方作为独立设置项) */}
             {!_bookId && (
-              <div className="pt-3 border-t border-stone-100 dark:border-stone-800">
-                <StatsModuleSortableList />
+              <div className="divide-y divide-stone-100 border-t border-stone-100 dark:divide-stone-800 dark:border-stone-800">
+                <div className="flex items-center justify-between gap-4 py-3">
+                  <div className="min-w-0 pr-4">
+                    <p className="text-sm font-medium text-stone-800 dark:text-stone-200">
+                      {_('stats.showPeriodComparison')}
+                    </p>
+                    <p className="mt-0.5 text-xs text-stone-400 dark:text-stone-500">
+                      {_('stats.showPeriodComparisonHint')}
+                    </p>
+                  </div>
+                  <Toggle
+                    checked={showStatsPeriodComparison}
+                    onChange={setShowStatsPeriodComparison}
+                    ariaLabel={_('stats.showPeriodComparison')}
+                  />
+                </div>
+                <div className="pt-4">
+                  <StatsModuleSortableList />
+                </div>
               </div>
             )}
           </div>

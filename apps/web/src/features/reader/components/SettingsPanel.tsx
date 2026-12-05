@@ -64,7 +64,6 @@ function FieldSelect({
         label: _(`reader.marginalField.${f}` as const),
       }))}
       containerClassName="min-w-0 flex-1"
-      minMenuWidth={0}
       chevronClassName="right-1.5 text-[var(--bd-read-sub)] opacity-50"
       className={cn(
         'h-7.5 rounded-none border-0 bg-transparent pl-2 pr-5 text-center text-xs hover:bg-stone-500/10 focus-visible:bg-stone-500/10 focus-visible:ring-1 focus-visible:ring-current/40 dark:bg-transparent',

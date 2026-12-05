@@ -8,6 +8,7 @@ import { ApiError, apiGet, UNAUTHORIZED_EVENT } from '@/api/client'
 import { useInstanceInfo, useLogout, ME_QUERY_KEY } from '@/features/auth/hooks'
 import { clearReaderTarget, pendingReaderTarget, readerTarget, rememberReaderTarget } from '@/features/auth/reader-return'
 import { reportBrowserTimezone } from '@/features/auth/report-timezone'
+import { personalOpeningQueryKey, readPersonalOpening } from '@/features/reading-data/remote-reader-opening'
 import { useRouteBookIsLocal } from '@/features/reading-data/reader-repository'
 import { VaultAvailabilityContext } from '@/features/reading-data/vault-availability'
 import { isOfflineOrNetworkError } from '@/features/remote-cache/offline-sync'
@@ -177,20 +178,19 @@ function RemoteRootComponent({ bootstrapped }: { bootstrapped: boolean }) {
     && (!instanceQuery.isError || instanceUnavailable) && (!meQuery.isError || meUnavailable)
     && (!currentMe || currentMe.guest !== true && currentMe.id === storedReaderUser)
   const localReader = useQuery({
-    queryKey: ['reader-route-local', epoch, storedReaderUser, readerBookId],
+    queryKey: personalOpeningQueryKey(epoch, storedReaderUser, readerBookId),
     queryFn: async ({ signal }) => {
-      const { readPersonalOpening } = await import('@/features/reading-data/remote-reader-opening')
       const opening = await readPersonalOpening(readerBookId!, storedReaderUser!)
       signal.throwIfAborted()
-      return !!opening
+      return opening
     },
     enabled: !isLocalBook && canResumeBeforeProbe && (!instance || !currentMe || meUnavailable),
     networkMode: 'always',
     retry: false,
     gcTime: 0,
-    staleTime: 0,
+    staleTime: Infinity,
   })
-  const provisionalReader = !isLocalBook && canResumeBeforeProbe && localReader.data === true
+  const provisionalReader = !isLocalBook && canResumeBeforeProbe && Boolean(localReader.data)
 
   useEffect(() => {
     const refreshAccount = (event: StorageEvent) => {

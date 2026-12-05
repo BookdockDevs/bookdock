@@ -5,8 +5,9 @@ import { isDeviceBook } from '@/features/reading-data/book-source'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useAuthStore } from '@/stores/auth.store'
 
-import type { CachedRemoteBookSummary } from './remote-book-cache'
+import { remoteCacheScopeKey, type CachedRemoteBookRecord } from './remote-book-cache'
 import { useRemoteCacheStore, type RemoteCacheTask } from './remote-cache.store'
+import { remoteBookCacheQueryKey, useCachedRemoteBook } from './use-cached-remote-book'
 
 export type RemoteCacheActionStatus = 'uncached' | 'caching' | 'cached' | 'update-available'
 
@@ -22,7 +23,7 @@ export interface RemoteCacheTarget {
 }
 
 export function resolveRemoteCacheStatus(input: {
-  cached?: CachedRemoteBookSummary
+  cached?: Pick<CachedRemoteBookRecord, 'revisionId' | 'promptedUpdateRevisionId'> | null
   task?: RemoteCacheTask
   remoteRevisionId?: string | null
 }): RemoteCacheActionStatus {
@@ -58,41 +59,50 @@ export function useRemoteBookCacheAction(book: RemoteCacheTarget) {
   const _ = useTranslation()
   const queryClient = useQueryClient()
   const user = useAuthStore((state) => state.user)
-  const cached = useRemoteCacheStore((state) => state.cached[book.id])
+  const isGuest = !user || user.role === 'guest'
+  const userId = isGuest ? null : user.id
+  const scopeKey = remoteCacheScopeKey(userId)
+  const eligible = Boolean(!isDeviceBook(book.ref) && !book.deletedAt && !book.sourceUnavailable && typeof indexedDB !== 'undefined')
+  const cache = useCachedRemoteBook(book.id, userId, eligible)
   const task = useRemoteCacheStore((state) => state.tasks[book.id])
-  const pendingSyncCount = useRemoteCacheStore((state) => state.pendingSync[book.id] ?? 0)
+  const pendingSyncCount = useRemoteCacheStore((state) => state.scopeKey === scopeKey ? state.pendingSync[book.id] ?? 0 : 0)
   const cacheBook = useRemoteCacheStore((state) => state.cacheBook)
   const cancelCache = useRemoteCacheStore((state) => state.cancelCache)
   const removeCache = useRemoteCacheStore((state) => state.removeCache)
 
-  const eligible = Boolean(!isDeviceBook(book.ref) && !book.deletedAt && !book.sourceUnavailable && typeof indexedDB !== 'undefined')
   const cachedQueryDetail = queryClient.getQueryData<{ data?: { revisionId?: string } }>(['book', book.id])
   const remoteRevisionId = book.revisionId ?? cachedQueryDetail?.data?.revisionId ?? null
-  const status = resolveRemoteCacheStatus({ cached, task, remoteRevisionId })
+  const status = resolveRemoteCacheStatus({ cached: cache.data, task, remoteRevisionId })
   const progress = task?.progress ?? 0
-  const isGuest = !user || user.role === 'guest'
-  const userId = isGuest ? null : user.id
+  const checking = cache.isFetching && status !== 'caching'
+  const refreshCache = async () => {
+    const queryKey = remoteBookCacheQueryKey(scopeKey, book.id)
+    await queryClient.cancelQueries({ queryKey })
+    await queryClient.invalidateQueries({ queryKey })
+  }
 
-  function trigger() {
-    if (!eligible) return
+  async function trigger() {
+    if (!eligible || checking) return
     if (status === 'caching') {
       cancelCache(book.id)
       return
     }
     if (status === 'cached') {
-      void removeCache(book.id, userId)
+      await clearCache()
       return
     }
-    void cacheBook(book, userId, isGuest)
+    if (await cacheBook(book, userId, isGuest)) await refreshCache()
   }
 
-  function clearCache() {
-    if (!eligible || status === 'caching') return
-    void removeCache(book.id, userId)
+  async function clearCache() {
+    if (!eligible || checking || status === 'caching') return
+    await removeCache(book.id, userId)
+    await refreshCache()
   }
 
   return {
     eligible,
+    checking,
     status,
     progress,
     label: _(getRemoteCacheLabelKey(status)),

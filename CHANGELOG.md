@@ -7,16 +7,19 @@ All notable changes to Bookdock are documented here.
 ### Added
 
 - The Web reader can show estimated time left in the current chapter in any header or footer slot. The estimate appears in the toolbar when it has no active header or footer slot.
+- In the Web reading archive, use “Show period comparison” in Reading Data Settings to show or hide comparisons on the overview cards. Comparisons are on by default, and your choice is saved in the current browser.
 
 ### Changed
 
 - Prewarm bundled built-in font preview subsets immediately after the reader mounts while serializing full device and uploaded font decoding in the background, preventing lag when opening the reading settings popover directly to the font tab.
 - Pool local book cover `blob:` URLs in a bounded LRU cache with `staleTime: Infinity` on immutable cover queries so returning from the reader to the library reuses decoded cover images without flickering placeholders.
+- The Web reader and book menus check offline cache status per book. Web startup skips scanning all offline book records. Restoring a personal book’s reading tab after a browser restart reuses the saved position and chapter already loaded during startup.
 
 ### Fixed
 
 - The Web reader uses EPUB table of contents links to calculate chapter word counts and remaining reading time. Chapters that share a content file or span several files now use their own text, including in books already in your library.
 - Use source-aware font readiness timeouts in the Web reader (up to 1500 ms for local `blob:` fonts and 800 ms for same-origin server fonts, keeping a 400 ms cap for external `@import` stylesheets) so reopening a fast-loading book waits for font decoding before dismissing the loading overlay instead of flashing the default fallback font.
+- Fixed the Web reader collecting reading-speed samples (`rateSamples`) in manual timer mode while the manual timer was not running, and filtered out idle-slow samples below 100 chars/min so idle tabs no longer skew chapter remaining-time estimates.
 
 ## [0.8.14] - 2026-12-05
 
@@ -1598,16 +1601,19 @@ All notable changes to Bookdock are documented here.
 #### 新增
 
 - Web 阅读器的页眉和页脚各位置均可显示「本章剩余时间」。页眉和页脚都未显示这项时，剩余时间仍显示在顶栏。
+- Web 阅读档案的「阅读数据设置」新增「显示同期对比」开关，可控制总览卡片是否显示同期差值。默认开启，选择保存在当前浏览器。
 
 #### 优化
 
 - 阅读器挂载后立即预热轻量级内置字体预览子集，同时将本机导入字体与用户上传字体的完整解码收口为串行队列，避免首次点开阅读设置并直接进入「字体」标签页时发生卡顿。
 - 为本机书籍封面引入有界 LRU `blob:` URL 复用池并为不可变封面查询启用 `staleTime: Infinity`，从阅读器返回书架首页时直接复用已解码图像缓存，消除封面占位闪烁与延迟重绘。
+- Web 阅读器和书籍菜单按书查询离线缓存状态，应用启动时省去全量缓存记录扫描。重启浏览器后恢复个人藏书的阅读标签页时，阅读器会复用启动时已读到的上次阅读位置和章节。
 
 #### 修复
 
 - Web 阅读器按 EPUB 目录划分正文，计算章字数和剩余阅读时间。多个章节共用一个内容文件，或单章跨多个文件时，都会按各章正文计算，已入库书籍也适用。
 - Web 阅读器改用按字体来源分级的首屏字体就绪超时预算（本地 `blob:` 字体放宽至 1500 ms，同源服务端字体 800 ms，外部 `@import` 保持 400 ms 上限），解决退出后重进加载较快的书籍时因 200 ms 超时过早撤掉遮罩而先闪现默认字体的问题。
+- 修复 Web 阅读器在仅开启手动计时按钮且未启动计时时仍会在后台采集阅读速度样本（`rateSamples`）的问题，并过滤低于 100 字/分钟的挂机超低速样本，避免挂机翻页拉高章节剩余时间估算。
 
 ### [0.8.14] - 2026-12-05
 

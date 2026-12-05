@@ -34,17 +34,6 @@ export interface CachedRemoteBookRecord {
   replacements: TextReplacementRes[]
 }
 
-export interface CachedRemoteBookSummary {
-  bookId: string
-  scopeKey: string
-  revisionId: string
-  contentUpdatedAt: number | null
-  cachedAt: number
-  size: number
-  promptedUpdateRevisionId: string | null
-  title: string
-}
-
 export interface OfflinePendingProgress {
   bookId: string
   scopeKey: string
@@ -173,24 +162,6 @@ export class RemoteBookCacheRepository {
       await done.catch(() => {})
       throw error
     }
-  }
-
-  async listSummaries(scopeKey: string): Promise<CachedRemoteBookSummary[]> {
-    return this.transaction(['books'], 'readonly', async (tx) => {
-      const rows = await request<CachedRemoteBookRecord[]>(tx.objectStore('books').getAll())
-      return rows
-        .filter((row) => row.scopeKey === scopeKey)
-        .map((row) => ({
-          bookId: row.bookId,
-          scopeKey: row.scopeKey,
-          revisionId: row.revisionId,
-          contentUpdatedAt: row.contentUpdatedAt,
-          cachedAt: row.cachedAt,
-          size: row.size,
-          promptedUpdateRevisionId: row.promptedUpdateRevisionId,
-          title: row.title,
-        }))
-    })
   }
 
   async getBookRecord(scopeKey: string, bookId: string): Promise<CachedRemoteBookRecord | null> {

@@ -9,7 +9,7 @@ import { apiDelete, apiUpload } from '@/api/client'
 import { useLocalReader } from '@/features/reading-data/reader-source-context'
 import { localLibraryRepository } from '@/features/local-library/repository'
 import { remoteBookCache, remoteCacheScopeKey } from '@/features/remote-cache/remote-book-cache'
-import { useRemoteCacheStore } from '@/features/remote-cache/remote-cache.store'
+import { useCachedRemoteBook } from '@/features/remote-cache/use-cached-remote-book'
 import { isOfflineOrNetworkError } from '@/features/remote-cache/offline-sync'
 import { getAuthSessionRevision, useAuthStore } from '@/stores/auth.store'
 import { interactionRequestId } from '@/lib/interaction-request'
@@ -56,7 +56,8 @@ export function useContentDraft(context: Omit<ContentFileUpload, 'draftId' | 'ki
     }
   }, [draftId, local, ownerKey])
 
-  const isCachedRemote = useRemoteCacheStore((state) => Boolean(!local && context.bookVersionId && state.cached[context.bookVersionId]))
+  const cache = useCachedRemoteBook(context.bookVersionId, account?.id, !local)
+  const isCachedRemote = !local && Boolean(cache.data)
   const upload = useMutation({
     networkMode: local || isCachedRemote ? 'always' : 'online',
     mutationFn: async (entry: ContentUploadEntry) => {

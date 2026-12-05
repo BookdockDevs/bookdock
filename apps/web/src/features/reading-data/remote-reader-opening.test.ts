@@ -4,13 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BookDetailRes, ReaderManifest } from '@bookdock/shared'
 
 import { ApiError, apiGet } from '@/api/client'
+import { idbChapterTextStore } from '@/features/reader/lib/idb-chapter-store'
 import { fetchReaderManifest, ReaderContentSession } from '@/features/reader/lib/reader-content-client'
 import { remoteBookCache } from '@/features/remote-cache/remote-book-cache'
 import { notify } from '@/lib/notifications'
-import { resetSessionScope } from '@/lib/session-scope'
+import { getSessionEpoch, resetSessionScope } from '@/lib/session-scope'
 import { useAuthStore } from '@/stores/auth.store'
 
-import { fetchRemoteReaderOpening } from './remote-reader-opening'
+import { fetchRemoteReaderOpening, personalOpeningQueryKey, readPersonalOpening } from './remote-reader-opening'
 import { remoteReaderSession } from './remote-reader-session'
 
 const idbStore = new Map<string, string>()
@@ -143,10 +144,16 @@ describe('remote reader opening', () => {
     expect(apiGet).toHaveBeenCalledTimes(1)
   })
 
-  it('resumes a cached personal book locally without network calls and supplies cached manifest', async () => {
+  it('resumes a cached personal book from the route lookup without reading the snapshot again', async () => {
     useAuthStore.getState().setAuth(reader)
     seedPersonalSnapshot('reader', 'rev-1')
-    const session = remoteReaderSession('book', false, new QueryClient(), 'reader')
+    vi.mocked(idbChapterTextStore.get).mockClear()
+    const client = new QueryClient()
+    await client.fetchQuery({
+      queryKey: personalOpeningQueryKey(getSessionEpoch(), 'reader', 'book'),
+      queryFn: () => readPersonalOpening('book', 'reader'),
+    })
+    const session = remoteReaderSession('book', false, client, 'reader')
 
     const [bookRes, progressRes, fonts, replacements] = await Promise.all([
       session.getBook(),
@@ -159,6 +166,7 @@ describe('remote reader opening', () => {
     expect(fonts).toEqual([])
     expect(replacements).toEqual([])
     expect(apiGet).not.toHaveBeenCalled()
+    expect(vi.mocked(idbChapterTextStore.get).mock.calls.filter(([key]) => key === 'u:reader|personal-opening-v1|book')).toHaveLength(1)
 
     const url = session.contentUrl(bookRes.data)
     const { manifest, epoch, accountScope } = await fetchReaderManifest(url)
@@ -242,6 +250,8 @@ describe('remote reader opening', () => {
     useAuthStore.getState().setAuth(reader)
     seedPersonalSnapshot('reader', 'rev-1')
     const client = new QueryClient()
+    const queryKey = personalOpeningQueryKey(getSessionEpoch(), 'reader', 'book')
+    const routeSnapshot = await client.fetchQuery({ queryKey, queryFn: () => readPersonalOpening('book', 'reader') })
     const session = remoteReaderSession('book', false, client, 'reader')
     await session.getBook()
 
@@ -251,7 +261,8 @@ describe('remote reader opening', () => {
     vi.mocked(apiGet).mockResolvedValueOnce({
       data: { book: detail, details: detail, progress: null, fonts: [], replacements: [], publication: { mode: 'file' } },
     })
-    const nextSession = remoteReaderSession('book', false, new QueryClient(), 'reader')
+    client.setQueryData(queryKey, routeSnapshot)
+    const nextSession = remoteReaderSession('book', false, client, 'reader')
     await nextSession.getBook()
     expect(apiGet).toHaveBeenCalledTimes(2)
   })

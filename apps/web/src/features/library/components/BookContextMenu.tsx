@@ -222,10 +222,11 @@ export function ContextMenuContent({ book, readOnly = false, onShowDetails, onPu
         <>
           <button
             type="button"
+            disabled={cacheAction.checking}
             onClick={(e) => {
               e.preventDefault()
               e.stopPropagation()
-              cacheAction.trigger()
+              void cacheAction.trigger()
             }}
             className={itemClass}
           >
@@ -245,10 +246,11 @@ export function ContextMenuContent({ book, readOnly = false, onShowDetails, onPu
           {cacheAction.status === 'update-available' && (
             <button
               type="button"
+              disabled={cacheAction.checking}
               onClick={(e) => {
                 e.preventDefault()
                 e.stopPropagation()
-                cacheAction.clearCache()
+                void cacheAction.clearCache()
               }}
               className={itemClass}
             >

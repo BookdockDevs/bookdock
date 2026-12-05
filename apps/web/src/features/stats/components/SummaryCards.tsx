@@ -11,6 +11,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { isAccessRevocationError } from '@/lib/error-message'
 import { formatDuration } from '@/lib/format-duration'
 import { cn } from '@/lib/utils'
+import { useUiStore } from '@/stores/ui.store'
 
 import { periodDelta, periodRange, shiftPeriod, type DayRange, type DeltaInfo, type StatsPeriod } from '../date-utils'
 
@@ -78,17 +79,18 @@ export default function SummaryCards({
   onSelectReadStatus,
 }: SummaryCardsProps) {
   const _ = useTranslation()
+  const showStatsPeriodComparison = useUiStore((s) => s.showStatsPeriodComparison)
   const resolved = resolveArchiveScope({ period, anchor: range ? localDateString(range.from) : undefined, date: selectedDate ?? undefined })
   const query = externalQuery ?? resolved.query
   const activeRange = range ?? resolved.range
   const isAll = !query.from && !query.to
-  const isScoped = !isAll && period !== 'all' && !selectedDate
-  const prevRange = isScoped ? periodRange(period, shiftPeriod(period, activeRange.from, -1)) : null
+  const showComparison = showStatsPeriodComparison && !isAll && period !== 'all' && !selectedDate
+  const prevRange = showComparison ? periodRange(period, shiftPeriod(period, activeRange.from, -1)) : null
   const prevScope = prevRange ? resolveArchiveScope({ period, anchor: localDateString(prevRange.from), timezone: query.timezone }) : null
   const summaryQuery = useReadingSummary(query.from, query.to, query.timezone)
   const prevSummaryQuery = usePreviousReadingSummary(prevScope?.query.from, prevScope?.query.to, prevScope?.query.timezone)
   const overviewQuery = useArchiveOverview(query)
-  const prevOverviewQuery = usePreviousArchiveOverview(prevScope?.query, isScoped)
+  const prevOverviewQuery = usePreviousArchiveOverview(prevScope?.query, showComparison)
   const { data } = summaryQuery
   const s = data?.data
   const scope = s?.scope
@@ -123,7 +125,7 @@ export default function SummaryCards({
   const referenceSeconds = isAll ? s?.referenceDurationSeconds : scope?.referenceDurationSeconds
 
   function calcDelta(current: number | undefined, previous: number | undefined, format: (v: number) => string): DeltaInfo | undefined {
-    if (!isScoped || current === undefined || previous === undefined) return undefined
+    if (!showComparison || current === undefined || previous === undefined) return undefined
     return periodDelta(current, previous, format, _, period)
   }
 
@@ -292,7 +294,7 @@ export default function SummaryCards({
               {isSummaryLoading || c.isLoading ? (
                 <div className="space-y-1.5">
                   <div className="h-6 w-16 animate-pulse rounded bg-stone-200/70 dark:bg-stone-800 motion-reduce:animate-none" />
-                  {isScoped && (
+                  {showComparison && (
                     <div className="h-4.5 w-14 animate-pulse rounded bg-stone-200/50 dark:bg-stone-800/80 motion-reduce:animate-none" />
                   )}
                 </div>
@@ -302,7 +304,7 @@ export default function SummaryCards({
                     <FormattedStatValue text={c.value} />
                   </p>
                   {c.details?.map((detail) => <p key={detail} className="mt-0.5 text-[10px] leading-snug text-stone-500 dark:text-stone-400">{detail}</p>)}
-                  <DeltaDisplay delta={c.delta} isScoped={isScoped} />
+                  <DeltaDisplay delta={c.delta} isScoped={showComparison} />
                 </>
               )}
             </div>

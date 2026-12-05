@@ -1,7 +1,7 @@
 import { Blob as NativeBlob, File as NativeFile } from 'node:buffer'
 import { webcrypto } from 'node:crypto'
 
-import { IDBFactory } from 'fake-indexeddb'
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { AnnotationRes, BookDetailRes, ReadingProgressRes } from '@bookdock/shared'
@@ -11,7 +11,7 @@ import { useAuthStore } from '@/stores/auth.store'
 import { useToastStore } from '@/stores/toast.store'
 
 import { remoteReaderSession } from '../reading-data/remote-reader-session'
-import { applyOfflineNoteOps, flushRemoteOfflineOutbox, isOfflineOrNetworkError, mergePendingProgress } from './offline-sync'
+import { applyOfflineNoteOps, flushRemoteOfflineOutbox, initRemoteOfflineSync, isOfflineOrNetworkError, mergePendingProgress } from './offline-sync'
 import { RemoteBookCacheRepository, remoteBookCache, remoteCacheScopeKey } from './remote-book-cache'
 import { useRemoteCacheStore } from './remote-cache.store'
 
@@ -72,7 +72,7 @@ beforeEach(async () => {
   apiUploadMock.mockReset()
   useToastStore.setState({ toasts: [] })
   useAuthStore.setState({ user: { id: 'u1', username: 'alice', role: 'owner' } })
-  useRemoteCacheStore.setState({ scopeKey: remoteCacheScopeKey('u1'), hydrated: true, cached: {}, tasks: {}, pendingSync: {} })
+  useRemoteCacheStore.setState({ scopeKey: remoteCacheScopeKey('u1'), tasks: {}, pendingSync: {} })
   repository = new RemoteBookCacheRepository('remote-cache-test')
 })
 
@@ -107,10 +107,6 @@ describe('RemoteBookCacheRepository', () => {
       new Blob(['epub-body']),
       new Blob(['cover-body']),
     )
-
-    const summaries = await repository.listSummaries(scope)
-    expect(summaries).toHaveLength(1)
-    expect(summaries[0]).toMatchObject({ bookId: 'book-1', revisionId: 'rev-1', size: 9 })
 
     const loaded = await repository.getBook(scope, 'book-1')
     expect(await loaded?.file.text()).toBe('epub-body')
@@ -187,6 +183,25 @@ describe('RemoteBookCacheRepository', () => {
 })
 
 describe('useRemoteCacheStore & offline sync', () => {
+  it('loads pending-write status at startup without enumerating cached book records', async () => {
+    const scopeKey = remoteCacheScopeKey('u1')
+    await remoteBookCache.savePendingProgress({
+      bookId: 'book-1', scopeKey, revisionId: 'rev-1', updatedAt: 4000,
+      body: { cfi: 'epubcfi(/6/6)', percent: 60, revisionId: 'rev-1' },
+    })
+    const readAll = vi.spyOn(IDBObjectStore.prototype, 'getAll')
+    const connection = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    const stopSync = initRemoteOfflineSync()
+    try {
+      await vi.waitFor(() => expect(useRemoteCacheStore.getState().pendingSync).toEqual({ 'book-1': 1 }))
+      expect(readAll).not.toHaveBeenCalled()
+    } finally {
+      stopSync()
+      readAll.mockRestore()
+      connection.mockRestore()
+    }
+  })
+
   it('downloads and caches a server book with progress tracking and supports removal', async () => {
     const detail = makeDetail()
     apiGetMock.mockImplementation(async (url: string) => {
@@ -218,14 +233,14 @@ describe('useRemoteCacheStore & offline sync', () => {
       repository,
     )
     expect(ok).toBe(true)
-    expect(useRemoteCacheStore.getState().cached['book-1']).toMatchObject({ revisionId: 'rev-1' })
     expect(useRemoteCacheStore.getState().tasks['book-1']).toBeUndefined()
 
     const loaded = await repository.getBook(remoteCacheScopeKey('u1'), 'book-1')
+    expect(loaded?.record.revisionId).toBe('rev-1')
     expect(await loaded?.file.text()).toBe('cached-epub-content')
 
     await useRemoteCacheStore.getState().removeCache('book-1', 'u1', repository)
-    expect(useRemoteCacheStore.getState().cached['book-1']).toBeUndefined()
+    expect(await repository.getBookRecord(remoteCacheScopeKey('u1'), 'book-1')).toBeNull()
   })
 
   it('flushes queued progress and note ops including staged images when back online', async () => {

@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { IDBFactory } from 'fake-indexeddb'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ClientLibraryBookView } from '@bookdock/shared'
 
@@ -9,7 +9,7 @@ import { ContextMenuContent } from '@/features/library/components/BookContextMen
 import i18n from '@/i18n/i18n'
 import { useAuthStore } from '@/stores/auth.store'
 
-import { remoteCacheScopeKey } from './remote-book-cache'
+import { remoteBookCache, remoteCacheScopeKey, type CachedRemoteBookRecord } from './remote-book-cache'
 import { useRemoteCacheStore } from './remote-cache.store'
 
 const navigateMock = vi.fn()
@@ -49,17 +49,23 @@ beforeEach(async () => {
   useAuthStore.setState({ user: { id: 'u1', username: 'alice', role: 'owner' } })
   useRemoteCacheStore.setState({
     scopeKey: remoteCacheScopeKey('u1'),
-    hydrated: true,
-    cached: {},
     tasks: {},
     pendingSync: {},
   })
 })
 
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
 describe('ContextMenuContent cache and upload actions', () => {
-  it('renders 缓存 -> 缓存中 with circular progress ring -> 清除缓存 -> 更新缓存 in ContextMenuContent', () => {
-    const cacheBookSpy = vi.fn(async () => true)
-    const removeCacheSpy = vi.fn(async () => undefined)
+  it('loads cache status for the selected book and refreshes it after downloads and removal', async () => {
+    let record: CachedRemoteBookRecord | null = null
+    let completeDownload!: (success: boolean) => void
+    const readRecord = vi.spyOn(remoteBookCache, 'getBookRecord').mockImplementation(async () => record)
+    const cacheBookSpy = vi.fn(() => new Promise<boolean>((resolve) => { completeDownload = resolve }))
+    const removeCacheSpy = vi.fn(async () => { record = null })
     useRemoteCacheStore.setState({ cacheBook: cacheBookSpy, removeCache: removeCacheSpy })
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const onClose = vi.fn()
@@ -70,7 +76,11 @@ describe('ContextMenuContent cache and upload actions', () => {
       </QueryClientProvider>,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: '缓存' }))
+    const cacheButton = screen.getByRole('button', { name: '缓存' })
+    expect(cacheButton).toBeDisabled()
+    await waitFor(() => expect(cacheButton).toBeEnabled())
+    expect(readRecord).toHaveBeenCalledExactlyOnceWith(remoteCacheScopeKey('u1'), 'srv-1')
+    fireEvent.click(cacheButton)
     expect(cacheBookSpy).toHaveBeenCalledTimes(1)
     expect(onClose).not.toHaveBeenCalled()
 
@@ -82,51 +92,24 @@ describe('ContextMenuContent cache and upload actions', () => {
     expect(screen.getByRole('button', { name: '缓存中' })).toBeInTheDocument()
     expect(container.querySelectorAll('svg circle')).toHaveLength(2)
 
-    act(() => {
-      useRemoteCacheStore.setState({
-        tasks: {},
-        cached: {
-          'srv-1': {
-            bookId: 'srv-1',
-            scopeKey: remoteCacheScopeKey('u1'),
-            revisionId: 'rev-1',
-            contentUpdatedAt: 2000,
-            cachedAt: 3000,
-            size: 1024,
-            promptedUpdateRevisionId: null,
-            title: 'Server Novel',
-          },
-        },
-      })
+    await act(async () => {
+      record = { revisionId: 'rev-1', promptedUpdateRevisionId: null } as CachedRemoteBookRecord
+      useRemoteCacheStore.setState({ tasks: {} })
+      completeDownload(true)
     })
-    fireEvent.click(screen.getByRole('button', { name: '清除缓存' }))
-    expect(removeCacheSpy).toHaveBeenCalledWith('srv-1', 'u1')
+    expect(await screen.findByRole('button', { name: '清除缓存' })).toBeEnabled()
 
-    act(() => {
-      useRemoteCacheStore.setState({
-        cached: {
-          'srv-1': {
-            bookId: 'srv-1',
-            scopeKey: remoteCacheScopeKey('u1'),
-            revisionId: 'rev-1',
-            contentUpdatedAt: 2000,
-            cachedAt: 3000,
-            size: 1024,
-            promptedUpdateRevisionId: 'rev-2',
-            title: 'Server Novel',
-          },
-        },
-      })
-    })
     rerender(
       <QueryClientProvider client={queryClient}>
-        <ContextMenuContent book={serverBook} readOnly onClose={onClose} />
+        <ContextMenuContent book={{ ...serverBook, revisionId: 'rev-2' }} readOnly onClose={onClose} />
       </QueryClientProvider>,
     )
     expect(screen.getByRole('button', { name: '更新缓存' })).toBeInTheDocument()
     const clearExpiredBtn = screen.getByRole('button', { name: '清除缓存' })
     fireEvent.click(clearExpiredBtn)
-    expect(removeCacheSpy).toHaveBeenCalledTimes(2)
+    expect(removeCacheSpy).toHaveBeenCalledExactlyOnceWith('srv-1', 'u1')
+    expect(await screen.findByRole('button', { name: '缓存' })).toBeEnabled()
+    expect(readRecord).toHaveBeenCalledTimes(3)
   })
 
   it('shows 上传 for eligible device books in ContextMenuContent', () => {
