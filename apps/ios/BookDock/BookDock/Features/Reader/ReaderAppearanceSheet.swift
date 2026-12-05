@@ -53,7 +53,7 @@ enum ReaderChapterTitleAlign: String, CaseIterable, Identifiable {
 }
 
 enum ReaderMarginalField: String, CaseIterable, Identifiable {
-    case none, bookTitle, chapter, chapterProgress, bookProgress, chapterWordCount, time
+    case none, bookTitle, chapter, chapterProgress, bookProgress, chapterWordCount, chapterRemainingTime, time
 
     var id: String { rawValue }
 
@@ -65,6 +65,7 @@ enum ReaderMarginalField: String, CaseIterable, Identifiable {
         case .chapterProgress: return bookDockText("章进度")
         case .bookProgress: return bookDockText("书进度")
         case .chapterWordCount: return bookDockText("章字数")
+        case .chapterRemainingTime: return bookDockText("本章剩余时间")
         case .time: return bookDockText("时间")
         }
     }
@@ -360,6 +361,7 @@ struct ReaderAppearanceSnapshot {
 struct ReaderAppearanceSheet: View {
     let snapshot: ReaderAppearanceSnapshot
     let bookOverrideGroups: Set<ReaderSettingGroup>
+    var horizontalPaddingLimit: Double = 44
     var presets: [ReaderPresetItem] = []
     var activePresetID: String? = nil
     let onUpdateFields: ([String: Any], ReaderSettingGroup) -> Void
@@ -547,6 +549,7 @@ struct ReaderAppearanceSheet: View {
                     ReaderLayoutSettingsView(
                         snapshot: snapshot,
                         isBookOverride: bookOverrideGroups.contains(.layout),
+                        horizontalPaddingLimit: horizontalPaddingLimit,
                         onUpdateFields: { onUpdateFields($0, .layout) },
                         onToggleBookOverride: { onToggleBookOverrideGroup(.layout, $0) }
                     )
@@ -777,10 +780,6 @@ struct ReaderAppearanceSheet: View {
         .accessibilityLabel(bookDockText("屏幕亮度"))
     }
 
-    private var maxHorizontalPadding: Double {
-        horizontalSizeClass == .regular ? 120 : 64
-    }
-
     private var lineHeightCapsule: some View {
         compactStepperCapsule(
             systemImage: "arrow.up.and.down.text.horizontal",
@@ -800,18 +799,19 @@ struct ReaderAppearanceSheet: View {
     }
 
     private var horizontalMarginCapsule: some View {
-        compactStepperCapsule(
+        let value = min(horizontalPaddingLimit, max(0, snapshot.horizontalPadding))
+        return compactStepperCapsule(
             systemImage: "arrow.left.and.right",
             accessibilityLabel: bookDockText("左右边距"),
-            valueText: "\(Int(snapshot.horizontalPadding.rounded()))",
-            canDecrement: snapshot.horizontalPadding > 0,
-            canIncrement: snapshot.horizontalPadding < maxHorizontalPadding,
+            valueText: "\(Int(value.rounded()))",
+            canDecrement: value > 0,
+            canIncrement: value < horizontalPaddingLimit,
             onDecrement: {
-                let next = max(0, snapshot.horizontalPadding.rounded() - 4)
+                let next = max(0, value.rounded() - 4)
                 onUpdateFields(["horizontalPadding": next], .layout)
             },
             onIncrement: {
-                let next = min(maxHorizontalPadding, snapshot.horizontalPadding.rounded() + 4)
+                let next = min(horizontalPaddingLimit, value.rounded() + 4)
                 onUpdateFields(["horizontalPadding": next], .layout)
             }
         )
@@ -1444,13 +1444,14 @@ private struct ReaderFontSettingsView: View {
 private struct ReaderLayoutSettingsView: View {
     let snapshot: ReaderAppearanceSnapshot
     let isBookOverride: Bool
+    let horizontalPaddingLimit: Double
     let onUpdateFields: ([String: Any]) -> Void
     let onToggleBookOverride: (Bool) -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
-    private var maxHorizontalPadding: Double {
-        horizontalSizeClass == .regular ? 120 : 64
+    private var horizontalPadding: Double {
+        min(horizontalPaddingLimit, max(0, snapshot.horizontalPadding))
     }
 
     private var maxVerticalPadding: Double {
@@ -1521,14 +1522,15 @@ private struct ReaderLayoutSettingsView: View {
             Section(bookDockText("页面")) {
                 sliderRow(
                     title: bookDockText("左右边距"),
-                    valueText: "\(Int(snapshot.horizontalPadding.rounded()))",
+                    valueText: "\(Int(horizontalPadding.rounded()))",
                     value: Binding(
-                        get: { min(maxHorizontalPadding, max(0, snapshot.horizontalPadding)) },
+                        get: { horizontalPadding },
                         set: { onUpdateFields(["horizontalPadding": $0.rounded()]) }
                     ),
-                    range: 0...maxHorizontalPadding,
+                    range: 0...max(4, horizontalPaddingLimit),
                     step: 4
                 )
+                .disabled(horizontalPaddingLimit == 0)
 
                 sliderRow(
                     title: bookDockText("上下边距"),
@@ -2378,6 +2380,24 @@ private struct ReaderAppearancePreviewHost: View {
 
 #Preview("排版 · 命名预设与单书覆盖") {
     ReaderAppearancePreviewHost(showBookOverride: true)
+}
+
+#Preview("排版 · iPhone 左右边距上限") {
+    @Previewable @State var values: [String: Any] = ["horizontalPadding": 64.0]
+    NavigationStack {
+        ReaderLayoutSettingsView(
+            snapshot: ReaderAppearanceSnapshot(
+                values: values,
+                fallbackAppearance: ReaderAppearance(),
+                fallbackShowHeaderFooter: true,
+                availableFonts: [], availableFontNames: [:], isTXT: false
+            ),
+            isBookOverride: false,
+            horizontalPaddingLimit: 44,
+            onUpdateFields: { values.merge($0) { _, updated in updated } },
+            onToggleBookOverride: { _ in }
+        )
+    }
 }
 
 #Preview("字体 · 内置下载和资源") {

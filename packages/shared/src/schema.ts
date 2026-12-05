@@ -41,7 +41,7 @@ import { readingCoverageSchema, readingDateSchema, readingTimeFragmentSchema, re
 export const bookFormatSchema = z.enum(['epub', 'txt'])
 
 // Fields configurable per position on the header/footer info bar (F4).
-export const marginalFieldSchema = z.enum(['none', 'bookTitle', 'chapter', 'chapterProgress', 'bookProgress', 'chapterWordCount', 'time'])
+export const marginalFieldSchema = z.enum(['none', 'bookTitle', 'chapter', 'chapterProgress', 'bookProgress', 'chapterWordCount', 'chapterRemainingTime', 'time'])
 
 // Click-to-turn zones (F3 rework): 'none' = no mode selected = disabled.
 export const clickAreaModeSchema = z.enum(['standard', 'fullscreen', 'swap', 'none'])

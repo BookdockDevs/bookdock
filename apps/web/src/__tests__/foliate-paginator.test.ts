@@ -17,13 +17,14 @@ describe('foliate paginator renderer contract', () => {
   let continuousScrollTrimBefore: typeof import('../../public/foliate-js/paginator.js').continuousScrollTrimBefore
   let snapWheelStep: typeof import('../../public/foliate-js/paginator.js').snapWheelStep
   let resolvePaginatedColumnCount: typeof import('../../public/foliate-js/paginator.js').resolvePaginatedColumnCount
+  let resolveNativeHorizontalLayout: typeof import('../../public/foliate-js/paginator.js').resolveNativeHorizontalLayout
   let getVisibleRange: typeof import('../../public/foliate-js/paginator.js').getVisibleRange
   let paintBookBackground: typeof import('../../public/foliate-js/paginator.js').paintBookBackground
   let syncDocumentBackgroundForFlow: typeof import('../../public/foliate-js/paginator.js').syncDocumentBackgroundForFlow
 
   beforeAll(async () => {
     vi.stubGlobal('ResizeObserver', ResizeObserverStub)
-    ;({ Paginator, getDocumentBackground, continuousScrollTrimBefore, snapWheelStep, resolvePaginatedColumnCount, getVisibleRange, paintBookBackground, syncDocumentBackgroundForFlow } = await import('../../public/foliate-js/paginator.js'))
+    ;({ Paginator, getDocumentBackground, continuousScrollTrimBefore, snapWheelStep, resolvePaginatedColumnCount, resolveNativeHorizontalLayout, getVisibleRange, paintBookBackground, syncDocumentBackgroundForFlow } = await import('../../public/foliate-js/paginator.js'))
   })
 
   it('supports preload and continuous-scroll controls', () => {
@@ -43,6 +44,25 @@ describe('foliate paginator renderer contract', () => {
     expect(renderer.noBackground).toBe(true)
     expect(renderer.noContinuousScroll).toBe(true)
     expect(renderer.primaryIndex).toBe(-1)
+  })
+
+  it('applies every iPhone margin step and caps older settings at the available width', () => {
+    for (let margin = 0; margin <= 44; margin += 4) {
+      expect(resolveNativeHorizontalLayout(390, Infinity, 0, 0, margin, 44))
+        .toEqual({ left: 6 + margin, right: 6 + margin, limit: 44 })
+    }
+
+    expect(resolveNativeHorizontalLayout(375, Infinity, 0, 0, 64, 44))
+      .toEqual({ left: 42, right: 42, limit: 36 })
+  })
+
+  it('respects landscape insets and makes iPad margins additive to the centered page width', () => {
+    expect(resolveNativeHorizontalLayout(844, Infinity, 47, 21, 0, 44))
+      .toEqual({ left: 47, right: 21, limit: 44 })
+    expect(resolveNativeHorizontalLayout(900, 650, 0, 0, 120, 120))
+      .toEqual({ left: 245, right: 245, limit: 120 })
+    expect(resolveNativeHorizontalLayout(400, Infinity, 0, 0, 120, 120))
+      .toEqual({ left: 54, right: 54, limit: 48 })
   })
 
   it('refreshes the viewport-position anchor before switching reading modes', () => {

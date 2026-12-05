@@ -294,6 +294,8 @@
 "章进度" = "Chapter Progress";
 "书进度" = "Book Progress";
 "章字数" = "Chapter Word Count";
+"本章剩余时间" = "Chapter Time Left";
+"剩 {minutes} 分钟" = "{minutes} min left";
 "时间" = "Time";
 "白纸" = "Paper";
 "米黄" = "Cream";

@@ -21,6 +21,16 @@ export const resolvePaginatedColumnCount = (flow, maxColumnCount, hostSize, maxI
     return Math.max(1, Math.min(2, Math.ceil(hostSize / maxInlineSize)))
 }
 
+export const resolveNativeHorizontalLayout = (width, pageWidth, safeLeft, safeRight, requested, deviceLimit) => {
+    const left = Math.max(6, safeLeft)
+    const right = Math.max(6, safeRight)
+    const availableWidth = Math.max(0, width - left - right)
+    const contentWidth = Math.min(availableWidth, pageWidth)
+    const limit = Math.max(0, Math.min(deviceLimit, Math.floor((contentWidth - 290) / 8) * 4))
+    const inset = (availableWidth - contentWidth) / 2 + Math.min(requested, limit)
+    return { left: left + inset, right: right + inset, limit }
+}
+
 export const continuousScrollNeedsBuffer = (remaining, distance) =>
     Number.isFinite(remaining) && Number.isFinite(distance) && remaining <= distance + 2
 
@@ -1069,10 +1079,12 @@ class View {
             'height': 'auto',
             'width': 'auto',
         })
-        const availableWidth = Math.trunc(width - marginLeft - marginRight)
-        const availableHeight = Math.trunc(height - marginTop - marginBottom)
         const sidePaddingLeft = marginLeft / 2 + gap / 2
         const sidePaddingRight = marginRight / 2 + gap / 2
+        const nativeLayout = this.container.nativePageSurfaces
+        const availableWidth = Math.trunc(nativeLayout
+            ? width - sidePaddingLeft - sidePaddingRight : width - marginLeft - marginRight)
+        const availableHeight = Math.trunc(height - marginTop - marginBottom)
         setStylesImportant(doc.body, {
             [vertical ? 'max-height' : 'max-width']: `${columnWidth}px`,
             'margin': 'auto',
@@ -1086,7 +1098,7 @@ class View {
         setStyles(doc.documentElement, {
             '--bd-safe-area-top': `${safeAreaTop}px`,
             'padding': vertical
-                ? `${marginTop * 1.5}px 0px ${marginBottom * 1.5}px 0px`
+                ? `${marginTop * 1.5}px ${nativeLayout ? sidePaddingRight : 0}px ${marginBottom * 1.5}px ${nativeLayout ? sidePaddingLeft : 0}px`
                 : `0px ${sidePaddingRight}px 0px ${sidePaddingLeft}px`,
             ...layoutVars({
                 vertical, marginTop, marginRight, marginBottom, marginLeft,
@@ -1595,6 +1607,7 @@ export class Paginator extends HTMLElement {
     #container
     #header
     #footer
+    #nativeGutterLimit
     #headerText = ['', '', '']
     #footerText = ['', '', '']
     #views = new Map() // Map<sectionIndex, View>
@@ -1980,7 +1993,7 @@ export class Paginator extends HTMLElement {
             transition: opacity 140ms ease, visibility 140ms ease;
         }
         :host([page-surfaces]) #header { top: calc(var(--_safe-top) + 2px); }
-        :host([page-surfaces]) #footer { bottom: calc(var(--_safe-bottom) + 2px); }
+        :host([page-surfaces]) #footer { bottom: max(2px, calc(var(--_safe-bottom) - 4px)); }
         :host([page-surfaces]) :is(#header, #footer) > * { padding: 0; justify-content: center; }
         :host([page-surfaces]) :is(#header, #footer) > :first-child { justify-content: flex-start; }
         :host([page-surfaces]) :is(#header, #footer) > :last-child { justify-content: flex-end; }
@@ -2608,7 +2621,7 @@ export class Paginator extends HTMLElement {
             : (!showHeader ? safeTop + marginTop : 0)) : 0
         const safeBottom = parseFloat(style.getPropertyValue('--_safe-bottom')) || 0
         const contentMarginBottom = pageMode && this.nativePageSurfaces
-            ? safeBottom + Math.max(marginBottom, this.hasAttribute('show-footer') ? 22 : 0)
+            ? safeBottom + Math.max(marginBottom, this.hasAttribute('show-footer') ? 17 : 0)
             : 0
         this.#marginTop = contentMarginTop
         this.#marginBottom = contentMarginBottom
@@ -2621,12 +2634,19 @@ export class Paginator extends HTMLElement {
         const divisor = resolvePaginatedColumnCount(flow, maxColumnCount, hostSize, maxInlineSize)
         const size = vertical ? height : width
 
-        // `gutter` is the Bookdock page-mode inset. The container grid already
-        // centers the capped content, so increase the two inner margins by
-        // half of the requested inset while keeping every page advance equal
-        // to the renderer viewport.
-        if (flow !== 'scrolled') {
-            const gutter = parseFloat(style.getPropertyValue('--_gutter')) || 0
+        const gutter = parseFloat(style.getPropertyValue('--_gutter')) || 0
+        if (this.nativePageSurfaces) {
+            const deviceLimit = Number(this.getAttribute('native-gutter-limit')) || 44
+            const sides = resolveNativeHorizontalLayout(width, maxInlineSize, safeLeft, safeRight, gutter, deviceLimit)
+            // Horizontal columns divide the stored margins in half.
+            const marginScale = vertical && pageMode ? 1 : 2
+            marginLeft = sides.left * marginScale
+            marginRight = sides.right * marginScale
+            if (width > 0 && sides.limit !== this.#nativeGutterLimit) {
+                this.#nativeGutterLimit = sides.limit
+                this.dispatchEvent(new CustomEvent('native-gutter-limit', { detail: sides.limit }))
+            }
+        } else if (pageMode) {
             const inset = Math.max(0, Math.min(Math.max(0, size - 320),
                 Math.max(size - maxInlineSize, gutter * 2)))
             marginLeft += inset / 2

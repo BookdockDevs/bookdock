@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { composeMarginalLine, estimateRemainingMinutes } from '../features/reader/lib/marginals'
 import { resolveNativeAppearancePatch, resolveNativeReadingTheme } from './native-appearance'
 
 const personal = JSON.stringify({
@@ -22,6 +23,36 @@ const readingConfig = JSON.stringify({
 })
 
 describe('native appearance', () => {
+  it('keeps the chapter estimate field in device defaults, account presets and book overrides', () => {
+    const source = {
+      deviceConfig: JSON.stringify({ global: { footerRight: 'chapterRemainingTime' } }),
+      readingConfig: JSON.stringify({
+        global: {},
+        presets: [{ id: 'remaining', name: 'Remaining', snapshot: { headerRight: 'chapterRemainingTime' } }],
+      }),
+      activePresetId: 'remaining',
+      bookSettings: JSON.stringify({ display: { footerLeft: 'chapterRemainingTime' } }),
+    }
+
+    expect(resolveNativeReadingTheme(source, false).layout).toMatchObject({
+      footerRight: 'chapterRemainingTime',
+      headerRight: 'chapterRemainingTime',
+      footerLeft: 'chapterRemainingTime',
+    })
+  })
+
+  it('rounds up the chapter estimate and leaves its slot empty when data is missing', () => {
+    const fields = ['none', 'chapter', 'chapterRemainingTime'] as const
+    const context = {
+      bookTitle: 'Book', chapterTitle: 'Chapter',
+      chapterFraction: undefined, bookFraction: undefined, chapterWordCount: undefined,
+    }
+    expect(estimateRemainingMinutes(801)).toBe(2)
+    expect(composeMarginalLine([...fields], context)).toEqual(['', 'Chapter', ''])
+    expect(composeMarginalLine([...fields], { ...context, chapterRemainingTime: '2 min left' }))
+      .toEqual(['', 'Chapter', '2 min left'])
+  })
+
   it('includes a device theme alongside account and instance themes', () => {
     const deviceThemes = JSON.stringify({
       version: 3,

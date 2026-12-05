@@ -938,6 +938,7 @@ struct ReadingScreen: View {
                     chineseConversion: controls.chineseConversion
                 ),
                 bookOverrideGroups: bookOverrideGroups,
+                horizontalPaddingLimit: controls.horizontalPaddingLimit,
                 presets: theme?.availablePresets ?? [],
                 activePresetID: theme?.activePresetId,
                 onUpdateFields: { fields, group in

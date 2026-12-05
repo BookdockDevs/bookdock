@@ -45,6 +45,7 @@ import { applyDocHighlights, clearDocHighlights, collectHighlightParagraphs, col
 import type { HighlightRuleDef } from '@bookdock/shared'
 import { markEpubChapterTitle } from '../lib/chapter-title'
 import { transformEpubMarkup, transformEpubStylesheet, type EpubStylesheetTransformOptions } from '@/reader-core/epub-styles'
+import { createEpubChapterMetrics } from '@/reader-core/epub-chapter-metrics'
 
 export { sanitizeCleanReadingMarkup, shouldSkipCleanReadingResource } from '../lib/clean-reading'
 export { transformEpubMarkup, transformEpubStylesheet, type EpubStylesheetTransformOptions } from '@/reader-core/epub-styles'
@@ -2329,6 +2330,9 @@ export class FoliateReader implements BookReader {
   private lastTocHref = ''
   private lastChapterFraction: number | undefined
   private chapterWordCounts: (number | undefined)[] = []
+  private chapterRemainingTime: string | undefined
+  private epubChapterWordCount: number | undefined
+  private epubChapterMetrics: ReturnType<typeof createEpubChapterMetrics> | undefined
   private marginalTimer: ReturnType<typeof setTimeout> | null = null
 
   applyMarginals(config: MarginalConfig) {
@@ -2338,6 +2342,16 @@ export class FoliateReader implements BookReader {
 
   setChapterWordCounts(counts: (number | undefined)[]) {
     this.chapterWordCounts = counts
+    this.updateMarginals()
+  }
+
+  getEpubChapterMetrics(signal?: AbortSignal) {
+    return this.epubChapterMetrics?.(this.view?.lastLocation, signal) ?? Promise.resolve(undefined)
+  }
+
+  setChapterMarginals(remainingTime: string | undefined, wordCount?: number) {
+    this.chapterRemainingTime = remainingTime
+    this.epubChapterWordCount = wordCount
     this.updateMarginals()
   }
 
@@ -2416,6 +2430,7 @@ export class FoliateReader implements BookReader {
   }
 
   private currentChapterWordCount(): number | undefined {
+    if (this.epubChapterMetrics) return this.epubChapterWordCount
     if (!this.chapterWordCounts.length || this.currentSectionIndex == null) return undefined
     if (this.bookFormat === 'epub' && Array.isArray(this.book?.toc) && this.book.toc.length > 0) {
       if (this.lastTocHref) {
@@ -2441,6 +2456,7 @@ export class FoliateReader implements BookReader {
       chapterFraction: this.lastChapterFraction,
       bookFraction: this.lastFraction ?? undefined,
       chapterWordCount: this.currentChapterWordCount(),
+      chapterRemainingTime: this.chapterRemainingTime,
     }
     try {
       this.view.renderer.setMarginals({
@@ -2541,6 +2557,9 @@ export class FoliateReader implements BookReader {
       this.releaseReplacementInvalidListener = setReplacementInvalidListener((ids) => this.emit('replacementInvalid', { ids }))
       attachBookDataTransform(epub, this.cleanReading && canUseCleanReading(this.bookFormat, epub?.rendition?.layout))
       await applyTocConversion(epub, this.conversion)
+      if (canUseCleanReading(this.bookFormat, epub?.rendition?.layout)) {
+        this.epubChapterMetrics = createEpubChapterMetrics(epub)
+      }
 
       const view = document.createElement('foliate-view') as any
       view.style.display = 'block'
@@ -5568,6 +5587,7 @@ export class FoliateReader implements BookReader {
     this.listeners = []
     this.view = null
     this.book = null
+    this.epubChapterMetrics = undefined
     const session = this.contentSession
     let keepCached = !this.mountFailed && !session?.hasRevisionChanged
     if (keepCached && session) {

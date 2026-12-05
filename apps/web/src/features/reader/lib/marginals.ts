@@ -13,6 +13,7 @@ export interface MarginalContext {
   bookFraction: number | undefined
   /** Word count of the current chapter */
   chapterWordCount: number | undefined
+  chapterRemainingTime?: string
   /** epoch ms (injectable for tests) */
   now?: number
 }
@@ -24,6 +25,7 @@ export const MARGINAL_FIELDS: readonly MarginalField[] = [
   'chapterProgress',
   'bookProgress',
   'chapterWordCount',
+  'chapterRemainingTime',
   'time',
 ]
 
@@ -31,6 +33,10 @@ export const DEFAULT_MARGINAL_CONFIG = {
   header: ['bookTitle', 'none', 'none'] as [MarginalField, MarginalField, MarginalField],
   footer: ['chapter', 'none', 'bookProgress'] as [MarginalField, MarginalField, MarginalField],
   fontSize: 0,
+}
+
+export function estimateRemainingMinutes(remainingWords: number): number {
+  return Math.max(1, Math.ceil(remainingWords / 800))
 }
 
 function formatFraction(fraction: number | undefined): string {
@@ -66,6 +72,8 @@ export function composeMarginalText(field: MarginalField, ctx: MarginalContext):
       return formatFraction(ctx.bookFraction)
     case 'chapterWordCount':
       return formatWordCount(ctx.chapterWordCount)
+    case 'chapterRemainingTime':
+      return ctx.chapterRemainingTime ?? ''
     case 'time':
       return formatTime(ctx.now ?? Date.now())
   }

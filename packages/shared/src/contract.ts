@@ -1619,7 +1619,7 @@ export interface ReaderBookLayoutSettings {
   overrideBookLayout?: boolean
 }
 
-export type MarginalField = 'none' | 'bookTitle' | 'chapter' | 'chapterProgress' | 'bookProgress' | 'chapterWordCount' | 'time'
+export type MarginalField = 'none' | 'bookTitle' | 'chapter' | 'chapterProgress' | 'bookProgress' | 'chapterWordCount' | 'chapterRemainingTime' | 'time'
 
 export interface ReaderBookDisplaySettings {
   readingMode?: 'scroll' | 'page'

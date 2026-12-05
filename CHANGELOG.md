@@ -4,6 +4,10 @@ All notable changes to Bookdock are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- The Web reader can show estimated time left in the current chapter in any header or footer slot. The estimate appears in the toolbar when it has no active header or footer slot.
+
 ### Changed
 
 - Prewarm bundled built-in font preview subsets immediately after the reader mounts while serializing full device and uploaded font decoding in the background, preventing lag when opening the reading settings popover directly to the font tab.
@@ -11,6 +15,7 @@ All notable changes to Bookdock are documented here.
 
 ### Fixed
 
+- The Web reader uses EPUB table of contents links to calculate chapter word counts and remaining reading time. Chapters that share a content file or span several files now use their own text, including in books already in your library.
 - Use source-aware font readiness timeouts in the Web reader (up to 1500 ms for local `blob:` fonts and 800 ms for same-origin server fonts, keeping a 400 ms cap for external `@import` stylesheets) so reopening a fast-loading book waits for font decoding before dismissing the loading overlay instead of flashing the default fallback font.
 
 ## [0.8.14] - 2026-12-05
@@ -1590,6 +1595,10 @@ All notable changes to Bookdock are documented here.
 
 ### [未发布]
 
+#### 新增
+
+- Web 阅读器的页眉和页脚各位置均可显示「本章剩余时间」。页眉和页脚都未显示这项时，剩余时间仍显示在顶栏。
+
 #### 优化
 
 - 阅读器挂载后立即预热轻量级内置字体预览子集，同时将本机导入字体与用户上传字体的完整解码收口为串行队列，避免首次点开阅读设置并直接进入「字体」标签页时发生卡顿。
@@ -1597,6 +1606,7 @@ All notable changes to Bookdock are documented here.
 
 #### 修复
 
+- Web 阅读器按 EPUB 目录划分正文，计算章字数和剩余阅读时间。多个章节共用一个内容文件，或单章跨多个文件时，都会按各章正文计算，已入库书籍也适用。
 - Web 阅读器改用按字体来源分级的首屏字体就绪超时预算（本地 `blob:` 字体放宽至 1500 ms，同源服务端字体 800 ms，外部 `@import` 保持 400 ms 上限），解决退出后重进加载较快的书籍时因 200 ms 超时过早撤掉遮罩而先闪现默认字体的问题。
 
 ### [0.8.14] - 2026-12-05

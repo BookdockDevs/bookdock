@@ -48,6 +48,7 @@ interface ReaderHeaderProps {
   pinned?: boolean
   className?: string
   estimatedMinutes?: number
+  chapterTimeInMarginals?: boolean
   settingsOpen?: boolean
   ttsOpen?: boolean
   autoReadingOpen?: boolean
@@ -70,7 +71,7 @@ interface ReaderHeaderProps {
   bookmarkActive?: boolean
 }
 
-export const ReaderHeader = memo(function ReaderHeader({ title, loading = false, visible, pinned = false, className, estimatedMinutes, settingsOpen, ttsOpen, autoReadingOpen, readingMode = 'scroll', bookId, cleanReadingSupported, overrideSupported, onAddBookmark, onToggleSettings, onToggleTts, onToggleAutoReading, onCloseSettings, onCloseTts, onCloseAutoReading, onTtsStart, onAutoReadingStart, onToggleFullscreen, bookmarkActive }: ReaderHeaderProps) {
+export const ReaderHeader = memo(function ReaderHeader({ title, loading = false, visible, pinned = false, className, estimatedMinutes, chapterTimeInMarginals, settingsOpen, ttsOpen, autoReadingOpen, readingMode = 'scroll', bookId, cleanReadingSupported, overrideSupported, onAddBookmark, onToggleSettings, onToggleTts, onToggleAutoReading, onCloseSettings, onCloseTts, onCloseAutoReading, onTtsStart, onAutoReadingStart, onToggleFullscreen, bookmarkActive }: ReaderHeaderProps) {
   const fontPreviews = useReaderFontPreviews()
   const _ = useTranslation()
   const navigate = useNavigate()
@@ -148,9 +149,11 @@ export const ReaderHeader = memo(function ReaderHeader({ title, loading = false,
             `w` (not `min-w`) because a `min-w` floor still lets a longer string —
             "2 小时 30 分钟" on a very long chapter — widen the slot and push the
             icons again; overflow is clipped instead. */}
-        <span className="mr-1 hidden w-[5.5rem] shrink-0 truncate text-right text-xs tabular-nums text-[var(--bd-read-sub)] sm:mr-2 sm:inline-block">
-          {estimatedMinutes !== undefined ? formatDuration(estimatedMinutes * 60, _) : null}
-        </span>
+        {!chapterTimeInMarginals && (
+          <span className="mr-1 hidden w-[5.5rem] shrink-0 truncate text-right text-xs tabular-nums text-[var(--bd-read-sub)] sm:mr-2 sm:inline-block">
+            {estimatedMinutes !== undefined ? formatDuration(estimatedMinutes * 60, _) : null}
+          </span>
+        )}
         {/* Guests get no TTS and no bookmark. Those two keep their slots as inert
             placeholders instead of collapsing, so the remaining icons never shift
             when identity settles. Auto-reading is offered to everyone, so it needs

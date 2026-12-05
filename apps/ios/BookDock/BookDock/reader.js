@@ -3,6 +3,7 @@ import * as CFI from './foliate-js/epubcfi.js'
 import { AutoReadingController, buildTxtFileMetadataSource, convertPublicationText, createHistoryAutoHide, createJumpHistory, getChineseConverter, getProgressRestoreTarget, indexEpubEntries, isLightCssColor, manualHighlightOptions, markEpubChapterTitle, openNativeReaderContent, prepareLocalTxt, publicationMetadata, resolveNativeAppearancePatch, resolveNativeReadingTheme, securePublicationMarkup } from './reader-core.js'
 import { bookmarkContext, BOOKMARK_CONTEXT_MAX_LENGTH, defaultBookmarkTitle, findCurrentBookmark } from './reader-core.js'
 import { createReaderAppearance } from './reader-appearance.js'
+import { createEpubChapterMetrics } from './reader-core.js'
 import { ttsBoundaryRange } from './reader-core.js'
 import { applyReplacementsWithWorker, applyTitleReplacementsWithWorker } from './reader-core.js'
 import { transformEpubMarkup, transformEpubStylesheet, sanitizeCleanReadingMarkup, shouldSkipCleanReadingResource } from './reader-core.js'
@@ -756,6 +757,7 @@ async function loadPublication() {
   }
   const worker = () => new Worker(workerURL)
   const reflowable = window.publicationInput.format === 'epub' && book.rendition?.layout !== 'pre-paginated'
+  if (reflowable) appearance.setEpubChapterMetrics(createEpubChapterMetrics(book))
   const cleanReading = Boolean(window.publicationInput.cleanReading) && reflowable
   if (cleanReading) book.transformTarget.addEventListener('load', ({ detail }) => {
     if (!shouldSkipCleanReadingResource(detail.type, detail.href)) return
@@ -1157,6 +1159,12 @@ async function loadPublication() {
     reader.renderer.addEventListener(name, observeGesture, { passive: true, capture: true })
   }
   reader.renderer.setAttribute('max-column-count', '1')
+  if (!reader.isFixedLayout) {
+    reader.renderer.setAttribute('native-gutter-limit', window.publicationInput.isPad ? '120' : '44')
+    reader.renderer.addEventListener('native-gutter-limit', ({ detail: limit }) => {
+      void send('native-gutter-limit', { limit }).catch(() => {})
+    })
+  }
   reader.renderer.style.setProperty('--bd-tts-highlight', '#86b7ee')
   reader.renderer.style.setProperty('--bd-tts-word-highlight', '#4282cf')
   const layout = await appearance.apply(window.publicationInput.appearance, false)

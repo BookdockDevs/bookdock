@@ -1,7 +1,8 @@
 import {
   FONT_OPTIONS, HighlightEngine, applyDocHighlights, applyManualYield, collectCssAssetRefs,
   collectHighlightParagraphs, collectThemeFontRefs, collectYieldIntervals, createDocHighlightLayer,
-  composeMarginalLine, countWords, resolveNativeReadingTheme, rewriteThemeFontRefs, validateContentCss,
+  composeMarginalLine, countWords, estimateRemainingMinutes, resolveNativeReadingTheme,
+  rewriteThemeFontRefs, validateContentCss,
 } from './reader-core.js'
 
 const systemFonts = new Map(FONT_OPTIONS.map(font => [font.id, font.value]))
@@ -23,31 +24,60 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
   let lastOptions
   let lastFootnoteAppearance
   const wordCounts = new WeakMap()
+  let epubChapterMetrics
+  let chapterMetricsRequest
 
   function updateMarginals() {
     if (!marginalLayout || reader.isFixedLayout) return
     const { header, footer, fontSize } = marginalLayout
     const location = reader.lastLocation
     const chapter = location?.chapterLocation
+    const showRemainingTime = header.includes('chapterRemainingTime') || footer.includes('chapterRemainingTime')
+    const showMetrics = showRemainingTime || header.includes('chapterWordCount') || footer.includes('chapterWordCount')
+    const render = (chapterWordCount, remainingWords) => {
+      const chapterRemainingTime = showRemainingTime && remainingWords != null
+        ? window.publicationInput.chapterRemainingTimeTemplate.replace('{minutes}', String(estimateRemainingMinutes(remainingWords)))
+        : undefined
+      const context = {
+        bookTitle: window.publicationInput.title ?? '',
+        chapterTitle: location?.tocItem?.label ?? '',
+        chapterFraction: currentFlow === 'scrolled' ? location?.sectionFraction : (chapter?.total > 0 ? chapter.current / chapter.total : undefined),
+        bookFraction: location?.fraction,
+        chapterWordCount,
+        chapterRemainingTime,
+      }
+      reader.renderer.setMarginals({
+        header: composeMarginalLine(header, context), footer: composeMarginalLine(footer, context), fontSize,
+        configuredHeader: header.map(field => field !== 'none'), configuredFooter: footer.map(field => field !== 'none'),
+      })
+    }
+
+    chapterMetricsRequest?.abort()
+    if (showMetrics && epubChapterMetrics) {
+      const request = new AbortController()
+      chapterMetricsRequest = request
+      render()
+      void epubChapterMetrics(location, request.signal).then(result => {
+        if (!request.signal.aborted && result) render(result.wordCount, result.wordCount > 0 ? result.remainingWords : undefined)
+      }).catch(() => {})
+      return
+    }
+
     let chapterWordCount
-    if (header.includes('chapterWordCount') || footer.includes('chapterWordCount')) {
+    if (showMetrics) {
       const content = reader.renderer.getContents().find(item => item.index === location?.section?.current)
       if (content?.doc?.body) {
         if (!wordCounts.has(content.doc)) wordCounts.set(content.doc, countWords(content.doc.body.textContent ?? ''))
         chapterWordCount = wordCounts.get(content.doc)
       }
     }
-    const context = {
-      bookTitle: window.publicationInput.title ?? '',
-      chapterTitle: location?.tocItem?.label ?? '',
-      chapterFraction: currentFlow === 'scrolled' ? location?.sectionFraction : (chapter?.total > 0 ? chapter.current / chapter.total : undefined),
-      bookFraction: location?.fraction,
-      chapterWordCount,
+    const sectionFraction = location?.sectionFraction
+    let remainingWords
+    if (showRemainingTime && chapterWordCount > 0 && Number.isFinite(sectionFraction)) {
+      const progress = Math.min(1, Math.max(0, sectionFraction))
+      remainingWords = chapterWordCount * (1 - progress)
     }
-    reader.renderer.setMarginals({
-      header: composeMarginalLine(header, context), footer: composeMarginalLine(footer, context), fontSize,
-      configuredHeader: header.map(field => field !== 'none'), configuredFooter: footer.map(field => field !== 'none'),
-    })
+    render(chapterWordCount, remainingWords)
   }
 
   const highlights = new HighlightEngine(() => new Worker(workerURL))
@@ -193,19 +223,18 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     // iOS keeps header/footer typography proportional to body text so desktop
     // presets cannot push uneditable font sizes into compact safe-area bars.
     const nextMarginals = { header, footer, fontSize: 0 }
-    const gutter = scrolling ? 0 : Math.min(inset, window.innerWidth * 0.2)
     const pageMargin = scrolling ? 0 : Math.min(vertical, window.innerHeight * 0.25)
     const scrolledTopPad = scrolling
       ? `calc(var(--bd-safe-area-top, 0px) + max(${showHeader ? 22 : 0}px, clamp(0px, ${vertical}px, 25vh)))`
       : '0px'
     const scrolledBottomPad = scrolling ? `clamp(0px, ${vertical}px, 25vh)` : '0px'
-    const nextGeometry = JSON.stringify([gutter, pageMargin, cap, showHeader, showFooter, nextMarginals, layout.pageAnimation, options.reduceMotion, outside])
+    const nextGeometry = JSON.stringify([inset, pageMargin, cap, showHeader, showFooter, nextMarginals, layout.pageAnimation, options.reduceMotion, outside])
     let currentThemeState = { bg, fg, fontSize, lineHeight, fontWeight: layout.fontWeight, fontFamily, forceFont, letterSpacing: layout.letterSpacing, fontFacesCss: fontFaces.join('\n') }
     lastFootnoteAppearance = currentThemeState
     const styles = `${fontFaces.join('\n')}
       html { background-color: transparent !important; ${wallpaperCss} font-size: ${fontSize}px !important;
         --bd-font-size: ${fontSize}px; --bd-min-font-size: 8px; --bd-theme-bg: ${background}; --bd-theme-text: ${fg}; --bd-font-weight: ${layout.fontWeight};
-        --bd-body-padding-top: ${scrolledTopPad}; --bd-body-padding-left: ${scrolling ? `min(${inset}px, 20vw)` : '0px'}; --bd-body-padding-right: ${scrolling ? `min(${inset}px, 20vw)` : '0px'}; }
+        --bd-body-padding-top: ${scrolledTopPad}; }
       body { color: ${fg} !important; font-size: ${fontSize}px !important; font-weight: ${layout.fontWeight};
         -webkit-text-size-adjust: none; text-size-adjust: none; }
       body { line-height: ${lineHeight}; ${fontFamily ? `font-family: ${fontFamily};` : ''} }
@@ -279,7 +308,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       [data-bd-chapter-title] { text-align: ${layout.chapterTitleAlign} !important;
         font-size: ${layout.chapterTitleSize}rem !important; margin: ${layout.chapterTitleTopSpacing}em 0 ${layout.chapterTitleBottomSpacing}em !important;
         text-indent: 0 !important; }` : ''}
-      body:not([data-bd-page-background]) { padding: ${scrolling ? `${scrolledTopPad} min(${inset}px, 20vw) ${scrolledBottomPad}` : '0'} !important; }
+      body:not([data-bd-page-background]) { padding: ${scrolling ? `${scrolledTopPad} 0 ${scrolledBottomPad}` : '0'} !important; }
       ${contentCss}`
     const anchor = restore ? reader.lastLocation?.cfi : null
     const changed = currentStyles !== styles || currentFlow !== flow || geometry !== nextGeometry
@@ -293,7 +322,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       renderer.toggleAttribute('animated', layout.pageAnimation && !options.reduceMotion)
       renderer.setAttribute('max-inline-size', String(cap))
       renderer.setAttribute('gap', '0%')
-      renderer.setAttribute('gutter', `${gutter}px`)
+      renderer.setAttribute('gutter', `${inset}px`)
       renderer.setAttribute('top-margin', `${pageMargin}px`)
       renderer.setAttribute('bottom-margin', `${pageMargin}px`)
       renderer.setAttribute('background-color', outside)
@@ -326,6 +355,9 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
 
   return {
     apply,
+    setEpubChapterMetrics(resolve) {
+      epubChapterMetrics = resolve
+    },
     refresh: paint,
     updateMarginals,
     getFootnoteTheme() {
@@ -412,6 +444,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     },
     dispose() {
       generation++
+      chapterMetricsRequest?.abort()
       clearTimeout(clock)
       cancelAnimationFrame(resizeFrame)
       window.removeEventListener('resize', resize)

@@ -1,5 +1,6 @@
-import type { HighlightRuleDef, ReaderSearchError } from '@bookdock/shared'
+import type { HighlightRuleDef, MarginalField, ReaderSearchError } from '@bookdock/shared'
 import type { ThemeAssetResolver } from '../../lib/theme-css-guard'
+import type { EpubChapterMetrics } from '../../reader-core/epub-chapter-metrics'
 import type { ReplacementCountInputRule, TextReplacementRule } from './lib/text-replacements'
 import type { MediaOverlayCue } from './lib/media-overlay'
 
@@ -273,6 +274,8 @@ export interface BookReader {
   applyMarginals(config: MarginalConfig): void
   /** Per-chapter word counts, indexed by chapter (for the chapterWordCount field) */
   setChapterWordCounts(counts: (number | undefined)[]): void
+  getEpubChapterMetrics?(signal?: AbortSignal): Promise<EpubChapterMetrics | undefined>
+  setChapterMarginals?(remainingTime: string | undefined, wordCount?: number): void
   /**
    * Cumulative byte-fraction boundaries of the book's sections (foliate's own
    * progress model) — the drag preview must derive chapters from these so it
@@ -446,7 +449,7 @@ export type ChineseConversion = 'off' | 'simplified' | 'traditional'
 export type ContinuousScroll = 'off' | 'snap' | 'seamless'
 
 // Fields available on the header/footer info bar (F4).
-export type MarginalField = 'none' | 'bookTitle' | 'chapter' | 'chapterProgress' | 'bookProgress' | 'chapterWordCount' | 'time'
+export type { MarginalField } from '@bookdock/shared'
 
 // Click-to-turn zone modes (F3): 'none' = no mode selected = disabled.
 export type ClickAreaMode = 'standard' | 'fullscreen' | 'swap' | 'none'

@@ -83,6 +83,7 @@ final class ReaderControls: ObservableObject {
     }
 
     @Published var layout: Layout?
+    @Published fileprivate(set) var horizontalPaddingLimit: Double = 0
     @Published var ready = false
     @Published var coverLoading = false
     @Published var sectionLoading = false
@@ -165,6 +166,7 @@ final class ReaderControls: ObservableObject {
     func preparePublicationReload() {
         if let position { conversionPosition = position.cfi }
         ready = false
+        horizontalPaddingLimit = 0
         coverLoading = false
         sectionLoading = false
         bookmarkState = nil
@@ -508,12 +510,14 @@ struct PublicationReader: UIViewRepresentable {
             let fileName: String?
             let normalizeTitle: Bool
             let online: Bool
+            let isPad: Bool
             let serverSearch: Bool
             let searchHistory: [String]
             let revisionId: String
             let playMediaLabel: String
             let retryMediaLabel: String
             let fullscreenMediaLabel: String
+            let chapterRemainingTimeTemplate: String
             let chineseConversion: ReaderControls.ChineseConversion
             let cleanReading: Bool
             let active: Bool
@@ -531,12 +535,14 @@ struct PublicationReader: UIViewRepresentable {
                           appearance: appearance, progress: pendingPosition == nil ? progress : nil, theme: theme,
                           validatingImport: coordinator.importDirectory != nil, fileName: coordinator.importFileName,
                           normalizeTitle: publication.normalizeTitle, online: publication.manifest != nil,
+                          isPad: UIDevice.current.userInterfaceIdiom == .pad,
                           serverSearch: serverSearch,
                           searchHistory: UserDefaults.standard.stringArray(forKey: publication.searchHistoryKey) ?? [],
                           revisionId: publication.content.revisionID,
                           playMediaLabel: bookDockText("播放媒体"),
                           retryMediaLabel: bookDockText("重试"),
                           fullscreenMediaLabel: bookDockText("全屏播放"),
+                          chapterRemainingTimeTemplate: bookDockText("剩 {minutes} 分钟"),
                           chineseConversion: coordinator.importDirectory == nil ? controls.chineseConversion : .off,
                           cleanReading: coordinator.importDirectory == nil ? controls.cleanReading : false,
                           active: active,
@@ -1101,6 +1107,11 @@ struct PublicationReader: UIViewRepresentable {
                     }
                 case "appearance-layout":
                     reader.controls.layout = ReaderControls.Layout(body["layout"])
+                case "native-gutter-limit":
+                    if let limit = body["limit"] as? Double, (0...120).contains(limit),
+                       reader.controls.horizontalPaddingLimit != limit {
+                        reader.controls.horizontalPaddingLimit = limit
+                    }
                 case "auto-reading-state":
                     let data = try JSONSerialization.data(withJSONObject: body)
                     reader.controls.autoReadingState = try JSONDecoder().decode(ReaderControls.AutoReadingState.self, from: data)

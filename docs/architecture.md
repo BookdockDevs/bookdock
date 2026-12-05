@@ -2373,6 +2373,8 @@ Explicit downloads and existing matching offline copies use the revision-bound f
 
 Browser and native WebView hosts share the TXT converter, publication markup policy, reflowable EPUB style normalization and ZIP entry checks in the Web package's reader-core. The host supplies the viewport geometry and reading preferences. Fixed-layout EPUB preserves publication geometry. The existing Web worker and local provider keep their scheduling and lifecycle. The native browser bundle exposes the same browser-compatible functions independently of React and IndexedDB.
 
+For reflowable EPUB, Web and iOS page marginals use the same chapter range and word counts. A chapter begins at its resolved table-of-contents target and runs to the next distinct target in spine reading order, including any intervening linear content. Without usable chapter targets, the current section supplies the range. The reader counts original publication body text on demand from the open revision, so chapter displays also work for already imported and offline books. Stored book totals and server chapter metadata keep their existing meaning. Remaining time uses unread words within the same chapter range. Web uses its toolbar as the fallback when no enabled page header or footer position shows the estimate, and uses measured reading speed when available. Both hosts use 800 words per minute in the absence of a measured rate. An unavailable chapter range stays blank.
+
 Online iOS full-book search uses the revision-bound server search stream, including when a matching download supplies the book's bytes. The reader resolves a selected result against the chapter text using shared text offsets. Local and offline search use the publication on the device.
 
 

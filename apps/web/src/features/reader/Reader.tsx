@@ -77,6 +77,8 @@ import { ViewSettingsContext } from './view-settings-context'
 import { mergeBookSettings, settingPatchForKey, type BookSettingGroups, type GlobalReadingSettings } from './lib/view-settings'
 import { getBookDeviceFonts, setBookDeviceFonts, type BookDeviceFontSelection } from './lib/book-device-fonts'
 import { readingRateOf, RATE_SAMPLE_MIN_INTERVAL_MS } from './lib/progress-model'
+import { estimateRemainingMinutes } from './lib/marginals'
+import type { EpubChapterMetrics } from '@/reader-core/epub-chapter-metrics'
 import { getSessionEpoch } from '@/lib/session-scope'
 import type { BookReader, FootnoteEntry, ImageMediaContextInfo, ImageMediaInfo, ReaderAnnotation, ReadingMode, SelectionInfo } from './types'
 import { ReaderPlaybackCoordinator } from './lib/playback-coordinator'
@@ -2114,28 +2116,50 @@ export default function Reader() {
   // otherwise the fixed 800 chars/min assumption.
   const rateSamples = progressQuery.data?.data?.rateSamples
   const rate = useMemo(() => readingRateOf(rateSamples), [rateSamples])
+  const reflowableEpub = bookQuery.data?.data?.format === 'epub' && !renderer?.isFixedLayout
+  const [chapterMetrics, setChapterMetrics] = useState<{
+    renderer: BookReader
+    cfi: string
+    value: EpubChapterMetrics
+  }>()
+  useEffect(() => {
+    if (!reflowableEpub || !renderer?.getEpubChapterMetrics || !currentContentCfi) return
+    const request = new AbortController()
+    void renderer.getEpubChapterMetrics(request.signal).then((value) => {
+      if (!request.signal.aborted && value) setChapterMetrics({ renderer, cfi: currentContentCfi, value })
+    }).catch(() => {})
+    return () => request.abort()
+  }, [renderer, currentContentCfi, reflowableEpub])
+  const currentMetrics = chapterMetrics && chapterMetrics.renderer === renderer && chapterMetrics.cfi === currentContentCfi
+    ? chapterMetrics.value : undefined
   const totalChars = useMemo(
     () => chapterWordCounts?.reduce<number>((sum, n) => sum + (n ?? 0), 0) ?? 0,
     [chapterWordCounts],
   )
   const estimatedMinutes = useMemo(() => {
-    const chapters = chaptersQuery.data?.data
-    if (!chapters?.length || currentChapterIndex == null) return undefined
-    const current = chapters[currentChapterIndex]
-    if (!current) return undefined
-    let remainingChars: number | undefined
-    if (current.wordCount != null) {
-      remainingChars = chapterFraction != null
-        ? current.wordCount * (1 - chapterFraction)
-        : current.wordCount
-    }
+    const storedCount = currentChapterIndex == null ? undefined : chaptersQuery.data?.data[currentChapterIndex]?.wordCount
+    const epubRemainingWords = currentMetrics && currentMetrics.wordCount > 0 ? currentMetrics.remainingWords : undefined
+    const remainingChars = reflowableEpub
+      ? epubRemainingWords
+      : storedCount == null ? undefined : storedCount * (1 - (chapterFraction ?? 0))
     if (remainingChars == null) return undefined
     if (rate != null && rate > 0 && totalChars > 0) {
       // measured rate is book-fraction per ms; convert remaining chars to it
       return Math.max(1, Math.ceil((remainingChars / totalChars) / rate / 60_000))
     }
-    return Math.max(1, Math.ceil(remainingChars / 800))
-  }, [currentChapterIndex, chapterFraction, chaptersQuery.data, rate, totalChars])
+    return estimateRemainingMinutes(remainingChars)
+  }, [currentChapterIndex, chapterFraction, chaptersQuery.data, currentMetrics, reflowableEpub, rate, totalChars])
+
+  const chapterRemainingTime = estimatedMinutes === undefined
+    ? undefined : _('reader.chapterRemainingTime', { minutes: estimatedMinutes })
+  const { showHeader, headerLeft, headerCenter, headerRight, showFooter, footerLeft, footerCenter, footerRight } = effectiveSettings
+  const chapterTimeInMarginals = !renderer?.isFixedLayout && (
+    (showHeader && [headerLeft, headerCenter, headerRight].includes('chapterRemainingTime'))
+    || (showFooter && [footerLeft, footerCenter, footerRight].includes('chapterRemainingTime'))
+  )
+  useEffect(() => {
+    renderer?.setChapterMarginals?.(chapterRemainingTime, currentMetrics?.wordCount)
+  }, [renderer, chapterRemainingTime, currentMetrics?.wordCount])
 
   const onToggleSettings = useCallback(() => {
     if (isTouch) setSidebarOpen(false)
@@ -2507,6 +2531,7 @@ export default function Reader() {
                   cleanReadingSupported={cleanReadingSupported}
                   overrideSupported={cleanReadingSupported}
                   estimatedMinutes={estimatedMinutes}
+                  chapterTimeInMarginals={chapterTimeInMarginals}
                   onAddBookmark={isGuest ? undefined : onAddBookmark}
                   onToggleSettings={onToggleSettings}
                   onCloseSettings={() => setSettingsOpen(false)}
