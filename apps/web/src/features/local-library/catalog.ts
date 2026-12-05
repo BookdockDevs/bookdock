@@ -8,6 +8,7 @@ import { LocalLibraryError, LocalLibraryRepository, localLibraryRepository } fro
 import { createCoverThumbnail } from './cover-thumbnail'
 import { LOCAL_VAULT_ID, localRecordId } from './id'
 import { addLocalBook } from './ingest'
+import { fillLocalEpubWordCount, needsLocalEpubWordCount } from './epub-word-count'
 import { readPublicationMetadata } from './publication-metadata'
 import { projectLocalVaultReading } from './vault-reading-projection'
 import { saveLocalTxt, readLocalEpub, saveLocalEpub } from './publication-editor'
@@ -25,6 +26,15 @@ export function deviceCatalogOperations() {
 }
 
 export function localCatalogOperations(scope: Extract<ClientDataScope, { kind: 'local' }>, repository: LocalLibraryRepository = localLibraryRepository) {
+  async function readReadingSnapshot() {
+    const snapshot = await repository.readVaultReadingSnapshot(scope.vaultId)
+    let filled = false
+    for (const book of snapshot.books) {
+      if (needsLocalEpubWordCount(book) && await fillLocalEpubWordCount(repository, book.book)) filled = true
+    }
+    return filled ? repository.readVaultReadingSnapshot(scope.vaultId) : snapshot
+  }
+
   return {
     scope,
     addFile: (file: File, identity: Parameters<typeof addLocalBook>[2]) => addLocalBook(file, scope.vaultId, identity, repository),
@@ -53,8 +63,8 @@ export function localCatalogOperations(scope: Extract<ClientDataScope, { kind: '
     },
     clearReadingLedger(command: Omit<ClientReadingLedgerClear, 'scope'>) { assertSourceBook(scope, command.book); return repository.clearReadingLedger(command) },
     clearBookArchive(command: ClientReadingLedgerClear) { assertSourceBook(scope, command.book); return repository.clearBookArchive(command) },
-    readReadingSnapshot: () => repository.readVaultReadingSnapshot(scope.vaultId),
-    async getReadingProjection(range?: ReadingRange, today?: string) { return projectLocalVaultReading(await repository.readVaultReadingSnapshot(scope.vaultId), range, today) },
+    readReadingSnapshot,
+    async getReadingProjection(range?: ReadingRange, today?: string) { return projectLocalVaultReading(await readReadingSnapshot(), range, today) },
     async getArchiveOverview(range?: ReadingRange) { return projectLocalArchive(await repository.readVaultReadingSnapshot(scope.vaultId), range).overview },
     async getArchiveBooks(query: ArchiveBooksQuery) { return projectLocalArchivePage(await repository.readVaultReadingSnapshot(scope.vaultId), query) },
     /** Ordered rows without pagination: the merged archive slices after merging. */

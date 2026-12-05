@@ -57,6 +57,7 @@ nonisolated struct DeviceBook: Codable, Identifiable {
 }
 
 nonisolated struct DeviceBookMetadata: Codable, Equatable, Hashable {
+    var wordCount: Int? = nil
     var title: String? = nil
     var authors: [String]? = nil
     var description: String? = nil
@@ -127,6 +128,7 @@ nonisolated struct ReadingPublication: Identifiable {
     var replacements: [ReaderReplacementRule] = []
     var startAnchor: String? = nil
     var conversionOnly = false
+    var wordCountOnly = false
 
 }
 
@@ -163,11 +165,12 @@ nonisolated struct DevicePublicationImport {
     let input: URL
     var tocRule: DeviceTocSelection? = nil
     var conversionOnly = false
+    var wordCountOnly = false
 
     func validationPublication(normalizeTitle: Bool) -> ReadingPublication {
         ReadingPublication(title: book.title, input: input, content: book.content,
                            conversion: book.format == "txt" ? book : nil, normalizeTitle: normalizeTitle, format: book.format,
-                           tocRule: tocRule, conversionOnly: conversionOnly)
+                           tocRule: tocRule, conversionOnly: conversionOnly, wordCountOnly: wordCountOnly)
     }
 
     @MainActor static func importFile(_ file: URL, normalizeTitle: Bool = true, tocRule: DeviceTocSelection? = nil) async throws -> ReadingPublication {
@@ -176,7 +179,11 @@ nonisolated struct DevicePublicationImport {
         defer { try? FileManager.default.removeItem(at: staged.directory) }
         let metadata = try await PublicationReader.validateImport(staged, normalizeTitle: normalizeTitle)
         try Task.checkCancellation()
-        return try staged.commit(metadata: metadata)
+        let publication = try staged.commit(metadata: metadata)
+        if staged.book.format == "epub", let book = try? DeviceLibrary.book(staged.book.id) {
+            Task(priority: .utility) { _ = await DeviceReadingStatistics.cacheEpubWordCount(book) }
+        }
+        return publication
     }
 
     static func stage(_ file: URL) throws -> Self {

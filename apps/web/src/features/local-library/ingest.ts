@@ -1,4 +1,6 @@
 import { normalizeBookTitle, type ClientBook, type ClientCatalogAttributes } from '@bookdock/shared'
+import { countEpubWords } from '@/reader-core/epub-word-count'
+
 import { loadFoliateEngine } from '../reader/content/load-engine'
 import { localEpubProvider } from '../reader/content/local-epub-provider'
 import { createCoverThumbnail } from './cover-thumbnail'
@@ -25,6 +27,8 @@ export async function addLocalEpub(file: File, vaultId: string, identity?: { boo
       catalog: { ...identity?.catalog, metadata: publicationBookMetadata(metadata, source) } }
     const cover = await lease.book.getCover?.().catch(() => null)
     const thumbnail = cover ? await createCoverThumbnail(cover) : undefined
+    const wordCount = await countEpubWords(lease.book, signal).catch(() => undefined)
+    if (wordCount !== undefined) book.epubWordCounts = [{ contentId, wordCount }]
     signal.throwIfAborted()
     return await repository.addBook(book, file, thumbnail, undefined, signal)
   } finally { lease.release() }

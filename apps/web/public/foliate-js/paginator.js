@@ -1705,6 +1705,11 @@ export class Paginator extends HTMLElement {
     #fillPromise = null // tracks in-progress #fillVisibleArea for awaiting
     #einkPreloadTimer = null
     #einkPreload = null
+    #pageBufferTimer
+    #pageBufferLoad
+    #pageBufferSource
+    #pageBufferAttempts = new Set()
+    #pageBufferActive = true
     // A post-navigation fill that found no layout yet (size 0) leaves this set
     // instead of silently doing nothing; the next expand/resize consumes it
     // once with a position-preserving fill so a short first section does not
@@ -2081,7 +2086,7 @@ export class Paginator extends HTMLElement {
             // is still 4+ pages deep during a one-page drag, and the scroll that
             // settles the gesture re-fires this with the finger already up, so the
             // top-up just moves off the active drag instead of being skipped.
-            if (!this.noPreload && !this.noContinuousScroll && !this.#filling
+            if (!this.#usesPageBuffer && !this.noPreload && !this.noContinuousScroll && !this.#filling
                 && !this.#stabilizing && !this.#touchScrolled) {
                 const eink = this.hasAttribute('eink') && !this.scrolled
                 if (eink) this.#scheduleEinkPreload()
@@ -2187,7 +2192,8 @@ export class Paginator extends HTMLElement {
         return this.#views.get(this.#primaryIndex)
     }
     get #sortedViews() {
-        return [...this.#views.entries()].sort(([a], [b]) => a - b)
+        return [...this.#views.entries()].filter(([index]) => index !== this.#pageBufferLoad?.index)
+            .sort(([a], [b]) => a - b)
     }
     get primaryIndex() {
         return this.#primaryIndex
@@ -2214,6 +2220,7 @@ export class Paginator extends HTMLElement {
         if (name === 'flow') this.#selectionDrag.stop(true)
         switch (name) {
             case 'flow':
+                this.#cancelPageBufferLoad()
                 this.#clearContinuousBufferTimer()
                 this.#lastScrollPosition = null
                 this.#lastScrollDirection = null
@@ -2345,9 +2352,11 @@ export class Paginator extends HTMLElement {
             },
         })
         this.#views.set(index, view)
-        const sorted = this.#sortedViews
-        const myPos = sorted.findIndex(([i]) => i === index)
-        const nextEntry = sorted[myPos + 1]
+        if (index === this.#pageBufferLoad?.index) {
+            Object.assign(view.element.style, { position: 'absolute', opacity: '0' })
+            view.element.inert = true
+        }
+        const nextEntry = this.#sortedViews.find(([i]) => i > index)
         if (nextEntry) this.#container.insertBefore(view.element, nextEntry[1].element)
         else this.#container.append(view.element)
         this.#syncA11y()
@@ -2368,9 +2377,8 @@ export class Paginator extends HTMLElement {
         const containerRect = this.#container.getBoundingClientRect()
         for (const [index, view] of this.#views) {
             const isPrimary = index === this.#primaryIndex
-            const isVisible = isPrimary
-                || isViewVisibleInContainer(
-                    view.element.getBoundingClientRect(), containerRect)
+            const isVisible = index !== this.#pageBufferLoad?.index && (isPrimary
+                || isViewVisibleInContainer(view.element.getBoundingClientRect(), containerRect))
             if (isVisible) view.element.removeAttribute('aria-hidden')
             else view.element.setAttribute('aria-hidden', 'true')
         }
@@ -2588,7 +2596,7 @@ export class Paginator extends HTMLElement {
         // views BEFORE updating global state. This prevents stale views
         // with the wrong direction from remaining in the container while
         // flex-direction / scrollProp / sideProp flip.
-        if (this.#rendered && vertical !== this.#vertical) {
+        if (this.#rendered && (vertical !== this.#vertical || (this.#usesPageBuffer && rtl !== this.#rtl))) {
             for (const [i] of this.#views) {
                 if (i !== this.#primaryIndex) this.#destroyView(i)
             }
@@ -2844,6 +2852,7 @@ export class Paginator extends HTMLElement {
             this.#fillPromise = this.#fillVisibleArea({ reanchor: false })
         }
         this.dispatchEvent(new Event('stabilized'))
+        this.#schedulePageBuffer()
     }
     // Distance in scroll-axis pixels from the scroll origin to the anchor's
     // leading edge. Negative when the anchor starts above the viewport.
@@ -2875,6 +2884,9 @@ export class Paginator extends HTMLElement {
     }
     get nativePageSurfaces() {
         return this.hasAttribute('page-surfaces')
+    }
+    get #usesPageBuffer() {
+        return this.nativePageSurfaces && !this.scrolled && this.columnCount === 1
     }
     get pageSurfaceBackgrounds() {
         return this.nativePageSurfaces || this.hasAttribute('page-artwork')
@@ -2940,8 +2952,10 @@ export class Paginator extends HTMLElement {
     get #renderedViewSize() {
         if (this.#views.size === 0) return 0
         let total = 0
-        for (const [, view] of this.#views)
-            total += view.element.getBoundingClientRect()[this.sideProp]
+        for (const [index, view] of this.#views) {
+            if (index !== this.#pageBufferLoad?.index)
+                total += view.element.getBoundingClientRect()[this.sideProp]
+        }
         return total
     }
     get #renderedStart() {
@@ -3923,10 +3937,11 @@ export class Paginator extends HTMLElement {
                         if (removed) this.containerPosition = (position < 0 ? -1 : 1) * Math.max(0, Math.abs(position) - removed)
                     }
                     this.#syncA11y()
-                    this.#trimDistantViews()
+                    if (this.#usesPageBuffer) this.#trimPageBuffer()
+                    else this.#trimDistantViews()
                     this.#replaceBackground()
                     if (this.hasAttribute('eink') && !this.scrolled) this.#scheduleEinkPreload()
-                    else if (!this.#filling) this.#fillPromise = this.#preloadNext()
+                    else if (!this.#usesPageBuffer && !this.#filling) this.#fillPromise = this.#preloadNext()
                 }
                 return
             }
@@ -3945,7 +3960,7 @@ export class Paginator extends HTMLElement {
         const pagesAhead = Math.floor((this.#renderedViewSize - this.#renderedEnd) / this.size)
         const sourceIndex = this.#primaryIndex
         const next = this.#adjacentIndex(1, this.#primaryIndex)
-        if (pagesAhead >= 1 || next == null || !this.#canPreloadEink(next)
+        if (pagesAhead >= 1 || next == null || !this.#canPreloadSmallSection(next)
             || this.#views.has(next) || !this.#isSameDirection(next)) return
         this.#einkPreloadTimer = setTimeout(() => {
             this.#einkPreloadTimer = null
@@ -3989,7 +4004,7 @@ export class Paginator extends HTMLElement {
                 if (lastIndex == null) break
                 const nextIdx = this.#adjacentIndex(1, lastIndex)
                 if (nextIdx == null) break
-                if (eink && !this.#canPreloadEink(nextIdx)) break
+                if (eink && !this.#canPreloadSmallSection(nextIdx)) break
                 // Stop preloading at writing-mode boundaries
                 if (!this.#isSameDirection(nextIdx)) break
                 await this.#loadAdjacentSection(nextIdx)
@@ -4020,6 +4035,7 @@ export class Paginator extends HTMLElement {
             // a newly visible view stops being aria-hidden.
             this.#syncA11y()
         }
+        this.#schedulePageBuffer()
         const { range, index: visibleIndex } = this.#getVisibleRange() || {}
         if (!range) return
         this.#lastVisibleRange = range
@@ -4336,11 +4352,12 @@ export class Paginator extends HTMLElement {
                 // Fractional anchors (page turns, progress restores) stay
                 // target-relative; the fill below rebuilds exactly the
                 // neighbors a short primary needs.
-                if (!this.scrolled) {
+                if (!this.scrolled && !this.#usesPageBuffer) {
                     for (const [i] of this.#views) {
                         if (i !== index) this.#destroyView(i)
                     }
                 }
+                if (this.#usesPageBuffer) this.#trimPageBuffer()
                 this.dispatchEvent(new CustomEvent('create-overlayer', {
                     detail: {
                         doc: view.document, index,
@@ -4395,6 +4412,7 @@ export class Paginator extends HTMLElement {
         } finally {
             if (isCurrent()) {
                 this.#positioningSection = false
+                this.#schedulePageBuffer()
                 if (!fillStarted) {
                     this.#container.style.opacity = '1'
                     this.#stabilizing = false
@@ -4403,7 +4421,7 @@ export class Paginator extends HTMLElement {
         }
     }
     // Load an adjacent section without changing primary index
-    async #loadAdjacentSection(index) {
+    async #loadAdjacentSection(index, pageBufferLoad) {
         if (this.#views.has(index) || !this.#canGoToIndex(index)) return
         const section = this.sections[index]
         if (!section || section.linear === 'no') return
@@ -4427,7 +4445,7 @@ export class Paginator extends HTMLElement {
         let sectionLoaded = false
         try {
             if (isPrepend) this.#container.style.overflowAnchor = 'none'
-            const signal = this.#navigationController?.signal
+            const signal = pageBufferLoad?.controller.signal ?? this.#navigationController?.signal
             const src = await section.load(signal)
             sectionLoaded = !!src
             const data = await section.loadContent?.(signal)
@@ -4435,7 +4453,17 @@ export class Paginator extends HTMLElement {
                 if (sectionLoaded) section.unload?.()
                 return
             }
-            const expandHandler = isPrepend
+            const expandHandler = pageBufferLoad
+                ? expandedView => {
+                    if (!loaded || !this.#usesPageBuffer || !this.#views.has(index)) return
+                    const nextSize = expandedView.element.getBoundingClientRect()[this.sideProp]
+                    const sizeDelta = nextSize - previousSize
+                    previousSize = nextSize
+                    if (index < this.#primaryIndex && Math.abs(sizeDelta) > 0.5
+                        && !this.#stabilizing && !this.#positioningSection)
+                        this.#positionPageBuffer(this.#renderedStart + sizeDelta)
+                }
+                : isPrepend
                 ? expandedView => {
                     if (!loaded || this.#views.get(index) !== expandedView
                         || expandedView.element.parentNode !== this.#container) return
@@ -4480,7 +4508,7 @@ export class Paginator extends HTMLElement {
             // — they must NOT call #beforeRender, which would modify
             // global state (direction, CSS classes, dir attribute, etc.).
             const cachedLayout = this.#lastLayout
-            const beforeRender = () => cachedLayout
+            const beforeRender = () => pageBufferLoad ? this.#lastLayout : cachedLayout
             await view.load(src, data, afterLoad, beforeRender,
                 section.observeDynamicResources)
             if (signal?.aborted) {
@@ -4493,7 +4521,7 @@ export class Paginator extends HTMLElement {
                 this.#directionCache.set(index, dir.vertical)
                 // Destroy views with a different writing-mode immediately.
                 // Mixed-direction views corrupt scroll/page calculations.
-                if (dir.vertical !== this.#vertical) {
+                if (dir.vertical !== this.#vertical || (pageBufferLoad && dir.rtl !== this.#rtl)) {
                     this.#destroyView(index)
                     inserted = false
                     if (isPrepend) this.containerPosition = (this.#vertical ? -1 : 1) * startBefore
@@ -4503,6 +4531,22 @@ export class Paginator extends HTMLElement {
             const measuredSize = view.element.getBoundingClientRect()[this.sideProp]
             const loadedSize = Number.isFinite(measuredSize) && measuredSize > 0
                 ? measuredSize : reservedSize
+            if (pageBufferLoad) {
+                if (!this.#usesPageBuffer || !this.#pageBufferActive || this.noPreload
+                    || document.hidden || this.#primaryIndex !== pageBufferLoad.source
+                    || this.#touchScrolled || this.#isAnimating || this.#selectionDrag.active) {
+                    this.#destroyView(index)
+                    if (this.#primaryIndex === pageBufferLoad.source) this.#pageBufferAttempts.delete(index)
+                    return
+                }
+                const position = this.#renderedStart
+                this.#pageBufferLoad = undefined
+                this.#pageBufferAttempts.delete(index)
+                Object.assign(view.element.style, { position: 'relative', opacity: '' })
+                view.element.inert = false
+                this.#positionPageBuffer(position + (index < this.#primaryIndex ? loadedSize : 0))
+                this.#syncA11y()
+            }
             if (loadedSize !== measuredSize)
                 view.element.style[this.sideProp] = `${loadedSize}px`
             if (measuredSize > 0) view.element.style.contentVisibility = 'auto'
@@ -4522,8 +4566,10 @@ export class Paginator extends HTMLElement {
                 },
             }))
         } catch (e) {
-            console.warn(e)
-            console.warn(new Error(`Failed to load adjacent section ${index}`))
+            if (e?.name !== 'AbortError') {
+                console.warn(e)
+                console.warn(new Error(`Failed to load adjacent section ${index}`))
+            }
             if (inserted && isPrepend)
                 this.containerPosition = (this.#vertical ? -1 : 1) * startBefore
             if (this.#views.get(index) === loadingView) this.#destroyView(index)
@@ -4538,6 +4584,7 @@ export class Paginator extends HTMLElement {
     // When reanchor is false (background pre-loading), skip re-scrolling
     // to avoid fighting with the user's current scroll position.
     async #fillVisibleArea({ reanchor = true } = {}) {
+        if (this.#usesPageBuffer) return
         if (this.noPreload || this.noContinuousScroll || this.#filling) return
         if (this.hasAttribute('eink') && !this.scrolled) {
             this.#scheduleEinkPreload()
@@ -4582,7 +4629,7 @@ export class Paginator extends HTMLElement {
                 if (lastIndex == null) break
                 const nextIdx = this.#adjacentIndex(1, lastIndex)
                 if (nextIdx == null) break
-                if (eink && !this.#canPreloadEink(nextIdx)) break
+                if (eink && !this.#canPreloadSmallSection(nextIdx)) break
                 // Stop at writing-mode boundaries
                 if (!this.#isSameDirection(nextIdx)) break
                 await this.#loadAdjacentSection(nextIdx)
@@ -4647,11 +4694,78 @@ export class Paginator extends HTMLElement {
     #canGoToIndex(index) {
         return index >= 0 && index <= this.sections.length - 1
     }
-    #canPreloadEink(index) {
+    #canPreloadSmallSection(index) {
         const size = this.sections[index]?.size
         return Number.isFinite(size) && size > 0 && size <= 256 * 1024
     }
+    #positionPageBuffer(position) {
+        this.containerPosition = (this.#rtl && !this.#vertical ? -1 : 1) * Math.max(0, position)
+        const offset = this.containerPosition
+        this.#scrollBounds = [offset, this.atStart ? 0 : this.size, this.atEnd ? 0 : this.size]
+        this.#justAnchored = true
+        this.#justAnchoredPosition = offset
+    }
+    #trimPageBuffer() {
+        const index = this.#primaryIndex
+        const previous = this.#adjacentIndex(-1, index)
+        const next = this.#adjacentIndex(1, index)
+        const position = this.#renderedStart
+        let removed = 0
+        for (const [i, view] of this.#sortedViews) {
+            if (i === index || i === previous || i === next) continue
+            if (i < index) removed += view.element.getBoundingClientRect()[this.sideProp]
+            this.#destroyView(i)
+        }
+        if (removed) this.#positionPageBuffer(position - removed)
+    }
+    #cancelPageBufferLoad() {
+        clearTimeout(this.#pageBufferTimer)
+        this.#pageBufferTimer = undefined
+        const pending = this.#pageBufferLoad
+        if (!pending) return
+        pending.controller.abort()
+        this.#destroyView(pending.index)
+        this.#pageBufferLoad = undefined
+        this.#pageBufferAttempts.delete(pending.index)
+    }
+    #schedulePageBuffer() {
+        if (!this.#usesPageBuffer || !this.#pageBufferActive || this.noPreload || document.hidden || !this.#rendered) return
+        if (this.#pageBufferSource !== this.#primaryIndex) {
+            this.#pageBufferSource = this.#primaryIndex
+            this.#pageBufferAttempts.clear()
+        }
+        if (this.#pageBufferTimer != null || this.#pageBufferLoad || !this.size) return
+        this.#pageBufferTimer = setTimeout(async () => {
+            this.#pageBufferTimer = undefined
+            if (!this.#usesPageBuffer || !this.#pageBufferActive || this.noPreload
+                || document.hidden || !this.#primaryView) return
+            if (this.#positioningSection || this.#stabilizing || this.#locked
+                || this.#touchScrolled || this.#isAnimating || this.#selectionDrag.active) {
+                this.#schedulePageBuffer()
+                return
+            }
+            const source = this.#primaryIndex
+            const direction = this.page < this.pages / 2 ? -1 : 1
+            const index = [direction, -direction].map(dir => this.#adjacentIndex(dir, source))
+                .find(i => i != null && this.#canPreloadSmallSection(i) && this.#isSameDirection(i)
+                    && !this.#views.has(i) && !this.#pageBufferAttempts.has(i))
+            if (index == null) return
+            this.#pageBufferAttempts.add(index)
+            const pending = { index, source, controller: new AbortController() }
+            this.#pageBufferLoad = pending
+            await this.#loadAdjacentSection(index, pending)
+            if (this.#pageBufferLoad === pending) this.#pageBufferLoad = undefined
+            if (!pending.controller.signal.aborted) this.#schedulePageBuffer()
+        }, 32)
+    }
+    setPageBufferActive(active) {
+        this.#pageBufferActive = active
+        if (active) this.#schedulePageBuffer()
+        else this.#cancelPageBufferLoad()
+    }
     async #goTo({ index, anchor, select }) {
+        if (this.#usesPageBuffer && !this.#canGoToIndex(index)) return
+        this.#cancelPageBufferLoad()
         this.#selectionDrag.stop(true)
         clearTimeout(this.#einkPreloadTimer)
         this.#einkPreloadTimer = null
@@ -4672,8 +4786,8 @@ export class Paginator extends HTMLElement {
         if (this.#views.has(index)) {
             const view = this.#views.get(index)
             if (view?.document) {
-                const { vertical } = getDirection(view.document)
-                directionChanged = vertical !== this.#vertical
+                const { vertical, rtl } = getDirection(view.document)
+                directionChanged = vertical !== this.#vertical || (this.#usesPageBuffer && rtl !== this.#rtl)
             }
         } else if (this.#directionCache.has(index)) {
             directionChanged = this.#directionCache.get(index) !== this.#vertical
@@ -4685,12 +4799,10 @@ export class Paginator extends HTMLElement {
             // View already loaded — reuse it without
             // clearing/reloading. Just change primary and scroll.
             this.#stabilizing = true
-            // Continuous scrolled mode keeps the target view rendered, so we
-            // scroll straight to it without fading the container — fading
-            // produced a hard blank-screen flash on adjacent navigation
-            // Paginated mode and discrete
-            // no-continuous-scroll still fade to hide the page reposition.
-            const blank = !this.scrolled || this.noContinuousScroll
+            // Native single-page and continuous scrolled layouts can move
+            // straight to the rendered target without blanking the viewport.
+            const nativeSinglePage = this.nativePageSurfaces && this.columnCount === 1
+            const blank = this.noContinuousScroll || (!this.scrolled && !nativeSinglePage)
             this.#container.style.opacity = blank ? '0' : '1'
             let fillStarted = false
             try {
@@ -4698,14 +4810,15 @@ export class Paginator extends HTMLElement {
                 this.#primaryIndex = index
             if (this.scrolled) this.#replaceBackground()
                 this.#syncA11y()
-                this.#trimDistantViews()
+                if (this.#usesPageBuffer) this.#trimPageBuffer()
+                else this.#trimDistantViews()
                 // Same stale-view fix as #display below: the target may
                 // already be loaded while older or newer views surround it,
                 // and a section-start anchor (absolute 0) would then land on
                 // the book start or skip chapters instead of the target. The
                 // following prev-fill rebuilds exactly what a short primary
                 // needs, and fractional anchors stay target-relative.
-                if (!this.scrolled) {
+                if (!this.scrolled && !this.#usesPageBuffer) {
                     for (const [i] of this.#views) {
                         if (i !== index) this.#destroyView(i)
                     }
@@ -4773,13 +4886,13 @@ export class Paginator extends HTMLElement {
             // Keep the previous primary view until the destination is ready.
             // If the destination fails, the reader can remain usable instead
             // of revealing an empty container after the old view was cleared.
-            if (oldIndex >= 0 && !directionChanged) keep.add(oldIndex)
+            if (oldIndex >= 0 && (!directionChanged || this.#usesPageBuffer)) keep.add(oldIndex)
             if (!this.noContinuousScroll) {
                 for (const [i] of this.#views) {
                     if (Math.abs(i - index) <= 2) keep.add(i)
                 }
             }
-            if (directionChanged) {
+            if (directionChanged && !this.#usesPageBuffer) {
                 this.#destroyAllViews()
             } else {
                 this.#clearViewsExcept(keep)
@@ -4979,7 +5092,7 @@ export class Paginator extends HTMLElement {
                 // Wait for any in-progress background pre-loading to complete —
                 // it may already be loading the section we need, so awaiting
                 // it lets #goTo reuse the view instead of loading from scratch
-                if (this.#fillPromise) await this.#fillPromise
+                if (!this.#usesPageBuffer && this.#fillPromise) await this.#fillPromise
                 const sorted = this.#sortedViews
                 const edgeIndex = prev
                     ? sorted[0]?.[0] ?? this.#primaryIndex
@@ -4989,7 +5102,8 @@ export class Paginator extends HTMLElement {
                     anchor: prev ? () => 1 : () => 0,
                 })
             }
-            if (shouldGo || (!this.hasAttribute('animated') && !this.hasAttribute('eink'))) await wait(100)
+            if (!this.#usesPageBuffer
+                && (shouldGo || (!this.hasAttribute('animated') && !this.hasAttribute('eink')))) await wait(100)
         } finally {
             this.#locked = false
             if (this.hasAttribute('eink') && !this.scrolled) this.#scheduleEinkPreload()
@@ -5083,6 +5197,7 @@ export class Paginator extends HTMLElement {
         this.#primaryView?.destroyLoupe()
     }
     destroy() {
+        this.#cancelPageBufferLoad()
         clearTimeout(this.#einkPreloadTimer)
         this.#einkPreloadTimer = null
         this.#navigationController?.abort(new DOMException('Reader view was destroyed', 'AbortError'))

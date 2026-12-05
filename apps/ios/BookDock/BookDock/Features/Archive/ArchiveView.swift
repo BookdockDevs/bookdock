@@ -188,7 +188,7 @@ struct ArchiveView: View {
         let footerTrailing: String = {
             var parts: [String] = []
             if totalWords >= 10_000 {
-                parts.append(String(format: "%.1f%@", Double(totalWords) / 10_000.0, bookDockText("万字")))
+                parts.append("\(formatWordCountInTenThousands(totalWords))\(bookDockText("万字"))")
             }
             if notesCount > 0 {
                 parts.append(bookDockText("\(notesCount) 条笔记"))

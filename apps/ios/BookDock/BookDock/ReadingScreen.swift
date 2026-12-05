@@ -270,7 +270,7 @@ struct ReadingScreen: View {
                 .padding()
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .padding()
-            } else if controls.sectionLoading || (!controls.ready && showLoadingIndicator) {
+            } else if showLoadingIndicator && (!controls.ready || controls.sectionLoading) {
                 ProgressView(controls.coverLoading ? bookDockText("正在加载封面…")
                     : controls.sectionLoading && controls.ready ? bookDockText("正在加载章节…") : bookDockText("正在打开…"))
                     .padding(20)
@@ -348,7 +348,7 @@ struct ReadingScreen: View {
                         controls.clearSelection()
                     }
                 )
-                .transition(.scale(scale: 0.92).combined(with: .opacity))
+                .transition(.opacity)
             }
 
             VStack(spacing: 0) {
@@ -586,14 +586,17 @@ struct ReadingScreen: View {
                 UserDefaults.standard.set(hex, forKey: globalBackgroundCacheKey)
             }
         }
-        .task(id: controls.ready) {
-            if controls.ready {
-                showLoadingIndicator = false
+        .task(id: "\(controls.ready)-\(controls.sectionLoading)") {
+            if controls.ready && !controls.sectionLoading {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    showLoadingIndicator = false
+                }
                 return
             }
             showLoadingIndicator = false
-            try? await Task.sleep(nanoseconds: 650_000_000)
-            if !Task.isCancelled && !controls.ready {
+            let delay: UInt64 = controls.ready ? 400_000_000 : 900_000_000
+            try? await Task.sleep(nanoseconds: delay)
+            if !Task.isCancelled && (!controls.ready || controls.sectionLoading) {
                 withAnimation(.easeIn(duration: 0.15)) {
                     showLoadingIndicator = true
                 }

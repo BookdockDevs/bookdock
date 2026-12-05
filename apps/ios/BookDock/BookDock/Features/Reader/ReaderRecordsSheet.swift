@@ -63,6 +63,7 @@ struct ReaderRecordsSheet: View {
     @State private var isSelecting = false
     @State private var selectedIDs: Set<String> = []
     @State private var confirmingBatchDelete = false
+    @State private var deviceWordCount: Int?
     @State private var ledger: BookDockServer.ReadingBookOverview.Ledger?
 
     init(
@@ -221,12 +222,17 @@ struct ReaderRecordsSheet: View {
         return String(format: bookDockText("第 %lld 轮"), ordinal)
     }
 
-    private var wordsReadText: String {
-        guard let words = ledger?.totalWordsRead, words > 0 else { return "—" }
-        if words >= 10_000 {
-            return String(format: bookDockText("%.2f 万"), Double(words) / 10_000.0)
+    private var deviceSessionWords: [Double] {
+        records.sessions.compactMap {
+            DeviceReadingStatistics.knownWords(in: $0, revision: revisionID, wordCount: deviceWordCount)
         }
-        return words.formatted()
+    }
+
+    private var wordSummary: (count: Int?, partial: Bool) {
+        if let ledger { return (ledger.totalWordsRead, ledger.wordState == "partial") }
+        let words = deviceSessionWords
+        guard !words.isEmpty else { return (nil, false) }
+        return (Int(words.reduce(0, +).rounded()), words.count < records.sessions.count)
     }
 
     private var averageDailyText: String {
@@ -234,14 +240,12 @@ struct ReaderRecordsSheet: View {
         return formatArchiveDuration(effectiveTotalSeconds / effectiveReadingDays)
     }
 
-    private var sortedSessions: [ReaderTime] {
-        records.sessions.sorted { lhs, rhs in
-            let lStart = lhs.startedAt ?? 0
-            let rStart = rhs.startedAt ?? 0
-            if lStart != rStart {
-                return lStart > rStart
-            }
-            return lhs.date > rhs.date
+    private var sessionDays: [(date: String, seconds: Int, sessions: [ReaderTime])] {
+        let sessions = records.sessions.sorted { ($0.startedAt ?? 0) > ($1.startedAt ?? 0) }
+        let byDate = Dictionary(grouping: sessions) { $0.buckets.first?.date ?? $0.date }
+        let totals = ReaderTime.dailyTotals(sessions)
+        return Set(totals.keys).union(byDate.keys).sorted(by: >).map { date in
+            (date, totals[date] ?? 0, byDate[date] ?? [])
         }
     }
 
@@ -295,6 +299,12 @@ struct ReaderRecordsSheet: View {
                 }
             }
             .task {
+                if case let .device(bookID, revisionID) = content {
+                    guard let book = try? DeviceLibrary.book(bookID), book.content.revisionID == revisionID else { return }
+                    let cached = await DeviceReadingStatistics.cacheEpubWordCount(book)
+                    if !Task.isCancelled { deviceWordCount = cached }
+                    return
+                }
                 guard ledger == nil, let content, let server else { return }
                 if let fetched = try? await server.readingCompletionLedger(for: content) {
                     ledger = fetched
@@ -454,8 +464,19 @@ struct ReaderRecordsSheet: View {
         }
     }
 
+    private var estimatedRemainingSeconds: Int? {
+        guard let progress = fraction ?? ledger?.coverage,
+              progress > 0.01,
+              effectiveTotalSeconds > 0 else { return nil }
+        let clamped = min(1.0, progress)
+        return max(0, Int((Double(effectiveTotalSeconds) * (1.0 - clamped) / clamped).rounded()))
+    }
+
     private var statsView: some View {
-        let isEmpty = effectiveTotalSeconds == 0 && sortedSessions.isEmpty && effectiveReadingDays == 0
+        let days = sessionDays
+        let words = wordSummary
+        let isEmpty = effectiveTotalSeconds == 0 && days.isEmpty && effectiveReadingDays == 0
+        let maxDaySeconds = max(1, days.map(\.seconds).max() ?? 1)
         return Group {
             if isEmpty {
                 ContentUnavailableView(
@@ -466,16 +487,16 @@ struct ReaderRecordsSheet: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(.systemGroupedBackground))
             } else {
-                List {
-                    Section {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
                         VStack(spacing: 14) {
-                            HStack(spacing: 18) {
+                            HStack(spacing: 16) {
                                 VStack(spacing: 8) {
                                     CoverageRingView(
                                         intervals: effectiveCoverageIntervals,
                                         centerText: progressPercentText
                                     )
-                                    .frame(width: 82, height: 82)
+                                    .frame(width: 84, height: 84)
 
                                     Text(roundBadgeLabel)
                                         .font(.caption2.weight(.medium))
@@ -485,101 +506,157 @@ struct ReaderRecordsSheet: View {
                                         .background(Color(.secondarySystemFill), in: Capsule())
                                 }
 
-                                VStack(alignment: .leading, spacing: 12) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(bookDockText("总时长"))
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                        Text(formatArchiveDuration(effectiveTotalSeconds))
-                                            .font(.title3.bold().monospacedDigit())
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                    }
+                                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 12) {
+                                    GridRow {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(bookDockText("总时长"))
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                            ArchiveDurationHeroText(seconds: effectiveTotalSeconds, numberSize: 19, unitSize: 11)
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.75)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
 
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(bookDockText("已读字数"))
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                        Text(wordsReadText)
-                                            .font(.title3.bold().monospacedDigit())
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-
-                            Divider()
-
-                            HStack(spacing: 0) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(bookDockText("阅读天数"))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    Text(String(format: bookDockText("%lld 天"), effectiveReadingDays))
-                                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                                        .foregroundStyle(.primary)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(bookDockText("平均每天时长"))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    Text(averageDailyText)
-                                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                                        .foregroundStyle(.primary)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                        .padding(.vertical, 6)
-                    }
-
-                    if !sortedSessions.isEmpty {
-                        Section {
-                            ForEach(sortedSessions) { session in
-                                HStack(spacing: 12) {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        HStack(spacing: 6) {
-                                            Text(session.date)
-                                                .font(.subheadline.weight(.medium).monospacedDigit())
-                                            if let timeRange = sessionTimeRange(session) {
-                                                Text(timeRange)
-                                                    .font(.caption.monospacedDigit())
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(bookDockText("预计剩余"))
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                            if let remaining = estimatedRemainingSeconds {
+                                                ArchiveDurationHeroText(seconds: remaining, numberSize: 19, unitSize: 11)
+                                                    .lineLimit(1)
+                                                    .minimumScaleFactor(0.75)
+                                            } else {
+                                                Text("—")
+                                                    .font(.system(size: 19, weight: .bold, design: .rounded))
                                                     .foregroundStyle(.secondary)
                                             }
                                         }
-
-                                        Text(sessionSourceLabel(session.source ?? "manual"))
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
                                     }
 
-                                    Spacer()
+                                    GridRow {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(bookDockText("阅读天数"))
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                            ArchiveMetricNumberUnit(
+                                                number: "\(effectiveReadingDays)",
+                                                unit: bookDockText("天"),
+                                                numberSize: 19,
+                                                unitSize: 11
+                                            )
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
 
-                                    Text(formatArchiveDuration(session.durationSeconds))
-                                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                                        .foregroundStyle(.primary)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(bookDockText("已读字数"))
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                            if let count = words.count, count > 0 {
+                                                ArchiveWordMetricHero(words: count, numberSize: 19, unitSize: 11)
+                                                    .lineLimit(1)
+                                                    .minimumScaleFactor(0.75)
+                                            } else {
+                                                Text("—")
+                                                    .font(.system(size: 19, weight: .bold, design: .rounded))
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
                                 }
-                                .padding(.vertical, 2)
                             }
-                        } header: {
-                            HStack {
+                        }
+                        .padding(16)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                        if !days.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
                                 Text(bookDockText("阅读明细"))
-                                Spacer()
-                                Text("\(sortedSessions.count)")
-                                    .font(.caption2.monospacedDigit())
+                                    .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 4)
+
+                                VStack(spacing: 8) {
+                                    ForEach(days, id: \.date) { day in
+                                        readerDayRow(day: day, maxSeconds: maxDaySeconds)
+                                    }
+                                }
+                                .padding(14)
+                                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                             }
                         }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 24)
                 }
-                .listStyle(.insetGrouped)
-                .listSectionSpacing(.compact)
-                .contentMargins(.top, 8, for: .scrollContent)
+                .background(Color(.systemGroupedBackground))
             }
         }
+    }
+
+    private func readerDayRow(day: (date: String, seconds: Int, sessions: [ReaderTime]), maxSeconds: Int) -> some View {
+        let ratio = CGFloat(day.seconds) / CGFloat(maxSeconds)
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text(shortDayLabel(day.date))
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, alignment: .leading)
+
+                Text(formatArchiveDuration(day.seconds))
+                    .font(.subheadline.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.primary)
+
+                Spacer()
+
+                if day.sessions.count == 1, let single = day.sessions.first {
+                    HStack(spacing: 4) {
+                        Text(ReadingHistorySessionRow.summaryText(for: single))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                        if single.source == "auto" {
+                            Image(systemName: "timer")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .accessibilityLabel(bookDockText("自动计时"))
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color(.systemGroupedBackground))
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(ArchiveTheme.chartAccent.opacity(0.14))
+                            .frame(width: max(12, geo.size.width * ratio))
+                    }
+                }
+            }
+
+            if day.sessions.count > 1 {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(day.sessions) { session in
+                        ReadingHistorySessionRow(session: session)
+                            .padding(.horizontal, 8)
+                    }
+                }
+                .padding(.leading, 44)
+            }
+        }
+    }
+
+    private func shortDayLabel(_ iso: String) -> String {
+        let parts = iso.split(separator: "-")
+        guard parts.count == 3, let month = Int(parts[1]), let day = Int(parts[2]) else { return iso }
+        return "\(month)/\(day)"
     }
 
     private func markRow(_ mark: ReaderMark) -> some View {
@@ -651,11 +728,12 @@ struct ReaderRecordsSheet: View {
 
                     if canViewIdeaDetail {
                         NavigationLink {
+                            let isRemote = if case .server = content { true } else { false }
                             DiscussionDetailView(
-                                target: server != nil
+                                target: isRemote
                                     ? .idea(id: mark.id, revisionID: revisionID)
                                     : .localIdea(mark),
-                                server: server,
+                                server: isRemote ? server : nil,
                                 annotationCommands: annotationCommands,
                                 onEditIdea: {
                                     dismiss()
@@ -838,24 +916,12 @@ struct ReaderRecordsSheet: View {
         return date.formatted(.dateTime.month().day().hour().minute())
     }
 
-    private func sessionTimeRange(_ session: ReaderTime) -> String? {
-        guard let startedAt = session.startedAt,
-              let endedAt = session.endedAt,
-              startedAt > 0,
-              endedAt > startedAt else { return nil }
-        let start = Date(timeIntervalSince1970: TimeInterval(startedAt) / 1000)
-        let end = Date(timeIntervalSince1970: TimeInterval(endedAt) / 1000)
-        let startText = start.formatted(Date.FormatStyle.dateTime.hour().minute())
-        let endText = end.formatted(Date.FormatStyle.dateTime.hour().minute())
-        return "\(startText)–\(endText)"
-    }
-
-    private func sessionSourceLabel(_ source: String) -> String {
-        switch source {
-        case "automatic": return bookDockText("自动计时")
-        case "retroactive": return bookDockText("补录")
-        default: return bookDockText("手动计时")
+    private func wordsReadText(_ words: Int?) -> String {
+        guard let words, words > 0 else { return "—" }
+        if words >= 10_000 {
+            return "\(formatWordCountInTenThousands(words))\(bookDockText("万字"))"
         }
+        return "\(words.formatted())\(bookDockText("字"))"
     }
 
     private func exitSelectionMode() {
@@ -904,7 +970,7 @@ private struct CoverageRingView: View {
                         ReaderMark(id: "4", type: .note, cfiRange: "epubcfi(/6/4!/4/14)", cfiAnchor: nil, text: "物理学还存在吗？", note: "全书的核心悬念起点，这里作者把科学危机具象化了。", chapter: "第二章 台球", style: "underline", color: "purple", revisionId: "rev-1", locationAvailable: true, createdAt: nowMs - 1_800_000),
                     ],
                     sessions: [
-                        ReaderTime(id: "t1", startedAt: nowMs - 5_400_000, endedAt: nowMs - 2_700_000, durationSeconds: 2700, date: "2026-11-28", timezone: "Asia/Shanghai", source: "automatic"),
+                        ReaderTime(id: "t1", startedAt: nowMs - 5_400_000, endedAt: nowMs - 2_700_000, durationSeconds: 2700, date: "2026-11-28", timezone: "Asia/Shanghai", source: "auto"),
                         ReaderTime(id: "t2", startedAt: nowMs - 90_000_000, endedAt: nowMs - 88_200_000, durationSeconds: 1800, date: "2026-11-26", timezone: "Asia/Shanghai", source: "manual"),
                     ],
                     status: .reading
@@ -944,7 +1010,7 @@ private struct CoverageRingView: View {
                 records: ReaderDeviceRecords(
                     marks: [],
                     sessions: [
-                        ReaderTime(id: "t1", startedAt: nowMs - 5_400_000, endedAt: nowMs - 2_700_000, durationSeconds: 2700, date: "2026-11-28", timezone: "Asia/Shanghai", source: "automatic"),
+                        ReaderTime(id: "t1", startedAt: nowMs - 5_400_000, endedAt: nowMs - 2_700_000, durationSeconds: 2700, date: "2026-11-28", timezone: "Asia/Shanghai", source: "auto"),
                         ReaderTime(id: "t2", startedAt: nowMs - 90_000_000, endedAt: nowMs - 88_200_000, durationSeconds: 1800, date: "2026-11-26", timezone: "Asia/Shanghai", source: "manual"),
                     ],
                     status: .reading

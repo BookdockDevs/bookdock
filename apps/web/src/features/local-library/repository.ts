@@ -394,7 +394,7 @@ export class LocalLibraryRepository {
       const existing = await request<ClientBook | undefined>(tx.objectStore('books').get(key(book.ref)))
       if (existing) {
         const storedDigest = await request<string | undefined>(tx.objectStore('files').get(`digest:${key(book.ref)}`))
-        if (JSON.stringify(clientBookSchema.parse(existing)) !== JSON.stringify(book) || storedDigest !== digest) throw new LocalLibraryError('conflict', 'Book identity was already used')
+        if (JSON.stringify({ ...clientBookSchema.parse(existing), epubWordCounts: undefined }) !== JSON.stringify({ ...book, epubWordCounts: undefined }) || storedDigest !== digest) throw new LocalLibraryError('conflict', 'Book identity was already used')
         if (textPublication && (await request(tx.objectStore('files').get(`publication-digest:${key(book.ref)}`))) !== publicationDigest) throw new LocalLibraryError('conflict', 'TXT publication identity was already used')
         return existing
       }
@@ -661,10 +661,24 @@ export class LocalLibraryRepository {
     return result
   }
 
-  async getPublicationFile(ref: ClientBookRef): Promise<Blob> {
+  async saveEpubWordCount(ref: ClientBookRef, contentId: string, wordCount: number): Promise<boolean> {
+    this.assertLocal(ref)
+    return this.transaction(['books', 'settings'], 'readwrite', async (tx) => {
+      const current = await this.requireBook(tx, ref)
+      if (current.format !== 'epub' || current.deletedAt != null || current.availability !== 'available' || current.content?.contentId !== contentId) return false
+      if (current.epubWordCounts?.some(count => count.contentId === contentId)) return true
+      const next = clientBookSchema.parse({ ...current, epubWordCounts: [...(current.epubWordCounts ?? []), { contentId, wordCount }] })
+      await request(tx.objectStore('books').put(next, key(ref)))
+      if (ref.scope.kind === 'local') await this.advanceReadingVersion(tx, ref.scope.vaultId)
+      return true
+    })
+  }
+
+  async getPublicationFile(ref: ClientBookRef, expectedContentId?: string): Promise<Blob> {
     this.assertLocal(ref)
     return this.transaction(['books', 'files'], 'readonly', async (tx) => {
       const book = await this.requireBook(tx, ref)
+      if (expectedContentId !== undefined && book.content?.contentId !== expectedContentId) throw new LocalLibraryError('conflict', 'Publication revision changed')
       const file = await request<Blob | undefined>(tx.objectStore('files').get(book.format === 'txt' ? `publication:${key(ref)}` : key(ref)))
       if (book.deletedAt != null || book.availability !== 'available' || !file) throw new LocalLibraryError('unavailable-content', 'Local publication is unavailable')
       return file

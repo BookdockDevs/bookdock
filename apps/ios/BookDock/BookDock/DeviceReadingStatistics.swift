@@ -15,6 +15,8 @@ enum DeviceReadingStatistics {
     static func make(_ books: [Book], from: String?, to: String?, yearFrom: String?, today: String) -> ArchiveStatsSnapshot {
         var allDaily: [String: Int] = [:]
         var scopedDaily: [String: Int] = [:]
+        var scopedWordsByDate: [String: Double] = [:]
+        var scopedFinishedByDate: [String: Set<String>] = [:]
         var hourly: [Int: (seconds: Int, dates: Set<String>)] = [:]
         var categories: [[String]: (seconds: Int, count: Int)] = [:]
         var tags: [String: (seconds: Int, count: Int)] = [:]
@@ -52,6 +54,9 @@ enum DeviceReadingStatistics {
                     let bucketSeconds = buckets.reduce(0) { $0 + $1.seconds }
                     if inRangeSeconds > 0 && bucketSeconds > 0 {
                         scopedWords = (scopedWords ?? 0) + words * Double(inRangeSeconds) / Double(bucketSeconds)
+                        for bucket in buckets where includes(bucket.date) {
+                            scopedWordsByDate[bucket.date, default: 0] += words * Double(bucket.seconds) / Double(bucketSeconds)
+                        }
                     }
                 } else {
                     allWordCountUnknown = allWordCountUnknown || time.durationSeconds > 0
@@ -64,6 +69,12 @@ enum DeviceReadingStatistics {
                 } ?? false))
             }.count ?? (book.records.status == .finished && unbounded ? 1 : 0)
             if count > 0 { finishedBooks += 1; finishedRounds += count }
+            for round in book.records.rounds ?? [] where round.status == "finished" {
+                guard let end = round.endedAt else { continue }
+                let date = ReaderTime.dateString(end, in: .current)
+                guard includes(date) else { continue }
+                scopedFinishedByDate[date, default: []].insert("device:" + book.id)
+            }
 
             let total = book.records.sessions.reduce(book.undatedSeconds) { $0 + $1.durationSeconds }
             allSeconds += total
@@ -77,7 +88,7 @@ enum DeviceReadingStatistics {
             scopedSeconds += seconds
             byBook.append(.init(bookId: book.id, title: book.title, author: book.author, coverKey: nil,
                 coverPaletteId: nil, coverPaletteKey: book.id, progress: book.records.fraction.map { $0 * 100 },
-                durationSeconds: seconds, days: bookDaily.values.filter { $0 >= 60 }.count, readStatus: book.records.status))
+                durationSeconds: seconds, days: bookDaily.values.filter { $0 >= 60 }.count, readStatus: book.records.status, lastReadDate: bookDaily.keys.max()))
             let category = book.membership?.categoryPath ?? []
             let current = categories[category] ?? (0, 0)
             categories[category] = (current.seconds + seconds, current.count + 1)
@@ -112,7 +123,10 @@ enum DeviceReadingStatistics {
             wordState: wordState(allWords, unknown: allWordCountUnknown),
             undatedDurationSeconds: books.reduce(0) { $0 + $1.undatedSeconds })
         return ArchiveStatsSnapshot(summary: summary,
-            daily: scopedDaily.keys.sorted().map { .init(date: $0, durationSeconds: scopedDaily[$0]!) },
+            daily: Set(scopedDaily.keys).union(scopedFinishedByDate.keys).sorted().map {
+                .init(date: $0, durationSeconds: scopedDaily[$0, default: 0],
+                      totalWordsRead: scopedWordsByDate[$0], finishedBookIds: scopedFinishedByDate[$0]?.sorted() ?? [])
+            },
             yearlyDaily: yearFrom.map { first in
                 allDaily.keys.sorted().filter { (first...today).contains($0) }.map { .init(date: $0, durationSeconds: allDaily[$0]!) }
             } ?? [],
@@ -126,14 +140,78 @@ enum DeviceReadingStatistics {
                 .sorted { ($0.durationSeconds, $0.id) > ($1.durationSeconds, $1.id) })
     }
 
+    private static var pendingEpubCounts: [String: Task<Int?, Never>] = [:]
+
+    nonisolated private static func epubWordCountURL(_ book: DeviceBook) -> URL {
+        book.activePublicationDirectory.appending(component: "epub-word-count-v1.json")
+    }
+
+    static func cacheEpubWordCount(_ book: DeviceBook) async -> Int? {
+        guard book.format == "epub" else { return contentWordCount(book) }
+        if let cached = contentWordCount(book) { return cached }
+        let key = book.content.positionKey
+        if let pending = pendingEpubCounts[key] { return await pending.value }
+        let pending = Task(priority: .utility) { () -> Int? in
+            let directory = book.activePublicationDirectory
+            let staged = DevicePublicationImport(book: book, directory: directory,
+                                                 input: directory.appending(component: "book.epub"),
+                                                 wordCountOnly: true)
+            guard let metadata = try? await PublicationReader.validateImport(staged, normalizeTitle: false),
+                  let count = metadata.wordCount, count >= 0,
+                  let current = try? DeviceLibrary.book(book.id), current.content.positionKey == key,
+                  let data = try? JSONEncoder().encode(count) else { return nil }
+            do {
+                try data.write(to: epubWordCountURL(current), options: .atomic)
+                return count
+            } catch {
+                return nil
+            }
+        }
+        pendingEpubCounts[key] = pending
+        defer { pendingEpubCounts.removeValue(forKey: key) }
+        return await pending.value
+    }
+
+    nonisolated static func contentWordCount(_ book: DeviceBook) -> Int? {
+        if book.format == "epub" {
+            guard let data = try? Data(contentsOf: epubWordCountURL(book)) else { return nil }
+            return try? JSONDecoder().decode(Int.self, from: data)
+        }
+        nonisolated struct Facts: Decodable {
+            struct Chapter: Decodable { let wordCount: Int }
+            let chapters: [Chapter]
+        }
+        guard book.format == "txt",
+              let data = try? Data(contentsOf: book.activePublicationDirectory.appending(component: "txt.json")),
+              let facts = try? JSONDecoder().decode(Facts.self, from: data) else { return nil }
+        return facts.chapters.reduce(0) { $0 + $1.wordCount }
+    }
+
     static func knownWords(in time: ReaderTime, book: Book) -> Double? {
-        guard time.revisionId == book.revision, let count = book.wordCount, count > 0,
-              let coverage = time.coverage, !coverage.isEmpty else { return nil }
+        knownWords(in: time, revision: book.revision, wordCount: book.wordCount)
+    }
+
+    static func knownWords(in time: ReaderTime, revision: String?, wordCount: Int?) -> Double? {
+        guard time.revisionId == revision, let count = wordCount, count > 0 else { return nil }
+        guard let length = progressDelta(in: time, revision: revision) else { return nil }
+        return Double(count) * length
+    }
+
+    static func progressDelta(in time: ReaderTime, revision: String?) -> Double? {
+        guard time.revisionId == revision else { return nil }
+        let coverage: [[Double]]
+        if let captured = time.coverage {
+            coverage = captured
+        } else if let start = time.startFraction, let end = time.endFraction {
+            coverage = [[start, end]]
+        } else {
+            return nil
+        }
         let length = coverage.reduce(0.0) { total, range in
             guard range.count == 2, range[0] >= 0, range[1] <= 1, range[0] < range[1] else { return total }
             return total + range[1] - range[0]
         }
-        return length > 0 ? Double(count) * min(length, 1) : nil
+        return length > 0 ? min(length, 1) : nil
     }
 
     private static let dayCalendar: Calendar = {

@@ -65,9 +65,21 @@ export function mergeReadingSummaries(
 
 /** Duration sums per calendar day. Both halves share the same date axis. */
 export function mergeDaily(remote: ReadingRecordDailyItem[], device: ReadingRecordDailyItem[]): ReadingRecordDailyItem[] {
-  const byDate = new Map<string, number>()
-  for (const item of [...remote, ...device]) byDate.set(item.date, (byDate.get(item.date) ?? 0) + item.durationSeconds)
-  return [...byDate].sort(([a], [b]) => a.localeCompare(b)).map(([date, durationSeconds]) => ({ date, durationSeconds }))
+  const byDate = new Map<string, ReadingRecordDailyItem>()
+  for (const item of [...remote, ...device]) {
+    const current = byDate.get(item.date)
+    if (!current) { byDate.set(item.date, { ...item }); continue }
+    current.durationSeconds += item.durationSeconds
+    if (typeof item.totalWordsRead === 'number') {
+      current.totalWordsRead = (current.totalWordsRead ?? 0) + item.totalWordsRead
+    } else if (current.totalWordsRead === undefined && item.totalWordsRead === null) {
+      current.totalWordsRead = null
+    }
+    if (item.finishedBookIds !== undefined) {
+      current.finishedBookIds = [...new Set([...(current.finishedBookIds ?? []), ...item.finishedBookIds])]
+    }
+  }
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date))
 }
 
 /**

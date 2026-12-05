@@ -336,23 +336,63 @@ function rangeConditions(userId: string, range: { from?: string; to?: string }, 
   )
 }
 
-export async function getDaily(userId: string, range: { from?: string; to?: string }, showHidden = false): Promise<ReadingRecordDailyItem[]> {
+export async function getDaily(userId: string, range: ReadingRange, showHidden = false, includeMetrics = false): Promise<ReadingRecordDailyItem[]> {
   const db = getDb()
+  const hiddenIds = excludedReadingBookVersionIds(db, userId, showHidden)
   const rows = db.select({
     date: readingRecords.date,
     durationSeconds: sql<number>`sum(${readingRecords.durationSeconds})`,
   }).from(readingRecords)
-    .where(rangeConditions(userId, range, excludedReadingBookVersionIds(db, userId, showHidden)))
+    .where(rangeConditions(userId, range, hiddenIds))
     .groupBy(readingRecords.date)
     .orderBy(readingRecords.date)
     .all()
   const daily = new Map(rows.map((row) => [row.date, row.durationSeconds]))
-  const hiddenIds = excludedReadingBookVersionIds(db, userId, showHidden)
   const duration = aggregateDurationFacts(getDurationFacts(userId).filter((fact) => !fact.bookVersionId || !hiddenIds.includes(fact.bookVersionId)), range)
   for (const [date, seconds] of duration.daily) {
     daily.set(date, (daily.get(date) ?? 0) + seconds)
   }
-  return [...daily].sort(([a], [b]) => a.localeCompare(b)).map(([date, durationSeconds]) => ({ date, durationSeconds }))
+  if (!includeMetrics) {
+    return [...daily].sort(([a], [b]) => a.localeCompare(b)).map(([date, durationSeconds]) => ({ date, durationSeconds }))
+  }
+
+  await ensureReadingProjections(userId, showHidden)
+  const words = db.select({
+    date: readingContributions.date,
+    units: sql<number | null>`sum(${readingContributions.wordUnits})`,
+  }).from(readingContributions).where(and(
+    eq(readingContributions.userId, userId),
+    range.from ? gte(readingContributions.date, range.from) : undefined,
+    range.to ? lte(readingContributions.date, range.to) : undefined,
+    hiddenIds.length ? notInArray(readingContributions.bookVersionId, hiddenIds) : undefined,
+  )).groupBy(readingContributions.date).all()
+  const wordsByDate = new Map(words.map(row => [row.date, row.units === null ? null : row.units / READING_WORD_UNITS_SCALE]))
+  const bounds = readingTimestampBounds(range)
+  const completions = db.select({ id: readingRounds.bookVersionId, end: readingRounds.endedAt })
+    .from(readingRounds).where(and(
+      eq(readingRounds.userId, userId),
+      eq(readingRounds.status, 'finished'),
+      bounds.from !== undefined ? gte(readingRounds.endedAt, bounds.from) : undefined,
+      bounds.until !== undefined ? lt(readingRounds.endedAt, bounds.until) : undefined,
+      hiddenIds.length ? notInArray(readingRounds.bookVersionId, hiddenIds) : undefined,
+    )).all()
+  const formatter = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: range.timezone ?? 'UTC', year: 'numeric', month: '2-digit', day: '2-digit',
+  })
+  const finished = new Map<string, Set<string>>()
+  for (const { id, end } of completions) {
+    if (end === null) continue
+    const date = formatter.format(end)
+    const ids = finished.get(date) ?? new Set<string>()
+    ids.add(id)
+    finished.set(date, ids)
+  }
+  return [...new Set([...daily.keys(), ...wordsByDate.keys(), ...finished.keys()])].sort().map(date => ({
+    date,
+    durationSeconds: daily.get(date) ?? 0,
+    totalWordsRead: wordsByDate.get(date) ?? null,
+    finishedBookIds: [...(finished.get(date) ?? [])],
+  }))
 }
 
 /** Hour-of-day distribution from persisted contributions in each record's timezone. */
@@ -377,7 +417,7 @@ export async function getHourly(userId: string, range: { from?: string; to?: str
   }
   return [...hours].sort(([a], [b]) => a - b).map(([hour, { durationSeconds, days }]) => ({ hour, durationSeconds, days: days.size }))
 }
-export async function getByBook(userId: string, range: { from?: string; to?: string }, showHidden = false): Promise<ReadingRecordBookItem[]> {
+export async function getByBook(userId: string, range: { from?: string; to?: string }, showHidden = false, includeMetrics = false): Promise<ReadingRecordBookItem[]> {
   const db = getDb()
   const hiddenIds = excludedReadingBookVersionIds(db, userId, showHidden)
   const totals = db.select({
@@ -418,7 +458,11 @@ export async function getByBook(userId: string, range: { from?: string; to?: str
   const dayBooks = new Set([...dailyByBook.keys(), ...durationByBook.bookDaily.keys()])
   for (const bookId of dayBooks) {
     const row = byBook.get(bookId)
-    if (row) row.days = countReadingDays(dailyByBook.get(bookId), durationByBook.bookDaily.get(bookId))
+    if (!row) continue
+    const nativeDates = dailyByBook.get(bookId)
+    const importedDates = durationByBook.bookDaily.get(bookId)
+    row.days = countReadingDays(nativeDates, importedDates)
+    if (includeMetrics) row.lastReadDate = [...(nativeDates?.keys() ?? []), ...(importedDates?.keys() ?? [])].sort().at(-1)
   }
   totals.sort((a, b) => b.durationSeconds + b.referenceDurationSeconds - a.durationSeconds - a.referenceDurationSeconds)
 

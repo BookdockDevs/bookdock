@@ -38,6 +38,20 @@ describe('combining native reading statistics', () => {
     expect(projection.byTag).toEqual([{ name: 'Read', durationSeconds: 210, bookCount: 1 }])
   })
 
+  it('merges daily word counts and completion identities across native sources', () => {
+    const date = '2026-11-27'
+    const snapshot = (daily: { date: string; durationSeconds: number; totalWordsRead: number; finishedBookIds: string[] }[]) => ({
+      daily, yearlyDaily: [], hourly: [], byBook: [], byCategory: [], byTag: [],
+    })
+    const result = mergeNativeArchiveStats(
+      snapshot([{ date, durationSeconds: 120, totalWordsRead: 340.5, finishedBookIds: ['server'] }]),
+      snapshot([{ date, durationSeconds: 90, totalWordsRead: 139.5, finishedBookIds: ['server', 'device'] }]),
+    )
+    expect(result.daily).toEqual([
+      { date, durationSeconds: 210, totalWordsRead: 480, finishedBookIds: ['server', 'device'] },
+    ])
+  })
+
   it('retains unknown word counts and adds imported undated time without extra dates', () => {
     const remote = { totalSeconds: 80, todaySeconds: 80, totalBooks: 1 }
     const device = { totalSeconds: 160, todaySeconds: 0, totalBooks: 1, undatedDurationSeconds: 160 }

@@ -44,13 +44,60 @@ struct ArchiveStatsDetailView: View {
         }
     }
 
-    struct TrendBucket: Identifiable, Hashable {
+    private enum TrendMetric: String, CaseIterable, Identifiable {
+        case time, words, days, finished
+
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .time: return bookDockText("时长")
+            case .words: return bookDockText("字数")
+            case .days: return bookDockText("阅读天数")
+            case .finished: return bookDockText("读完书籍")
+            }
+        }
+
+        func value(in days: [BookDockServer.ReadingDailyItem]) -> Double? {
+            switch self {
+            case .time: return days.reduce(0) { $0 + Double($1.durationSeconds) / 60 }
+            case .words:
+                let counts = days.compactMap(\.totalWordsRead)
+                return days.isEmpty ? 0 : counts.isEmpty ? nil : counts.reduce(0, +)
+            case .days: return Double(days.filter { $0.durationSeconds >= 60 }.count)
+            case .finished: return Double(Set(days.flatMap { $0.finishedBookIds ?? [] }).count)
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .time: return "clock"
+            case .words: return "text.alignleft"
+            case .days: return "calendar"
+            case .finished: return "checkmark.circle"
+            }
+        }
+
+        func format(_ value: Double) -> String {
+            switch self {
+            case .time: return formatArchiveDuration(Int((value * 60).rounded()))
+            case .words:
+                let words = Int(value.rounded())
+                if words >= 10_000 {
+                    return "\(formatWordCountInTenThousands(words))\(bookDockText("万字"))"
+                }
+                return "\(words.formatted())\(bookDockText("字"))"
+            case .days: return bookDockText("\(Int(value.rounded())) 天")
+            case .finished: return bookDockText("\(Int(value.rounded())) 本")
+            }
+        }
+    }
+
+    private struct TrendBucket: Identifiable {
         let key: String
         let label: String
         let detailLabel: String
-        let seconds: Int
+        let value: Double?
         var id: String { key }
-        var minutes: Double { Double(seconds) / 60.0 }
     }
 
     struct HeatmapDay: Identifiable, Hashable {
@@ -77,6 +124,13 @@ struct ArchiveStatsDetailView: View {
     @State private var loading = false
     @State private var errorMessage: String?
     @State private var selectedTrendKey: String?
+    @State private var trendMetric: TrendMetric = .time
+    @State private var editingCards = false
+    @State private var showingPeriodJump = false
+    @State private var jumpDate = Date()
+    @State private var jumpYear = Calendar.current.component(.year, from: .now)
+    @State private var jumpMonth = Calendar.current.component(.month, from: .now)
+    @State private var comparisonSnapshot: ArchiveStatsSnapshot?
     @State private var selectedHour: Int?
     @State private var selectedHeatmapDay: HeatmapDay?
 
@@ -139,86 +193,63 @@ struct ArchiveStatsDetailView: View {
         selectedHeatmapDay?.dateString ?? (period == .week || period == .month ? selectedTrendBucket?.key : nil)
     }
 
-    private var archiveScope: ArchiveDateScope {
-        if let selectedDay {
-            return ArchiveDateScope(from: selectedDay, to: selectedDay)
-        }
-        let range = dateRange
-        return ArchiveDateScope(from: range.from, to: range.to)
+    private var trendMetrics: [TrendMetric] {
+        period == .year || period == .all ? TrendMetric.allCases : [.time, .words]
     }
 
     private var trendBuckets: [TrendBucket] {
-        let dailyMap = Dictionary(uniqueKeysWithValues: effectiveSnapshot.daily.map { ($0.date, $0.durationSeconds) })
-        let cal = Self.mondayCalendar
-        let range = dateRange
+        let days = effectiveSnapshot.daily
+        let calendar = Self.mondayCalendar
 
         switch period {
         case .week:
-            guard let fromStr = range.from, let start = Self.parseISODay(fromStr) else { return [] }
+            guard let from = dateRange.from, let start = Self.parseISODay(from) else { return [] }
+            let byDate = Dictionary(grouping: days, by: \.date)
             let weekdayLabels = [
                 bookDockText("一"), bookDockText("二"), bookDockText("三"),
                 bookDockText("四"), bookDockText("五"), bookDockText("六"), bookDockText("日")
             ]
             return (0..<7).map { offset in
-                let d = cal.date(byAdding: .day, value: offset, to: start) ?? start
-                let key = Self.isoDay(d)
+                let date = calendar.date(byAdding: .day, value: offset, to: start) ?? start
+                let key = Self.isoDay(date)
                 return TrendBucket(
                     key: key,
                     label: weekdayLabels[offset],
-                    detailLabel: Self.shortMonthDay(d),
-                    seconds: dailyMap[key] ?? 0
+                    detailLabel: Self.shortMonthDay(date),
+                    value: trendMetric.value(in: byDate[key] ?? [])
                 )
             }
-
         case .month:
-            guard let fromStr = range.from, let start = Self.parseISODay(fromStr),
-                  let dayRange = cal.range(of: .day, in: .month, for: start) else { return [] }
-            return dayRange.map { day in
-                let d = cal.date(byAdding: .day, value: day - 1, to: start) ?? start
-                let key = Self.isoDay(d)
+            guard let from = dateRange.from, let to = dateRange.to,
+                  let start = Self.parseISODay(from), let end = Self.parseISODay(to),
+                  let length = calendar.dateComponents([.day], from: start, to: end).day else { return [] }
+            let byDate = Dictionary(grouping: days, by: \.date)
+            return (0...length).compactMap { offset in
+                guard let date = calendar.date(byAdding: .day, value: offset, to: start) else { return nil }
+                let key = Self.isoDay(date)
                 return TrendBucket(
                     key: key,
-                    label: "\(day)",
-                    detailLabel: Self.shortMonthDay(d),
-                    seconds: dailyMap[key] ?? 0
+                    label: String(calendar.component(.day, from: date)),
+                    detailLabel: Self.shortMonthDay(date),
+                    value: trendMetric.value(in: byDate[key] ?? [])
                 )
             }
-
         case .year:
-            let yearPrefix = range.from?.prefix(4) ?? Substring(String(cal.component(.year, from: .now)))
-            var byMonth: [Int: Int] = [:]
-            for item in effectiveSnapshot.daily where item.date.hasPrefix(yearPrefix) {
-                let parts = item.date.split(separator: "-")
-                if parts.count >= 2, let m = Int(parts[1]) {
-                    byMonth[m, default: 0] += item.durationSeconds
-                }
-            }
+            guard let year = dateRange.from?.prefix(4) else { return [] }
+            let byMonth = Dictionary(grouping: days) { String($0.date.prefix(7)) }
             return (1...12).map { month in
-                let key = String(format: "%@-%02d", String(yearPrefix), month)
-                return TrendBucket(
-                    key: key,
-                    label: "\(month)",
-                    detailLabel: bookDockText("\(yearPrefix)年\(month)月"),
-                    seconds: byMonth[month] ?? 0
-                )
+                let key = String(format: "%@-%02d", String(year), month)
+                return TrendBucket(key: key, label: String(month), detailLabel: key,
+                                   value: trendMetric.value(in: byMonth[key] ?? []))
             }
-
         case .all:
-            var byMonth: [String: Int] = [:]
-            for item in effectiveSnapshot.daily {
-                let ym = String(item.date.prefix(7))
-                byMonth[ym, default: 0] += item.durationSeconds
-            }
-            let sortedKeys = byMonth.keys.sorted().suffix(12)
-            return sortedKeys.map { ym in
-                let parts = ym.split(separator: "-")
-                let shortLabel = parts.count == 2 ? "\(Int(parts[1]) ?? 0)月" : ym
-                return TrendBucket(
-                    key: ym,
-                    label: shortLabel,
-                    detailLabel: ym,
-                    seconds: byMonth[ym] ?? 0
-                )
+            let byYear = Dictionary(grouping: days) { String($0.date.prefix(4)) }
+            guard let first = byYear.keys.compactMap({ Int($0) }).min(),
+                  let last = byYear.keys.compactMap({ Int($0) }).max() else { return [] }
+            return (first...last).map { year in
+                let key = String(year)
+                return TrendBucket(key: key, label: key, detailLabel: key,
+                                   value: trendMetric.value(in: byYear[key] ?? []))
             }
         }
     }
@@ -322,7 +353,7 @@ struct ArchiveStatsDetailView: View {
         .navigationTitle(bookDockText("阅读统计"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 if period != .all && periodOffset < 0 {
                     Button(period.currentLabel) {
                         withAnimation(.easeInOut(duration: 0.18)) {
@@ -331,6 +362,20 @@ struct ArchiveStatsDetailView: View {
                     }
                     .font(.subheadline.weight(.medium))
                 }
+                Menu {
+                    Button {
+                        editingCards = true
+                    } label: {
+                        Label(bookDockText("编辑卡片"), systemImage: "square.grid.2x2")
+                    }
+                    Toggle(isOn: $model.appPreferences.archiveSummaryComparison) {
+                        Label(bookDockText("同期对比"), systemImage: "chart.bar.xaxis")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.subheadline.weight(.medium))
+                }
+                .accessibilityLabel(bookDockText("更多"))
             }
         }
         .tint(.primary)
@@ -345,6 +390,15 @@ struct ArchiveStatsDetailView: View {
             daySnapshot = nil
             loadedDayKey = nil
             await loadStats(includeYearly: cachedYearlyDaily.isEmpty, scopeKey: scopeKey)
+        }
+        .sheet(isPresented: $editingCards) { summaryCardEditor }
+        .sheet(isPresented: $showingPeriodJump) { periodJumpSheet }
+        .task {
+            guard !isPreview, await model.cacheArchiveEpubWordCounts(), !Task.isCancelled else { return }
+            await loadStats(includeYearly: cachedYearlyDaily.isEmpty)
+        }
+        .task(id: "\(period.rawValue)-\(periodOffset)-\(model.appPreferences.archiveSummaryComparison)") {
+            await loadComparison()
         }
         .task(id: selectedDay) {
             guard !isPreview else { return }
@@ -368,6 +422,7 @@ struct ArchiveStatsDetailView: View {
             .pickerStyle(.segmented)
             .onChange(of: period) { _, _ in
                 periodOffset = 0
+                if !trendMetrics.contains(trendMetric) { trendMetric = .time }
                 selectedTrendKey = nil
             }
 
@@ -378,15 +433,53 @@ struct ArchiveStatsDetailView: View {
                     } label: {
                         Image(systemName: "chevron.left")
                             .font(.subheadline.weight(.semibold))
-                            .frame(width: 32, height: 28)
+                            .frame(width: 44, height: 36)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
 
                     Spacer()
 
-                    Text(dateRange.title)
-                        .font(.subheadline.weight(.medium).monospacedDigit())
-                        .foregroundStyle(.primary)
+                    if period == .year {
+                        let currentYear = Self.mondayCalendar.component(.year, from: .now)
+                        Menu {
+                            ForEach((currentYear - 10...currentYear).reversed(), id: \.self) { year in
+                                Button("\(year)") {
+                                    periodOffset = year - currentYear
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(dateRange.title)
+                                    .font(.subheadline.weight(.medium).monospacedDigit())
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                        }
+                    } else {
+                        Button {
+                            preparePeriodJump()
+                            showingPeriodJump = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(dateRange.title)
+                                    .font(.subheadline.weight(.medium).monospacedDigit())
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
 
                     Spacer()
 
@@ -395,7 +488,8 @@ struct ArchiveStatsDetailView: View {
                     } label: {
                         Image(systemName: "chevron.right")
                             .font(.subheadline.weight(.semibold))
-                            .frame(width: 32, height: 28)
+                            .frame(width: 44, height: 36)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(periodOffset >= 0)
@@ -406,9 +500,96 @@ struct ArchiveStatsDetailView: View {
         }
     }
 
+    private var periodJumpSheet: some View {
+        let cal = Self.mondayCalendar
+        let now = Date()
+        let currentYear = cal.component(.year, from: now)
+        let currentMonth = cal.component(.month, from: now)
+
+        return NavigationStack {
+            Group {
+                if period == .week {
+                    DatePicker(
+                        "",
+                        selection: $jumpDate,
+                        in: ...now,
+                        displayedComponents: .date
+                    )
+                    .datePickerStyle(.graphical)
+                    .labelsHidden()
+                    .padding(.horizontal)
+                } else {
+                    let maxMonth = jumpYear == currentYear ? currentMonth : 12
+                    HStack(spacing: 0) {
+                        Picker(bookDockText("年份"), selection: $jumpYear) {
+                            ForEach((currentYear - 15)...currentYear, id: \.self) { year in
+                                Text(String(year)).tag(year)
+                            }
+                        }
+                        .pickerStyle(.wheel)
+                        .onChange(of: jumpYear) { _, newYear in
+                            if newYear == currentYear && jumpMonth > currentMonth {
+                                jumpMonth = currentMonth
+                            }
+                        }
+
+                        Picker(bookDockText("月份"), selection: $jumpMonth) {
+                            ForEach(1...maxMonth, id: \.self) { month in
+                                Text(bookDockText("\(month)月")).tag(month)
+                            }
+                        }
+                        .pickerStyle(.wheel)
+                    }
+                    .padding(.horizontal)
+                }
+            }
+            .navigationTitle(period == .week ? bookDockText("选择周") : bookDockText("选择月份"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(bookDockText("取消")) { showingPeriodJump = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(bookDockText("确定")) {
+                        if period == .week {
+                            let startOfThisWeek = cal.dateInterval(of: .weekOfYear, for: now)?.start ?? now
+                            let startOfPickedWeek = cal.dateInterval(of: .weekOfYear, for: jumpDate)?.start ?? jumpDate
+                            let diff = cal.dateComponents([.weekOfYear], from: startOfThisWeek, to: startOfPickedWeek).weekOfYear ?? 0
+                            periodOffset = min(0, diff)
+                        } else if period == .month {
+                            let diff = (jumpYear - currentYear) * 12 + (jumpMonth - currentMonth)
+                            periodOffset = min(0, diff)
+                        }
+                        showingPeriodJump = false
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
+        .presentationDetents(period == .week ? [.medium] : [.height(300)])
+    }
+
+    private func preparePeriodJump() {
+        let cal = Self.mondayCalendar
+        let now = Date()
+        if period == .week {
+            if let from = dateRange.from.flatMap(Self.parseISODay) {
+                jumpDate = min(from, now)
+            } else {
+                jumpDate = now
+            }
+        } else if period == .month {
+            let startOfThisMonth = cal.dateInterval(of: .month, for: now)?.start ?? now
+            let target = cal.date(byAdding: .month, value: periodOffset, to: startOfThisMonth) ?? startOfThisMonth
+            jumpYear = cal.component(.year, from: target)
+            jumpMonth = cal.component(.month, from: target)
+        }
+    }
+
     private var trendChartCard: some View {
-        let rawMaxMinutes = max(1, (trendBuckets.map(\.minutes).max() ?? 0))
-        let yAxisUpper = niceAxisUpperMinutes(rawMaxMinutes)
+        let buckets = trendBuckets
+        let rawMax = max(1, buckets.compactMap(\.value).max() ?? 0)
+        let yAxisUpper = trendMetric == .time ? niceAxisUpperMinutes(rawMax) : ceil(rawMax / 2) * 2
         let yAxisTicks: [Double] = [0, yAxisUpper / 2, yAxisUpper]
 
         return VStack(alignment: .leading, spacing: 14) {
@@ -418,24 +599,46 @@ struct ArchiveStatsDetailView: View {
                         Text(bucket.detailLabel)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        ArchiveDurationHeroText(seconds: bucket.seconds, numberSize: 26, unitSize: 13)
+                        trendHeroValue(value: bucket.value)
                     } else {
-                        Text(period.totalLabel(offset: periodOffset))
+                        Text(trendMetric == .time ? period.totalLabel(offset: periodOffset) : "\(period.totalLabel(offset: periodOffset)) · \(trendMetric.label)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        ArchiveDurationHeroText(seconds: scopedTotalSeconds, numberSize: 26, unitSize: 13)
+                        trendTotalHeroValue
                     }
                 }
 
                 Spacer()
 
-                if loading {
-                    ProgressView()
-                        .controlSize(.small)
+                HStack(spacing: 8) {
+                    if loading {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            let metrics = trendMetrics
+                            if let idx = metrics.firstIndex(of: trendMetric) {
+                                trendMetric = metrics[(idx + 1) % metrics.count]
+                            } else {
+                                trendMetric = .time
+                            }
+                            selectedTrendKey = nil
+                        }
+                    } label: {
+                        Image(systemName: trendMetric.icon)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                            .background(Color(.tertiarySystemFill), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(bookDockText("统计项"))
+                    .accessibilityValue(trendMetric.label)
                 }
             }
 
-            if trendBuckets.allSatisfy({ $0.seconds == 0 }) {
+            if buckets.allSatisfy({ ($0.value ?? 0) == 0 }) {
                 Text(bookDockText("当前周期暂无阅读记录"))
                     .font(.caption)
                     .foregroundStyle(.tertiary)
@@ -443,10 +646,11 @@ struct ArchiveStatsDetailView: View {
                     .frame(height: 150)
             } else {
                 let barWidth: MarkDimension = trendBuckets.count <= 5 ? .fixed(28) : (trendBuckets.count <= 12 ? .fixed(16) : .automatic)
-                Chart(trendBuckets) { bucket in
+                Chart(buckets) { bucket in
+                    if let value = bucket.value {
                     BarMark(
                         x: .value("Period", bucket.key),
-                        y: .value("Minutes", bucket.minutes),
+                        y: .value("Value", value),
                         width: barWidth
                     )
                     .foregroundStyle(
@@ -455,7 +659,9 @@ struct ArchiveStatsDetailView: View {
                             : ArchiveTheme.chartAccent.opacity(0.24)
                     )
                     .cornerRadius(4)
+                    }
                 }
+                .chartXScale(domain: buckets.map(\.key))
                 .chartOverlay { proxy in
                     GeometryReader { geometry in
                         Rectangle()
@@ -500,7 +706,7 @@ struct ArchiveStatsDetailView: View {
                             .foregroundStyle(Color(.separator).opacity(0.6))
                         AxisValueLabel {
                             if let mins = value.as(Double.self) {
-                                Text(formatAxisMinutes(mins))
+                                Text(trendMetric == .time ? formatAxisMinutes(mins) : Int(mins.rounded()).formatted())
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.tertiary)
                             }
@@ -543,100 +749,233 @@ struct ArchiveStatsDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private var trendTotalHeroValue: some View {
+        switch trendMetric {
+        case .time:
+            ArchiveDurationHeroText(seconds: scopedTotalSeconds, numberSize: 26, unitSize: 13)
+        case .words:
+            let words = effectiveSnapshot.summary?.scope?.totalWordsRead ?? (period == .all ? effectiveSnapshot.summary?.totalWordsRead : nil)
+            if let words, words > 0 {
+                ArchiveWordMetricHero(words: words, numberSize: 26, unitSize: 13)
+            } else {
+                Text("—")
+                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                    .foregroundStyle(.secondary)
+            }
+        case .days:
+            ArchiveMetricNumberUnit(number: "\(effectiveSnapshot.summary?.scope?.totalDays ?? 0)", unit: bookDockText("天"), numberSize: 26, unitSize: 13)
+        case .finished:
+            ArchiveMetricNumberUnit(number: "\(effectiveSnapshot.summary?.scope?.finishedBooks ?? 0)", unit: bookDockText("本"), numberSize: 26, unitSize: 13)
+        }
+    }
+
+    @ViewBuilder
+    private func trendHeroValue(value: Double?) -> some View {
+        if let value {
+            switch trendMetric {
+            case .time:
+                ArchiveDurationHeroText(seconds: Int((value * 60).rounded()), numberSize: 26, unitSize: 13)
+            case .words:
+                ArchiveWordMetricHero(words: Int(value.rounded()), numberSize: 26, unitSize: 13)
+            case .days:
+                ArchiveMetricNumberUnit(number: "\(Int(value.rounded()))", unit: bookDockText("天"), numberSize: 26, unitSize: 13)
+            case .finished:
+                ArchiveMetricNumberUnit(number: "\(Int(value.rounded()))", unit: bookDockText("本"), numberSize: 26, unitSize: 13)
+            }
+        } else {
+            Text("—")
+                .font(.system(size: 26, weight: .bold, design: .rounded))
+                .foregroundStyle(.secondary)
+        }
+    }
+
     private var metricsGridCard: some View {
-        let dailyAverage = scopedReadingDays > 0 ? scopedTotalSeconds / scopedReadingDays : 0
+        let preferences = model.appPreferences
+        let cards = preferences.archiveSummaryCardOrder.filter { preferences.enabledArchiveSummaryCards.contains($0) }
+        return ArchiveMetricGrid(items: cards) { card in
+            summaryCard(card)
+        }
+    }
 
-        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-            metricTile(
-                label: bookDockText("阅读天数"),
-                icon: "calendar",
-                accent: ArchiveTheme.amberAccent
-            ) {
-                metricNumberUnit("\(scopedReadingDays)", unit: bookDockText("天"))
+    private func summaryCard(_ card: ArchiveSummaryCard) -> some View {
+        let seconds = detailSnapshot.summary?.scope?.totalSeconds ?? scopedTotalSeconds
+        let peak = detailSnapshot.daily.filter { $0.durationSeconds > 0 }.max { $0.durationSeconds < $1.durationSeconds }
+        let (icon, accent): (String, Color) = {
+            switch card {
+            case .duration: return ("clock.fill", ArchiveTheme.chartAccent)
+            case .days: return ("calendar", ArchiveTheme.amberAccent)
+            case .words: return ("text.alignleft", ArchiveTheme.plumAccent)
+            case .books: return ("book.closed.fill", ArchiveTheme.indigoAccent)
+            case .average: return ("chart.line.uptrend.xyaxis", ArchiveTheme.chartAccent)
+            case .peak: return ("flame.fill", ArchiveTheme.amberAccent)
+            case .streak: return ("bolt.fill", ArchiveTheme.indigoAccent)
+            case .finished: return ("checkmark.circle.fill", ArchiveTheme.plumAccent)
             }
+        }()
 
-            metricTile(
-                label: bookDockText("阅读书籍"),
-                icon: "book.closed.fill",
-                accent: ArchiveTheme.indigoAccent
-            ) {
-                metricNumberUnit("\(scopedBooksCount)", unit: bookDockText("本"))
-            }
-
-            metricTile(
-                label: bookDockText("日均时长"),
-                icon: "clock.fill",
-                accent: ArchiveTheme.chartAccent
-            ) {
-                if scopedReadingDays > 0 {
-                    ArchiveDurationHeroText(seconds: dailyAverage, numberSize: 22, unitSize: 12)
+        return ArchiveMetricTile(label: card.label, icon: icon, accent: accent) {
+            VStack(alignment: .leading, spacing: 3) {
+                switch card {
+                case .duration:
+                    ArchiveDurationHeroText(seconds: seconds, numberSize: 22, unitSize: 12)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                } else {
-                    Text("—")
-                        .font(.system(size: 22, weight: .bold, design: .rounded))
+                case .days:
+                    ArchiveMetricNumberUnit(number: "\(scopedReadingDays)", unit: bookDockText("天"))
+                case .words:
+                    if let words = scopedWordsRead {
+                        ArchiveWordMetricHero(words: words, numberSize: 22, unitSize: 12)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    } else {
+                        Text("—")
+                            .font(.system(size: 22, weight: .bold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                    }
+                case .books:
+                    ArchiveMetricNumberUnit(number: "\(scopedBooksCount)", unit: bookDockText("本"))
+                case .average:
+                    if scopedReadingDays > 0 {
+                        ArchiveDurationHeroText(seconds: seconds / scopedReadingDays, numberSize: 22, unitSize: 12)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    } else {
+                        Text("—")
+                            .font(.system(size: 22, weight: .bold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                    }
+                case .peak:
+                    if let peak {
+                        ArchiveDurationHeroText(seconds: peak.durationSeconds, numberSize: 22, unitSize: 12)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    } else {
+                        Text("—")
+                            .font(.system(size: 22, weight: .bold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                    }
+                case .streak:
+                    ArchiveMetricNumberUnit(number: "\(scopedLongestStreak)", unit: bookDockText("天"))
+                case .finished:
+                    ArchiveMetricNumberUnit(number: "\(detailSnapshot.summary?.scope?.finishedBooks ?? 0)", unit: bookDockText("本"))
+                }
+
+                if let comparison = comparisonText(for: card, currentSeconds: seconds) {
+                    Text(comparison)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
+        }
+    }
 
-            if let words = scopedWordsRead {
-                metricTile(
-                    label: bookDockText("阅读字数"),
-                    icon: "text.alignleft",
-                    accent: ArchiveTheme.plumAccent
-                ) {
-                    if words >= 10_000 {
-                        metricNumberUnit(String(format: "%.1f", Double(words) / 10_000.0), unit: bookDockText("万字"))
-                    } else {
-                        metricNumberUnit("\(words)", unit: bookDockText("字"))
+    private var summaryCardEditor: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(model.appPreferences.archiveSummaryCardOrder) { card in
+                        Toggle(card.label, isOn: Binding(
+                            get: { model.appPreferences.enabledArchiveSummaryCards.contains(card) },
+                            set: { enabled in
+                                if enabled {
+                                    model.appPreferences.enabledArchiveSummaryCards.insert(card)
+                                } else if model.appPreferences.enabledArchiveSummaryCards.count > 1 {
+                                    model.appPreferences.enabledArchiveSummaryCards.remove(card)
+                                }
+                            }
+                        ))
+                    }
+                    .onMove { model.appPreferences.archiveSummaryCardOrder.move(fromOffsets: $0, toOffset: $1) }
+                }
+
+                Section {
+                    Button(bookDockText("恢复默认")) {
+                        model.appPreferences.archiveSummaryCardOrder = ArchiveSummaryCard.defaultOrder
+                        model.appPreferences.enabledArchiveSummaryCards = ArchiveSummaryCard.defaults
                     }
                 }
-            } else {
-                metricTile(
-                    label: bookDockText("最长连续"),
-                    icon: "flame.fill",
-                    accent: ArchiveTheme.amberAccent
-                ) {
-                    metricNumberUnit("\(scopedLongestStreak)", unit: bookDockText("天"))
-                }
             }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle(bookDockText("编辑卡片"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button(bookDockText("完成")) { editingCards = false } }
         }
     }
 
-    private func metricTile<Value: View>(
-        label: String,
-        icon: String,
-        accent: Color,
-        @ViewBuilder value: () -> Value
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center) {
-                Text(label)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 6)
-                Image(systemName: icon)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(accent)
-                    .frame(width: 26, height: 26)
-                    .background(accent.opacity(0.13), in: Circle())
-            }
-            value()
+    private func comparisonText(for card: ArchiveSummaryCard, currentSeconds: Int) -> String? {
+        guard selectedDay == nil, let previous = comparisonSnapshot?.summary?.scope else { return nil }
+        let delta: Int
+        let format: (Int) -> String
+        switch card {
+        case .duration: (delta, format) = (currentSeconds - previous.totalSeconds, formatArchiveDuration)
+        case .days: (delta, format) = (scopedReadingDays - previous.totalDays, { TrendMetric.days.format(Double($0)) })
+        case .books: (delta, format) = (scopedBooksCount - previous.totalBooks, { bookDockText("\($0) 本") })
+        case .average:
+            let currentAverage = scopedReadingDays > 0 ? currentSeconds / scopedReadingDays : 0
+            let previousAverage = previous.totalDays > 0 ? previous.totalSeconds / previous.totalDays : 0
+            (delta, format) = (currentAverage - previousAverage, formatArchiveDuration)
+        case .streak: (delta, format) = (scopedLongestStreak - previous.longestStreak, { TrendMetric.days.format(Double($0)) })
+        case .words:
+            let currentWords: Int? = (currentSeconds == 0 && scopedReadingDays == 0)
+                ? 0
+                : (detailSnapshot.summary?.scope?.wordState == "unknown" ? nil : scopedWordsRead)
+            let previousWords: Int? = (previous.totalSeconds == 0 && previous.totalDays == 0)
+                ? 0
+                : (previous.wordState == "unknown" ? nil : previous.totalWordsRead)
+            guard let current = currentWords, let words = previousWords else { return nil }
+            (delta, format) = (current - words, { TrendMetric.words.format(Double($0)) })
+        case .finished:
+            (delta, format) = ((detailSnapshot.summary?.scope?.finishedBooks ?? 0) - (previous.finishedBooks ?? 0),
+                               { TrendMetric.finished.format(Double($0)) })
+        case .peak: return nil
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        let change = (delta > 0 ? "+" : delta < 0 ? "−" : "") + format(abs(delta))
+        return String(format: bookDockText("较上期 %@"), change)
     }
 
-    private func metricNumberUnit(_ number: String, unit: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 2) {
-            Text(number)
-                .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
-                .foregroundStyle(.primary)
-            Text(unit)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
+    private func loadComparison() async {
+        comparisonSnapshot = nil
+        guard model.appPreferences.archiveSummaryComparison, period != .all else { return }
+        if isPreview {
+            comparisonSnapshot = ArchiveStatsSnapshot(
+                summary: BookDockServer.ReadingSummary(
+                    totalSeconds: 0,
+                    todaySeconds: 0,
+                    totalBooks: 0,
+                    totalDays: 0,
+                    currentStreak: 0,
+                    longestStreak: 0,
+                    scope: BookDockServer.ReadingSummaryScope(
+                        totalSeconds: 15_600,
+                        totalBooks: 2,
+                        totalDays: 4,
+                        longestStreak: 4,
+                        finishedBooks: 0,
+                        totalWordsRead: 98_000
+                    )
+                ),
+                daily: [],
+                yearlyDaily: [],
+                hourly: [],
+                byBook: [],
+                byCategory: [],
+                byTag: []
+            )
+            return
         }
+        guard let from = dateRange.from.flatMap(Self.parseISODay),
+              let to = dateRange.to.flatMap(Self.parseISODay) else { return }
+        let calendar = Self.mondayCalendar
+        let component: Calendar.Component = period == .week ? .weekOfYear : period == .month ? .month : .year
+        guard let start = calendar.date(byAdding: component, value: -1, to: from),
+              let lastPreviousDay = calendar.date(byAdding: .day, value: -1, to: from),
+              let elapsed = calendar.dateComponents([.day], from: from, to: min(to, calendar.startOfDay(for: .now))).day,
+              let matched = calendar.date(byAdding: .day, value: elapsed, to: start) else { return }
+        let end = periodOffset == 0 ? min(matched, lastPreviousDay) : lastPreviousDay
+        let loaded = try? await model.loadArchiveStats(from: Self.isoDay(start), to: Self.isoDay(end), includeYearlyHeatmap: false)
+        guard !Task.isCancelled else { return }
+        comparisonSnapshot = loaded
     }
 
     private var heatmapCard: some View {
@@ -1001,10 +1340,6 @@ struct ArchiveStatsDetailView: View {
                             Text(formatArchiveDuration(row.seconds))
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
-                            Text("\(percent)%")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.tertiary)
-                                .frame(minWidth: 32, alignment: .trailing)
                         }
                         .padding(.vertical, 9)
                         .contentShape(Rectangle())
@@ -1032,14 +1367,20 @@ struct ArchiveStatsDetailView: View {
     }
 
     private var topBooksCard: some View {
-        let topBooks = Array(detailSnapshot.byBook.sorted { $0.durationSeconds > $1.durationSeconds }.prefix(5))
+        let sortedBooks = detailSnapshot.byBook.sorted { lhs, rhs in
+            if lhs.durationSeconds != rhs.durationSeconds { return lhs.durationSeconds > rhs.durationSeconds }
+            if lhs.lastReadDate != rhs.lastReadDate { return (lhs.lastReadDate ?? "") > (rhs.lastReadDate ?? "") }
+            let titleOrder = lhs.title.localizedStandardCompare(rhs.title)
+            return titleOrder == .orderedSame ? lhs.id < rhs.id : titleOrder == .orderedAscending
+        }
+        let topBooks = Array(sortedBooks.prefix(10))
 
         return VStack(alignment: .leading, spacing: 10) {
             Text(bookDockText("书籍时长排行"))
                 .font(.headline)
                 .foregroundStyle(.primary)
 
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
                 ForEach(Array(topBooks.enumerated()), id: \.element.id) { index, item in
                     let entry = archiveEntry(for: item)
                     let subtitle: String? = {
@@ -1050,7 +1391,7 @@ struct ArchiveStatsDetailView: View {
                     }()
 
                     NavigationLink {
-                        BookArchiveView(model: model, entry: entry, allowOpenDetail: true, isPreview: isPreview, scope: archiveScope)
+                        BookArchiveView(model: model, entry: entry, allowOpenDetail: true, isPreview: isPreview)
                     } label: {
                         HStack(spacing: 12) {
                             BookCoverView(book: entry.previewLibraryItem, server: model.server, compact: true, archiveCover: true, importedCoverURL: entry.coverURL)
@@ -1089,6 +1430,36 @@ struct ArchiveStatsDetailView: View {
                         Divider()
                             .padding(.leading, 50)
                     }
+                }
+
+                if sortedBooks.count > 10 {
+                    Divider()
+                        .padding(.leading, 50)
+
+                    NavigationLink {
+                        ArchiveBooksListView(
+                            model: model,
+                            isPreview: isPreview,
+                            scope: ArchiveDateScope(
+                                from: selectedDay ?? dateRange.from,
+                                to: selectedDay ?? dateRange.to
+                            )
+                        )
+                    } label: {
+                        HStack {
+                            Text(bookDockText("查看全部 \(sortedBooks.count) 本"))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.top, 11)
+                        .padding(.bottom, 2)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -1269,16 +1640,19 @@ private extension ArchiveStatsSnapshot {
             AppModel.dayString(daysOffset: offset)
         }
         let sampleWeekDaily: [BookDockServer.ReadingDailyItem] = [
-            .init(date: isoWeek(0), durationSeconds: 2_400),
-            .init(date: isoWeek(1), durationSeconds: 5_400),
-            .init(date: isoWeek(2), durationSeconds: 2_700),
-            .init(date: isoWeek(3), durationSeconds: 4_800),
-            .init(date: isoWeek(4), durationSeconds: 3_600),
+            .init(date: isoWeek(0), durationSeconds: 2_400, totalWordsRead: 16_000),
+            .init(date: isoWeek(1), durationSeconds: 5_400, totalWordsRead: 37_000),
+            .init(date: isoWeek(2), durationSeconds: 2_700, totalWordsRead: 18_500),
+            .init(date: isoWeek(3), durationSeconds: 4_800, totalWordsRead: 32_500, finishedBookIds: ["prev-3"]),
+            .init(date: isoWeek(4), durationSeconds: 3_600, totalWordsRead: 24_000),
         ]
         let sampleYearly: [BookDockServer.ReadingDailyItem] = (-220...0).compactMap { offset in
             let hash = abs((offset * 37 + 13) % 11)
             guard hash > 2 else { return nil }
-            return .init(date: isoToday(offset), durationSeconds: hash * 750)
+            let seconds = hash * 750
+            let words = Double(seconds) * 6.5
+            let finished = offset % 37 == 0 ? ["book-\(abs(offset))"] : nil
+            return .init(date: isoToday(offset), durationSeconds: seconds, totalWordsRead: words, finishedBookIds: finished)
         }
         let sampleHourly: [BookDockServer.ReadingHourlyItem] = [
             .init(hour: 7, durationSeconds: 1_800, days: 2),

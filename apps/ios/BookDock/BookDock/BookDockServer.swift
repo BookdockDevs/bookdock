@@ -248,6 +248,7 @@ final class BookDockServer {
         var undatedDurationSeconds: Int? = nil
         var referenceDurationSeconds: Int? = nil
         var wordState: String? = nil
+        var wordsPartial: Bool? = nil
 
         init(
             totalSeconds: Int,
@@ -285,6 +286,7 @@ final class BookDockServer {
             undatedDurationSeconds = try c.decodeRoundedIntIfPresent(forKey: .undatedDurationSeconds)
             referenceDurationSeconds = try c.decodeRoundedIntIfPresent(forKey: .referenceDurationSeconds)
             wordState = try c.decodeIfPresent(String.self, forKey: .wordState)
+            wordsPartial = try c.decodeIfPresent(Bool.self, forKey: .wordsPartial)
         }
     }
     struct ReadingSummary: Codable {
@@ -356,17 +358,26 @@ final class BookDockServer {
     struct ReadingDailyItem: Codable, Identifiable, Hashable {
         let date: String
         let durationSeconds: Int
+        let totalWordsRead: Double?
+        let progressDelta: Double?
+        let finishedBookIds: [String]?
         var id: String { date }
 
-        init(date: String, durationSeconds: Int) {
+        init(date: String, durationSeconds: Int, totalWordsRead: Double? = nil, progressDelta: Double? = nil, finishedBookIds: [String]? = nil) {
             self.date = date
             self.durationSeconds = durationSeconds
+            self.totalWordsRead = totalWordsRead
+            self.progressDelta = progressDelta
+            self.finishedBookIds = finishedBookIds
         }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             date = try c.decode(String.self, forKey: .date)
             durationSeconds = try c.decodeRoundedInt(forKey: .durationSeconds)
+            totalWordsRead = try c.decodeIfPresent(Double.self, forKey: .totalWordsRead)
+            progressDelta = try c.decodeIfPresent(Double.self, forKey: .progressDelta)
+            finishedBookIds = try c.decodeIfPresent([String].self, forKey: .finishedBookIds)
         }
     }
     struct ReadingHourlyItem: Codable, Identifiable, Hashable {
@@ -390,6 +401,7 @@ final class BookDockServer {
     }
     struct ReadingBookStatItem: Codable, Identifiable, Hashable {
         let bookId: String
+        let lastReadDate: String?
         let title: String
         let author: String?
         let coverKey: String?
@@ -411,9 +423,11 @@ final class BookDockServer {
             progress: Double? = nil,
             durationSeconds: Int,
             days: Int? = nil,
-            readStatus: ReaderReadStatus? = nil
+            readStatus: ReaderReadStatus? = nil,
+            lastReadDate: String? = nil
         ) {
             self.bookId = bookId
+            self.lastReadDate = lastReadDate
             self.title = title
             self.author = author
             self.coverKey = coverKey
@@ -428,6 +442,7 @@ final class BookDockServer {
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             bookId = try c.decode(String.self, forKey: .bookId)
+            lastReadDate = try c.decodeIfPresent(String.self, forKey: .lastReadDate)
             title = try c.decode(String.self, forKey: .title)
             author = try c.decodeIfPresent(String.self, forKey: .author)
             coverKey = try c.decodeIfPresent(String.self, forKey: .coverKey)
@@ -524,14 +539,15 @@ final class BookDockServer {
             let totalSeconds: Int
             let readingDays: Int
             let totalWordsRead: Int?
+            let wordState: String?
             let earliestDate: String?
 
             private enum CodingKeys: String, CodingKey {
-                case sourceAvailable, currentRoundId, rounds, coverage, coverageIntervals, totalSeconds, readingDays, totalWordsRead, earliestDate
+                case sourceAvailable, currentRoundId, rounds, coverage, coverageIntervals, totalSeconds, readingDays, totalWordsRead, wordState, earliestDate
             }
 
             init(sourceAvailable: Bool?, currentRoundId: String?, rounds: [Round], coverage: Double,
-                 coverageIntervals: [[Double]]?, totalSeconds: Int, readingDays: Int, totalWordsRead: Int?, earliestDate: String?) {
+                 coverageIntervals: [[Double]]?, totalSeconds: Int, readingDays: Int, totalWordsRead: Int?, earliestDate: String?, wordState: String? = nil) {
                 self.sourceAvailable = sourceAvailable
                 self.currentRoundId = currentRoundId
                 self.rounds = rounds
@@ -540,6 +556,7 @@ final class BookDockServer {
                 self.totalSeconds = totalSeconds
                 self.readingDays = readingDays
                 self.totalWordsRead = totalWordsRead
+                self.wordState = wordState
                 self.earliestDate = earliestDate
             }
 
@@ -553,6 +570,7 @@ final class BookDockServer {
                 totalSeconds = try c.decodeRoundedInt(forKey: .totalSeconds)
                 readingDays = try c.decode(Int.self, forKey: .readingDays)
                 totalWordsRead = try c.decodeIfPresent(Int.self, forKey: .totalWordsRead)
+                wordState = try c.decodeIfPresent(String.self, forKey: .wordState)
                 earliestDate = try c.decodeIfPresent(String.self, forKey: .earliestDate)
             }
         }
@@ -562,10 +580,11 @@ final class BookDockServer {
             let daily: [ReadingDailyItem]
             let remainingSeconds: Double?
             let totalWordsRead: Int?
+            let wordState: String?
             let referenceDurationSeconds: Int
 
             private enum CodingKeys: String, CodingKey {
-                case totalSeconds, readingDays, daily, remainingSeconds, totalWordsRead, referenceDurationSeconds
+                case totalSeconds, readingDays, daily, remainingSeconds, totalWordsRead, wordState, referenceDurationSeconds
             }
 
             init(from decoder: Decoder) throws {
@@ -575,6 +594,7 @@ final class BookDockServer {
                 daily = try c.decode([ReadingDailyItem].self, forKey: .daily)
                 remainingSeconds = try c.decodeIfPresent(Double.self, forKey: .remainingSeconds)
                 totalWordsRead = try c.decodeIfPresent(Int.self, forKey: .totalWordsRead)
+                wordState = try c.decodeIfPresent(String.self, forKey: .wordState)
                 referenceDurationSeconds = try c.decodeRoundedIntIfPresent(forKey: .referenceDurationSeconds) ?? 0
             }
         }
@@ -1056,16 +1076,20 @@ final class BookDockServer {
     }
 
     func readingSummary(today: String, from: String? = nil, to: String? = nil) async throws -> ReadingSummary {
-        var query = [URLQueryItem(name: "today", value: today)]
+        var query = [URLQueryItem(name: "today", value: today), URLQueryItem(name: "timezone", value: TimeZone.current.identifier)]
         if let from { query.append(URLQueryItem(name: "from", value: from)) }
         if let to { query.append(URLQueryItem(name: "to", value: to)) }
         return try await get(["reading-records", "summary"], query: query)
     }
 
-    func readingDaily(from: String? = nil, to: String? = nil) async throws -> [ReadingDailyItem] {
+    func readingDaily(from: String? = nil, to: String? = nil, includeMetrics: Bool = false) async throws -> [ReadingDailyItem] {
         var query: [URLQueryItem] = []
         if let from { query.append(URLQueryItem(name: "from", value: from)) }
         if let to { query.append(URLQueryItem(name: "to", value: to)) }
+        if includeMetrics {
+            query.append(URLQueryItem(name: "includeMetrics", value: "1"))
+            query.append(URLQueryItem(name: "timezone", value: TimeZone.current.identifier))
+        }
         return try await get(["reading-records", "daily"], query: query)
     }
 
@@ -1077,7 +1101,7 @@ final class BookDockServer {
     }
 
     func readingByBook(from: String? = nil, to: String? = nil) async throws -> [ReadingBookStatItem] {
-        var query: [URLQueryItem] = []
+        var query = [URLQueryItem(name: "includeMetrics", value: "1")]
         if let from { query.append(URLQueryItem(name: "from", value: from)) }
         if let to { query.append(URLQueryItem(name: "to", value: to)) }
         return try await get(["reading-records", "by-book"], query: query)

@@ -12,6 +12,7 @@ import { localEpubProvider } from '../reader/content/local-epub-provider'
 import { publicationBookMetadata, publicationMetadata, readPublicationMetadata } from './publication-metadata'
 import { LocalLibraryRepository } from './repository'
 import { addLocalEpub } from './ingest'
+import { localCatalogOperations } from './catalog'
 import { readPublicationStructure } from './publication-structure'
 
 vi.mock('../reader/content/load-engine', () => ({ loadFoliateEngine: async () => ({}) }))
@@ -44,6 +45,37 @@ describe('local publication metadata', () => {
     expect(added).toMatchObject({ title: 'File title', authors: ['Writer'], catalog: { metadata: { publisher: 'Publisher', language: 'en', languages: ['en', 'zh-CN'], seriesIndex: 0 } } })
     expect(await addLocalEpub(file, 'device', { ...identity, catalog: {} }, repository)).toEqual(added)
     expect(release).toHaveBeenCalledTimes(3)
+  })
+
+  it('caches ingested spine words and backfills an existing book with same-revision reading coverage', async () => {
+    const createDocument = vi.fn(async () => new DOMParser().parseFromString('<html><body>中文 reader <script>ignore me</script></body></html>', 'text/html'))
+    const ignored = vi.fn(async () => new DOMParser().parseFromString('<html><body>skip this page</body></html>', 'text/html'))
+    const release = vi.fn()
+    vi.mocked(localEpubProvider).mockReturnValue({ cacheIdentity: 'content', open: async () => ({
+      book: { sections: [
+        { id: 'one.xhtml', createDocument },
+        { id: 'one.xhtml', createDocument },
+        { id: 'appendix.xhtml', linear: 'no', createDocument: ignored },
+      ] },
+      release,
+    }) })
+    const added = await addLocalEpub(new NativeFile(['new'], 'new.epub') as File, 'device',
+      { bookId: 'new-book', contentId: 'new-content', createdAt: 10 }, repository)
+    expect(added.epubWordCounts).toEqual([{ contentId: 'new-content', wordCount: 3 }])
+
+    await repository.addReadingEntry({ capture: {
+      book: ref, source: 'retroactive', requestId: 'existing', date: '2026-11-07', startedAt: null,
+      durationSeconds: 100, revisionId: 'content', startFraction: 0, endFraction: 1,
+    }, finished: false })
+    const operations = localCatalogOperations(ref.scope, repository)
+    const result = await operations.getReadingProjection()
+    expect(result.summary.totalWordsRead).toBe(3)
+    expect((await repository.getBook(ref)).epubWordCounts).toEqual([{ contentId: 'content', wordCount: 3 }])
+    expect((await operations.getReadingProjection()).summary.totalWordsRead).toBe(3)
+    expect(await repository.saveEpubWordCount(ref, 'stale-revision', 100)).toBe(false)
+    expect(createDocument).toHaveBeenCalledTimes(2)
+    expect(ignored).not.toHaveBeenCalled()
+    expect(release).toHaveBeenCalledTimes(2)
   })
 
   it('projects actual EPUB parser metadata with file provenance and a zero series index', async () => {

@@ -240,6 +240,26 @@ describe('reading-records service', () => {
     expect(byBook[0]).toMatchObject({ title: 'Book Two', author: 'Author B', coverKey: 'covers/b.jpg', durationSeconds: 700 })
   })
 
+  it('includes private daily word counts and distinct completions only when requested', async () => {
+    const date = '2026-07-15'
+    await addReadingTime(ownerId, {
+      bookId, date, durationSeconds: 100, source: 'manual', startFraction: 0.1, endFraction: 0.3,
+    })
+    const finishedAt = Date.parse('2026-07-14T20:00:00Z')
+    for (const [userId, id, ordinal] of [[ownerId, bookId, 4], [ownerId, bookId, 5], [otherId, book2Id, 1]] as const) {
+      db.insert(fullSchema.readingRounds).values({
+        id: createId('round'), userId, bookVersionId: id, ordinal, status: 'finished',
+        startedAt: finishedAt - 1000, endedAt: finishedAt,
+      }).run()
+    }
+    const range = { from: date, to: date, timezone: 'Asia/Shanghai' }
+    expect(await getDaily(ownerId, range)).toEqual([{ date, durationSeconds: 100 }])
+    expect(await getDaily(ownerId, range, false, true)).toEqual([
+      { date, durationSeconds: 100, totalWordsRead: 200, finishedBookIds: [bookId] },
+    ])
+    expect(await getByBook(ownerId, range, false, true)).toMatchObject([{ bookId, lastReadDate: date }])
+  })
+
   it('counts each version once and uses the caller private metadata across multiple libraries', async () => {
     await addReadingTime(ownerId, { bookId, date: '2026-10-03', durationSeconds: 90 })
     const libraryId = createId('lib')

@@ -12,6 +12,7 @@ import { localManualTimer } from './manual-timer'
 import { localTimerCaptureGroup } from './reading-capture-group'
 import { projectLocalReadingBook } from './reading-projection'
 import { localReviewView } from './reviews'
+import { fillLocalEpubWordCount, needsLocalEpubWordCount } from './epub-word-count'
 
 function noteView(note: ClientNote): AnnotationRes {
   return {
@@ -31,10 +32,10 @@ function noteView(note: ClientNote): AnnotationRes {
 
 export async function openLocalReaderSession(ref: ClientBookRef, recordsOnly = false): Promise<LocalReaderSession> {
   const book = await repository.getBook(ref)
-  const blob = recordsOnly ? null : await repository.getPublicationFile(ref)
-  const sourceAvailable = recordsOnly ? await repository.hasPublication(ref) : Boolean(blob)
-  const content = book.content!
+  const content = book.content
   if (!content) throw new LocalLibraryError('storage-unavailable', 'Stored local content identity is missing')
+  const blob = recordsOnly ? null : await repository.getPublicationFile(ref, content.contentId)
+  const sourceAvailable = recordsOnly ? await repository.hasPublication(ref) : Boolean(blob)
   const namespace = `local:${JSON.stringify([ref.scope, ref.bookId, content.contentId])}`
   let state = await repository.getState(ref)
   let coverageRoundId = (await repository.readReadingRounds(ref)).rounds.at(-1)?.id ?? null
@@ -58,17 +59,27 @@ export async function openLocalReaderSession(ref: ClientBookRef, recordsOnly = f
       readFraction: coverageAvailable ? state.coverage?.fraction ?? 0 : 0, updatedAt: state.updatedAt,
     }
   }
-  const readingProjection = async (range?: ReadingRange) => projectLocalReadingBook(await repository.readReadingBookSnapshot(ref), range)
+  const readingProjection = async (range?: ReadingRange) => {
+    const snapshot = await repository.readReadingBookSnapshot(ref)
+    if (needsLocalEpubWordCount(snapshot) && await fillLocalEpubWordCount(repository, snapshot.book)) {
+      return projectLocalReadingBook(await repository.readReadingBookSnapshot(ref), range)
+    }
+    return projectLocalReadingBook(snapshot, range)
+  }
   let saveChain = Promise.resolve()
   const session: LocalReaderSession = {
     content, ref, bookId: ref.bookId, namespace, sourceAvailable, provider: blob ? localEpubProvider(namespace, blob, { cache: true }) : { cacheIdentity: namespace, async open(foliate, signal) {
       if (!sourceAvailable) throw new LocalLibraryError('unavailable-content', 'Source file is unavailable')
       const current = await repository.getBook(ref)
       if (current.content?.contentId !== content.contentId) throw new LocalLibraryError('conflict', 'Publication revision changed')
-      return localEpubProvider(namespace, await repository.getPublicationFile(ref), { cache: true }).open(foliate, signal)
+      return localEpubProvider(namespace, await repository.getPublicationFile(ref, content.contentId), { cache: true }).open(foliate, signal)
     } },
     async getBook() {
-      const current = await repository.getBook(ref)
+      let current = await repository.getBook(ref)
+      if (!recordsOnly && current.content?.contentId === content.contentId && await fillLocalEpubWordCount(repository, current)) {
+        current = await repository.getBook(ref)
+      }
+      if (!recordsOnly && current.content?.contentId !== content.contentId) throw new LocalLibraryError('conflict', 'Publication revision changed')
       if (!recordsOnly && current.availability !== 'available') throw new Error('Local source file was removed')
       const currentState = await repository.getState(ref)
       const settings = await repository.getPreferences(ref)

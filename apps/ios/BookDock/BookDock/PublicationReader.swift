@@ -524,6 +524,7 @@ struct PublicationReader: UIViewRepresentable {
             let tocRule: DeviceTocSelection?
             let replacements: [ReaderReplacementRule]
             let conversionOnly: Bool
+            let wordCountOnly: Bool
             let localArchiveSize: Int?
         }
         let serverSearch = !publication.usingDownload && (try? server?.readingScope(publication.content)) != nil
@@ -548,6 +549,7 @@ struct PublicationReader: UIViewRepresentable {
                           active: active,
                           tocRule: publication.tocRule, replacements: replacementRules ?? publication.replacements,
                           conversionOnly: publication.conversionOnly,
+                          wordCountOnly: publication.wordCountOnly,
                           localArchiveSize: localArchiveSize)
         configuration.userContentController.addUserScript(WKUserScript(
             source: """

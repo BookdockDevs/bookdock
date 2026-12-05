@@ -99,19 +99,17 @@ struct SettingsView: View {
                     }
                 }
 
-                if let status = syncStatus, status.rejected > 0 || status.pending > 0 {
+                if let status = syncStatus, status.rejected > 0 {
                     Button {
                         Task { await runSynchronize() }
                     } label: {
                         HStack {
                             Label {
-                                Text(status.rejected > 0
-                                     ? bookDockText("有 \(status.rejected) 条记录需要处理")
-                                     : bookDockText("有 \(status.pending) 条记录待同步"))
-                                    .foregroundStyle(status.rejected > 0 ? .orange : .primary)
+                                Text(bookDockText("有 \(status.rejected) 条记录需要处理"))
+                                    .foregroundStyle(.orange)
                             } icon: {
-                                Image(systemName: status.rejected > 0 ? "exclamationmark.triangle" : "arrow.triangle.2.circlepath")
-                                    .foregroundStyle(status.rejected > 0 ? .orange : .secondary)
+                                Image(systemName: "exclamationmark.triangle")
+                                    .foregroundStyle(.orange)
                             }
                             Spacer()
                             if syncing {

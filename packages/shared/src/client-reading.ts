@@ -179,7 +179,10 @@ export const clientBookSchema = z.object({
   version: z.number().int().nonnegative(),
   catalog: clientCatalogAttributesSchema.optional(),
   textSource: clientTxtPublicationSchema.optional(),
+  epubWordCounts: z.array(z.object({ contentId: identity, wordCount: z.number().int().nonnegative() })).optional(),
 }).superRefine((book, ctx) => {
+  if (book.epubWordCounts && book.format !== 'epub') ctx.addIssue({ code: 'custom', path: ['epubWordCounts'], message: 'EPUB counts belong to EPUB content' })
+  if (book.epubWordCounts && new Set(book.epubWordCounts.map(({ contentId }) => contentId)).size !== book.epubWordCounts.length) ctx.addIssue({ code: 'custom', path: ['epubWordCounts'], message: 'Content word counts must be unique' })
   if (book.textSource && book.format !== 'txt') ctx.addIssue({ code: 'custom', path: ['textSource'], message: 'TXT publication belongs to TXT content' })
   if (book.content && !sameClientBook(book.content.book, book.ref)) ctx.addIssue({ code: 'custom', path: ['content'], message: 'Content must belong to the same book' })
 })

@@ -453,39 +453,66 @@ struct ReaderSelectionBubble: View {
 
     var body: some View {
         GeometryReader { geo in
-            let target = resolvedPosition(in: geo.size)
-            VStack(spacing: 8) {
-                if showsStyleBar {
-                    styleBarContent
-                        .transition(.scale(scale: 0.92).combined(with: .opacity))
+            let maxWidth = max(0, geo.size.width - 24)
+            let placement = resolvedPlacement(in: geo.size, safeAreaInsets: geo.safeAreaInsets, maxWidth: maxWidth)
+            ZStack(alignment: .topLeading) {
+                VStack(spacing: 8) {
+                    if placement.placedBelow {
+                        fittedBubbleContent(maxWidth: maxWidth)
+                        if showsStyleBar {
+                            fittedStyleBarContent(maxWidth: maxWidth)
+                                .transition(.scale(scale: 0.92).combined(with: .opacity))
+                        }
+                    } else {
+                        if showsStyleBar {
+                            fittedStyleBarContent(maxWidth: maxWidth)
+                                .transition(.scale(scale: 0.92).combined(with: .opacity))
+                        }
+                        fittedBubbleContent(maxWidth: maxWidth)
+                    }
                 }
-                fittedBubbleContent(maxWidth: max(0, geo.size.width - 24))
-            }
-            .background {
-                GeometryReader { proxy in
-                    Color.clear.preference(key: SelectionBubbleSizeKey.self, value: proxy.size)
+                .frame(maxWidth: maxWidth)
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: SelectionBubbleSizeKey.self, value: proxy.size)
+                    }
                 }
-            }
-            .onPreferenceChange(SelectionBubbleSizeKey.self) { newSize in
-                if newSize != .zero {
-                    bubbleSize = newSize
+                .onPreferenceChange(SelectionBubbleSizeKey.self) { newSize in
+                    if newSize != .zero {
+                        bubbleSize = newSize
+                    }
                 }
+                .animation(.snappy(duration: 0.18), value: showsStyleBar)
+                .offset(x: placement.origin.x, y: placement.origin.y)
             }
-            .animation(.snappy(duration: 0.18), value: showsStyleBar)
-            .position(x: target.x, y: target.y)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
 
     @ViewBuilder
     private func fittedBubbleContent(maxWidth: CGFloat) -> some View {
         ViewThatFits(in: .horizontal) {
-            bubbleContent
+            bubbleButtonsRow
             ScrollView(.horizontal, showsIndicators: false) {
-                bubbleContent
+                bubbleButtonsRow
             }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .frame(maxWidth: maxWidth)
-            .clipShape(Capsule())
         }
+        .readerGlass(in: Capsule())
+    }
+
+    @ViewBuilder
+    private func fittedStyleBarContent(maxWidth: CGFloat) -> some View {
+        ViewThatFits(in: .horizontal) {
+            styleBarRow
+            ScrollView(.horizontal, showsIndicators: false) {
+                styleBarRow
+            }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .frame(maxWidth: maxWidth)
+        }
+        .readerGlass(in: Capsule())
     }
 
     private func bubbleIconButton(
@@ -500,7 +527,7 @@ struct ReaderSelectionBubble: View {
             Image(systemName: systemImage)
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(tint)
-                .frame(width: 36, height: 36)
+                .frame(width: 34, height: 34)
                 .background(active ? Color.primary.opacity(0.10) : Color.clear, in: Circle())
                 .contentShape(Circle())
         }
@@ -509,54 +536,49 @@ struct ReaderSelectionBubble: View {
         .accessibilityLabel(bookDockText(label))
     }
 
-    private var bubbleContent: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 2) {
+    private var bubbleButtonsRow: some View {
+        HStack(spacing: 2) {
+            if existingMark != nil, let onDelete {
+                bubbleIconButton(systemImage: "trash", label: "删除划线", tint: .red, role: .destructive, action: onDelete)
+            } else {
                 bubbleIconButton(
                     systemImage: "highlighter",
                     label: "划线",
                     tint: showsStyleBar ? Color.accentColor : .primary,
                     active: showsStyleBar
                 ) {
-                    if existingMark == nil {
-                        showStyleBar = true
-                    }
+                    showStyleBar = true
                     commitHighlight(style: selectedStyle, color: selectedColor)
                 }
-
-                bubbleIconButton(systemImage: "lightbulb", label: "想法", action: onNote)
-                bubbleIconButton(systemImage: "doc.on.doc", label: "复制", action: onCopy)
-
-                if let onSearch {
-                    bubbleIconButton(systemImage: "magnifyingglass", label: "搜索", action: onSearch)
-                }
-                if let onTranslate {
-                    bubbleIconButton(systemImage: "character.bubble", label: "翻译", action: onTranslate)
-                }
-                if let onAskAI {
-                    bubbleIconButton(systemImage: "sparkles", label: "AI", action: onAskAI)
-                }
-                if let onSpeak {
-                    bubbleIconButton(systemImage: "speaker.wave.2", label: "朗读", action: onSpeak)
-                }
-                if let onShare {
-                    bubbleIconButton(systemImage: "square.and.arrow.up", label: "分享", action: onShare)
-                }
-                if let onReplace {
-                    bubbleIconButton(systemImage: "arrow.left.arrow.right", label: "替换", action: onReplace)
-                }
-                if existingMark != nil, let onDelete {
-                    bubbleIconButton(systemImage: "trash", label: "删除", tint: .red, role: .destructive, action: onDelete)
-                }
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
+
+            bubbleIconButton(systemImage: "lightbulb", label: "想法", action: onNote)
+            bubbleIconButton(systemImage: "doc.on.doc", label: "复制", action: onCopy)
+
+            if let onSearch {
+                bubbleIconButton(systemImage: "magnifyingglass", label: "搜索", action: onSearch)
+            }
+            if let onTranslate {
+                bubbleIconButton(systemImage: "character.bubble", label: "翻译", action: onTranslate)
+            }
+            if let onAskAI {
+                bubbleIconButton(systemImage: "sparkles", label: "AI", action: onAskAI)
+            }
+            if let onSpeak {
+                bubbleIconButton(systemImage: "speaker.wave.2", label: "朗读", action: onSpeak)
+            }
+            if let onShare {
+                bubbleIconButton(systemImage: "square.and.arrow.up", label: "分享", action: onShare)
+            }
+            if let onReplace {
+                bubbleIconButton(systemImage: "arrow.left.arrow.right", label: "替换", action: onReplace)
+            }
         }
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        .readerGlass(in: Capsule())
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
     }
 
-    private var styleBarContent: some View {
+    private var styleBarRow: some View {
         HStack(spacing: 8) {
             HStack(spacing: 4) {
                 ForEach(ReaderHighlightStyle.allCases) { style in
@@ -587,7 +609,7 @@ struct ReaderSelectionBubble: View {
             Divider()
                 .frame(height: 18)
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 ForEach(ReaderHighlightColor.allCases) { item in
                     let active = selectedColor == item
                     Button {
@@ -609,9 +631,8 @@ struct ReaderSelectionBubble: View {
                 }
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .readerGlass(in: Capsule())
     }
 
     private func commitHighlight(style: ReaderHighlightStyle, color: ReaderHighlightColor) {
@@ -626,25 +647,45 @@ struct ReaderSelectionBubble: View {
         onHighlight(style, color)
     }
 
-    private func resolvedPosition(in size: CGSize) -> CGPoint {
-        let measuredHalfWidth = bubbleSize.width > 0 ? bubbleSize.width / 2 : (showsStyleBar ? 160 : 150)
-        let halfWidth = min(measuredHalfWidth, max(0, (size.width - 24) / 2))
-        let safeMinX = halfWidth + 12
-        let safeMaxX = max(safeMinX, size.width - halfWidth - 12)
-        let measuredHalfHeight = bubbleSize.height > 0 ? bubbleSize.height / 2 : (showsStyleBar ? 48 : 22)
-        let extraHeight: CGFloat = showsStyleBar ? 24 : 0
+    private func resolvedPlacement(
+        in size: CGSize,
+        safeAreaInsets: EdgeInsets,
+        maxWidth: CGFloat
+    ) -> (origin: CGPoint, placedBelow: Bool) {
+        let bubbleWidth = min(maxWidth, bubbleSize.width > 0 ? bubbleSize.width : min(maxWidth, 334))
+        let bubbleHeight = bubbleSize.height > 0 ? bubbleSize.height : (showsStyleBar ? 92 : 42)
+        let horizontalMargin: CGFloat = 12
+        let minX = horizontalMargin
+        let maxX = max(minX, size.width - horizontalMargin - bubbleWidth)
+        let safeTop: CGFloat = 52
+        let safeBottom = max(safeTop + bubbleHeight, size.height - 24)
 
         guard let rect, rect.width > 0 || rect.height > 0 else {
-            return CGPoint(x: size.width / 2, y: max(110, size.height * 0.42))
+            let x = max(minX, min(maxX, (size.width - bubbleWidth) / 2))
+            let y = max(safeTop, min(safeBottom - bubbleHeight, size.height * 0.42 - bubbleHeight / 2))
+            return (CGPoint(x: x, y: y), false)
         }
 
-        let clampedX = min(max(rect.midX, safeMinX), safeMaxX)
-        let aboveY = rect.minY - 12 - measuredHalfHeight
-        let belowY = rect.maxY + 12 + measuredHalfHeight
-        let minTopY: CGFloat = 60 + measuredHalfHeight
-        let maxBottomY = max(minTopY, size.height - 80 - measuredHalfHeight - extraHeight)
-        let y = aboveY >= minTopY ? aboveY : min(maxBottomY, belowY)
-        return CGPoint(x: clampedX, y: y)
+        let localMinY = rect.minY - safeAreaInsets.top
+        let localMaxY = rect.maxY - safeAreaInsets.top
+        let x = max(minX, min(maxX, rect.midX - safeAreaInsets.leading - bubbleWidth / 2))
+        let gap: CGFloat = 10
+        let aboveTop = localMinY - gap - bubbleHeight
+        if aboveTop >= safeTop {
+            return (CGPoint(x: x, y: aboveTop), false)
+        }
+
+        let belowTop = localMaxY + gap
+        if belowTop + bubbleHeight <= safeBottom {
+            return (CGPoint(x: x, y: belowTop), true)
+        }
+
+        let spaceAbove = localMinY - safeTop
+        let spaceBelow = safeBottom - localMaxY
+        if spaceAbove >= spaceBelow {
+            return (CGPoint(x: x, y: safeTop), false)
+        }
+        return (CGPoint(x: x, y: max(safeTop, safeBottom - bubbleHeight)), true)
     }
 }
 

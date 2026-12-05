@@ -27,10 +27,13 @@ export function localCatalogBookView(book: ClientCatalogEntry['book'], state: Cl
 }
 
 export function localCatalogDetailView(book: ClientCatalogEntry['book'], state: ClientReadingState | null, organization: ClientOrganization, settings: Record<string, unknown>): ClientLibraryDetailView {
+  const wordCount = book.textSource
+    ? book.textSource.chapters.reduce((sum, chapter) => sum + chapter.wordCount, 0)
+    : book.epubWordCounts?.find(count => count.contentId === book.content?.contentId)?.wordCount
   return {
     ...localCatalogBookView(book, state, organization),
     revisionId: book.content?.contentId,
-    meta: { ...(book.catalog?.metadata ? { bookmeta: book.catalog.metadata } : {}), ...(book.textSource?.ruleSelection ? { customTocPatterns: book.textSource.ruleSelection.patterns ?? undefined, tocRuleId: book.textSource.ruleSelection.patterns ? 'custom' : undefined, tocRuleLabel: book.textSource.ruleSelection.label ?? undefined, tocRuleAuto: book.textSource.ruleSelection.auto } : {}), ...(book.textSource ? { wordCount: book.textSource.chapters.reduce((sum, chapter) => sum + chapter.wordCount, 0) } : {}) },
+    meta: { ...(book.catalog?.metadata ? { bookmeta: book.catalog.metadata } : {}), ...(book.textSource?.ruleSelection ? { customTocPatterns: book.textSource.ruleSelection.patterns ?? undefined, tocRuleId: book.textSource.ruleSelection.patterns ? 'custom' : undefined, tocRuleLabel: book.textSource.ruleSelection.label ?? undefined, tocRuleAuto: book.textSource.ruleSelection.auto } : {}), ...(wordCount !== undefined ? { wordCount } : {}) },
     tags: book.catalog?.tags ?? [],
     readerSettings: migrateLegacyReaderBookSettings(readerBookSettingsSchema.catch({}).parse(settings)),
     clientPresetBinding: clientPresetBindingSchema.nullable().parse(settings.presetBinding ?? null),

@@ -211,7 +211,7 @@ struct BookDetailView: View {
         let wordCount = isSharedBook ? book.serverBook?.sharedWordCount : serverDetail?.wordCount
         if let words = wordCount ?? previewWordCount, words > 0 {
             let formatted = words >= 10_000
-                ? String(format: "%.1f万字", Double(words) / 10_000)
+                ? "\(formatWordCountInTenThousands(words))万字"
                 : "\(words)\(bookDockText("字"))"
             items.append(MetricItem(
                 id: "words",

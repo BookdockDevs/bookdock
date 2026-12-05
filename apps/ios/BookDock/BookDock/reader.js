@@ -1,6 +1,6 @@
 import './foliate-js/reader-entry.js'
 import * as CFI from './foliate-js/epubcfi.js'
-import { AutoReadingController, buildTxtFileMetadataSource, convertPublicationText, createHistoryAutoHide, createJumpHistory, getChineseConverter, getProgressRestoreTarget, indexEpubEntries, isLightCssColor, manualHighlightOptions, markEpubChapterTitle, openNativeReaderContent, prepareLocalTxt, publicationMetadata, resolveNativeAppearancePatch, resolveNativeReadingTheme, securePublicationMarkup } from './reader-core.js'
+import { AutoReadingController, buildTxtFileMetadataSource, convertPublicationText, countEpubWords, createHistoryAutoHide, createJumpHistory, getChineseConverter, getProgressRestoreTarget, indexEpubEntries, isLightCssColor, manualHighlightOptions, markEpubChapterTitle, openNativeReaderContent, prepareLocalTxt, publicationMetadata, resolveNativeAppearancePatch, resolveNativeReadingTheme, securePublicationMarkup } from './reader-core.js'
 import { bookmarkContext, BOOKMARK_CONTEXT_MAX_LENGTH, defaultBookmarkTitle, findCurrentBookmark } from './reader-core.js'
 import { createReaderAppearance } from './reader-appearance.js'
 import { createEpubChapterMetrics } from './reader-core.js'
@@ -8,6 +8,7 @@ import { ttsBoundaryRange } from './reader-core.js'
 import { applyReplacementsWithWorker, applyTitleReplacementsWithWorker } from './reader-core.js'
 import { transformEpubMarkup, transformEpubStylesheet, sanitizeCleanReadingMarkup, shouldSkipCleanReadingResource } from './reader-core.js'
 import { READER_SEARCH_RESULT_LIMIT, createExcerptBuilder, findMatches, findUniqueQuoteRange, prepareSearchDocument, pushSearchTerm, readerSearchEventSchema, readerSearchRequestSchema } from './reader-core.js'
+import { createTextCache } from './reader-core.js'
 
 const reader = document.querySelector('foliate-view')
 reader.setAttribute('touch-annotation-hit-area', '')
@@ -640,6 +641,7 @@ function createFootnoteOverlay(onJumpToHref) {
 function archiveSource(archive) {
   return archive.getEntries().then(zipEntries => {
     const entries = indexEpubEntries(zipEntries)
+    const textCache = createTextCache()
     const read = async (name, writer) => {
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), 30_000)
@@ -651,7 +653,13 @@ function archiveSource(archive) {
     }
     return {
       entries: [...entries.values()],
-      loadText: name => read(name, new TextWriter()),
+      async loadText(name) {
+        const cached = textCache.get(name)
+        if (cached !== undefined) return cached
+        const text = await read(name, new TextWriter())
+        if (text !== null) textCache.set(name, text)
+        return text
+      },
       loadBlob: (name, type) => read(name, new BlobWriter(type)),
       getSize: name => entries.get(name)?.uncompressedSize ?? 0,
     }
@@ -743,6 +751,11 @@ async function loadPublication() {
     return
   }
   book = await new EPUB(source).init()
+  if (window.publicationInput.wordCountOnly) {
+    const wordCount = await countEpubWords(book)
+    await send('validated', { metadata: { wordCount } })
+    return
+  }
   if (remote) book.transformTarget.addEventListener('load', ({ detail }) => {
     const url = remote.nativeMediaTarget(detail.href)
     if (url) detail.url = url
@@ -1078,7 +1091,8 @@ async function loadPublication() {
     const cfi = value.slice(0, separator)
     const annotationId = value.slice(separator + 1)
     const document = range.startContainer.ownerDocument
-    const box = hitRect ?? range.getBoundingClientRect()
+    const rangeBox = range.getBoundingClientRect()
+    const box = (rangeBox && (rangeBox.width > 0 || rangeBox.height > 0)) ? rangeBox : hitRect
     const frame = document?.defaultView?.frameElement?.getBoundingClientRect?.()
     const rect = box ? {
       x: (frame ? frame.left : 0) + box.left,
@@ -1169,13 +1183,23 @@ async function loadPublication() {
   reader.renderer.style.setProperty('--bd-tts-word-highlight', '#4282cf')
   const layout = await appearance.apply(window.publicationInput.appearance, false)
   if (layout) await send('appearance-layout', { layout })
+  reader.renderer.setPageBufferActive?.(prefetchActive && !document.hidden)
   let sectionLoadGeneration
+  let sectionLoadTimer
+  let sectionLoadingVisible = false
   let failedNavigation
   let publicationReady = false
+  window.addEventListener('pagehide', () => clearTimeout(sectionLoadTimer), { once: true })
   reader.renderer.addEventListener('cover-load', ({ detail: { index, generation, state, cover } }) => {
     if (state === 'loading') {
       sectionLoadGeneration = generation
-      void send('section-loading', { loading: true, cover }).catch(() => {})
+      clearTimeout(sectionLoadTimer)
+      const showLoading = () => {
+        sectionLoadingVisible = true
+        void send('section-loading', { loading: true, cover }).catch(() => {})
+      }
+      if (!publicationReady || sectionLoadingVisible) showLoading()
+      else sectionLoadTimer = setTimeout(showLoading, 350)
       return
     }
     if (generation !== sectionLoadGeneration) return
@@ -1185,7 +1209,11 @@ async function loadPublication() {
     }
     if (state === 'finished') {
       sectionLoadGeneration = undefined
-      void send('section-loading', { loading: false }).catch(() => {})
+      clearTimeout(sectionLoadTimer)
+      if (sectionLoadingVisible) {
+        sectionLoadingVisible = false
+        void send('section-loading', { loading: false }).catch(() => {})
+      }
     }
   })
   const progress = getProgressRestoreTarget(window.publicationInput.progress)
@@ -1518,7 +1546,9 @@ async function loadPublication() {
 }
 
 function schedulePrefetch() {
-  if (prefetchActive && !document.hidden) nextSection?.schedule(reader.lastLocation?.section?.current)
+  const active = prefetchActive && !document.hidden
+  reader.renderer?.setPageBufferActive?.(active)
+  if (active) nextSection?.schedule(reader.lastLocation?.section?.current)
   else nextSection?.cancel()
 }
 

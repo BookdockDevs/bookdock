@@ -71,7 +71,7 @@ struct ArchiveBooksListView: View {
                         LazyVStack(spacing: 0) {
                             ForEach(visible) { entry in
                                 NavigationLink {
-                                    BookArchiveView(model: model, entry: entry, isPreview: isPreview, scope: query.scope)
+                                    BookArchiveView(model: model, entry: entry, isPreview: isPreview)
                                 } label: {
                                     ArchiveBookRowView(entry: entry, server: model.server)
                                 }

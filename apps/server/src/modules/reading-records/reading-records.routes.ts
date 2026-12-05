@@ -131,7 +131,7 @@ readingRecordsRoutes.get('/daily', async (c) => {
   if (!parsed.success) {
     return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid range', details: parsed.error.flatten() } }, 400)
   }
-  const items = await getDaily(user.id, parsed.data, c.req.query('showHidden') === '1')
+  const items = await getDaily(user.id, parsed.data, c.req.query('showHidden') === '1', c.req.query('includeMetrics') === '1')
   return c.json({ data: items })
 })
 
@@ -142,7 +142,7 @@ readingRecordsRoutes.get('/by-book', async (c) => {
   if (!parsed.success) {
     return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid range', details: parsed.error.flatten() } }, 400)
   }
-  const items = await getByBook(user.id, parsed.data, c.req.query('showHidden') === '1')
+  const items = await getByBook(user.id, parsed.data, c.req.query('showHidden') === '1', c.req.query('includeMetrics') === '1')
   return c.json({ data: items })
 })
 

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Native page buffer</title>
+<output id="result">Running</output>
+<div id="host" style="width: 390px; height: 640px"></div>
+<script type="module">
+import '/foliate-js/paginator.js'
+
+const waitUntil = async (predicate, describe) => {
+    const deadline = performance.now() + 3000
+    while (!predicate()) {
+        if (performance.now() > deadline) throw new Error(`Timed out waiting for ${describe()}`)
+        await new Promise(resolve => setTimeout(resolve, 20))
+    }
+}
+const assert = (condition, message) => {
+    if (!condition) throw new Error(message)
+}
+
+async function exercise(direction, interruptWarmup, vertical = false) {
+    const renderer = document.createElement('foliate-paginator')
+    renderer.setAttribute('flow', 'paginated')
+    renderer.setAttribute('max-column-count', '1')
+    renderer.setAttribute('page-surfaces', '')
+    renderer.style.cssText = 'width: 100%; height: 100%'
+    document.querySelector('#host').append(renderer)
+    const urls = []
+    let aborted = false
+    const loads = [0, 0, 0, 0, 0]
+    const sections = loads.map((_, index) => {
+        const paragraphs = Array.from({ length: 28 }, (_, line) =>
+            `<p>Chapter ${index}, paragraph ${line}. ${'Reading content. '.repeat(5)}</p>`).join('')
+        const writingMode = vertical ? 'writing-mode: vertical-rl' : ''
+        const text = `<!doctype html><html dir="${direction}"><title>Chapter ${index}</title><body style="${writingMode}">${paragraphs}</body></html>`
+        const url = URL.createObjectURL(new Blob([text], { type: 'text/html' }))
+        urls.push(url)
+        return {
+            size: text.length,
+            load: signal => {
+                loads[index]++
+                if (interruptWarmup && index === 1 && loads[index] === 1) {
+                    return new Promise((_, reject) => signal.addEventListener('abort', () => {
+                        aborted = true
+                        reject(signal.reason)
+                    }, { once: true }))
+                }
+                return url
+            },
+            loadContent: () => text,
+        }
+    })
+    const visibleIndexes = () => renderer.getContents().map(({ index }) => index).join(',')
+    const waitForBuffer = expected => waitUntil(
+        () => visibleIndexes() === expected,
+        () => `${expected} in ${direction}, got ${visibleIndexes()} with loads ${loads}`,
+    )
+    try {
+        renderer.setPageBufferActive(false)
+        renderer.open({ sections, dir: direction })
+        await renderer.goTo({ index: 2, anchor: 0 })
+        assert(loads.join(',') === '0,0,1,0,0', 'Initial navigation depended on adjacent sections')
+        renderer.setPageBufferActive(true)
+        if (interruptWarmup) {
+            await waitUntil(() => loads[1] === 1, () => `backward warmup, got loads ${loads}`)
+            await renderer.prev()
+            assert(aborted && loads[1] === 2, 'The user turn did not take priority over a stalled warmup')
+        } else {
+            await waitForBuffer('1,2,3')
+            assert(renderer.primaryIndex === 2 && renderer.page === 0, 'Prepending moved the current page')
+            await renderer.prev()
+            assert(loads[1] === 1, 'Backward turn reloaded a prepared section')
+        }
+        assert(renderer.primaryIndex === 1 && renderer.page === renderer.pages - 1,
+            `Backward turn landed on section ${renderer.primaryIndex}, page ${renderer.page}/${renderer.pages}`)
+        await renderer.next()
+        assert(renderer.primaryIndex === 2 && renderer.page === 0 && loads[2] === 1,
+            'Turning forward did not reuse the original page')
+        await waitForBuffer('1,2,3')
+        await renderer.goTo({ index: 2, anchor: 1 })
+        await renderer.next()
+        assert(renderer.primaryIndex === 3 && renderer.page === 0, 'Forward turn skipped the prepared section')
+        await waitForBuffer('2,3,4')
+        await renderer.prev()
+        assert(renderer.primaryIndex === 2 && renderer.page === renderer.pages - 1,
+            'Evicting a distant section changed the backward destination')
+        renderer.style.width = '340px'
+        renderer.style.height = '560px'
+        renderer.render()
+        assert(renderer.primaryIndex === 2 && renderer.page >= 0 && renderer.page < renderer.pages,
+            'Resizing moved away from the active chapter')
+    } finally {
+        renderer.destroy()
+        renderer.remove()
+        urls.forEach(url => URL.revokeObjectURL(url))
+    }
+}
+
+const result = document.querySelector('#result')
+try {
+    await exercise('ltr', false)
+    await exercise('rtl', false)
+    await exercise('ltr', false, true)
+    await exercise('ltr', true)
+    result.textContent = 'PASS: adjacent pages, eviction, and foreground turns'
+} catch (error) {
+    result.textContent = `FAIL: ${error.message}\n${error.stack ?? ''}`
+}
+</script>

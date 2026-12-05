@@ -335,6 +335,7 @@ struct ArchiveBookDetailData {
     var nextSessionCursor: String? = nil
     var remainingSeconds: Int? = nil
     var totalWordsRead: Int? = nil
+    var wordState: String? = nil
     var referenceDurationSeconds = 0
     var earliestDate: String? = nil
     var deviceReview: DeviceBookReview? = nil
@@ -1388,7 +1389,7 @@ final class AppModel {
         guard let connection = server else { return local }
         do {
             async let summaryTask = connection.readingSummary(today: today, from: from, to: to)
-            async let dailyTask = connection.readingDaily(from: from, to: to)
+            async let dailyTask = connection.readingDaily(from: from, to: to, includeMetrics: true)
             async let hourlyTask = connection.readingHourly(from: from, to: to)
             async let byBookTask = connection.readingByBook(from: from, to: to)
             async let byCategoryTask = connection.readingByCategory(from: from, to: to)
@@ -1403,6 +1404,18 @@ final class AppModel {
             guard server === connection, !Task.isCancelled else { throw CancellationError() }
             return local
         }
+    }
+
+    func cacheArchiveEpubWordCounts() async -> Bool {
+        let books = (try? deviceBooksInArchive()) ?? deviceBooks
+        var changed = false
+        for book in books where book.format == "epub" && DeviceReadingStatistics.contentWordCount(book) == nil {
+            if Task.isCancelled { return changed }
+            guard let records = try? DeviceReadingRecords(content: book.content).load(),
+                  !records.sessions.isEmpty else { continue }
+            if await DeviceReadingStatistics.cacheEpubWordCount(book) != nil { changed = true }
+        }
+        return changed
     }
 
     private func localDailyReading(from: String?, to: String?) -> [BookDockServer.ReadingDailyItem] {
@@ -1424,19 +1437,9 @@ final class AppModel {
     }
 
     private func deviceStatisticsBook(_ book: DeviceBook, _ records: ReaderDeviceRecords) -> DeviceReadingStatistics.Book {
-        struct Facts: Decodable {
-            struct Chapter: Decodable { let wordCount: Int }
-            let chapters: [Chapter]
-        }
-        let wordCount: Int?
-        if book.format == "txt",
-           let data = try? Data(contentsOf: book.activePublicationDirectory.appending(component: "txt.json")),
-           let facts = try? JSONDecoder().decode(Facts.self, from: data) {
-            wordCount = facts.chapters.reduce(0) { $0 + $1.wordCount }
-        } else { wordCount = nil }
         return .init(id: book.id.uuidString, title: book.title, author: book.authors?.first,
                      membership: deviceMembership(for: book), records: records,
-                     revision: book.content.revisionID, wordCount: wordCount)
+                     revision: book.content.revisionID, wordCount: DeviceReadingStatistics.contentWordCount(book))
     }
 
     private func localArchiveStats(from: String?, to: String?, yearFrom: String?, today: String) -> ArchiveStatsSnapshot {
@@ -1470,22 +1473,22 @@ final class AppModel {
         reloadDeviceBooks()
     }
 
-    func loadArchiveDetail(for entry: ArchiveBookEntry, scope: ArchiveDateScope = .init()) async throws -> ArchiveBookDetailData {
+    func loadArchiveDetail(for entry: ArchiveBookEntry) async throws -> ArchiveBookDetailData {
         if entry.isImported && entry.isDevice {
             guard let record = try DeviceHistoryImport.entries().first(where: { $0.id == entry.id }) else {
                 throw ReaderServiceError.unavailable
             }
-            let marks = record.marks.filter { scope.contains(timestamp: $0.createdAt) }.map { mark in
+            let marks = record.marks.map { mark in
                 ArchiveMarkItem(id: mark.id, type: mark.type, text: mark.text, note: mark.note, chapter: mark.chapter,
                                 color: mark.color, createdAt: mark.createdAt, style: mark.style, locationAvailable: false,
                                 contextText: mark.contextText, chapterHref: mark.chapterHref, importChapterIndex: mark.importChapterIndex)
             }
-            return ArchiveBookDetailData(marks: marks, sessions: [], totalSeconds: scope.isBounded ? 0 : record.durationSeconds, readingDays: 0, sourceAvailable: false)
+            return ArchiveBookDetailData(marks: marks, sessions: [], totalSeconds: record.durationSeconds, readingDays: 0, sourceAvailable: false)
         }
         if let deviceID = entry.deviceBookID {
             let book = try DeviceLibrary.book(deviceID)
             let record = try DeviceReadingRecords(content: book.content).load()
-            let marks = record.marks.filter { scope.contains(timestamp: $0.createdAt) }.map { mark in
+            let marks = record.marks.map { mark in
                 ArchiveMarkItem(
                     id: mark.id,
                     type: mark.type,
@@ -1498,19 +1501,30 @@ final class AppModel {
                     contextText: mark.contextText, chapterHref: mark.chapterHref, importChapterIndex: mark.importChapterIndex
                 )
             }
-            let sessions = scope.isBounded
-                ? record.sessions.filter { $0.buckets.contains { scope.contains(day: $0.date) } }
-                : record.sessions
-            let byDate = scope.dailyTotals(sessions)
+            let sessions = record.sessions
+            let byDate = ReaderTime.dailyTotals(sessions)
             let totalSeconds = byDate.values.reduce(0, +)
-            let daily = byDate.keys.sorted().map { BookDockServer.ReadingDailyItem(date: $0, durationSeconds: byDate[$0] ?? 0) }
             let days = byDate.values.filter { $0 >= 60 }.count
             let statistics = deviceStatisticsBook(book, record)
-            let knownWords = sessions.compactMap { session -> Double? in
-                guard let words = DeviceReadingStatistics.knownWords(in: session, book: statistics) else { return nil }
-                guard scope.isBounded else { return words }
-                let seconds = session.buckets.filter { scope.contains(day: $0.date) }.reduce(0) { $0 + $1.seconds }
-                return words * Double(seconds) / Double(max(1, session.durationSeconds))
+            var wordsByDay: [String: Double] = [:]
+            var progressByDay: [String: Double] = [:]
+            var knownSessionCount = 0
+            for session in sessions {
+                if let progress = DeviceReadingStatistics.progressDelta(in: session, revision: statistics.revision) {
+                    progressByDay[session.date, default: 0] += progress
+                }
+                guard let words = DeviceReadingStatistics.knownWords(in: session, book: statistics) else { continue }
+                knownSessionCount += 1
+                let buckets = session.buckets
+                let seconds = buckets.reduce(0) { $0 + $1.seconds }
+                guard seconds > 0 else { continue }
+                for bucket in buckets {
+                    wordsByDay[bucket.date, default: 0] += words * Double(bucket.seconds) / Double(seconds)
+                }
+            }
+            let daily = byDate.keys.sorted().map {
+                BookDockServer.ReadingDailyItem(date: $0, durationSeconds: byDate[$0, default: 0],
+                                              totalWordsRead: wordsByDay[$0], progressDelta: progressByDay[$0])
             }
             let mappedRounds: [ArchiveRoundSummary]
             if let rounds = record.rounds, !rounds.isEmpty {
@@ -1547,16 +1561,17 @@ final class AppModel {
                 rounds: mappedRounds,
                 currentRound: mappedRounds.last,
                 sourceAvailable: book.deletedAt == nil && book.catalogRemoved != true,
-                totalWordsRead: knownWords.isEmpty ? nil : Int(knownWords.reduce(0, +).rounded()),
-                earliestDate: daily.first?.date, deviceReview: record.review.flatMap { scope.contains(timestamp: $0.createdAt) ? $0 : nil }
+                totalWordsRead: wordsByDay.isEmpty ? nil : Int(wordsByDay.values.reduce(0, +).rounded()),
+                wordState: knownSessionCount == 0 ? "unknown" : knownSessionCount < sessions.count ? "partial" : "known",
+                earliestDate: daily.first?.date, deviceReview: record.review
             )
         }
         guard let server, let serverID = entry.serverBookID else {
             return ArchiveBookDetailData(marks: [], sessions: [], totalSeconds: entry.durationSeconds, readingDays: entry.readingDays ?? 0, sourceAvailable: resolveLibraryItem(for: entry) != nil)
         }
         let account = server.account
-        async let recordsTask = server.archiveBookRecords(bookVersionID: serverID, scope: scope)
-        async let overviewTask = server.readingBookOverview(bookID: serverID, scope: scope)
+        async let recordsTask = server.archiveBookRecords(bookVersionID: serverID)
+        async let overviewTask = server.readingBookOverview(bookID: serverID)
         let records = try await recordsTask
         let overview: BookDockServer.ReadingBookOverview?
         do {
@@ -1606,8 +1621,9 @@ final class AppModel {
                 currentRound: currentRound,
                 sourceAvailable: overview.ledger.sourceAvailable ?? (resolveLibraryItem(for: entry) != nil),
                 nextSessionCursor: overview.sessions.nextCursor,
-                remainingSeconds: scope.isBounded ? nil : overview.stats.remainingSeconds.map { Int($0.rounded()) },
+                remainingSeconds: overview.stats.remainingSeconds.map { Int($0.rounded()) },
                 totalWordsRead: overview.stats.totalWordsRead,
+                wordState: overview.stats.wordState,
                 referenceDurationSeconds: overview.stats.referenceDurationSeconds,
                 earliestDate: overview.ledger.earliestDate ?? overview.stats.daily.first?.date,
                 instanceReviews: records.reviews ?? []

@@ -16,6 +16,7 @@ export function projectLocalReadingBook(snapshot: ClientReadingBookSnapshot, inp
   const range = readingRangeSchema.parse(input)
   const inRange = (date: string) => (!range.from || date >= range.from) && (!range.to || date <= range.to)
   const revision = snapshot.book.content?.contentId
+  const epubWordCounts = new Map(snapshot.book.epubWordCounts?.map(({ contentId, wordCount }) => [contentId, wordCount]))
   const currentRoundId = snapshot.rounds.rounds.at(-1)?.id ?? null
   const groups = new Map<string, ClientReadingSession[]>()
   for (const row of snapshot.ledger.sessions) {
@@ -32,8 +33,9 @@ export function projectLocalReadingBook(snapshot: ClientReadingBookSnapshot, inp
     if (rows.some((row) => (row.roundId ?? snapshot.rounds.rounds[0]?.id ?? null) !== roundId || row.capture.source !== capture.source || row.capture.revisionId !== capture.revisionId || row.capture.timezone !== capture.timezone)) throw new Error('Logical reading group has inconsistent ownership or basis')
     const coverage = union(rows.flatMap((row) => row.capture.coverage ?? (row.capture.source === 'retroactive' && row.capture.startFraction !== undefined && row.capture.endFraction !== undefined ? [[row.capture.startFraction, row.capture.endFraction]] : [])))
     const aligned = capture.revisionId !== undefined && capture.revisionId === revision
-    const knownWordCounts = new Set(rows.map((row) => row.capture.wordCount))
-    const count = knownWordCounts.size === 1 ? capture.wordCount ?? null : null
+    const fallbackCount = capture.revisionId === undefined ? undefined : epubWordCounts.get(capture.revisionId)
+    const knownWordCounts = new Set(rows.map(row => row.capture.wordCount ?? fallbackCount))
+    const count = knownWordCounts.size === 1 ? ([...knownWordCounts][0] ?? null) : null
     const coverageKnown = rows.every((row) => row.capture.coverage !== undefined || row.capture.source === 'retroactive' && row.capture.startFraction !== undefined && row.capture.endFraction !== undefined)
     const fragments = mergeTimeFragments(rows.flatMap((row) => row.acceptedFragments))
     const starts = rows.flatMap((row) => row.capture.startedAt === null ? [] : [row.capture.startedAt])
@@ -82,7 +84,7 @@ export function projectLocalReadingBook(snapshot: ClientReadingBookSnapshot, inp
   const coverageIntervals = union(currentRows.flatMap((item) => item.session.projectedCoverage ?? []))
   const coverage = length(coverageIntervals)
   const currentCounts = new Set(logical.filter((item) => item.session.progressScale === 1 && item.session.wordCount !== null).map((item) => item.session.wordCount!))
-  const contentWordCount = snapshot.book.textSource ? snapshot.book.textSource.chapters.reduce((sum, chapter) => sum + chapter.wordCount, 0) : currentCounts.size === 1 ? [...currentCounts][0]! : null
+  const contentWordCount = snapshot.book.textSource ? snapshot.book.textSource.chapters.reduce((sum, chapter) => sum + chapter.wordCount, 0) : (revision === undefined ? undefined : epubWordCounts.get(revision)) ?? (currentCounts.size === 1 ? [...currentCounts][0]! : null)
   const dates = [...daily.keys()].sort()
   const stats: ReadingLedgerStatsRes = {
     dataVersion: snapshot.ledger.version, ...(range.from ? { from: range.from } : {}), ...(range.to ? { to: range.to } : {}),

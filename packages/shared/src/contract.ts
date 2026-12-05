@@ -1925,6 +1925,8 @@ export interface ReadingRecordSummaryRes {
 export interface ReadingRecordDailyItem {
   date: string
   durationSeconds: number
+  totalWordsRead?: number | null
+  finishedBookIds?: string[]
 }
 
 export interface ReadingRecordHourlyItem {
@@ -1937,6 +1939,7 @@ export interface ReadingRecordHourlyItem {
 
 export interface ReadingRecordBookItem {
   bookId: string
+  lastReadDate?: string
   title: string
   author: string
   coverKey: string | null

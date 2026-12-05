@@ -63,6 +63,48 @@ enum ArchiveModule: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum ArchiveSummaryCard: String, Codable, CaseIterable, Identifiable {
+    case duration, days, words, books, average, peak, streak, finished
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .duration: return bookDockText("阅读时长")
+        case .days: return bookDockText("阅读天数")
+        case .words: return bookDockText("已读字数")
+        case .books: return bookDockText("阅读书籍")
+        case .average: return bookDockText("日均时长")
+        case .peak: return bookDockText("单日最久")
+        case .streak: return bookDockText("连续阅读")
+        case .finished: return bookDockText("读完书籍")
+        }
+    }
+
+    static let defaults: Set<Self> = [.days, .average, .words, .books]
+    static let defaultOrder: [Self] = [.days, .average, .words, .books, .duration, .peak, .streak, .finished]
+}
+
+enum BookSummaryCard: String, Codable, CaseIterable, Identifiable {
+    case duration, days, average, peak, words, streak
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .duration: return bookDockText("阅读时长")
+        case .days: return bookDockText("阅读天数")
+        case .average: return bookDockText("日均时长")
+        case .peak: return bookDockText("单日最久")
+        case .words: return bookDockText("已读字数")
+        case .streak: return bookDockText("连续阅读")
+        }
+    }
+
+    static let defaults: Set<Self> = [.duration, .days, .average, .words]
+    static let defaultOrder: [Self] = [.duration, .days, .average, .words, .peak, .streak]
+}
+
 struct AppPreferences: Codable {
     enum Language: String, Codable, CaseIterable {
         case automatic, chinese = "zh-Hans", english = "en"
@@ -90,6 +132,11 @@ struct AppPreferences: Codable {
     var directorySort: [DirectoryKind: DirectorySortPreference] = [:]
     var directoryModules: Set<DirectoryKind> = Set(DirectoryKind.allCases)
     var hiddenArchiveModules: Set<ArchiveModule> = []
+    var archiveSummaryCardOrder = ArchiveSummaryCard.defaultOrder
+    var enabledArchiveSummaryCards = ArchiveSummaryCard.defaults
+    var archiveSummaryComparison = false
+    var bookSummaryCardOrder = BookSummaryCard.defaultOrder
+    var enabledBookSummaryCards = BookSummaryCard.defaults
     var automaticReadingTimer = true
     var coverDisplayMode: CoverDisplayMode = .fullBottom
 
@@ -106,6 +153,17 @@ struct AppPreferences: Codable {
         directorySort = try container.decodeIfPresent([DirectoryKind: DirectorySortPreference].self, forKey: .directorySort) ?? [:]
         directoryModules = try container.decodeIfPresent(Set<DirectoryKind>.self, forKey: .directoryModules) ?? Set(DirectoryKind.allCases)
         hiddenArchiveModules = try container.decodeIfPresent(Set<ArchiveModule>.self, forKey: .hiddenArchiveModules) ?? []
+        let storedOrder = try container.decodeIfPresent([ArchiveSummaryCard].self, forKey: .archiveSummaryCardOrder) ?? []
+        var seenCards = Set<ArchiveSummaryCard>()
+        archiveSummaryCardOrder = (storedOrder + ArchiveSummaryCard.defaultOrder).filter { seenCards.insert($0).inserted }
+        enabledArchiveSummaryCards = try container.decodeIfPresent(Set<ArchiveSummaryCard>.self, forKey: .enabledArchiveSummaryCards)
+            ?? ArchiveSummaryCard.defaults
+        archiveSummaryComparison = try container.decodeIfPresent(Bool.self, forKey: .archiveSummaryComparison) ?? false
+        let storedBookOrder = try container.decodeIfPresent([BookSummaryCard].self, forKey: .bookSummaryCardOrder) ?? []
+        var seenBookCards = Set<BookSummaryCard>()
+        bookSummaryCardOrder = (storedBookOrder + BookSummaryCard.defaultOrder).filter { seenBookCards.insert($0).inserted }
+        enabledBookSummaryCards = try container.decodeIfPresent(Set<BookSummaryCard>.self, forKey: .enabledBookSummaryCards)
+            ?? BookSummaryCard.defaults
         automaticReadingTimer = try container.decodeIfPresent(Bool.self, forKey: .automaticReadingTimer) ?? true
         coverDisplayMode = try container.decodeIfPresent(CoverDisplayMode.self, forKey: .coverDisplayMode) ?? .fullBottom
     }
