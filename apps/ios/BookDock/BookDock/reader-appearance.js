@@ -26,6 +26,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
   const wordCounts = new WeakMap()
   let epubChapterMetrics
   let chapterMetricsRequest
+  let wordsPerMinute = window.publicationInput.wordsPerMinute ?? null
 
   function updateMarginals() {
     if (!marginalLayout || reader.isFixedLayout) return
@@ -36,7 +37,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     const showMetrics = showRemainingTime || header.includes('chapterWordCount') || footer.includes('chapterWordCount')
     const render = (chapterWordCount, remainingWords) => {
       const chapterRemainingTime = showRemainingTime && remainingWords != null
-        ? window.publicationInput.chapterRemainingTimeTemplate.replace('{minutes}', String(estimateRemainingMinutes(remainingWords)))
+        ? window.publicationInput.chapterRemainingTimeTemplate.replace('{minutes}', String(estimateRemainingMinutes(remainingWords, wordsPerMinute)))
         : undefined
       const context = {
         bookTitle: window.publicationInput.title ?? '',
@@ -357,6 +358,12 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     apply,
     setEpubChapterMetrics(resolve) {
       epubChapterMetrics = resolve
+    },
+    setWordsPerMinute(value) {
+      const next = typeof value === 'number' && Number.isFinite(value) ? value : null
+      if (wordsPerMinute === next) return
+      wordsPerMinute = next
+      updateMarginals()
     },
     refresh: paint,
     updateMarginals,

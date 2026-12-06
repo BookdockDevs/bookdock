@@ -86,10 +86,6 @@ export const readingProgressUpdateSchema = z.object({
   percent: z.number().min(0).max(100),
   fraction: z.number().min(0).max(1).optional(),
   segmentStartFraction: z.number().min(0).max(1).optional(),
-  sample: z.object({
-    fraction: z.number().min(0).max(1),
-    at: z.number().int().positive(),
-  }).optional(),
 })
 
 export const readingRecordFieldsSchema = z.object({

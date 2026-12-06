@@ -841,6 +841,9 @@ export async function getReadingLedgerStats(userId: string, bookId: string, rang
   }
   const contentWords = state.contentWordCount ?? archive.legacyWordCount
   const knownWords = stats.knownWordUnits / READING_WORD_UNITS_SCALE
+  const wordsPerMinute = !range.from && !range.to && knownWords > 0 && stats.knownDurationSeconds > 0
+    ? knownWords / stats.knownDurationSeconds * 60
+    : null
   const remainingSeconds = !range.from && !range.to && contentWords !== null && contentWords !== undefined && knownWords > 0
     ? Math.max(0, (1 - unionLength(stats.coverage)) * contentWords) * stats.knownDurationSeconds / knownWords
     : null
@@ -862,6 +865,7 @@ export async function getReadingLedgerStats(userId: string, bookId: string, rang
     hourly: [...hourlyMap.entries()].sort(([a], [b]) => a - b).map(([hour, item]) => ({ hour, durationSeconds: item.durationSeconds, days: item.dates.size })),
     legacyDaily: archive.legacyDaily.filter((row) => (!range.from || row.date >= range.from) && (!range.to || row.date <= range.to)),
     remainingSeconds,
+    wordsPerMinute,
   }
 }
 

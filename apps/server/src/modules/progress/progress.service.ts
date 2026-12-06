@@ -9,8 +9,6 @@ import { readProgressFile, type ProgressFileData } from '../../lib/progress-file
 import { isProgressMigrationCompleted } from './progress-migration'
 import type { ReadingProgressUpdateReq } from '@bookdock/shared'
 
-const RATE_SAMPLE_MAX = 20
-
 export async function getProgress(userId: string, bookId: string, showHidden = false) {
   // Readability is the shared gate, not a private-library lookup: a version read
   // in a library has no private row, and refusing it here made the reader treat
@@ -25,7 +23,7 @@ export async function readAuthorizedProgress(userId: string, activeBook: { id: s
   const data = await readProgressFile(userId, bookId)
   if (!data) return null
   // intervals stay server-side; clients get the precomputed union length
-  const { intervals, writeRequestId: _requestId, writeRequestHash: _requestHash, ...rest } = data
+  const { intervals, writeRequestId: _requestId, writeRequestHash: _requestHash, rateSamples: _rateSamples, ...rest } = data
   const coverageAvailable = !data.coverageRevisionId || data.coverageRevisionId === activeBook.revisionId
   const state = getDb().select({ readRevisionId: bookStates.readRevisionId }).from(bookStates)
     .where(and(eq(bookStates.userId, userId), eq(bookStates.bookVersionId, bookId))).get()
@@ -104,14 +102,6 @@ export async function upsertProgress(userId: string, bookId: string, data: Readi
       if (end > start) intervals = mergeInterval(intervals, [start, end])
     }
 
-    // Reading-speed samples: the client filters to continuous stretches, the
-    // server only stores the sliding window (rate computation is client-side).
-    const rateSamples = existing?.rateSamples ? [...existing.rateSamples] : []
-    if (data.sample) {
-      rateSamples.push(data.sample)
-      if (rateSamples.length > RATE_SAMPLE_MAX) rateSamples.splice(0, rateSamples.length - RATE_SAMPLE_MAX)
-    }
-
     const positionChanged = data.cfi !== undefined && data.cfi !== (existing?.cfi ?? row?.cfi ?? null)
     payload = {
       progressRevisionId: activeBook.revisionId ?? null,
@@ -126,7 +116,6 @@ export async function upsertProgress(userId: string, bookId: string, data: Readi
       ...(data.cfi === undefined && data.contentCfi === undefined && existing?.positionAnchor ? { positionAnchor: existing.positionAnchor } : {}),
       ...(historicalCoverage.length ? { historicalCoverage } : {}),
       ...(existing?.historicalPositions ? { historicalPositions: existing.historicalPositions } : {}),
-      rateSamples: rateSamples.length > 0 ? rateSamples : undefined,
       ...(data.requestId ? { writeRequestId: data.requestId, writeRequestHash: requestHash } : {}),
       updatedAt: now,
     }

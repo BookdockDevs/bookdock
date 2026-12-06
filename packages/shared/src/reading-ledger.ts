@@ -135,6 +135,7 @@ export interface ReadingLedgerStatsRes {
   hourly: ReadingLedgerStatsHour[]
   legacyDaily: Array<{ date: string; durationSeconds: number }>
   remainingSeconds?: number | null
+  wordsPerMinute?: number | null
 }
 
 export interface ReadingLedgerSessionPage {

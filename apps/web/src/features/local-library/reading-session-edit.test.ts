@@ -27,14 +27,13 @@ beforeEach(async () => {
 afterEach(async () => { await repository.close(); expect(fetch).not.toHaveBeenCalled(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('source-owned logical reading edits', () => {
-  it('preserves unknown clocks, logical identity and original round through later rereads and refuses stale updates', async () => {
+  it('preserves unknown clocks and logical identity through edits and refuses stale updates', async () => {
     const first = (await repository.writeReadingSession({ book: ref, source: 'retroactive', requestId: 'untimed', date: '2026-10-01', durationSeconds: 1813, startedAt: null, revisionId: 'revision', startFraction: 0.2, endFraction: 0.4 }))!
     const edit = await command(first.id, 'edit')
-    const history = await repository.readReadingRounds(ref)
-    await repository.changeReadingRound(ref, 'reread', history.version, 'reread')
+    await repository.setReadStatus(ref, 'reading')
     await repository.updateReadingLogicalSession(edit, { startFraction: 0.25 })
     const result = (await views())[0]
-    expect(result).toMatchObject({ id: first.id, roundId: first.roundId, startedAt: null, endedAt: null, durationSeconds: 1813, startFraction: 0.25, endFraction: 0.4 })
+    expect(result).toMatchObject({ id: first.id, startedAt: null, endedAt: null, durationSeconds: 1813, startFraction: 0.25, endFraction: 0.4 })
     expect(result.fragments).toEqual([])
     expect(result.clientMembers).not.toEqual(edit.members)
     await expect(repository.updateReadingLogicalSession({ ...edit, requestId: 'stale' }, { durationSeconds: 60 })).rejects.toMatchObject({ category: 'conflict' })

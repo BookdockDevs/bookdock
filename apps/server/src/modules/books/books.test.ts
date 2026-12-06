@@ -3314,7 +3314,6 @@ describe('appendTxtBookContent', () => {
       percent: 42,
       fraction: 0.42,
       intervals: [[0.1, 0.42]],
-      rateSamples: [{ at: 1, fraction: 0.4 }],
       updatedAt: 123,
     })
     db.update(schema.bookStates).set({ readStatus: 'finished' })
@@ -3331,7 +3330,6 @@ describe('appendTxtBookContent', () => {
     expect(progress.fraction).toBeCloseTo(0.42 * scale)
     expect(progress.intervals[0]![0]).toBeCloseTo(0.1 * scale)
     expect(progress.intervals[0]![1]).toBeCloseTo(0.42 * scale)
-    expect(progress.rateSamples[0]!.fraction).toBeCloseTo(0.4 * scale)
     expect(updated.readStatus).toBe('finished')
     expect(updated.progress).toBe(progress.percent)
     expect((await getBook(ownerId, book.id)).meta.chapters as unknown[]).toHaveLength(3)

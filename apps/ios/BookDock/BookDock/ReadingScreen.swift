@@ -73,6 +73,7 @@ struct ReadingScreen: View {
     @State private var pendingReadingJump: ReaderAnchor?
     @State private var completionLedger: BookDockServer.ReadingBookOverview.Ledger?
     @State private var completionRequest = UUID()
+    @State private var readingWordsPerMinute: Double?
     @State private var finishAfterSavingTime = false
     @State private var autoReadingPrefs = ReaderPreferencesStore.loadAutoReadingPreferences()
     @State private var speechPrefs = ReaderPreferencesStore.loadSpeechPreferences()
@@ -239,7 +240,8 @@ struct ReadingScreen: View {
                         mediaPlayback = MediaPlayback(player: AVPlayer(playerItem: item))
                     },
                     active: scenePhase == .active,
-                    replacementRules: replacementRules
+                    replacementRules: replacementRules,
+                    readingWordsPerMinute: readingWordsPerMinute
                 )
                 .id("\(controls.chineseConversion.rawValue):\(controls.cleanReading):\(replacementVersion)")
                 .ignoresSafeArea()
@@ -489,6 +491,7 @@ struct ReadingScreen: View {
         .statusBarHidden(!chromeVisible && controls.ready)
         .task { await load() }
         .task(id: controls.atBookEnd) { await loadCompletionLedger() }
+        .task(id: records.sessions.count) { await loadReadingWordsPerMinute() }
         .onAppear {
             readerVisible = true
             controls.command("setPrefetchActive", scenePhase == .active)
@@ -546,6 +549,7 @@ struct ReadingScreen: View {
         .onChange(of: controls.ready) { _, ready in
             guard ready else { return }
             controls.command("setPrefetchActive", scenePhase == .active)
+            controls.command("setWordsPerMinute", readingWordsPerMinute)
             controls.applyAppearance(appearance, theme: theme)
             showMarks()
             let revisionAlreadySeen = progress?.progressRevisionId == publication.content.revisionID
@@ -557,6 +561,9 @@ struct ReadingScreen: View {
                     catch { notice = error.localizedDescription }
                 }
             }
+        }
+        .onChange(of: readingWordsPerMinute) { _, value in
+            controls.command("setWordsPerMinute", value)
         }
         .onChange(of: controls.position) { _, value in
             guard let value, value.fraction != nil else { return }
@@ -1922,6 +1929,26 @@ struct ReadingScreen: View {
            controls.atBookEnd, completionRequest == request, !Task.isCancelled {
             completionLedger = ledger
         }
+    }
+
+    private func loadReadingWordsPerMinute() async {
+        if case let .device(bookID, revisionID) = publication.content {
+            guard let book = try? DeviceLibrary.book(bookID), book.content.revisionID == revisionID else { return }
+            let wordCount = await DeviceReadingStatistics.cacheEpubWordCount(book)
+            if !Task.isCancelled {
+                readingWordsPerMinute = DeviceReadingStatistics.wordsPerMinute(
+                    for: records.sessions,
+                    revision: revisionID,
+                    wordCount: wordCount
+                )
+            }
+            return
+        }
+        guard let server = try? connection(),
+              let scope = try? server.readingScope(publication.content),
+              let overview = try? await server.readingBookOverview(bookID: scope.book, limit: 1),
+              !Task.isCancelled else { return }
+        readingWordsPerMinute = overview.stats.wordsPerMinute
     }
 
     private func startTimer() {

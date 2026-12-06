@@ -35,8 +35,24 @@ export const DEFAULT_MARGINAL_CONFIG = {
   fontSize: 0,
 }
 
-export function estimateRemainingMinutes(remainingWords: number): number {
-  return Math.max(1, Math.ceil(remainingWords / 800))
+export const DEFAULT_READING_WORDS_PER_MIN = 800
+export const MIN_READING_WORDS_PER_MIN = 50
+export const MAX_READING_WORDS_PER_MIN = 5000
+
+export function resolveReadingWordsPerMinute(wordsPerMinute?: number | null): number {
+  if (
+    typeof wordsPerMinute === 'number'
+    && Number.isFinite(wordsPerMinute)
+    && wordsPerMinute >= MIN_READING_WORDS_PER_MIN
+    && wordsPerMinute <= MAX_READING_WORDS_PER_MIN
+  ) {
+    return wordsPerMinute
+  }
+  return DEFAULT_READING_WORDS_PER_MIN
+}
+
+export function estimateRemainingMinutes(remainingWords: number, wordsPerMinute?: number | null): number {
+  return Math.max(1, Math.ceil(remainingWords / resolveReadingWordsPerMinute(wordsPerMinute)))
 }
 
 function formatFraction(fraction: number | undefined): string {

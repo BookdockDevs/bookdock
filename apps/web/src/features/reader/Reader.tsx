@@ -4,7 +4,7 @@ import { useParams, Link, useNavigate } from '@tanstack/react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 
 import { ApiError } from '@/api/client'
-import { usePrefetchBookReadingStats } from '@/api/hooks/reading-records'
+import { useBookReadingLedgerStats, usePrefetchBookReadingStats, useReadingLedger } from '@/api/hooks/reading-records'
 import { useBookReplacements } from '@/api/hooks/useReplacements'
 import { useUpdateBook } from '@/features/library/hooks'
 import { usePageTitle } from '@/hooks/usePageTitle'
@@ -77,7 +77,6 @@ import ReplacementForm from '../settings/components/ReplacementForm'
 import { ViewSettingsContext } from './view-settings-context'
 import { mergeBookSettings, settingPatchForKey, type BookSettingGroups, type GlobalReadingSettings } from './lib/view-settings'
 import { getBookDeviceFonts, setBookDeviceFonts, type BookDeviceFontSelection } from './lib/book-device-fonts'
-import { readingRateOf, RATE_SAMPLE_MIN_INTERVAL_MS, MIN_READING_CHARS_PER_MIN } from './lib/progress-model'
 import { estimateRemainingMinutes } from './lib/marginals'
 import type { EpubChapterMetrics } from '@/reader-core/epub-chapter-metrics'
 import { getSessionEpoch } from '@/lib/session-scope'
@@ -1007,11 +1006,6 @@ export default function Reader() {
   if (restoreGateRef.current === null) restoreGateRef.current = createRestoreGate()
 
   const segmentTrackerRef = useRef(createSegmentTracker())
-  // Reading-speed sampling (P2): a sample is taken only while the reading
-  // segment continues (same segmentStart as the previous relocate), throttled
-  // to one per minute so short bursts of fast scrolling don't dominate the rate
-  const lastSegmentStartRef = useRef<number | null>(null)
-  const lastSampleAtRef = useRef(0)
 
   // Session-only jump history (browser semantics); cleared on book switch below
   const jumpHistoryRef = useRef(createJumpHistory())
@@ -1591,7 +1585,7 @@ export default function Reader() {
       const eventRevisionId = local ? bookQuery.data?.data.revisionId : e.revisionId
       const expectedRevisionId = revisionSwitchRef.current?.revisionId || displayedRevisionIdRef.current
       if (revisionQuarantinedRef.current || !expectedRevisionId || eventRevisionId !== expectedRevisionId) return
-      // Navigation-aware coverage and speed sampling only run while timing is active
+      // Navigation-aware coverage only runs while timing is active
       // (auto timer enabled, or manual timer actively running).
       const timerActive = readingTimerMode === 'auto'
         || readingTimerMode === 'both'
@@ -1599,19 +1593,11 @@ export default function Reader() {
       const segmentStartFraction = timerActive && e.fraction !== undefined
         ? trackPosition(segmentTrackerRef.current, e.fraction)
         : undefined
-      const now = Date.now()
-      const continuous = segmentStartFraction !== undefined
-        && segmentStartFraction === lastSegmentStartRef.current
-      lastSegmentStartRef.current = segmentStartFraction ?? null
-      const sample = continuous && now - lastSampleAtRef.current >= RATE_SAMPLE_MIN_INTERVAL_MS && e.fraction !== undefined
-        ? { fraction: e.fraction, at: now }
-        : undefined
-      if (sample) lastSampleAtRef.current = now
       const readingPosition = { cfi: e.cfi, fraction: e.fraction, segmentStart: segmentStartFraction,
         revisionId: expectedRevisionId, wordCount: bookQuery.data?.data.meta?.wordCount ?? undefined }
       pingReadingTimer(readingPosition)
       manualTimerStore.getState().updatePosition(id, { ...readingPosition, fraction: e.fraction ?? null, chapterIndex: e.chapterIndex })
-      scheduleProgressSave({ ...(displayedRevisionIdRef.current ? { revisionId: displayedRevisionIdRef.current } : {}), cfi: e.cfi, ...(e.contentCfi ? { contentCfi: e.contentCfi } : {}), chapter: e.chapter, ...(e.chapterIndex === undefined ? {} : { chapterIndex: e.chapterIndex }), percent: e.percent, fraction: e.fraction, sample })
+      scheduleProgressSave({ ...(displayedRevisionIdRef.current ? { revisionId: displayedRevisionIdRef.current } : {}), cfi: e.cfi, ...(e.contentCfi ? { contentCfi: e.contentCfi } : {}), chapter: e.chapter, ...(e.chapterIndex === undefined ? {} : { chapterIndex: e.chapterIndex }), percent: e.percent, fraction: e.fraction })
     },
     onSelected: (e) => {
       setIsSelectingText(false)
@@ -1911,8 +1897,6 @@ export default function Reader() {
     )
     // chapterCount starts empty; the effect below syncs it when chapters arrive
     segmentTrackerRef.current = createSegmentTracker()
-    lastSegmentStartRef.current = null
-    lastSampleAtRef.current = 0
     jumpHistoryRef.current.clear()
     syncHistoryCaps()
     historyAutoHideRef.current?.dispose()
@@ -2116,15 +2100,17 @@ export default function Reader() {
     }
   }, [containerRef, readingMode])
 
-  // Chapter remaining time: measured reading speed when samples exist,
-  // otherwise the fixed 800 chars/min assumption.
-  const rateSamples = progressQuery.data?.data?.rateSamples
-  const totalChars = useMemo(
-    () => chapterWordCounts?.reduce<number>((sum, n) => sum + (n ?? 0), 0) ?? 0,
-    [chapterWordCounts],
+  // Chapter remaining time: derived from the book's reading-ledger speed
+  // (knownWords / knownDurationSeconds) when available and plausible, otherwise
+  // the fixed 800 words/min default.
+  const readingLedgerQuery = useReadingLedger(id, { enabled: readerReady && !isGuest })
+  const readingStatsQuery = useBookReadingLedgerStats(
+    id,
+    undefined,
+    readingLedgerQuery.data?.data.dataVersion,
+    { enabled: readerReady && !isGuest && readingLedgerQuery.data?.data.dataVersion !== undefined },
   )
-  const minRate = totalChars > 0 ? MIN_READING_CHARS_PER_MIN / totalChars / 60_000 : 0
-  const rate = useMemo(() => readingRateOf(rateSamples, minRate), [rateSamples, minRate])
+  const readingWordsPerMinute = readingStatsQuery.data?.data.wordsPerMinute
   const reflowableEpub = bookQuery.data?.data?.format === 'epub' && !renderer?.isFixedLayout
   const [chapterMetrics, setChapterMetrics] = useState<{
     renderer: BookReader
@@ -2148,12 +2134,8 @@ export default function Reader() {
       ? epubRemainingWords
       : storedCount == null ? undefined : storedCount * (1 - (chapterFraction ?? 0))
     if (remainingChars == null) return undefined
-    if (rate != null && rate > 0 && totalChars > 0) {
-      // measured rate is book-fraction per ms; convert remaining chars to it
-      return Math.max(1, Math.ceil((remainingChars / totalChars) / rate / 60_000))
-    }
-    return estimateRemainingMinutes(remainingChars)
-  }, [currentChapterIndex, chapterFraction, chaptersQuery.data, currentMetrics, reflowableEpub, rate, totalChars])
+    return estimateRemainingMinutes(remainingChars, readingWordsPerMinute)
+  }, [currentChapterIndex, chapterFraction, chaptersQuery.data, currentMetrics, reflowableEpub, readingWordsPerMinute])
 
   const chapterRemainingTime = estimatedMinutes === undefined
     ? undefined : _('reader.chapterRemainingTime', { minutes: estimatedMinutes })

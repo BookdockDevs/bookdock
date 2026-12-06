@@ -93,7 +93,8 @@ export function projectLocalReadingBook(snapshot: ClientReadingBookSnapshot, inp
       return { date, durationSeconds: day.seconds, totalWordsRead: day.unknown && !day.known ? null : day.words, wordState: wordState(day.known, day.unknown), cumulativeCoverage: null, progressDelta: day.progress }
     }),
     hourly: hours.map((hour, index) => ({ hour: index, durationSeconds: hour.seconds, days: hour.dates.size })), legacyDaily: [],
-    remainingSeconds: contentWordCount !== null && estimateWords > 0 ? (1 - coverage) * contentWordCount * estimateSeconds / estimateWords : null,
+    remainingSeconds: !range.from && !range.to && contentWordCount !== null && estimateWords > 0 ? (1 - coverage) * contentWordCount * estimateSeconds / estimateWords : null,
+    wordsPerMinute: !range.from && !range.to && estimateWords > 0 && estimateSeconds > 0 ? estimateWords / estimateSeconds * 60 : null,
   }
   const allDates = new Map<string, number>()
   for (const item of logical) for (const slice of item.slices) allDates.set(slice.date, (allDates.get(slice.date) ?? 0) + slice.durationSeconds)

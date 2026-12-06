@@ -461,6 +461,7 @@ describe('reading ledger service', () => {
     const scoped = await getReadingLedgerStats('u1', 'v1', { from: '2026-10-17', to: '2026-10-18' })
     expect(scoped.totalSeconds).toBe(120)
     expect(scoped.totalWordsRead).toBe(200)
+    expect(scoped.wordsPerMinute).toBeNull()
     expect(scoped.daily.map((day) => [day.date, day.durationSeconds])).toEqual([
       ['2026-10-17', 60], ['2026-10-18', 60],
     ])
@@ -478,10 +479,12 @@ describe('reading ledger service', () => {
     expect((await getReadingLedgerSessions('u1', 'v1', { from: '2026-10-18', to: '2026-10-18' })).items.map((item) => item.id)).toEqual([first.id])
 
     const beforeRebuild = await getReadingLedgerStats('u1', 'v1')
+    expect(beforeRebuild.wordsPerMinute).toBeCloseTo(100)
     rebuildAllReadingProjections('u1')
     const afterRebuild = await getReadingLedgerStats('u1', 'v1')
     expect(afterRebuild).toMatchObject({
       totalSeconds: beforeRebuild.totalSeconds, totalWordsRead: beforeRebuild.totalWordsRead,
+      wordsPerMinute: beforeRebuild.wordsPerMinute,
       daily: beforeRebuild.daily, hourly: beforeRebuild.hourly,
     })
 

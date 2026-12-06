@@ -1,47 +1,8 @@
 import type { Chapter } from '@bookdock/shared'
 
-// Consistent with the remaining-time estimate (800 chars per minute), the
+// Consistent with the default remaining-time estimate (800 chars per minute), the
 // book-level page counter treats 800 characters as one page.
 export const CHARS_PER_PAGE = 800
-
-// Reading-speed sampling (P2): the reader stores a sliding window of
-// {fraction, at} samples taken from continuous reading stretches; the rate is
-// derived client-side (see readingRateOf).
-export const RATE_SAMPLE_MIN_INTERVAL_MS = 60_000
-export const RATE_SAMPLE_PAIR_MIN_MS = 30_000
-export const RATE_SAMPLE_PAIR_MAX_MS = 10 * 60_000
-export const RATE_SAMPLE_MIN_PAIRS = 5
-export const MIN_READING_CHARS_PER_MIN = 100
-
-export interface RateSample {
-  /** Book-wide position 0-1 at sample time */
-  fraction: number
-  /** Unix ms of the sample */
-  at: number
-}
-
-// Reading speed (fraction per ms) from the sample window: pairwise deltas of
-// adjacent samples, dropping pairs that span idle gaps (Δt too large — the
-// window endpoints would otherwise include the idle stretch) or noise (Δt too
-// small, backward movement), then the median — robust to fling bursts. Returns
-// null until enough valid pairs accumulated, so callers fall back to a fixed
-// chars-per-minute assumption.
-export function readingRateOf(samples: RateSample[] | undefined, minRate = 0): number | null {
-  if (!samples || samples.length < RATE_SAMPLE_MIN_PAIRS + 1) return null
-  const rates: number[] = []
-  for (let i = 1; i < samples.length; i++) {
-    const dt = samples[i].at - samples[i - 1].at
-    if (dt < RATE_SAMPLE_PAIR_MIN_MS || dt > RATE_SAMPLE_PAIR_MAX_MS) continue
-    const df = samples[i].fraction - samples[i - 1].fraction
-    if (df <= 0) continue
-    const pairRate = df / dt
-    if (pairRate <= minRate) continue
-    rates.push(pairRate)
-  }
-  if (rates.length < RATE_SAMPLE_MIN_PAIRS) return null
-  rates.sort((a, b) => a - b)
-  return rates[Math.floor(rates.length / 2)]
-}
 
 export interface ChapterPercentRange {
   index: number

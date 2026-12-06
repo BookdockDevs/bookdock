@@ -270,8 +270,17 @@ function readingLedgerStatsOptions(bookId: string, range?: ReadingRange, dataVer
   })
 }
 
-export function useBookReadingLedgerStats(bookId: string, range?: ReadingRange, dataVersion?: number) {
-  return useQuery(readingLedgerStatsOptions(bookId, range, dataVersion, useLocalReader()))
+export function useBookReadingLedgerStats(
+  bookId: string,
+  range?: ReadingRange,
+  dataVersion?: number,
+  options?: { enabled?: boolean },
+) {
+  const base = readingLedgerStatsOptions(bookId, range, dataVersion, useLocalReader())
+  return useQuery({
+    ...base,
+    enabled: (options?.enabled ?? true) && Boolean(bookId),
+  })
 }
 
 function readingSessionsOptions(bookId: string, range?: ReadingRange, dataVersion?: number, local?: LocalReaderSession | null) {

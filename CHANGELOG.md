@@ -12,10 +12,12 @@ All notable changes to Bookdock are documented here.
 ### Changed
 
 - Simplified reading tracking by decoupling reading sessions, reading status, and completion milestones. Reopening a finished book no longer automatically changes its reading status, switching away from Finished preserves historical completion dates, and existing finished rounds are automatically migrated into completion records on upgrade.
+- Unified Web reader chapter remaining-time estimates with the book's reading-ledger speed (using recorded sessions with a 50–5000 words/min sanity range and an 800 words/min fallback when unavailable), keeping chapter estimates consistent with reading archive statistics and resilient to tab switching.
 
 ### Removed
 
 - Retired reading rounds (`reading_rounds`), round-switching actions (such as restarting a round), and per-round summary metrics (`finishedRounds`) from the server API, database schema, and Web reading archive.
+- Retired the separate per-progress reading-speed sample window (`rateSamples`) from progress updates and reader state.
 
 ## [0.8.15] - 2026-12-06
 
@@ -1627,10 +1629,12 @@ All notable changes to Bookdock are documented here.
 #### 优化
 
 - 简化阅读记录模型，将阅读会话、阅读状态与读完里程碑解耦：重新打开已读完的书籍不再自动改回在读状态，切走「已读完」状态时保留历史读完日期；升级时自动将原有已读完的轮次迁移为读完记录。
+- 将 Web 阅读器「章余时」所用的阅读速度与该书阅读记录账本统一（复用已有阅读记录算出的单书速度，并设置 50–5000 字/词每分钟的合理区间保护，无记录或越界时回退默认 800），与阅读档案统计保持同源，避免切换标签页拉低估算速度。
 
 #### 移除
 
 - 移除了服务端接口、数据库结构与 Web 阅读档案中的「阅读轮次」概念、轮次切换操作（如重新开始一轮）以及按轮次统计的指标。
+- 移除了阅读进度接口与阅读器状态中独立的轻量测速采样窗口（`rateSamples`）。
 
 ### [0.8.15] - 2026-12-06
 

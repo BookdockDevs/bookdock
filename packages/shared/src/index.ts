@@ -273,7 +273,6 @@ export type {
   UploadBookRes,
   ReadingProgressUpdateReq,
   ReadingProgressRes,
-  RateSample,
   ReadingRecordCreateReq,
   ReadingRecordMonthlyComparison,
   ReadingRecordSummaryRes,

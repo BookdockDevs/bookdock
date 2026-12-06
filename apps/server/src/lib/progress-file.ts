@@ -1,7 +1,5 @@
 import { and, eq } from 'drizzle-orm'
 
-import type { RateSample } from '@bookdock/shared'
-
 import { getDb } from '../db/client'
 import { bookStates } from '../db/schema'
 import { isProgressMigrationCompleted } from '../modules/progress/progress-migration'
@@ -29,8 +27,6 @@ export interface ProgressFileData {
     intervals: FractionInterval[]
     retainedAt: number
   }>
-  /** Reading-speed samples; stored server-side, computed client-side. */
-  rateSamples?: RateSample[]
   updatedAt: number
   writeRequestId?: string
   writeRequestHash?: string

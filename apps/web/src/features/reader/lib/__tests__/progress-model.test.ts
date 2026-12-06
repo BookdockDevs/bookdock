@@ -5,7 +5,6 @@ import {
   chapterAtPercent,
   chapterIndexAtFraction,
   sectionFractionBoundaries,
-  readingRateOf,
   totalPagesOf,
   pageOfPercent,
   pageAlignedPercent,
@@ -94,55 +93,6 @@ describe('chapterIndexAtFraction', () => {
 
   it('returns null without boundaries', () => {
     expect(chapterIndexAtFraction(null, 50)).toBeNull()
-  })
-})
-
-describe('readingRateOf', () => {
-  // 10 samples at 60s spacing, 1% of the book per minute -> 1/6000 per ms
-  function steadySamples(count = 10, perMinute = 0.01) {
-    const samples = []
-    for (let i = 0; i < count; i++) {
-      samples.push({ fraction: i * perMinute, at: 1_000_000 + i * 60_000 })
-    }
-    return samples
-  }
-
-  it('returns null with too few samples', () => {
-    expect(readingRateOf(undefined)).toBeNull()
-    expect(readingRateOf([{ fraction: 0, at: 0 }])).toBeNull()
-    expect(readingRateOf(steadySamples(3))).toBeNull()
-  })
-
-  it('derives the median pairwise rate from a steady window', () => {
-    const rate = readingRateOf(steadySamples(10))!
-    expect(rate).toBeCloseTo(0.01 / 60_000)
-  })
-
-  it('drops pairs that span idle gaps (Δt beyond the cap)', () => {
-    const samples = steadySamples(8)
-    // 30-minute idle gap in the middle: those pairs must not drag the rate to ~0
-    samples[4].at += 30 * 60_000
-    for (let i = 5; i < samples.length; i++) samples[i].at += 30 * 60_000
-    const rate = readingRateOf(samples)!
-    expect(rate).toBeCloseTo(0.01 / 60_000)
-  })
-
-  it('drops backward pairs and is robust to a fast-scroll burst', () => {
-    const samples = steadySamples(10)
-    // one burst: 5% of the book in 10s (much faster than the median pace)
-    samples[5].fraction = samples[4].fraction + 0.05
-    samples[5].at = samples[4].at + 10_000
-    // a backward blip pair
-    samples[7].fraction = samples[6].fraction - 0.001
-    const rate = readingRateOf(samples)!
-    // median of 9 pairs: 4 below, 4 above the steady value -> still steady
-    expect(rate).toBeCloseTo(0.01 / 60_000)
-  })
-
-  it('drops idle-slow pairs below minRate and returns null if too few remain', () => {
-    const slowSamples = steadySamples(8, 0.0002)
-    // 0.0002/min vs minRate 0.001/min: all slow pairs dropped -> null
-    expect(readingRateOf(slowSamples, 0.001 / 60_000)).toBeNull()
   })
 })
 

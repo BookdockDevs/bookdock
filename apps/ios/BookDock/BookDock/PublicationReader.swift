@@ -483,6 +483,7 @@ struct PublicationReader: UIViewRepresentable {
     var onPlayMedia: ((AVPlayerItem) -> Void)? = nil
     var active = true
     var replacementRules: [ReaderReplacementRule]? = nil
+    var readingWordsPerMinute: Double? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(reader: self) }
 
@@ -518,6 +519,7 @@ struct PublicationReader: UIViewRepresentable {
             let retryMediaLabel: String
             let fullscreenMediaLabel: String
             let chapterRemainingTimeTemplate: String
+            let wordsPerMinute: Double?
             let chineseConversion: ReaderControls.ChineseConversion
             let cleanReading: Bool
             let active: Bool
@@ -544,6 +546,7 @@ struct PublicationReader: UIViewRepresentable {
                           retryMediaLabel: bookDockText("重试"),
                           fullscreenMediaLabel: bookDockText("全屏播放"),
                           chapterRemainingTimeTemplate: bookDockText("剩 {minutes} 分钟"),
+                          wordsPerMinute: readingWordsPerMinute,
                           chineseConversion: coordinator.importDirectory == nil ? controls.chineseConversion : .off,
                           cleanReading: coordinator.importDirectory == nil ? controls.cleanReading : false,
                           active: active,

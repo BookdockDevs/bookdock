@@ -197,6 +197,20 @@ enum DeviceReadingStatistics {
         return Double(count) * length
     }
 
+    static func wordsPerMinute(for sessions: [ReaderTime], revision: String?, wordCount: Int?) -> Double? {
+        var totalWords = 0.0
+        var totalSeconds = 0
+        for session in sessions {
+            guard session.durationSeconds > 0,
+                  let words = knownWords(in: session, revision: revision, wordCount: wordCount),
+                  words > 0 else { continue }
+            totalWords += words
+            totalSeconds += session.durationSeconds
+        }
+        guard totalWords > 0, totalSeconds > 0 else { return nil }
+        return totalWords / Double(totalSeconds) * 60
+    }
+
     static func progressDelta(in time: ReaderTime, revision: String?) -> Double? {
         guard time.revisionId == revision else { return nil }
         let coverage: [[Double]]

@@ -1810,13 +1810,6 @@ export async function appendTxtBookContent(userId: string, bookId: string, appen
       percent: newPercent,
       fraction: typeof progress.fraction === 'number' ? scaleFraction(progress.fraction) : progress.fraction,
       intervals: (progress.intervals ?? []).map(([start, end]) => [scaleFraction(start), scaleFraction(end)] as [number, number]),
-      rateSamples: Array.isArray(progress.rateSamples)
-        ? progress.rateSamples.map((sample) => (
-            sample && typeof sample === 'object' && typeof (sample as { fraction?: unknown }).fraction === 'number'
-              ? { ...sample, fraction: scaleFraction((sample as { fraction: number }).fraction) }
-              : sample
-          ))
-        : progress.rateSamples,
       updatedAt: Date.now(),
     }
     await writeProgressFile(userId, bookId, nextProgress)

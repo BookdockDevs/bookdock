@@ -48,6 +48,10 @@ describe('native appearance', () => {
       chapterFraction: undefined, bookFraction: undefined, chapterWordCount: undefined,
     }
     expect(estimateRemainingMinutes(801)).toBe(2)
+    expect(estimateRemainingMinutes(1000, 400)).toBe(3)
+    expect(estimateRemainingMinutes(1000, 20)).toBe(2)
+    expect(estimateRemainingMinutes(1000, 10_000)).toBe(2)
+    expect(estimateRemainingMinutes(1000, null)).toBe(2)
     expect(composeMarginalLine([...fields], context)).toEqual(['', 'Chapter', ''])
     expect(composeMarginalLine([...fields], { ...context, chapterRemainingTime: '2 min left' }))
       .toEqual(['', 'Chapter', '2 min left'])

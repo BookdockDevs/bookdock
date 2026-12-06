@@ -1745,12 +1745,6 @@ export interface BookUploadRes {
   corresponding?: { id: string; title: string }
 }
 
-/** A reading-speed sample: book-wide position at a wall-clock time (unix ms) */
-export interface RateSample {
-  fraction: number
-  at: number
-}
-
 export interface ReadingProgressUpdateReq {
   /** Last server position observed by this writer. Null means no prior position. */
   expectedUpdatedAt?: number | null
@@ -1770,8 +1764,6 @@ export interface ReadingProgressUpdateReq {
   fraction?: number
   /** Start fraction of the current uninterrupted reading segment */
   segmentStartFraction?: number
-  /** Speed sample from a continuous reading stretch (client-side filtered) */
-  sample?: RateSample
 }
 
 export interface ReadingProgressRes {
@@ -1804,8 +1796,6 @@ export interface ReadingProgressRes {
   coverageAvailable?: boolean
   /** Whether this account has yet to open the active content update. */
   contentUpdateUnseen?: boolean
-  /** Sliding window of reading-speed samples (most recent last) */
-  rateSamples?: RateSample[]
   updatedAt: number
 }
 

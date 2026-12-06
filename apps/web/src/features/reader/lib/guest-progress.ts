@@ -41,9 +41,6 @@ export function saveGuestProgress(bookId: string, update: ReadingProgressUpdateR
     percent: update.percent,
     fraction: update.fraction ?? previous?.fraction ?? null,
     readFraction: Math.max(previous?.readFraction ?? 0, update.fraction ?? 0),
-    rateSamples: update.sample
-      ? [...(previous?.rateSamples ?? []), update.sample].slice(-24)
-      : previous?.rateSamples,
     updatedAt: Date.now(),
   }
   const progress = readProgressMap()

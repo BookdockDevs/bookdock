@@ -553,12 +553,13 @@ final class BookDockServer {
             let readingDays: Int
             let daily: [ReadingDailyItem]
             let remainingSeconds: Double?
+            let wordsPerMinute: Double?
             let totalWordsRead: Int?
             let wordState: String?
             let referenceDurationSeconds: Int
 
             private enum CodingKeys: String, CodingKey {
-                case totalSeconds, readingDays, daily, remainingSeconds, totalWordsRead, wordState, referenceDurationSeconds
+                case totalSeconds, readingDays, daily, remainingSeconds, wordsPerMinute, totalWordsRead, wordState, referenceDurationSeconds
             }
 
             init(from decoder: Decoder) throws {
@@ -567,6 +568,7 @@ final class BookDockServer {
                 readingDays = try c.decode(Int.self, forKey: .readingDays)
                 daily = try c.decode([ReadingDailyItem].self, forKey: .daily)
                 remainingSeconds = try c.decodeIfPresent(Double.self, forKey: .remainingSeconds)
+                wordsPerMinute = try c.decodeIfPresent(Double.self, forKey: .wordsPerMinute)
                 totalWordsRead = try c.decodeIfPresent(Int.self, forKey: .totalWordsRead)
                 wordState = try c.decodeIfPresent(String.self, forKey: .wordState)
                 referenceDurationSeconds = try c.decodeRoundedIntIfPresent(forKey: .referenceDurationSeconds) ?? 0

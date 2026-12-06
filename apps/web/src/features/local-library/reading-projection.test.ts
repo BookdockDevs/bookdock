@@ -78,7 +78,9 @@ describe('single-source atomic reading projections', () => {
 
     await repository.writeReadingSession(capture('session-1', 0, 60))
     const first = await repository.readReadingBookSnapshot(ref)
-    expect(projectLocalReadingBook(first).overview.coverage).toBeCloseTo(0.1)
+    const firstProjection = projectLocalReadingBook(first)
+    expect(firstProjection.overview.coverage).toBeCloseTo(0.1)
+    expect(firstProjection.stats.wordsPerMinute).toBeCloseTo(100)
     const added = await repository.addReadingCompletion(ref, base + 1000)
     const afterAdd = await repository.readReadingBookSnapshot(ref)
     expect(projectLocalReadingBook(afterAdd).overview.completions).toEqual([added])
@@ -100,6 +102,7 @@ describe('single-source atomic reading projections', () => {
     expect(result.overview.coverage).toBe(0)
     expect(result.overview.totalWordsRead).toBeCloseTo(100)
     expect(result.stats.remainingSeconds).toBeNull()
+    expect(result.stats.wordsPerMinute).toBeNull()
   })
   it('does not invalidate visible data for lease writes and reads facts/version from one transaction', async () => {
     const dispatch = vi.spyOn(window, 'dispatchEvent')

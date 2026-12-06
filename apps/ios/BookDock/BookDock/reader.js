@@ -1287,6 +1287,7 @@ async function loadPublication() {
       bookmarks = values
       publishBookmarkState()
     },
+    setWordsPerMinute: value => appearance.setWordsPerMinute(value),
     previous: () => navigate('continuous', () => reader.prev()),
     next: () => navigate('continuous', () => reader.next()),
     fixedLayoutZoom: (action, scale) => {
