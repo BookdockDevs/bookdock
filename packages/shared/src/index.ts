@@ -704,24 +704,24 @@ export * from './epub-cfi-position'
 export * from './epub-revision-map'
 export * from './revision-anchors'
 export {
+  LOCAL_IMPORT_MAX_COMPLETIONS,
   LOCAL_IMPORT_MAX_IMAGES,
   LOCAL_IMPORT_MAX_NOTES,
   LOCAL_IMPORT_MAX_OVERRIDES,
   LOCAL_IMPORT_MAX_PAYLOAD_BYTES,
   LOCAL_IMPORT_MAX_POINT_RULES,
-  LOCAL_IMPORT_MAX_ROUNDS,
   LOCAL_IMPORT_MAX_SESSIONS,
   localBookDuplicateCheckSchema,
+  localBookImportCompletionSchema,
   localBookImportNoteSchema,
   localBookImportPayloadSchema,
   localBookImportPointRuleSchema,
-  localBookImportRoundSchema,
   localBookImportSessionSchema,
   type LocalBookDuplicateCheckReq,
   type LocalBookDuplicateCheckRes,
+  type LocalBookImportCompletion,
   type LocalBookImportNote,
   type LocalBookImportPayload,
-  type LocalBookImportRound,
   type LocalBookImportSession,
 } from './local-book-transfer'
 export { cleanAuthor, normalizeBookTitle, splitAuthors } from './book-title'

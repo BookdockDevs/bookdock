@@ -52,7 +52,6 @@ export function mergeReadingSummaries(
       totalBooks: r.totalBooks + d.totalBooks,
       totalDays: Math.max(r.totalDays, d.totalDays),
       finishedBooks: r.finishedBooks + d.finishedBooks,
-      finishedRounds: r.finishedRounds + d.finishedRounds,
       totalWordsRead: r.totalWordsRead + d.totalWordsRead,
       wordsPartial: r.wordsPartial ?? d.wordsPartial,
       wordState: r.wordState ?? d.wordState,

@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto'
 
 import { and, desc, eq, inArray, lte, or, sql } from 'drizzle-orm'
 
-import type { ReadingBookOverviewRes, ReadingCoverageInterval, ReadingLedgerOverview, ReadingLedgerRes, ReadingLedgerSession, ReadingLedgerSessionPage, ReadingLedgerStatsRes, ReadingRecordConflictDetails, ReadingRecordCreateReq, ReadingSessionUpdateReq, ReadingTimerClaim, ReadingWordState } from '@bookdock/shared'
+import type { ReadingBookOverviewRes, ReadingCompletion, ReadingCoverageInterval, ReadingLedgerOverview, ReadingLedgerRes, ReadingLedgerSession, ReadingLedgerSessionPage, ReadingLedgerStatsRes, ReadingRecordConflictDetails, ReadingRecordCreateReq, ReadingSessionUpdateReq, ReadingTimerClaim, ReadingWordState } from '@bookdock/shared'
 import { acceptsReadingTimerClaim } from '@bookdock/shared'
 
 import { getDb } from '../../db/client'
-import { bookStates, bookVersions, contentRevisionMaps, contentRevisions, readingArchives, readingImportBindings, readingBookStats, readingContributions, readingDurationFacts, readingHourlyStats, readingProjectionStates, readingRecords, readingRoundStats, readingRounds, readingSessions, readingTimerClaims, readingWriteReceipts } from '../../db/schema'
+import { bookStates, bookVersions, contentRevisionMaps, contentRevisions, readingArchives, readingImportBindings, readingBookStats, readingCompletions, readingContributions, readingDurationFacts, readingHourlyStats, readingProjectionStates, readingRecords, readingSessions, readingTimerClaims, readingWriteReceipts } from '../../db/schema'
 import { createId } from '../../lib/id'
 import { mergeInterval, unionLength } from '../../lib/intervals'
 import { AppError } from '../../middleware/error'
@@ -29,8 +29,8 @@ function archiveWhere(userId: string, bookId: string) {
 function sessionWhere(userId: string, bookId: string) {
   return and(eq(readingSessions.userId, userId), eq(readingSessions.bookId, bookId))
 }
-function roundWhere(userId: string, bookId: string) {
-  return and(eq(readingRounds.userId, userId), eq(readingRounds.bookVersionId, bookId))
+function completionWhere(userId: string, bookId: string) {
+  return and(eq(readingCompletions.userId, userId), eq(readingCompletions.bookVersionId, bookId))
 }
 function normalizeCoverage(ranges: ReadingCoverageInterval[]): ReadingCoverageInterval[] {
   return ranges.reduce<ReadingCoverageInterval[]>((all, [a, b]) => mergeInterval(all, [Math.min(a, b), Math.max(a, b)]), [])
@@ -46,7 +46,6 @@ type ContributionDraft = {
   userId: string
   bookVersionId: string
   sessionId: string | null
-  roundId: string | null
   contributionKey: string
   date: string
   hour: number | null
@@ -88,15 +87,13 @@ function buildProjectionContributions(
   userId: string,
   bookId: string,
   archive: typeof readingArchives.$inferSelect,
-  rounds: Array<typeof readingRounds.$inferSelect>,
   sessions: Session[],
   basis: ReadingCoverageBasis,
 ): ContributionDraft[] {
   const contributions: ContributionDraft[] = []
-  const firstRoundId = rounds.sort((a, b) => a.ordinal - b.ordinal)[0]?.id ?? null
   for (const legacy of archive.legacyDaily) {
     contributions.push({
-      id: createId('rc'), userId, bookVersionId: bookId, sessionId: null, roundId: firstRoundId,
+      id: createId('rc'), userId, bookVersionId: bookId, sessionId: null,
       contributionKey: `${bookId}:legacy:${legacy.date}`, date: legacy.date, hour: null,
       durationSeconds: Math.round(legacy.durationSeconds), wordUnits: null, coverage: [],
     })
@@ -122,7 +119,7 @@ function buildProjectionContributions(
         : Math.round(totalWordUnits * (totalSliceSeconds > 0 ? slice.durationSeconds / totalSliceSeconds : 0))
       if (wordUnits !== null) allocatedWords += wordUnits
       contributions.push({
-        id: createId('rc'), userId, bookVersionId: bookId, sessionId: session.id, roundId: session.roundId,
+        id: createId('rc'), userId, bookVersionId: bookId, sessionId: session.id,
         contributionKey: `${bookId}:session:${session.id}:${slice.date}:${slice.hour ?? 'unknown'}`,
         date: slice.date, hour: slice.hour, durationSeconds, wordUnits, coverage: projected.intervals,
       })
@@ -144,16 +141,14 @@ function rebuildReadingStatsProjection(
   userId: string,
   bookId: string,
   archive: typeof readingArchives.$inferSelect,
-  rounds: Array<typeof readingRounds.$inferSelect>,
   sessions: Session[],
   basis: ReadingCoverageBasis,
   factVersion: number,
 ) {
-  const contributions = buildProjectionContributions(userId, bookId, archive, rounds, sessions, basis)
+  const contributions = buildProjectionContributions(userId, bookId, archive, sessions, basis)
   tx.delete(readingContributions).where(and(eq(readingContributions.userId, userId), eq(readingContributions.bookVersionId, bookId))).run()
   tx.delete(readingRecords).where(and(eq(readingRecords.userId, userId), eq(readingRecords.bookId, bookId))).run()
   tx.delete(readingHourlyStats).where(and(eq(readingHourlyStats.userId, userId), eq(readingHourlyStats.bookVersionId, bookId))).run()
-  tx.delete(readingRoundStats).where(and(eq(readingRoundStats.userId, userId), eq(readingRoundStats.bookVersionId, bookId))).run()
   tx.delete(readingBookStats).where(and(eq(readingBookStats.userId, userId), eq(readingBookStats.bookVersionId, bookId))).run()
   for (const session of sessions) tx.update(readingSessions).set({ sortDate: sessionSortDate(session), sortStartedAt: session.startedAt ?? 0 }).where(and(eq(readingSessions.userId, userId), eq(readingSessions.id, session.id))).run()
   for (const contribution of contributions) tx.insert(readingContributions).values(contribution).run()
@@ -183,24 +178,6 @@ function rebuildReadingStatsProjection(
       userId, bookVersionId: bookId, date, hour: Number(hour), factVersion,
       durationSeconds: rows.reduce((sum, row) => sum + row.durationSeconds, 0),
       sessionCount: new Set(rows.map((row) => row.sessionId).filter((id): id is string => id !== null)).size,
-    }).run()
-  }
-
-  for (const round of rounds) {
-    const rows = contributions.filter((row) => row.roundId === round.id)
-    const coverage = normalizeCoverage([
-      ...rows.flatMap((row) => row.coverage),
-      ...(round.ordinal === 1 ? projectReadingCoverage(archive.legacyIntervals, {
-        revisionId: archive.legacyRevisionId, wordCount: archive.legacyWordCount,
-      }, basis).intervals : []),
-    ])
-    const sessionRows = sessions.filter((row) => row.roundId === round.id)
-    const words = sessionRows.map((row) => row.wordCount === null ? null : Math.round(unionLength(row.coverage) * row.wordCount * READING_WORD_UNITS_SCALE))
-    if (round.ordinal === 1 && archive.legacyIntervals.length > 0) words.push(archive.legacyWordCount === null ? null : Math.round(unionLength(archive.legacyIntervals) * archive.legacyWordCount * READING_WORD_UNITS_SCALE))
-    tx.insert(readingRoundStats).values({
-      userId, roundId: round.id, bookVersionId: bookId, factVersion,
-      totalSeconds: rows.reduce((sum, row) => sum + row.durationSeconds, 0), sessionCount: sessionRows.length,
-      coverage, wordCount: basis.wordCount, wordState: wordState(words.length ? words : [null]),
     }).run()
   }
 
@@ -297,25 +274,6 @@ function refreshHourlyProjection(tx: Db, userId: string, bookId: string, date: s
   }).run()
 }
 
-function refreshRoundProjection(tx: Db, userId: string, bookId: string, roundId: string, archive: typeof readingArchives.$inferSelect, basis: ReadingCoverageBasis, factVersion: number) {
-  const round = tx.select().from(readingRounds).where(and(eq(readingRounds.userId, userId), eq(readingRounds.id, roundId), eq(readingRounds.bookVersionId, bookId))).get()
-  tx.delete(readingRoundStats).where(and(eq(readingRoundStats.userId, userId), eq(readingRoundStats.roundId, roundId))).run()
-  if (!round) return
-  const rows = tx.select().from(readingContributions).where(and(
-    eq(readingContributions.userId, userId), eq(readingContributions.bookVersionId, bookId), eq(readingContributions.roundId, roundId),
-  )).all()
-  const legacy = round.ordinal === 1 ? projectReadingCoverage(archive.legacyIntervals, { revisionId: archive.legacyRevisionId, wordCount: archive.legacyWordCount }, basis).intervals : []
-  const words = rows.map((row) => row.wordUnits)
-  if (round.ordinal === 1 && archive.legacyIntervals.length > 0) words.push(archive.legacyWordCount === null ? null : Math.round(unionLength(archive.legacyIntervals) * archive.legacyWordCount * READING_WORD_UNITS_SCALE))
-  tx.insert(readingRoundStats).values({
-    userId, roundId, bookVersionId: bookId, factVersion,
-    totalSeconds: rows.reduce((sum, row) => sum + row.durationSeconds, 0),
-    sessionCount: new Set(rows.map((row) => row.sessionId).filter((id): id is string => id !== null)).size,
-    coverage: normalizeCoverage([...legacy, ...rows.flatMap((row) => row.coverage)]), wordCount: basis.wordCount,
-    wordState: wordState(words.length ? words : [null]),
-  }).run()
-}
-
 function refreshBookProjection(tx: Db, userId: string, bookId: string, archive: typeof readingArchives.$inferSelect, basis: ReadingCoverageBasis, prior: typeof readingBookStats.$inferSelect | undefined, oldRows: ContributionDraft[], newRows: ContributionDraft[], factVersion: number, coverageChanged: boolean) {
   const existing = prior ?? {
     totalSeconds: 0, sessionCount: 0, totalWordUnits: archive.legacyIntervals.length === 0 ? 0 : archive.legacyWordCount === null ? null : Math.round(unionLength(archive.legacyIntervals) * archive.legacyWordCount * READING_WORD_UNITS_SCALE),
@@ -348,7 +306,6 @@ function refreshBookProjection(tx: Db, userId: string, bookId: string, archive: 
   const earliestDate = tx.select({ date: readingRecords.date }).from(readingRecords).where(and(eq(readingRecords.userId, userId), eq(readingRecords.bookId, bookId))).orderBy(readingRecords.date).get()?.date ?? null
   tx.update(readingRecords).set({ factVersion }).where(and(eq(readingRecords.userId, userId), eq(readingRecords.bookId, bookId))).run()
   tx.update(readingHourlyStats).set({ factVersion }).where(and(eq(readingHourlyStats.userId, userId), eq(readingHourlyStats.bookVersionId, bookId))).run()
-  tx.update(readingRoundStats).set({ factVersion }).where(and(eq(readingRoundStats.userId, userId), eq(readingRoundStats.bookVersionId, bookId))).run()
   tx.insert(readingBookStats).values({
     userId, bookVersionId: bookId, factVersion, algorithmVersion: READING_PROJECTION_ALGORITHM_VERSION,
     contentRevisionId: basis.revisionId ?? null, contentWordCount: basis.wordCount ?? null,
@@ -368,13 +325,10 @@ function refreshBookProjection(tx: Db, userId: string, bookId: string, archive: 
 }
 
 function refreshBookStateCoverage(tx: Db, userId: string, bookId: string, archive: typeof readingArchives.$inferSelect, basis: ReadingCoverageBasis) {
-  const current = tx.select().from(readingRounds).where(roundWhere(userId, bookId)).orderBy(desc(readingRounds.ordinal)).get()
-  const ranges = current
-    ? tx.select({ coverage: readingContributions.coverage }).from(readingContributions).where(and(
-      eq(readingContributions.userId, userId), eq(readingContributions.bookVersionId, bookId), eq(readingContributions.roundId, current.id),
-    )).all().flatMap((row) => row.coverage)
-    : []
-  if (!current || current.ordinal === 1) ranges.push(...projectReadingCoverage(
+  const ranges = tx.select({ coverage: readingContributions.coverage }).from(readingContributions).where(and(
+    eq(readingContributions.userId, userId), eq(readingContributions.bookVersionId, bookId),
+  )).all().flatMap((row) => row.coverage)
+  ranges.push(...projectReadingCoverage(
     archive.legacyIntervals,
     { revisionId: archive.legacyRevisionId, wordCount: archive.legacyWordCount },
     basis,
@@ -395,7 +349,7 @@ function refreshBookStateCoverage(tx: Db, userId: string, bookId: string, archiv
   }
 }
 
-function refreshReadingProjectionIncrementally(tx: Db, userId: string, bookId: string, changedSessionIds: string[], changedRoundIds: string[] = [], deletedRows: ContributionDraft[] = [], changedDates: string[] = []) {
+function refreshReadingProjectionIncrementally(tx: Db, userId: string, bookId: string, changedSessionIds: string[], deletedRows: ContributionDraft[] = [], changedDates: string[] = []) {
   const archive = ownArchive(tx, userId, bookId)
   const priorState = tx.select().from(readingProjectionStates).where(and(eq(readingProjectionStates.userId, userId), eq(readingProjectionStates.bookVersionId, bookId))).get()
   const priorStats = tx.select().from(readingBookStats).where(and(eq(readingBookStats.userId, userId), eq(readingBookStats.bookVersionId, bookId))).get()
@@ -405,12 +359,11 @@ function refreshReadingProjectionIncrementally(tx: Db, userId: string, bookId: s
   }
   const oldRows: ContributionDraft[] = []
   const affectedDates = new Set(changedDates)
-  const affectedRounds = new Set(changedRoundIds)
   for (const sessionId of new Set(changedSessionIds)) {
     const existingRows = tx.select().from(readingContributions).where(and(eq(readingContributions.userId, userId), eq(readingContributions.bookVersionId, bookId), eq(readingContributions.sessionId, sessionId))).all()
     const priorRows = existingRows.length > 0 ? existingRows : deletedRows.filter((row) => row.sessionId === sessionId)
     oldRows.push(...priorRows)
-    for (const row of priorRows) { affectedDates.add(row.date); if (row.roundId) affectedRounds.add(row.roundId) }
+    for (const row of priorRows) affectedDates.add(row.date)
     tx.delete(readingContributions).where(and(eq(readingContributions.userId, userId), eq(readingContributions.bookVersionId, bookId), eq(readingContributions.sessionId, sessionId))).run()
   }
   const currentSessions = changedSessionIds.flatMap((sessionId) => {
@@ -418,11 +371,10 @@ function refreshReadingProjectionIncrementally(tx: Db, userId: string, bookId: s
     return row ? [row] : []
   })
   const basis = projectionBasisForWrite(tx, bookId, archive, currentSessions)
-  const newRows = currentSessions.flatMap((session) => buildProjectionContributions(userId, bookId, archive, [], [session], basis).filter((row) => row.sessionId === session.id))
-  for (const row of newRows) { tx.insert(readingContributions).values(row).run(); affectedDates.add(row.date); if (row.roundId) affectedRounds.add(row.roundId) }
+  const newRows = currentSessions.flatMap((session) => buildProjectionContributions(userId, bookId, archive, [session], basis).filter((row) => row.sessionId === session.id))
+  for (const row of newRows) { tx.insert(readingContributions).values(row).run(); affectedDates.add(row.date) }
   for (const session of currentSessions) affectedDates.add(session.date)
   for (const date of affectedDates) { refreshDailyProjection(tx, userId, bookId, date, priorState.factVersion + 1, basis); refreshHourlyProjection(tx, userId, bookId, date, priorState.factVersion + 1) }
-  for (const roundId of affectedRounds) refreshRoundProjection(tx, userId, bookId, roundId, archive, basis, priorState.factVersion + 1)
   refreshBookProjection(tx, userId, bookId, archive, basis, priorStats, oldRows, newRows, priorState.factVersion + 1, oldRows.length > 0)
   refreshBookStateCoverage(tx, userId, bookId, archive, basis)
   for (const session of currentSessions) tx.update(readingSessions).set({ sortDate: sessionSortDate(session), sortStartedAt: session.startedAt ?? 0 }).where(and(eq(readingSessions.userId, userId), eq(readingSessions.id, session.id))).run()
@@ -448,18 +400,36 @@ export async function ensureReadingArchive(userId: string, bookId: string, showH
   return ownArchive(db, userId, bookId)
 }
 
-function activeRound(tx: Db, userId: string, bookId: string, at = Date.now(), historical = false) {
-  const rounds = tx.select().from(readingRounds).where(roundWhere(userId, bookId)).orderBy(desc(readingRounds.ordinal)).all()
-  // Completed books stay in their existing round until explicit reread.
-  if (rounds.length) {
-    if (historical) return rounds.find((round) => round.startedAt === null || round.startedAt <= at) ?? rounds[rounds.length - 1]
-    return rounds[0]
+function utcDateKey(timestamp: number) {
+  return new Date(timestamp).toISOString().slice(0, 10)
+}
+
+export function recordReadingCompletionInTx(tx: Db, userId: string, bookId: string, completedAt = Date.now(), dedupeSameDay = false): { completion: ReadingCompletion; created: boolean } {
+  if (dedupeSameDay) {
+    const targetDay = utcDateKey(completedAt)
+    const existing = tx.select().from(readingCompletions).where(completionWhere(userId, bookId)).orderBy(desc(readingCompletions.completedAt)).all()
+      .find((row) => utcDateKey(row.completedAt) === targetDay)
+    if (existing) return { completion: { id: existing.id, completedAt: existing.completedAt, createdAt: existing.createdAt }, created: false }
   }
-  const state = tx.select({ readStatus: bookStates.readStatus }).from(bookStates).where(and(eq(bookStates.userId, userId), eq(bookStates.bookVersionId, bookId))).get()
-  const status: 'reading' | 'finished' | 'abandoned' = state?.readStatus === 'finished' || state?.readStatus === 'abandoned' ? state.readStatus : 'reading'
-  const round = { id: createId('rrd'), userId, bookVersionId: bookId, ordinal: 1, status, startedAt: at, endedAt: status === 'reading' ? null : at }
-  tx.insert(readingRounds).values(round).run()
-  return round
+  const now = Date.now()
+  const row = { id: createId('rcmp'), userId, bookVersionId: bookId, completedAt, createdAt: now }
+  tx.insert(readingCompletions).values(row).run()
+  return { completion: { id: row.id, completedAt: row.completedAt, createdAt: row.createdAt }, created: true }
+}
+
+export function deleteReadingCompletionByIdInTx(tx: Db, userId: string, completionId: string) {
+  tx.delete(readingCompletions).where(and(eq(readingCompletions.userId, userId), eq(readingCompletions.id, completionId))).run()
+}
+
+function listCompletions(tx: Db, userId: string, bookId: string): ReadingCompletion[] {
+  return tx.select({
+    id: readingCompletions.id,
+    completedAt: readingCompletions.completedAt,
+    createdAt: readingCompletions.createdAt,
+  }).from(readingCompletions)
+    .where(completionWhere(userId, bookId))
+    .orderBy(desc(readingCompletions.completedAt), desc(readingCompletions.createdAt))
+    .all()
 }
 
 function readingCoverageBasis(tx: Db, bookId: string, sessions: Session[], archive: typeof readingArchives.$inferSelect, sourceAvailable = true): ReadingCoverageBasis {
@@ -503,10 +473,11 @@ export function rebuildReadingProjection(tx: Db, userId: string, bookId: string)
   let archive = ownArchive(tx, userId, bookId)
   const sessions = tx.select().from(readingSessions).where(sessionWhere(userId, bookId)).all()
   archive = preserveUnreconstructableDailyFacts(tx, userId, bookId, archive, sessions)
-  const current = tx.select().from(readingRounds).where(roundWhere(userId, bookId)).orderBy(desc(readingRounds.ordinal)).get()
   const basis = readingCoverageBasis(tx, bookId, sessions, archive)
-  const ranges = current ? sessions.filter((row) => row.roundId === current.id).flatMap((row) => projectReadingCoverage(row.coverage, row, basis).intervals) : []
-  if (!current || current.ordinal === 1) ranges.push(...projectReadingCoverage(archive.legacyIntervals, { revisionId: archive.legacyRevisionId, wordCount: archive.legacyWordCount }, basis).intervals)
+  const ranges = [
+    ...projectReadingCoverage(archive.legacyIntervals, { revisionId: archive.legacyRevisionId, wordCount: archive.legacyWordCount }, basis).intervals,
+    ...sessions.flatMap((row) => projectReadingCoverage(row.coverage, row, basis).intervals),
+  ]
   const intervals = normalizeCoverage(ranges)
   const state = tx.select().from(bookStates).where(and(eq(bookStates.userId, userId), eq(bookStates.bookVersionId, bookId))).get()
   if (state) {
@@ -523,8 +494,7 @@ export function rebuildReadingProjection(tx: Db, userId: string, bookId: string)
   }
   const priorProjection = tx.select({ factVersion: readingProjectionStates.factVersion }).from(readingProjectionStates)
     .where(and(eq(readingProjectionStates.userId, userId), eq(readingProjectionStates.bookVersionId, bookId))).get()
-  rebuildReadingStatsProjection(tx, userId, bookId, archive,
-    tx.select().from(readingRounds).where(roundWhere(userId, bookId)).all(), sessions, basis,
+  rebuildReadingStatsProjection(tx, userId, bookId, archive, sessions, basis,
     (priorProjection?.factVersion ?? 0) + 1)
   tx.update(readingArchives).set({ updatedAt: Date.now() }).where(archiveWhere(userId, bookId)).run()
 }
@@ -592,11 +562,10 @@ export async function addLedgerReading(userId: string, body: ReadingRecordCreate
     const replacedDates: string[] = []
     if (body.replaceSessionIds?.length) {
       if (source !== 'retroactive' || !suppliedFragments.length) throw new AppError('VALIDATION_ERROR', 'Only timed retroactive entries can replace overlapping records')
-      const current = tx.select().from(readingRounds).where(roundWhere(userId, body.bookId)).orderBy(desc(readingRounds.ordinal)).get()
       for (const sessionId of new Set(body.replaceSessionIds)) {
         const replaced = tx.select().from(readingSessions).where(and(eq(readingSessions.userId, userId), eq(readingSessions.id, sessionId), eq(readingSessions.bookId, body.bookId))).get()
-        if (!replaced || replaced.roundId !== current?.id || !replaced.fragments.some((a) => suppliedFragments.some((b) => a.startedAt < b.endedAt && a.endedAt > b.startedAt))) {
-          throw new AppError('VALIDATION_ERROR', 'Only overlapping records in the current round can be replaced')
+        if (!replaced || !replaced.fragments.some((a) => suppliedFragments.some((b) => a.startedAt < b.endedAt && a.endedAt > b.startedAt))) {
+          throw new AppError('VALIDATION_ERROR', 'Only overlapping records for the same book can be replaced')
         }
         replacedDates.push(replaced.date)
         replacedContributions.push(...tx.select().from(readingContributions).where(and(
@@ -610,8 +579,7 @@ export async function addLedgerReading(userId: string, body: ReadingRecordCreate
     if (source === 'retroactive' && suppliedFragments.length && JSON.stringify(fragments) !== JSON.stringify(mergeTimeFragments(suppliedFragments))) {
       const conflicts = tx.select().from(readingSessions).where(eq(readingSessions.userId, userId)).all()
         .filter((row) => row.fragments.some((a) => suppliedFragments.some((b) => a.startedAt < b.endedAt && a.endedAt > b.startedAt)))
-      const current = tx.select().from(readingRounds).where(roundWhere(userId, body.bookId)).orderBy(desc(readingRounds.ordinal)).get()
-      const hasUnreplaceableConflicts = conflicts.some((row) => row.bookId !== body.bookId || row.roundId !== current?.id)
+      const hasUnreplaceableConflicts = conflicts.some((row) => row.bookId !== body.bookId)
       throw new AppError('VALIDATION_ERROR', 'Reading interval overlaps existing records; adjust it or explicitly replace the conflicting records', {
         conflictingSessionIds: hasUnreplaceableConflicts ? [] : conflicts.map((row) => row.id),
         hasUnreplaceableConflicts,
@@ -625,11 +593,6 @@ export async function addLedgerReading(userId: string, body: ReadingRecordCreate
       }).run()
       return { id: body.requestId ?? '', bookId: body.bookId, date: body.date, durationSeconds: 0, skipped: true as const }
     }
-    const captureAt = body.startedAt ?? suppliedFragments[0]?.startedAt
-    const currentRound = activeRound(tx, userId, body.bookId, captureAt ?? Date.now())
-    const round = source === 'auto' && captureAt != null && currentRound.startedAt != null && captureAt < currentRound.startedAt
-      ? activeRound(tx, userId, body.bookId, captureAt, true) : currentRound
-    if (round.status === 'reading') tx.update(bookStates).set({ readStatus: 'reading' }).where(and(eq(bookStates.userId, userId), eq(bookStates.bookVersionId, body.bookId))).run()
     const coverage = durationSeconds > 0
       ? normalizeCoverage(body.coverage ?? (body.startFraction != null && body.endFraction != null ? [[body.startFraction, body.endFraction]] : []))
       : []
@@ -637,14 +600,15 @@ export async function addLedgerReading(userId: string, body: ReadingRecordCreate
     const retainedBasis = book ? null : readingCoverageBasis(tx, body.bookId,
       tx.select().from(readingSessions).where(sessionWhere(userId, body.bookId)).all(),
       ownArchive(tx, userId, body.bookId), false)
+    const sessionEndedAt = body.endedAt ?? (source === 'retroactive' ? (body.continuous && body.startedAt != null ? body.startedAt + body.durationSeconds * 1000 : null) : source === 'auto' || source === 'legacy' ? null : Date.now())
     tx.insert(readingSessions).values({
-      id, userId, bookId: body.bookId, bookVersionId: body.bookId, roundId: round.id,
+      id, userId, bookId: body.bookId, bookVersionId: body.bookId,
       source, requestId: body.requestId, bodyHash: hash, timezone: body.timezone ?? null,
       date: body.date, durationSeconds,
       sortDate: sessionSortDate({ date: body.date, fragments, timezone: body.timezone ?? null }),
       sortStartedAt: body.startedAt ?? 0,
       startedAt: body.startedAt === undefined ? (source === 'retroactive' ? null : Date.now()) : body.startedAt,
-      endedAt: body.endedAt ?? (source === 'retroactive' ? (body.continuous && body.startedAt != null ? body.startedAt + body.durationSeconds * 1000 : null) : source === 'auto' || source === 'legacy' ? null : Date.now()),
+      endedAt: sessionEndedAt,
       startCfi: body.startCfi, endCfi: body.endCfi,
       startFraction: body.startFraction, endFraction: body.endFraction,
       startChapterIndex: body.startChapterIndex, endChapterIndex: body.endChapterIndex,
@@ -654,11 +618,22 @@ export async function addLedgerReading(userId: string, body: ReadingRecordCreate
     if (body.requestId) tx.insert(readingWriteReceipts).values({
       userId, requestId: body.requestId, bookVersionId: body.bookId, bodyHash: hash, sessionId: id, status: 'accepted',
     }).run()
-    if (body.finished && round.id === currentRound.id) {
-      tx.update(readingRounds).set({ status: 'finished', endedAt: body.endedAt ?? Date.now() }).where(eq(readingRounds.id, round.id)).run()
-      tx.update(bookStates).set({ readStatus: 'finished' }).where(and(eq(bookStates.userId, userId), eq(bookStates.bookVersionId, body.bookId))).run()
+    if (body.finished) {
+      const completedAt = sessionEndedAt ?? (body.date ? Date.parse(`${body.date}T12:00:00Z`) : Date.now())
+      recordReadingCompletionInTx(tx, userId, body.bookId, Number.isFinite(completedAt) ? completedAt : Date.now(), true)
+      const existingState = tx.select({ bookVersionId: bookStates.bookVersionId }).from(bookStates)
+        .where(and(eq(bookStates.userId, userId), eq(bookStates.bookVersionId, body.bookId))).get()
+      if (existingState) {
+        tx.update(bookStates).set({ readStatus: 'finished', updatedAt: Date.now() })
+          .where(and(eq(bookStates.userId, userId), eq(bookStates.bookVersionId, body.bookId))).run()
+      } else if (tx.select({ id: bookVersions.id }).from(bookVersions).where(eq(bookVersions.id, body.bookId)).get()) {
+        tx.insert(bookStates).values({
+          userId, bookVersionId: body.bookId, readStatus: 'finished', percent: 0,
+          readFraction: 0, updatedAt: Date.now(),
+        }).run()
+      }
     }
-    refreshReadingProjectionIncrementally(tx, userId, body.bookId, [id, ...body.replaceSessionIds ?? []], [], replacedContributions, replacedDates)
+    refreshReadingProjectionIncrementally(tx, userId, body.bookId, [id, ...body.replaceSessionIds ?? []], replacedContributions, replacedDates)
     return tx.select().from(readingSessions).where(eq(readingSessions.id, id)).get()!
   })
 }
@@ -670,40 +645,32 @@ export async function getReadingLedger(userId: string, bookId: string, showHidde
   try { await getBook(userId, bookId, { showHidden }); sourceAvailable = true } catch (error) {
     if (!(error instanceof AppError) || !['BOOK_NOT_FOUND', 'FORBIDDEN', 'BOOK_FILE_MISSING'].includes(error.code)) throw error
   }
-  const roundRows = db.select().from(readingRounds).where(roundWhere(userId, bookId)).orderBy(desc(readingRounds.ordinal)).all()
+  const completions = listCompletions(db, userId, bookId)
+  const bookState = db.select({ readStatus: bookStates.readStatus }).from(bookStates)
+    .where(and(eq(bookStates.userId, userId), eq(bookStates.bookVersionId, bookId))).get()
   const rows = db.select().from(readingSessions).where(sessionWhere(userId, bookId)).orderBy(desc(readingSessions.date), desc(readingSessions.startedAt), desc(readingSessions.id)).all()
   const duration = aggregateDurationFacts(getDurationFacts(userId, bookId))
   const basis = readingCoverageBasis(db, bookId, rows, archive, sourceAvailable)
   const projectedLegacy = projectReadingCoverage(archive.legacyIntervals, { revisionId: archive.legacyRevisionId, wordCount: archive.legacyWordCount }, basis)
   const projected = new Map(rows.map((row) => [row.id, projectReadingCoverage(row.coverage, row, basis)]))
-  const rounds = roundRows.map((round) => {
-    const entries = rows.filter((entry) => entry.roundId === round.id)
-    const legacy = round.ordinal === 1 ? projectedLegacy.intervals : []
-    const coverage = unionLength(normalizeCoverage([...legacy, ...entries.flatMap((entry) => projected.get(entry.id)!.intervals)]))
-    return {
-      id: round.id, ordinal: round.ordinal, status: round.status, startedAt: round.startedAt, endedAt: round.endedAt,
-      coverage, totalSeconds: entries.reduce((sum, row) => sum + row.durationSeconds, 0)
-        + (round.ordinal === 1 ? archive.legacyDaily.reduce((sum, row) => sum + row.durationSeconds, 0) : 0),
-      wordCount: basis.wordCount,
-      legacyCoverage: round.ordinal === 1 && archive.legacyIntervals.length > 0,
-      unalignedCoverage: entries.some((entry) => projected.get(entry.id)!.unaligned) || (round.ordinal === 1 && projectedLegacy.unaligned),
-      coverageEstimated: entries.some((entry) => !projected.get(entry.id)!.unaligned && JSON.stringify(projected.get(entry.id)!.intervals) !== JSON.stringify(normalizeCoverage(entry.coverage)))
-        || (round.ordinal === 1 && !projectedLegacy.unaligned && JSON.stringify(projectedLegacy.intervals) !== JSON.stringify(normalizeCoverage(archive.legacyIntervals))),
-    }
-  })
+  const coverage = unionLength(normalizeCoverage([...projectedLegacy.intervals, ...rows.flatMap((entry) => projected.get(entry.id)!.intervals)]))
+  const unalignedCoverage = rows.some((entry) => projected.get(entry.id)!.unaligned) || projectedLegacy.unaligned
+  const coverageEstimated = rows.some((entry) => !projected.get(entry.id)!.unaligned && JSON.stringify(projected.get(entry.id)!.intervals) !== JSON.stringify(normalizeCoverage(entry.coverage)))
+    || (!projectedLegacy.unaligned && JSON.stringify(projectedLegacy.intervals) !== JSON.stringify(normalizeCoverage(archive.legacyIntervals)))
   return {
     bookId, title: archive.title, author: archive.author, format: archive.format, coverKey: archive.coverKey, coverUrl: archive.coverUrl, importSource: archive.importSource, sourceAvailable,
-    currentRoundId: rounds[0]?.id ?? null, legacyCoverage: archive.legacyIntervals.length > 0,
-    rounds, coverage: rounds[0]?.coverage ?? unionLength(projectedLegacy.intervals),
-    legacyRevisionId: archive.legacyRevisionId, projectedLegacyIntervals: projectedLegacy.intervals, unalignedCoverage: rounds.some((round) => round.unalignedCoverage) || projectedLegacy.unaligned,
-    coverageEstimated: rounds.some((round) => round.coverageEstimated),
+    readStatus: bookState?.readStatus ?? null, legacyCoverage: archive.legacyIntervals.length > 0,
+    completions, coverage,
+    legacyRevisionId: archive.legacyRevisionId, projectedLegacyIntervals: projectedLegacy.intervals, unalignedCoverage,
+    coverageEstimated,
     legacyDaily: archive.legacyDaily, legacyIntervals: archive.legacyIntervals, legacyWordCount: archive.legacyWordCount,
+    contentWordCount: basis.wordCount,
     totalSeconds: rows.reduce((sum, row) => sum + row.durationSeconds, 0)
       + archive.legacyDaily.reduce((sum, row) => sum + row.durationSeconds, 0) + duration.additiveSeconds,
     sessions: rows.map((row) => {
       const positionBasis = projectReadingCoverage([[0, 1]], row, basis)
       return {
-      id: row.id, roundId: row.roundId ?? '', source: row.source, date: row.date,
+      id: row.id, source: row.source, date: row.date,
       startedAt: row.startedAt, endedAt: row.endedAt, durationSeconds: row.durationSeconds,
       startFraction: row.startFraction, endFraction: row.endFraction, wordCount: row.wordCount,
       progressScale: positionBasis.unaligned ? null : positionBasis.intervals[0]?.[1] ?? 1,
@@ -767,7 +734,7 @@ function sessionToLedger(row: Session, basis: ReadingCoverageBasis, contribution
   const projected = projectReadingCoverage(row.coverage, row, basis)
   const positionBasis = projectReadingCoverage([[0, 1]], row, basis)
   return {
-    id: row.id, roundId: row.roundId ?? '', source: row.source, date: row.date,
+    id: row.id, source: row.source, date: row.date,
     startedAt: row.startedAt, endedAt: row.endedAt, durationSeconds: row.durationSeconds,
     startFraction: row.startFraction, endFraction: row.endFraction, wordCount: row.wordCount,
     progressScale: positionBasis.unaligned ? null : positionBasis.intervals[0]?.[1] ?? 1,
@@ -799,27 +766,15 @@ export async function getReadingLedgerOverview(userId: string, bookId: string, s
   const db = getDb()
   const basis = readingCoverageBasis(db, bookId, [], archive, sourceAvailable)
   const projectedLegacy = projectReadingCoverage(archive.legacyIntervals, { revisionId: archive.legacyRevisionId, wordCount: archive.legacyWordCount }, basis)
-  const roundRows = db.select().from(readingRounds).where(roundWhere(userId, bookId)).orderBy(desc(readingRounds.ordinal)).all()
-  const roundStats = db.select().from(readingRoundStats).where(and(
-    eq(readingRoundStats.userId, userId), eq(readingRoundStats.bookVersionId, bookId), eq(readingRoundStats.factVersion, state.factVersion),
-  )).all()
-  const roundStatMap = new Map(roundStats.map((row) => [row.roundId, row]))
+  const completions = listCompletions(db, userId, bookId)
+  const bookState = db.select({ readStatus: bookStates.readStatus }).from(bookStates)
+    .where(and(eq(bookStates.userId, userId), eq(bookStates.bookVersionId, bookId))).get()
   const duration = aggregateDurationFacts(getDurationFacts(userId, bookId))
   const factDates = [...(duration.archiveDaily.get(bookId)?.keys() ?? [])].sort()
-  const rounds = roundRows.map((round) => {
-    const summary = roundStatMap.get(round.id)
-    return {
-      id: round.id, ordinal: round.ordinal, status: round.status, startedAt: round.startedAt, endedAt: round.endedAt,
-      coverage: summary ? unionLength(summary.coverage) : 0,
-      totalSeconds: summary?.totalSeconds ?? 0,
-      wordCount: summary?.wordCount ?? state.contentWordCount, legacyCoverage: round.ordinal === 1 && archive.legacyIntervals.length > 0,
-      unalignedCoverage: round.ordinal === 1 && projectedLegacy.unaligned,
-      coverageEstimated: round.ordinal === 1 && !projectedLegacy.unaligned && JSON.stringify(projectedLegacy.intervals) !== JSON.stringify(normalizeCoverage(archive.legacyIntervals)),
-    }
-  })
+  const coverageEstimated = !projectedLegacy.unaligned && JSON.stringify(projectedLegacy.intervals) !== JSON.stringify(normalizeCoverage(archive.legacyIntervals))
   return {
     bookId, title: archive.title, author: archive.author, format: archive.format, coverKey: archive.coverKey, coverUrl: archive.coverUrl, importSource: archive.importSource, sourceAvailable,
-    currentRoundId: rounds[0]?.id ?? null, legacyCoverage: archive.legacyIntervals.length > 0, rounds,
+    readStatus: bookState?.readStatus ?? null, legacyCoverage: archive.legacyIntervals.length > 0, completions,
     coverage: unionLength(stats.coverage), coverageIntervals: stats.coverage, totalSeconds: stats.totalSeconds + duration.additiveSeconds,
     referenceDurationSeconds: duration.referenceSeconds, undatedDurationSeconds: duration.undatedAdditiveSeconds,
     totalWordsRead: stats.totalWordUnits === null ? null : Math.round(stats.totalWordUnits / READING_WORD_UNITS_SCALE), wordState: stats.wordState,
@@ -835,8 +790,8 @@ export async function getReadingLedgerOverview(userId: string, bookId: string, s
       .filter((d): d is string => typeof d === 'string' && d.length > 0)
       .sort()[0] ?? null,
     legacyIntervals: archive.legacyIntervals,
-    legacyWordCount: archive.legacyWordCount, legacyRevisionId: archive.legacyRevisionId, projectedLegacyIntervals: projectedLegacy.intervals,
-    unalignedCoverage: projectedLegacy.unaligned, coverageEstimated: rounds.some((round) => round.coverageEstimated), dataVersion: state.factVersion,
+    legacyWordCount: archive.legacyWordCount, contentWordCount: state.contentWordCount, legacyRevisionId: archive.legacyRevisionId, projectedLegacyIntervals: projectedLegacy.intervals,
+    unalignedCoverage: projectedLegacy.unaligned, coverageEstimated, dataVersion: state.factVersion,
   }
 }
 
@@ -975,34 +930,36 @@ export async function ensureReadingProjections(userId: string, showHidden = fals
   }
 }
 
-export async function changeReadingRound(userId: string, bookId: string, action: 'reread' | 'continue' | 'finish' | 'abandon', showHidden = false) {
+export async function addReadingCompletion(userId: string, bookId: string, completedAt: number, showHidden = false): Promise<ReadingCompletion> {
   await ensureReadingArchive(userId, bookId, showHidden)
+  const db = getDb()
+  return db.transaction((rawTx) => {
+    const tx = rawTx as unknown as Db
+    return recordReadingCompletionInTx(tx, userId, bookId, completedAt, false).completion
+  })
+}
+
+export function updateReadingCompletion(userId: string, completionId: string, completedAt: number): ReadingCompletion {
+  const db = getDb()
+  return db.transaction((rawTx) => {
+    const tx = rawTx as unknown as Db
+    const existing = tx.select().from(readingCompletions)
+      .where(and(eq(readingCompletions.userId, userId), eq(readingCompletions.id, completionId))).get()
+    if (!existing) throw new AppError('COMPLETION_NOT_FOUND')
+    tx.update(readingCompletions).set({ completedAt }).where(eq(readingCompletions.id, completionId)).run()
+    return { id: existing.id, completedAt, createdAt: existing.createdAt }
+  })
+}
+
+export function deleteReadingCompletion(userId: string, completionId: string) {
   const db = getDb()
   db.transaction((rawTx) => {
     const tx = rawTx as unknown as Db
-    let round = activeRound(tx, userId, bookId)
-    const changedRoundIds = new Set<string>([round.id])
-    const now = Date.now()
-    let status: 'reading' | 'finished' | 'abandoned' = 'reading'
-    if (action === 'reread') {
-      if (round.status === 'reading') tx.update(readingRounds).set({ status: 'abandoned', endedAt: now }).where(eq(readingRounds.id, round.id)).run()
-      const reread = { id: createId('rrd'), userId, bookVersionId: bookId, ordinal: round.ordinal + 1, status: 'reading' as const, startedAt: now, endedAt: null }
-      tx.insert(readingRounds).values(reread).run()
-      changedRoundIds.add(reread.id)
-    } else {
-      const undoReread = action === 'continue' && round.status === 'reading' && round.ordinal > 1 && !tx.select({ id: readingSessions.id }).from(readingSessions).where(eq(readingSessions.roundId, round.id)).get()
-      if (undoReread) {
-        tx.delete(readingRounds).where(eq(readingRounds.id, round.id)).run()
-        round = activeRound(tx, userId, bookId)
-        changedRoundIds.add(round.id)
-      }
-      status = undoReread ? round.status : action === 'finish' ? 'finished' : action === 'abandon' ? 'abandoned' : 'reading'
-      if (!undoReread) tx.update(readingRounds).set({ status, endedAt: status === 'reading' ? null : now }).where(eq(readingRounds.id, round.id)).run()
-    }
-    tx.update(bookStates).set({ readStatus: status }).where(and(eq(bookStates.userId, userId), eq(bookStates.bookVersionId, bookId))).run()
-    refreshReadingProjectionIncrementally(tx, userId, bookId, [], [...changedRoundIds])
+    const existing = tx.select({ id: readingCompletions.id }).from(readingCompletions)
+      .where(and(eq(readingCompletions.userId, userId), eq(readingCompletions.id, completionId))).get()
+    if (!existing) throw new AppError('COMPLETION_NOT_FOUND')
+    tx.delete(readingCompletions).where(eq(readingCompletions.id, completionId)).run()
   })
-  return getReadingLedger(userId, bookId, showHidden)
 }
 
 export function updateLedgerSession(userId: string, sessionId: string, body: ReadingSessionUpdateReq) {
@@ -1041,7 +998,7 @@ export function updateLedgerSession(userId: string, sessionId: string, body: Rea
       coverage: body.startFraction !== undefined || body.endFraction !== undefined
         ? normalizeCoverage(startFraction != null && endFraction != null ? [[startFraction, endFraction]] : []) : existing.coverage,
     } as Partial<typeof readingSessions.$inferInsert>).where(eq(readingSessions.id, sessionId)).run()
-    refreshReadingProjectionIncrementally(tx, userId, existing.bookId, [sessionId], [], [], [existing.date])
+    refreshReadingProjectionIncrementally(tx, userId, existing.bookId, [sessionId], [], [existing.date])
     return tx.select().from(readingSessions).where(eq(readingSessions.id, sessionId)).get()!
   })
 }
@@ -1059,7 +1016,7 @@ export function deleteLedgerSession(userId: string, sessionId: string) {
       eq(readingWriteReceipts.userId, userId), eq(readingWriteReceipts.sessionId, sessionId),
     )).run()
     tx.delete(readingSessions).where(eq(readingSessions.id, sessionId)).run()
-    refreshReadingProjectionIncrementally(tx, userId, row.bookId, [sessionId], [], deletedRows, [row.date])
+    refreshReadingProjectionIncrementally(tx, userId, row.bookId, [sessionId], deletedRows, [row.date])
   })
 }
 
@@ -1092,10 +1049,9 @@ export function clearReadingLedgerInTx(tx: Db, userId: string, bookId: string) {
   tx.delete(readingRecords).where(and(eq(readingRecords.userId, userId), eq(readingRecords.bookId, bookId))).run()
   tx.delete(readingContributions).where(and(eq(readingContributions.userId, userId), eq(readingContributions.bookVersionId, bookId))).run()
   tx.delete(readingHourlyStats).where(and(eq(readingHourlyStats.userId, userId), eq(readingHourlyStats.bookVersionId, bookId))).run()
-  tx.delete(readingRoundStats).where(and(eq(readingRoundStats.userId, userId), eq(readingRoundStats.bookVersionId, bookId))).run()
   tx.delete(readingBookStats).where(and(eq(readingBookStats.userId, userId), eq(readingBookStats.bookVersionId, bookId))).run()
   tx.delete(readingProjectionStates).where(and(eq(readingProjectionStates.userId, userId), eq(readingProjectionStates.bookVersionId, bookId))).run()
-  tx.delete(readingRounds).where(roundWhere(userId, bookId)).run()
+  tx.delete(readingCompletions).where(completionWhere(userId, bookId)).run()
   tx.delete(readingDurationFacts).where(and(eq(readingDurationFacts.userId, userId), eq(readingDurationFacts.bookVersionId, bookId))).run()
   tx.update(readingArchives).set({
     legacyIntervals: [], legacyDaily: [], legacyWordCount: null, legacyRevisionId: null,
@@ -1108,7 +1064,7 @@ export function clearReadingLedgerInTx(tx: Db, userId: string, bookId: string) {
 export function hasReadingTimeInTx(tx: Db, userId: string, bookId: string): boolean {
   if (tx.select({ id: readingSessions.id }).from(readingSessions).where(sessionWhere(userId, bookId)).get()) return true
   if (tx.select({ id: readingRecords.id }).from(readingRecords).where(and(eq(readingRecords.userId, userId), eq(readingRecords.bookId, bookId))).get()) return true
-  if (tx.select({ id: readingRounds.id }).from(readingRounds).where(roundWhere(userId, bookId)).get()) return true
+  if (tx.select({ id: readingCompletions.id }).from(readingCompletions).where(completionWhere(userId, bookId)).get()) return true
   if (tx.select({ id: readingDurationFacts.id }).from(readingDurationFacts).where(and(eq(readingDurationFacts.userId, userId), eq(readingDurationFacts.bookVersionId, bookId))).get()) return true
   const archive = tx.select({
     legacyIntervals: readingArchives.legacyIntervals,

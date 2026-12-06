@@ -8,11 +8,20 @@ import type { ReadingLedgerRes, ReadingRange } from '@bookdock/shared'
 import BookReadingData from './BookReadingData'
 import { ledgerScopedWords, ledgerTimeDistribution } from './reading-ledger-stats'
 
-const state = vi.hoisted(() => ({ ledger: null as ReadingLedgerRes | null, mutate: vi.fn(), pageSize: 50 }))
+const state = vi.hoisted(() => ({
+  ledger: null as ReadingLedgerRes | null,
+  mutate: vi.fn(),
+  addCompletion: vi.fn(),
+  updateCompletion: vi.fn(),
+  deleteCompletion: vi.fn(),
+  pageSize: 50,
+}))
 vi.mock('@/api/hooks/reading-records', async (original) => ({
   ...await original<typeof import('@/api/hooks/reading-records')>(),
   useReadingLedger: () => ({ data: { data: state.ledger }, isPending: false, isError: false }),
-  useReadingRound: () => ({ mutate: state.mutate, isPending: false }),
+  useAddReadingCompletion: () => ({ mutateAsync: state.addCompletion, isPending: false }),
+  useUpdateReadingCompletion: () => ({ mutateAsync: state.updateCompletion, isPending: false }),
+  useDeleteReadingCompletion: () => ({ mutateAsync: state.deleteCompletion, isPending: false }),
   useDeleteSession: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useUpdateSession: () => ({ mutate: vi.fn(), isPending: false }),
   useReadingBookOverview: (_bookId: string, range?: ReadingRange) => {
@@ -88,10 +97,10 @@ beforeEach(() => {
   vi.clearAllMocks()
   state.pageSize = 50
   state.ledger = {
-    bookId: 'b1', title: 'A book', author: 'An author', sourceAvailable: false, currentRoundId: 'r1', legacyCoverage: true,
-    coverage: 0.2, totalSeconds: 3661, legacyDaily: [{ date: '2026-10-17', durationSeconds: 3600 }], legacyIntervals: [[0, 0.1]], legacyWordCount: 10000,
-    rounds: [{ id: 'r1', ordinal: 1, status: 'reading', startedAt: Date.parse('2026-10-17T12:00:00Z'), endedAt: null, coverage: 0.2, totalSeconds: 3661, wordCount: 10000, legacyCoverage: true }],
-    sessions: [{ id: 's1', roundId: 'r1', source: 'auto', date: '2026-10-17', startedAt: null, endedAt: null, durationSeconds: 61, startFraction: 0.1, endFraction: 0.2, wordCount: 10000, coverage: [[0.1, 0.2]], fragments: [], timezone: 'Asia/Shanghai' }],
+    bookId: 'b1', title: 'A book', author: 'An author', sourceAvailable: false, readStatus: 'reading', legacyCoverage: true,
+    coverage: 0.2, totalSeconds: 3661, legacyDaily: [{ date: '2026-10-17', durationSeconds: 3600 }], legacyIntervals: [[0, 0.1]], legacyWordCount: 10000, contentWordCount: 10000,
+    completions: [],
+    sessions: [{ id: 's1', source: 'auto', date: '2026-10-17', startedAt: null, endedAt: null, durationSeconds: 61, startFraction: 0.1, endFraction: 0.2, wordCount: 10000, coverage: [[0.1, 0.2]], fragments: [], timezone: 'Asia/Shanghai' }],
   }
 })
 
@@ -163,8 +172,8 @@ describe('single-book reading data', () => {
     expect(screen.queryByText('reader.sessionEdit')).not.toBeInTheDocument()
   })
 
-  it('unions coverage across rounds instead of showing only current-round progress', () => {
-    state.ledger!.sessions.push({ ...state.ledger!.sessions[0], id: 's2', roundId: 'r2', coverage: [[0.2, 0.3]] })
+  it('unions coverage across sessions', () => {
+    state.ledger!.sessions.push({ ...state.ledger!.sessions[0], id: 's2', coverage: [[0.2, 0.3]] })
     renderData()
     expect(screen.getAllByText('30%')[0]).toBeInTheDocument()
   })
@@ -180,5 +189,27 @@ describe('single-book reading data', () => {
     view.rerender(<QueryClientProvider client={client}><BookReadingData bookId="b1" range={{ from: '2026-10-17', to: '2026-10-17' }} /></QueryClientProvider>)
     expect(screen.getAllByLabelText('readingData.moreActions')).toHaveLength(50)
     expect(within(screen.getAllByText('readingData.duration')[0].parentElement!).getByText(/stats.durationHours/)).toBeInTheDocument()
+  })
+
+  it('renders completion milestones in the timeline and supports calendar date edit and deletion', async () => {
+    const completedAt = new Date('2026-10-17T12:00:00').getTime()
+    state.ledger!.completions = [{ id: 'rcmp-1', completedAt, createdAt: completedAt }]
+    state.ledger!.readStatus = 'finished'
+    renderData()
+    const milestone = screen.getAllByText('readingData.status.finished')
+      .map((el) => el.closest('article'))
+      .find((el): el is HTMLElement => Boolean(el))!
+    expect(within(milestone).getByText('2026.10.17')).toBeInTheDocument()
+    fireEvent.click(within(milestone).getByLabelText('readingData.moreActions'))
+    fireEvent.click(screen.getByText('reader.sessionEdit'))
+    fireEvent.click(screen.getByRole('button', { name: '2026-10-18' }))
+    expect(state.updateCompletion).toHaveBeenCalledWith({
+      id: 'rcmp-1',
+      completedAt: new Date('2026-10-18T12:00:00').getTime(),
+    })
+    fireEvent.contextMenu(milestone)
+    fireEvent.click(screen.getByText('reader.sessionDelete'))
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'reader.sessionDelete' }))
+    expect(state.deleteCompletion).toHaveBeenCalledWith('rcmp-1')
   })
 })

@@ -18,7 +18,7 @@ describe('reading session durations', () => {
     [71.678, 'readingData.minuteSecond:{"m":1,"s":11}'],
   ])('shows %s seconds without rounding up to a minute', (durationSeconds, expected) => {
     const session: ReadingLedgerSession = {
-      id: 'session', bookId: 'book', roundId: 'round', source: 'manual', date: '2026-10-20', durationSeconds,
+      id: 'session', source: 'manual', date: '2026-10-20', durationSeconds,
       startedAt: null, endedAt: null, startFraction: null, endFraction: null, startCfi: null, endCfi: null,
       revisionId: null, wordCount: null, coverage: [], fragments: [], timezone: 'Asia/Shanghai',
     }

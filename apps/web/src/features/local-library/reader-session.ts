@@ -7,7 +7,6 @@ import { LocalLibraryError, localLibraryRepository as repository } from './repos
 import { localRecordId } from './id'
 import { localCatalogDetailView } from './catalog-view'
 import { readPublicationStructure } from './publication-structure'
-import { flushLocalReadingOutbox } from './reading-outbox'
 import { localManualTimer } from './manual-timer'
 import { localTimerCaptureGroup } from './reading-capture-group'
 import { projectLocalReadingBook } from './reading-projection'
@@ -38,7 +37,6 @@ export async function openLocalReaderSession(ref: ClientBookRef, recordsOnly = f
   const sourceAvailable = recordsOnly ? await repository.hasPublication(ref) : Boolean(blob)
   const namespace = `local:${JSON.stringify([ref.scope, ref.bookId, content.contentId])}`
   let state = await repository.getState(ref)
-  let coverageRoundId = (await repository.readReadingRounds(ref)).rounds.at(-1)?.id ?? null
   let coverage: Array<[number, number]> = state?.coverage?.content.contentId === content.contentId ? ((await repository.getPreferences(ref)).coverageIntervals as Array<[number, number]> | undefined) ?? [] : []
   if (!Array.isArray(coverage) || coverage.some((interval) => !Array.isArray(interval) || interval.length !== 2 || !interval.every((value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1) || interval[0] > interval[1])) throw new LocalLibraryError('storage-unavailable', 'Stored reading coverage is invalid')
   const locator = (cfi: string | null | undefined, href?: string | null): ClientLocator | null => {
@@ -130,24 +128,23 @@ export async function openLocalReaderSession(ref: ClientBookRef, recordsOnly = f
       }
       state = await repository.getState(ref)
     },
-    async changeReadingRound(action) {
+    async addReadingCompletion(completedAt) {
       if (ref.scope.kind !== 'local') throw new LocalLibraryError('invalid-input', 'Local reading scope is required')
-      await flushLocalReadingOutbox(ref.scope.vaultId, repository)
-      const history = await repository.readReadingRounds(ref)
-      const result = await repository.changeReadingRound(ref, action, history.version, localRecordId())
-      state = await repository.getState(ref)
-      coverage = (await repository.getPreferences(ref)).coverageIntervals as Array<[number, number]> ?? []
-      coverageRoundId = result.rounds.at(-1)?.id ?? null
-      return result
+      return repository.addReadingCompletion(ref, completedAt)
+    },
+    async updateReadingCompletion(id, completedAt) {
+      if (ref.scope.kind !== 'local') throw new LocalLibraryError('invalid-input', 'Local reading scope is required')
+      return repository.updateReadingCompletion(ref, id, completedAt)
+    },
+    async deleteReadingCompletion(id) {
+      if (ref.scope.kind !== 'local') throw new LocalLibraryError('invalid-input', 'Local reading scope is required')
+      return repository.deleteReadingCompletion(ref, id)
     },
     async getProgress() {
       const snapshot = await repository.readReadingBookSnapshot(ref)
       state = snapshot.state
-      const currentRoundId = snapshot.rounds.rounds.at(-1)?.id ?? null
       const currentIntervals = snapshot.state?.coverage?.content.contentId === content.contentId ? snapshot.coverageIntervals : []
-      if (currentRoundId !== coverageRoundId) coverage = currentIntervals
-      else for (const interval of currentIntervals) coverage = addReadingCoverage(coverage, interval[0], interval[1])
-      coverageRoundId = currentRoundId
+      for (const interval of currentIntervals) coverage = addReadingCoverage(coverage, interval[0], interval[1])
       return { data: progressView() }
     },
     captureCoverage(from, to) {

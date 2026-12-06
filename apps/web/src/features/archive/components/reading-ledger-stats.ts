@@ -11,11 +11,10 @@ export function ledgerProgressBounds(session: Pick<ReadingLedgerSession, 'startF
   }
 }
 
-export function ledgerInitialFraction(ledger?: Pick<ReadingLedgerRes, 'rounds' | 'currentRoundId' | 'sessions'> | null): number | undefined {
+export function ledgerInitialFraction(ledger?: Pick<ReadingLedgerRes, 'sessions'> | null): number | undefined {
   if (!ledger) return undefined
-  const currentRound = ledger.rounds.find((r) => r.id === ledger.currentRoundId) ?? ledger.rounds.at(-1)
   return ledger.sessions
-    .filter((s) => s.roundId === currentRound?.id)
+    .slice()
     .sort((a, b) => a.date.localeCompare(b.date) || (a.startedAt ?? 0) - (b.startedAt ?? 0))
     .map((s) => ledgerProgressBounds(s).end)
     .filter((value): value is number => value !== null)

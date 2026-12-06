@@ -255,7 +255,6 @@ export interface ArchiveDataExportSession {
   title: string | null
   author: string | null
   id: string
-  roundId: string | null
   source: ReadingSource
   date: string
   startedAt: number | null

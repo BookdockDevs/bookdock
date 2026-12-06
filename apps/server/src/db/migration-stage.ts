@@ -26,6 +26,7 @@ export const READING_RESOURCES_AI_FOUNDATION_TAG = '0066_reading_resources_ai_fo
 export const BOOK_DESCRIPTION_OVERRIDE_TAG = '0067_book_description_override'
 export const BOOK_CLASSIFICATION_VALUES_TAG = '0068_book_classification_values'
 export const ANNOTATION_REVISION_CFI_TAG = '0071_annotation_revision_cfi'
+export const READING_COMPLETIONS_TAG = '0074_reading_completions'
 
 /** Guarded revert of 0061_instance_invites and 0062_ai_chat_jobs for legacy-fixture
  * tests that reset the migration watermark and re-run the chain from an earlier
@@ -91,6 +92,41 @@ export function revertInstanceAndAiJobsSchema(
   // replay after a watermark reset, so they go with the ledger row.
   if (table('theme_assets')) sqlite.exec('DROP TABLE theme_assets')
   if (table('instance_theme_items')) sqlite.exec('DROP TABLE instance_theme_items')
+  if (table('reading_completions')) {
+    sqlite.exec(`
+      DROP TABLE reading_completions;
+      CREATE TABLE IF NOT EXISTS reading_rounds (
+        id text PRIMARY KEY NOT NULL,
+        user_id text NOT NULL REFERENCES users(id) ON DELETE cascade,
+        book_version_id text NOT NULL,
+        ordinal integer NOT NULL,
+        status text NOT NULL DEFAULT 'reading',
+        started_at integer NOT NULL,
+        ended_at integer
+      );
+    `)
+    if (table('reading_projection_states')) {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS reading_round_stats (
+          user_id text NOT NULL REFERENCES users(id) ON DELETE cascade,
+          round_id text NOT NULL REFERENCES reading_rounds(id) ON DELETE cascade,
+          book_version_id text NOT NULL,
+          fact_version integer NOT NULL,
+          total_seconds integer NOT NULL,
+          session_count integer NOT NULL,
+          coverage text NOT NULL DEFAULT '[]',
+          word_count integer,
+          word_state text NOT NULL
+        );
+      `)
+    }
+    if (table('reading_sessions') && !columns('reading_sessions').has('round_id')) {
+      sqlite.exec('ALTER TABLE reading_sessions ADD COLUMN round_id text')
+    }
+    if (table('reading_contributions') && !columns('reading_contributions').has('round_id')) {
+      sqlite.exec('ALTER TABLE reading_contributions ADD COLUMN round_id text')
+    }
+  }
 }
 
 /** Guarded revert of 0065/0066 reading-resource and AI structure for fixtures
@@ -313,7 +349,7 @@ export function migrateBeforeBookRetirementIncluding(
   // Older partial fixtures lack book_reviews, so stage only the archive/annotation portion there.
   // MEMBER_RESOURCE_UPLOAD_TAG keeps the drizzle `instance` shape and its
   // settings queries consistent across service-test fixtures.
-  const include = new Set([...includeTags, BOOK_STATE_PROGRESS_TAG, READING_LEDGER_TAG, READING_PROJECTION_TAG, CONTENT_EDITOR_TAG, READING_IMPORTS_TAG, INSTANCE_INVITES_TAG, AI_CHAT_JOBS_TAG, ANCHOR_EVIDENCE_TAG, MEMBER_RESOURCE_UPLOAD_TAG, FONT_LOCAL_NAMES_TAG, READING_RESOURCES_AI_FOUNDATION_TAG, BOOK_DESCRIPTION_OVERRIDE_TAG, BOOK_CLASSIFICATION_VALUES_TAG, ANNOTATION_REVISION_CFI_TAG])
+  const include = new Set([...includeTags, BOOK_STATE_PROGRESS_TAG, READING_LEDGER_TAG, READING_PROJECTION_TAG, CONTENT_EDITOR_TAG, READING_IMPORTS_TAG, INSTANCE_INVITES_TAG, AI_CHAT_JOBS_TAG, ANCHOR_EVIDENCE_TAG, MEMBER_RESOURCE_UPLOAD_TAG, FONT_LOCAL_NAMES_TAG, READING_RESOURCES_AI_FOUNDATION_TAG, BOOK_DESCRIPTION_OVERRIDE_TAG, BOOK_CLASSIFICATION_VALUES_TAG, ANNOTATION_REVISION_CFI_TAG, READING_COMPLETIONS_TAG])
   migrateWithTagFilter(
     db,
     options,

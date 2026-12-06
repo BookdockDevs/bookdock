@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 
 import type { ReadingLedgerSession, ReadingRecordConflictDetails, ReadingRecordCreateReq, ReadingSessionUpdateReq } from '@bookdock/shared'
 
-import { localDateString, useAddReadingRecord, useUpdateSession } from '@/api/hooks/reading-records'
+import { localDateString, useAddReadingCompletion, useAddReadingRecord, useUpdateSession } from '@/api/hooks/reading-records'
 import { Button } from '@/components/ui/Button'
 import Checkbox from '@/components/ui/Checkbox'
 import Modal from '@/components/ui/Modal'
@@ -49,6 +49,7 @@ export default function AddRecordDialog({
 }: AddRecordDialogProps) {
   const _ = useTranslation()
   const addRecord = useAddReadingRecord(bookId)
+  const addCompletion = useAddReadingCompletion(bookId)
   const updateSession = useUpdateSession()
   const isEditing = Boolean(editingSession)
   const progressBounds = editingSession ? ledgerProgressBounds(editingSession) : null
@@ -195,6 +196,20 @@ export default function AddRecordDialog({
     setError(null)
     const hasStartPct = startPct !== ''
     const hasEndPct = endPct !== ''
+    const completionOnly = !isEditing && !manualSession && finished && durationSeconds <= 0 && !hasStartPct && !hasEndPct
+    if (completionOnly) {
+      const completedAt = startTime !== '' ? new Date(`${date}T${startTime}`).getTime() : new Date(`${date}T12:00:00`).getTime()
+      addCompletion.mutate(Number.isFinite(completedAt) ? completedAt : Date.now(), {
+        onSuccess: () => {
+          notify.success({ key: 'reader.markedAsFinished' })
+          handleClose()
+        },
+        onError: (err) => {
+          setError(getUserErrorMessage(err, _, 'readingData.completionActionFailed'))
+        },
+      })
+      return
+    }
     const progressChanged = startPct !== initialStartPct || endPct !== initialEndPct
     if ((!isEditing || progressChanged) && hasStartPct !== hasEndPct) {
       setError(_('readingData.requiredProgress'))
@@ -326,7 +341,8 @@ export default function AddRecordDialog({
   const startOffset = (firstDayOfMonth.getDay() + 6) % 7 // Monday = 0
   const totalDays = new Date(calYear, calMonth + 1, 0).getDate()
 
-  const isPending = addRecord.isPending || updateSession.isPending
+  const isPending = addRecord.isPending || addCompletion.isPending || updateSession.isPending
+  const canSaveCompletionOnly = !isEditing && !manualSession && finished && durationSeconds <= 0 && startPct === '' && endPct === ''
 
   return (
     <Modal
@@ -831,7 +847,7 @@ export default function AddRecordDialog({
             </Button>
             <Button
               type="submit"
-              disabled={isPending || durationSeconds <= 0 || (conflicts.length > 0 && !replaceConflicts)}
+              disabled={isPending || (!canSaveCompletionOnly && durationSeconds <= 0) || (conflicts.length > 0 && !replaceConflicts)}
               className="flex-2 rounded-xl shadow-xs"
             >
               {isPending ? `${_('library.save')}...` : (manualSession ? _('reader.manualTimerSave') : _('library.save'))}

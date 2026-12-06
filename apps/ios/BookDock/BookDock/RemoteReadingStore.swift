@@ -580,11 +580,12 @@ final class RemoteReadingStore: ObservableObject {
                                   message: bookDockText("请等待阅读记录同步后再标记读完。"))
         }
         try Task.checkCancellation()
-        try await server.finishReadingRound(content)
+        try await server.setReadStatus(.finished, content: content)
         try require(server)
         var book = try state(id)
         var snapshot = book.snapshot ?? Snapshot(progress: nil, records: ReaderDeviceRecords())
         snapshot.records.status = .finished
+        snapshot.records.recordCompletion(at: AutomaticReadingTimer.now)
         book.snapshot = snapshot
         try save(book)
     }

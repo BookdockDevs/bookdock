@@ -4,8 +4,9 @@ import { useParams, Link, useNavigate } from '@tanstack/react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 
 import { ApiError } from '@/api/client'
-import { usePrefetchBookReadingStats, useReadingRound } from '@/api/hooks/reading-records'
+import { usePrefetchBookReadingStats } from '@/api/hooks/reading-records'
 import { useBookReplacements } from '@/api/hooks/useReplacements'
+import { useUpdateBook } from '@/features/library/hooks'
 import { usePageTitle } from '@/hooks/usePageTitle'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getUserErrorMessage, getUserErrorNotification } from '@/lib/error-message'
@@ -179,7 +180,7 @@ export default function Reader() {
   const [chapterFraction, setChapterFraction] = useState<number | undefined>(undefined)
   const [_atChapterStart, setAtChapterStart] = useState(false)
   const [endOfBookMount, setEndOfBookMount] = useState<HTMLElement | null>(null)
-  const readingRoundMutation = useReadingRound(id)
+  const updateBookMutation = useUpdateBook()
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [shortcutDialogOpen, setShortcutDialogOpen] = useState(false)
   const [ttsOpen, setTtsOpen] = useState(false)
@@ -2051,7 +2052,7 @@ export default function Reader() {
     if (!isGuest || local) {
       try {
         if (localTimerDestination) await localTimerDestination.retry()
-        await readingRoundMutation.mutateAsync('finish')
+        await updateBookMutation.mutateAsync({ bookId: id, ...(local ? { ref: local.ref } : {}), readStatus: 'finished' })
         notify.success({ key: 'reader.markedAsFinished' })
       } catch (err) {
         notify.error(getUserErrorNotification(err, 'errors.saveFailed'))
@@ -2059,7 +2060,7 @@ export default function Reader() {
     } else {
       notify.success({ key: 'reader.markedAsFinished' })
     }
-  }, [flushReadingTimer, isGuest, local, localTimerDestination, readingRoundMutation])
+  }, [flushReadingTimer, id, isGuest, local, localTimerDestination, updateBookMutation])
 
   const onPrevChapter = useCallback(() => {
     keepChromePinnedRef.current = true
@@ -2573,7 +2574,7 @@ export default function Reader() {
                 readStatus={book.readStatus}
                 guestReadOnly={isGuest}
                 onMarkFinished={handleMarkFinished}
-                isMarkingFinished={readingRoundMutation.isPending}
+                isMarkingFinished={updateBookMutation.isPending}
               />,
               endOfBookMount
             )}

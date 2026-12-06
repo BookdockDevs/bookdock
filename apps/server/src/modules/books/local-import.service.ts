@@ -31,7 +31,7 @@ import {
   libraryBookTagValues,
   libraryBookVersions,
   readingArchives,
-  readingRounds,
+  readingCompletions,
   readingSessions,
   readingWriteReceipts,
   settings,
@@ -454,33 +454,17 @@ export async function importLocalBookFromClient(
         }).run()
       }
 
-      const roundIdByOrdinal = new Map<number, string>()
-      if (payload.rounds.length > 0 || payload.sessions.length > 0) {
-        const roundsToInsert = payload.rounds.length > 0
-          ? payload.rounds
-          : [{ ordinal: 1, status: (localState?.readStatus === 'finished' || localState?.readStatus === 'abandoned' ? localState.readStatus : 'reading') as 'reading' | 'finished' | 'abandoned', startedAt: null, endedAt: null }]
-        for (const round of roundsToInsert) {
-          const roundSessions = payload.sessions.filter((session) => session.roundOrdinal === round.ordinal)
-          const earliestSessionTime = roundSessions
-            .map((s) => s.startedAt)
-            .filter((ts): ts is number => ts !== null)
-            .sort((a, b) => a - b)[0]
-          const roundId = createId('rrd')
-          roundIdByOrdinal.set(round.ordinal, roundId)
-          tx.insert(readingRounds).values({
-            id: roundId,
-            userId,
-            bookVersionId: versionId,
-            ordinal: round.ordinal,
-            status: round.status,
-            startedAt: round.startedAt ?? earliestSessionTime ?? payload.book.createdAt,
-            endedAt: round.status === 'reading' ? null : (round.endedAt ?? payload.book.updatedAt),
-          }).run()
-        }
+      for (const completion of payload.completions) {
+        tx.insert(readingCompletions).values({
+          id: createId('rcmp'),
+          userId,
+          bookVersionId: versionId,
+          completedAt: completion.completedAt,
+          createdAt: completion.createdAt ?? completion.completedAt,
+        }).run()
       }
 
       for (const session of payload.sessions) {
-        const roundId = roundIdByOrdinal.get(session.roundOrdinal) ?? roundIdByOrdinal.values().next().value ?? null
         const fragments = mergeTimeFragments(session.fragments)
         const durationSeconds = Math.max(1, Math.round(session.durationSeconds))
         const sessionRevisionId = !session.contentId || session.contentId === payload.book.contentId ? revisionId : null
@@ -492,7 +476,6 @@ export async function importLocalBookFromClient(
           userId,
           bookId: versionId,
           bookVersionId: versionId,
-          roundId,
           date: session.date,
           sortDate: session.date,
           sortStartedAt: session.startedAt ?? 0,
@@ -524,7 +507,7 @@ export async function importLocalBookFromClient(
         }).run()
       }
 
-      if (payload.sessions.length > 0 || payload.rounds.length > 0) {
+      if (payload.sessions.length > 0 || payload.completions.length > 0) {
         tx.insert(readingArchives).values({
           userId,
           bookVersionId: versionId,

@@ -21,7 +21,7 @@ enum DeviceReadingStatistics {
         var categories: [[String]: (seconds: Int, count: Int)] = [:]
         var tags: [String: (seconds: Int, count: Int)] = [:]
         var byBook: [BookDockServer.ReadingBookStatItem] = []
-        var allSeconds = 0, allBooks = 0, scopedSeconds = 0, finishedBooks = 0, finishedRounds = 0, undatedSeconds = 0
+        var allSeconds = 0, allBooks = 0, scopedSeconds = 0, finishedBooks = 0, undatedSeconds = 0
         var allWords: Double?
         var scopedWords: Double?
         var allWordCountUnknown = false
@@ -63,15 +63,15 @@ enum DeviceReadingStatistics {
                     scopedWordCountUnknown = scopedWordCountUnknown || inRangeSeconds > 0
                 }
             }
-            let count = book.records.rounds?.filter { round in
-                round.status == "finished" && (unbounded || (round.endedAt.map {
-                    includes(ReaderTime.dateString($0, in: .current))
-                } ?? false))
-            }.count ?? (book.records.status == .finished && unbounded ? 1 : 0)
-            if count > 0 { finishedBooks += 1; finishedRounds += count }
-            for round in book.records.rounds ?? [] where round.status == "finished" {
-                guard let end = round.endedAt else { continue }
-                let date = ReaderTime.dateString(end, in: .current)
+            let completions = book.records.completions ?? []
+            let matchingCompletions = completions.filter { completion in
+                unbounded || includes(ReaderTime.dateString(completion.completedAt, in: .current))
+            }
+            if !matchingCompletions.isEmpty || (completions.isEmpty && book.records.status == .finished && unbounded) {
+                finishedBooks += 1
+            }
+            for completion in completions {
+                let date = ReaderTime.dateString(completion.completedAt, in: .current)
                 guard includes(date) else { continue }
                 scopedFinishedByDate[date, default: []].insert("device:" + book.id)
             }
@@ -118,7 +118,7 @@ enum DeviceReadingStatistics {
             totalWordsRead: allWords.map { Int($0.rounded()) }, firstRecordedDate: allDaily.keys.min(),
             scope: .init(totalSeconds: scopedSeconds, totalBooks: byBook.count, totalDays: scopedDays.count,
                 longestStreak: streaks(scopedDays).longest, finishedBooks: finishedBooks,
-                finishedRounds: finishedRounds, totalWordsRead: scopedWords.map { Int($0.rounded()) },
+                totalWordsRead: scopedWords.map { Int($0.rounded()) },
                 undatedDurationSeconds: undatedSeconds, wordState: wordState(scopedWords, unknown: scopedWordCountUnknown)),
             wordState: wordState(allWords, unknown: allWordCountUnknown),
             undatedDurationSeconds: books.reduce(0) { $0 + $1.undatedSeconds })

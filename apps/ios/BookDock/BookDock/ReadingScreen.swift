@@ -1910,7 +1910,7 @@ struct ReadingScreen: View {
             try loadRemoteSnapshot()
             await loadCompletionLedger()
         } else {
-            records = try deviceRecords.apply(.round(.finish))
+            records = try deviceRecords.apply(.status(.finished))
         }
     }
 

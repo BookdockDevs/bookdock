@@ -187,12 +187,9 @@ final class BookTransfer {
             },
             "sessions": try records.sessions.map { try Self.session($0) },
             "pointRules": pointRules, "replacementOverrides": serverOverrides,
-            "rounds": (records.rounds ?? [DeviceReadingRound(ordinal: 1, status: records.status == .finished ? "finished" :
-                records.status == .abandoned ? "abandoned" : "reading", startedAt: records.sessions.compactMap(\.startedAt).min())]).map {
-                    ["ordinal": $0.ordinal, "status": $0.status,
-                     "startedAt": $0.startedAt.map { $0 as Any } ?? NSNull(),
-                     "endedAt": $0.endedAt.map { $0 as Any } ?? NSNull()]
-                }
+            "completions": (records.completions ?? []).map {
+                ["completedAt": $0.completedAt, "createdAt": $0.createdAt]
+            }
         ]
         if let review = records.review {
             payload["review"] = ["ratingHalves": review.ratingHalves.map { $0 as Any } ?? NSNull(),
@@ -204,7 +201,7 @@ final class BookTransfer {
 
     static func session(_ time: ReaderTime) throws -> [String: Any] {
         var body: [String: Any] = [
-            "roundOrdinal": time.roundOrdinal ?? 1, "requestId": time.id,
+            "requestId": time.id,
             "source": time.source ?? "manual", "date": time.date, "durationSeconds": time.durationSeconds,
             "startedAt": time.startedAt.map { $0 as Any } ?? NSNull(),
             "fragments": try JSONSerialization.jsonObject(with: JSONEncoder().encode(time.fragments ?? [])),

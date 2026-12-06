@@ -63,7 +63,6 @@ describe('source-owned publication promotion', () => {
     const note = (await oldReader.createNote({ type: 'highlight', cfiRange: location.cfi, revisionId: 'before', text: 'Retain quotation' })).data
     await repository.updateMetadata(ref, { title: 'Renamed while preparing' }, 0)
     const stateBefore = await repository.getState(ref)
-    const roundBefore = (await repository.readReadingRounds(ref)).rounds[0]!
     const saved = await repository.replacePublication(command, updated)
     expect(saved).toMatchObject({ revisionId: 'after', changed: true, unlocated: { progress: 1, coverage: 0, highlights: 1, bookmarks: 0, notes: 0 } })
     expect(await repository.getState(ref)).toMatchObject({ position: stateBefore!.position, fraction: stateBefore!.fraction, fractionContent: { contentId: 'before' }, coverage: { content: { contentId: 'after' }, available: true, fraction: 0 } })
@@ -89,9 +88,6 @@ describe('source-owned publication promotion', () => {
     await expect(oldReader.saveProgress(location)).rejects.toMatchObject({ category: 'invalid-input' })
     await reader.saveProgress({ ...location, revisionId: 'after', percent: 60, fraction: 0.6, segmentStartFraction: 0.5 })
     await reader.addReadingRecord({ bookId: ref.bookId, source: 'retroactive', date: '2026-11-11', durationSeconds: 60, startFraction: 0.5, endFraction: 0.6, coverage: [[0.5, 0.6]], revisionId: 'after' })
-    const rounds = (await repository.readReadingRounds(ref)).rounds
-    expect(rounds).toHaveLength(1)
-    expect(rounds[0]).toMatchObject({ id: roundBefore.id, coverage: { content: { contentId: 'after' }, intervals: [[0.5, 0.6]] }, coverageHistory: [{ content: { contentId: 'before' }, intervals: [[0.1, 0.3]] }] })
     const overview = (await reader.getReadingLedger()).data
     expect(overview.coverage).toBeCloseTo(0.1)
     expect(overview.unalignedCoverage).toBe(true)

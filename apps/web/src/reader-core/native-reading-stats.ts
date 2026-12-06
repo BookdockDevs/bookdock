@@ -33,7 +33,6 @@ function withDefaults(summary: NativeSummary): ReadingRecordSummaryRes {
       undatedDurationSeconds: scope.undatedDurationSeconds ?? 0,
       referenceDurationSeconds: scope.referenceDurationSeconds ?? 0,
       finishedBooks: scope.finishedBooks ?? 0,
-      finishedRounds: scope.finishedRounds ?? 0,
       totalWordsRead: scope.totalWordsRead ?? 0,
     } } : {}),
   }

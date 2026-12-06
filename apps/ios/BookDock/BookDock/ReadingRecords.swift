@@ -118,7 +118,6 @@ struct ReaderTime: Codable, Identifiable {
     var endCfi: String? = nil
     var startFraction: Double? = nil
     var endFraction: Double? = nil
-    var roundOrdinal: Int? = nil
 
     struct Bucket {
         let date: String
@@ -194,7 +193,6 @@ extension ReaderTime {
         endCfi = try fields.decodeIfPresent(String.self, forKey: .endCfi)
         startFraction = try fields.decodeIfPresent(Double.self, forKey: .startFraction)
         endFraction = try fields.decodeIfPresent(Double.self, forKey: .endFraction)
-        roundOrdinal = try fields.decodeIfPresent(Int.self, forKey: .roundOrdinal)
     }
 }
 
@@ -239,11 +237,19 @@ struct ReaderDeviceRecords: Codable {
     var lastReadAt: Int? = nil
     var fraction: Double? = nil
     var automaticDraft: AutomaticReadingDraft? = nil
-    var rounds: [DeviceReadingRound]? = nil
+    var completions: [DeviceReadingCompletion]? = nil
     var review: DeviceBookReview? = nil
     var deletedMarks: [String: DeletedReaderMark]? = nil
 
-    var currentRound: Int { rounds?.last?.ordinal ?? 1 }
+    mutating func recordCompletion(at timestamp: Int) {
+        var list = completions ?? []
+        let day = ReaderTime.dateString(timestamp, in: .current)
+        if !list.contains(where: { ReaderTime.dateString($0.completedAt, in: .current) == day }) {
+            list.append(DeviceReadingCompletion(id: UUID().uuidString, completedAt: timestamp, createdAt: AutomaticReadingTimer.now))
+            list.sort { $0.completedAt < $1.completedAt }
+            completions = list
+        }
+    }
 
     mutating func putMark(_ mark: ReaderMark) {
         var mark = mark
@@ -254,6 +260,40 @@ struct ReaderDeviceRecords: Codable {
                                   $0.revisionId == mark.revisionId)
         }
         marks.insert(mark, at: 0)
+    }
+}
+
+extension ReaderDeviceRecords {
+    private struct LegacyRound: Decodable {
+        let status: String
+        let endedAt: Int?
+    }
+
+    private enum LegacyCodingKeys: String, CodingKey {
+        case rounds
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        marks = try c.decodeIfPresent([ReaderMark].self, forKey: .marks) ?? []
+        sessions = try c.decodeIfPresent([ReaderTime].self, forKey: .sessions) ?? []
+        status = try c.decodeIfPresent(ReaderReadStatus.self, forKey: .status) ?? .idle
+        lastReadAt = try c.decodeIfPresent(Int.self, forKey: .lastReadAt)
+        fraction = try c.decodeIfPresent(Double.self, forKey: .fraction)
+        automaticDraft = try c.decodeIfPresent(AutomaticReadingDraft.self, forKey: .automaticDraft)
+        review = try c.decodeIfPresent(DeviceBookReview.self, forKey: .review)
+        deletedMarks = try c.decodeIfPresent([String: DeletedReaderMark].self, forKey: .deletedMarks)
+        if let decoded = try c.decodeIfPresent([DeviceReadingCompletion].self, forKey: .completions) {
+            completions = decoded
+        } else {
+            let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
+            let legacyRounds = try legacy.decodeIfPresent([LegacyRound].self, forKey: .rounds) ?? []
+            let migrated = legacyRounds.compactMap { round -> DeviceReadingCompletion? in
+                guard round.status == "finished", let endedAt = round.endedAt else { return nil }
+                return DeviceReadingCompletion(id: UUID().uuidString, completedAt: endedAt, createdAt: endedAt)
+            }.sorted { $0.completedAt < $1.completedAt }
+            completions = migrated.isEmpty ? nil : migrated
+        }
     }
 }
 
@@ -272,7 +312,8 @@ struct DeviceReadingRecords {
         case position(Double?)
         case automaticDraft(AutomaticReadingDraft?, settling: ReaderTime?)
         case archiveTime(ReaderTime, replacing: Set<String>, finished: Bool = false), editTime(ReaderTime), deleteTime(String)
-        case round(ArchiveRoundAction), clear(ArchiveScope)
+        case addCompletion(Int), updateCompletion(id: String, completedAt: Int), deleteCompletion(String)
+        case clear(ArchiveScope)
     }
 
     let content: ReadingContent
@@ -292,8 +333,7 @@ struct DeviceReadingRecords {
         if let draft = records.automaticDraft,
            draft.expiresAt <= AutomaticReadingTimer.now || draft.revisionId != content.revisionID {
             records.automaticDraft = nil
-            if var time = draft.settled, !records.sessions.contains(where: { $0.id == time.id }) {
-                time.roundOrdinal = records.currentRound
+            if let time = draft.settled, !records.sessions.contains(where: { $0.id == time.id }) {
                 records.sessions.insert(time, at: 0)
             }
             try write(records, to: url)
@@ -358,86 +398,53 @@ struct DeviceReadingRecords {
         case let .review(review, expected):
             guard records.review == expected else { throw ReaderServiceError.unavailable }
             records.review = review
-        case .time(var time):
-            time.roundOrdinal = records.currentRound
+        case .time(let time):
             if !records.sessions.contains(where: { $0.id == time.id }) { records.sessions.insert(time, at: 0) }
         case let .automaticDraft(draft, time):
             records.automaticDraft = draft
-            if var time, !records.sessions.contains(where: { $0.id == time.id }) {
-                time.roundOrdinal = records.currentRound
+            if let time, !records.sessions.contains(where: { $0.id == time.id }) {
                 records.sessions.insert(time, at: 0)
             }
         case let .archiveTime(input, replacing, finished):
             guard !records.sessions.contains(where: { $0.id == input.id }) else { return records }
-            let overlaps = records.sessions.filter {
-                ($0.roundOrdinal ?? 1) == records.currentRound && Self.overlaps($0, input)
-            }
+            let overlaps = records.sessions.filter { Self.overlaps($0, input) }
             guard Set(overlaps.map(\.id)) == replacing else { throw ArchiveOverlap(sessions: overlaps) }
             records.sessions.removeAll { replacing.contains($0.id) }
-            var time = input
-            time.roundOrdinal = records.currentRound
-            records.sessions.insert(time, at: 0)
+            records.sessions.insert(input, at: 0)
             if finished {
-                var rounds = records.rounds ?? []
-                if rounds.isEmpty {
-                    rounds = [DeviceReadingRound(ordinal: records.currentRound, status: "reading",
-                        startedAt: records.sessions.compactMap(\.startedAt).min(), endedAt: nil)]
-                }
-                if let index = rounds.indices.last {
-                    rounds[index].status = "finished"
-                    rounds[index].endedAt = time.endedAt ?? AutomaticReadingTimer.now
-                }
-                records.rounds = rounds
+                let completedAt = input.endedAt
+                    ?? Self.dayTimestamp(for: input.date, timezone: input.timezone)
+                    ?? AutomaticReadingTimer.now
+                records.recordCompletion(at: completedAt)
                 records.status = .finished
             }
-        case .editTime(var time):
+        case .editTime(let time):
             guard let index = records.sessions.firstIndex(where: { $0.id == time.id }),
                   records.sessions[index].source != "auto",
                   records.sessions[index].source != "legacy" || records.sessions[index].endedAt != nil else { throw ReaderServiceError.unavailable }
-            time.roundOrdinal = records.sessions[index].roundOrdinal
-            let overlaps = records.sessions.filter {
-                $0.id != time.id && ($0.roundOrdinal ?? 1) == (time.roundOrdinal ?? 1) && Self.overlaps($0, time)
-            }
+            let overlaps = records.sessions.filter { $0.id != time.id && Self.overlaps($0, time) }
             guard overlaps.isEmpty else { throw ArchiveOverlap(sessions: overlaps) }
             records.sessions[index] = time
         case .deleteTime(let id):
             records.sessions.removeAll { $0.id == id }
-        case .round(let action):
-            let now = AutomaticReadingTimer.now
-            var rounds = records.rounds ?? []
-            if rounds.isEmpty { rounds = [DeviceReadingRound(ordinal: 1,
-                status: records.status == .finished ? "finished" : records.status == .abandoned ? "abandoned" : "reading",
-                startedAt: records.sessions.compactMap(\.startedAt).min(), endedAt: nil)] }
-            if action == .reread {
-                if var time = records.automaticDraft?.settled, !records.sessions.contains(where: { $0.id == time.id }) {
-                    time.roundOrdinal = rounds.last?.ordinal
-                    records.sessions.insert(time, at: 0)
-                }
-                records.automaticDraft = nil
-                if rounds[rounds.count - 1].status == "reading" {
-                    rounds[rounds.count - 1].status = "abandoned"
-                    rounds[rounds.count - 1].endedAt = now
-                }
-                rounds.append(DeviceReadingRound(ordinal: (rounds.last?.ordinal ?? 0) + 1, status: "reading", startedAt: now))
-                records.fraction = nil
-                records.status = .reading
-            } else {
-                if action == .continue, let last = rounds.last, last.ordinal > 1, last.status == "reading",
-                   records.automaticDraft == nil, !records.sessions.contains(where: { $0.roundOrdinal == last.ordinal }) {
-                    rounds.removeLast()
-                    records.status = rounds.last.flatMap { ReaderReadStatus(rawValue: $0.status) } ?? .reading
-                } else {
-                    let status: ReaderReadStatus = action == .finish ? .finished : action == .abandon ? .abandoned : .reading
-                    rounds[rounds.count - 1].status = status.rawValue
-                    rounds[rounds.count - 1].endedAt = status == .reading ? nil : now
-                    records.status = status
-                }
+        case .addCompletion(let completedAt):
+            records.recordCompletion(at: completedAt)
+            records.status = .finished
+        case let .updateCompletion(id, completedAt):
+            var list = records.completions ?? []
+            guard let index = list.firstIndex(where: { $0.id == id }) else { throw ReaderServiceError.unavailable }
+            list[index].completedAt = completedAt
+            list.sort { $0.completedAt < $1.completedAt }
+            records.completions = list
+        case .deleteCompletion(let id):
+            if var list = records.completions {
+                list.removeAll { $0.id == id }
+                records.completions = list.isEmpty ? nil : list
             }
-            records.rounds = rounds
         case .clear(let scope):
             if scope != .notes {
                 records.sessions = []
-                records.rounds = nil
+                records.completions = nil
                 records.automaticDraft = nil
             }
             if scope != .time {
@@ -445,7 +452,12 @@ struct DeviceReadingRecords {
                 records.review = nil
                 deleted = [:]
             }
-        case .status(let status): records.status = status
+        case .status(let status):
+            let previous = records.status
+            records.status = status
+            if status == .finished && previous != .finished {
+                records.recordCompletion(at: AutomaticReadingTimer.now)
+            }
         case .position(let fraction):
             if records.status == .idle || records.status == .wishlist { records.status = .reading }
             records.lastReadAt = Int(Date().timeIntervalSince1970 * 1000)
@@ -483,9 +495,13 @@ struct DeviceReadingRecords {
         let sessions: [ReaderTime]
     }
 
-    func restartReading() throws {
-        _ = try apply(.round(.reread))
-        UserDefaults.standard.removeObject(forKey: content.positionKey)
+    private static func dayTimestamp(for date: String, timezone: String?) -> Int? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timezone.flatMap(TimeZone.init(identifier:)) ?? .current
+        formatter.dateFormat = "yyyy-MM-dd"
+        guard let day = formatter.date(from: date) else { return nil }
+        return Int((day.timeIntervalSince1970 * 1000).rounded()) + 12 * 3600 * 1000
     }
 
     private static func overlaps(_ existing: ReaderTime, _ input: ReaderTime) -> Bool {

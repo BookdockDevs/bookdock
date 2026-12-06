@@ -243,7 +243,6 @@ final class BookDockServer {
         let totalDays: Int
         let longestStreak: Int
         var finishedBooks: Int? = nil
-        var finishedRounds: Int? = nil
         var totalWordsRead: Int? = nil
         var undatedDurationSeconds: Int? = nil
         var referenceDurationSeconds: Int? = nil
@@ -256,7 +255,6 @@ final class BookDockServer {
             totalDays: Int,
             longestStreak: Int,
             finishedBooks: Int? = nil,
-            finishedRounds: Int? = nil,
             totalWordsRead: Int? = nil,
             undatedDurationSeconds: Int? = nil,
             referenceDurationSeconds: Int? = nil,
@@ -267,7 +265,6 @@ final class BookDockServer {
             self.totalDays = totalDays
             self.longestStreak = longestStreak
             self.finishedBooks = finishedBooks
-            self.finishedRounds = finishedRounds
             self.totalWordsRead = totalWordsRead
             self.undatedDurationSeconds = undatedDurationSeconds
             self.referenceDurationSeconds = referenceDurationSeconds
@@ -281,7 +278,6 @@ final class BookDockServer {
             totalDays = try c.decodeRoundedInt(forKey: .totalDays)
             longestStreak = try c.decodeRoundedInt(forKey: .longestStreak)
             finishedBooks = try c.decodeRoundedIntIfPresent(forKey: .finishedBooks)
-            finishedRounds = try c.decodeRoundedIntIfPresent(forKey: .finishedRounds)
             totalWordsRead = try c.decodeRoundedIntIfPresent(forKey: .totalWordsRead)
             undatedDurationSeconds = try c.decodeRoundedIntIfPresent(forKey: .undatedDurationSeconds)
             referenceDurationSeconds = try c.decodeRoundedIntIfPresent(forKey: .referenceDurationSeconds)
@@ -499,41 +495,16 @@ final class BookDockServer {
         }
     }
     struct ReadingBookOverview: Decodable {
-        struct Round: Decodable, Identifiable {
+        struct Completion: Decodable, Identifiable, Hashable {
             let id: String
-            let ordinal: Int
-            let status: String
-            let startedAt: Int?
-            let endedAt: Int?
-            let totalSeconds: Int
-
-            private enum CodingKeys: String, CodingKey {
-                case id, ordinal, status, startedAt, endedAt, totalSeconds
-            }
-
-            init(id: String, ordinal: Int, status: String, startedAt: Int?, endedAt: Int?, totalSeconds: Int) {
-                self.id = id
-                self.ordinal = ordinal
-                self.status = status
-                self.startedAt = startedAt
-                self.endedAt = endedAt
-                self.totalSeconds = totalSeconds
-            }
-
-            init(from decoder: Decoder) throws {
-                let c = try decoder.container(keyedBy: CodingKeys.self)
-                id = try c.decode(String.self, forKey: .id)
-                ordinal = try c.decode(Int.self, forKey: .ordinal)
-                status = try c.decode(String.self, forKey: .status)
-                startedAt = try c.decodeIfPresent(Int.self, forKey: .startedAt)
-                endedAt = try c.decodeIfPresent(Int.self, forKey: .endedAt)
-                totalSeconds = try c.decodeRoundedInt(forKey: .totalSeconds)
-            }
+            let completedAt: Int
+            let createdAt: Int
         }
         struct Ledger: Decodable {
             let sourceAvailable: Bool?
-            let currentRoundId: String?
-            let rounds: [Round]
+            let completions: [Completion]
+            let readStatus: String?
+            let contentWordCount: Int?
             let coverage: Double
             let coverageIntervals: [[Double]]?
             let totalSeconds: Int
@@ -543,14 +514,16 @@ final class BookDockServer {
             let earliestDate: String?
 
             private enum CodingKeys: String, CodingKey {
-                case sourceAvailable, currentRoundId, rounds, coverage, coverageIntervals, totalSeconds, readingDays, totalWordsRead, wordState, earliestDate
+                case sourceAvailable, completions, readStatus, contentWordCount, coverage, coverageIntervals, totalSeconds, readingDays, totalWordsRead, wordState, earliestDate
             }
 
-            init(sourceAvailable: Bool?, currentRoundId: String?, rounds: [Round], coverage: Double,
-                 coverageIntervals: [[Double]]?, totalSeconds: Int, readingDays: Int, totalWordsRead: Int?, earliestDate: String?, wordState: String? = nil) {
+            init(sourceAvailable: Bool?, completions: [Completion] = [], readStatus: String? = nil,
+                 contentWordCount: Int? = nil, coverage: Double, coverageIntervals: [[Double]]?,
+                 totalSeconds: Int, readingDays: Int, totalWordsRead: Int?, earliestDate: String?, wordState: String? = nil) {
                 self.sourceAvailable = sourceAvailable
-                self.currentRoundId = currentRoundId
-                self.rounds = rounds
+                self.completions = completions
+                self.readStatus = readStatus
+                self.contentWordCount = contentWordCount
                 self.coverage = coverage
                 self.coverageIntervals = coverageIntervals
                 self.totalSeconds = totalSeconds
@@ -563,8 +536,9 @@ final class BookDockServer {
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 sourceAvailable = try c.decodeIfPresent(Bool.self, forKey: .sourceAvailable)
-                currentRoundId = try c.decodeIfPresent(String.self, forKey: .currentRoundId)
-                rounds = try c.decode([Round].self, forKey: .rounds)
+                completions = try c.decodeIfPresent([Completion].self, forKey: .completions) ?? []
+                readStatus = try c.decodeIfPresent(String.self, forKey: .readStatus)
+                contentWordCount = try c.decodeIfPresent(Int.self, forKey: .contentWordCount)
                 coverage = try c.decode(Double.self, forKey: .coverage)
                 coverageIntervals = try c.decodeIfPresent([[Double]].self, forKey: .coverageIntervals)
                 totalSeconds = try c.decodeRoundedInt(forKey: .totalSeconds)
@@ -2085,12 +2059,6 @@ final class BookDockServer {
     func setReadStatus(_ status: ReaderReadStatus, content: ReadingContent) async throws {
         let scope = try readingScope(content)
         let _: ServerBook = try await readingMutation("PATCH", ["books", scope.book], ["readStatus": status.rawValue])
-    }
-
-    func finishReadingRound(_ content: ReadingContent) async throws {
-        let scope = try readingScope(content)
-        struct Receipt: Decodable {}
-        let _: Receipt = try await readingMutation("POST", ["reading-records", "book", scope.book, "round"], ["action": "finish"])
     }
 
     func addReadingTime(_ time: ReaderTime, timezone: String, content: ReadingContent,

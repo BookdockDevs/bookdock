@@ -170,11 +170,9 @@ enum ArchiveTransfer {
                 for time in records.sessions {
                     var row = try BookTransfer.session(time)
                     row.removeValue(forKey: "requestId")
-                    row.removeValue(forKey: "roundOrdinal")
                     row.removeValue(forKey: "contentId")
                     row["id"] = time.id
                     row["bookId"] = book.id.uuidString
-                    row["roundId"] = "\(book.id.uuidString):\(time.roundOrdinal ?? 1)"
                     row["title"] = title
                     row["author"] = author
                     row["revisionId"] = time.revisionId.map { $0 as Any } ?? NSNull()

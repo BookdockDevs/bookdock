@@ -7,7 +7,7 @@ import { REVIEW_BODY_MAX_LENGTH, REVIEW_TITLE_MAX_LENGTH } from './review'
 import { bookMetadataSchema, readerBookSettingsSchema, tocRulePatternsSchema } from './schema'
 
 export const LOCAL_IMPORT_MAX_NOTES = 20_000
-export const LOCAL_IMPORT_MAX_ROUNDS = 500
+export const LOCAL_IMPORT_MAX_COMPLETIONS = 500
 export const LOCAL_IMPORT_MAX_SESSIONS = 50_000
 export const LOCAL_IMPORT_MAX_POINT_RULES = 10_000
 export const LOCAL_IMPORT_MAX_OVERRIDES = 10_000
@@ -49,17 +49,13 @@ export const localBookImportNoteSchema = z.object({
 })
 export type LocalBookImportNote = z.infer<typeof localBookImportNoteSchema>
 
-export const localBookImportRoundSchema = z.object({
-  ordinal: z.number().int().positive(),
-  status: z.enum(['reading', 'finished', 'abandoned']),
-  startedAt: timestampSchema.nullable(),
-  endedAt: timestampSchema.nullable(),
-  coverageIntervals: z.array(readingCoverageSchema).optional(),
+export const localBookImportCompletionSchema = z.object({
+  completedAt: timestampSchema,
+  createdAt: timestampSchema.optional(),
 })
-export type LocalBookImportRound = z.infer<typeof localBookImportRoundSchema>
+export type LocalBookImportCompletion = z.infer<typeof localBookImportCompletionSchema>
 
 export const localBookImportSessionSchema = z.object({
-  roundOrdinal: z.number().int().positive(),
   requestId: idSchema,
   source: z.enum(['auto', 'manual', 'retroactive', 'legacy']),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -143,7 +139,7 @@ export const localBookImportPayloadSchema = z.object({
     createdAt: timestampSchema,
     updatedAt: timestampSchema,
   }).nullable().optional(),
-  rounds: z.array(localBookImportRoundSchema).max(LOCAL_IMPORT_MAX_ROUNDS).default([]),
+  completions: z.array(localBookImportCompletionSchema).max(LOCAL_IMPORT_MAX_COMPLETIONS).default([]),
   sessions: z.array(localBookImportSessionSchema).max(LOCAL_IMPORT_MAX_SESSIONS).default([]),
   readerSettings: readerBookSettingsSchema.nullable().optional(),
   pointRules: z.array(localBookImportPointRuleSchema).max(LOCAL_IMPORT_MAX_POINT_RULES).default([]),

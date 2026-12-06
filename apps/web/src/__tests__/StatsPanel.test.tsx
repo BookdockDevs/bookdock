@@ -56,13 +56,10 @@ beforeEach(() => {
   state.statsVersion = 1
   state.sessionsVersion = 1
   state.ledger = {
-    bookId: 'b1', dataVersion: 1, title: 'A book', author: 'An author', sourceAvailable: true, currentRoundId: 'r2', coverage: 0.25, totalSeconds: 9000,
-    legacyCoverage: true, legacyDaily: [{ date: '2026-10-16', durationSeconds: 3600 }], legacyIntervals: [[0, 0.1]], legacyWordCount: 10000,
-    rounds: [
-      { id: 'r2', ordinal: 2, status: 'reading', startedAt: Date.parse('2026-10-18T10:00:00Z'), endedAt: null, coverage: 0.25, totalSeconds: 120, wordCount: 10000, legacyCoverage: false },
-      { id: 'r1', ordinal: 1, status: 'finished', startedAt: Date.parse('2026-10-16T10:00:00Z'), endedAt: Date.parse('2026-10-17T10:00:00Z'), coverage: 1, totalSeconds: 8880, wordCount: 10000, legacyCoverage: true },
-    ],
-    sessions: [{ id: 's1', roundId: 'r2', source: 'auto', date: '2026-10-18', startedAt: null, endedAt: null, durationSeconds: 120, startFraction: 0, endFraction: 0.25, wordCount: 10000, coverage: [[0, 0.25]], fragments: [], timezone: 'Asia/Shanghai' }],
+    bookId: 'b1', dataVersion: 1, title: 'A book', author: 'An author', sourceAvailable: true, readStatus: 'finished', coverage: 0.25, totalSeconds: 9000,
+    legacyCoverage: true, legacyDaily: [{ date: '2026-10-16', durationSeconds: 3600 }], legacyIntervals: [[0, 0.1]], legacyWordCount: 10000, contentWordCount: 10000,
+    completions: [{ id: 'rcmp-1', completedAt: Date.parse('2026-10-17T10:00:00Z'), createdAt: Date.parse('2026-10-17T10:00:00Z') }],
+    sessions: [{ id: 's1', source: 'auto', date: '2026-10-18', startedAt: null, endedAt: null, durationSeconds: 120, startFraction: 0, endFraction: 0.25, wordCount: 10000, coverage: [[0, 0.25]], fragments: [], timezone: 'Asia/Shanghai' }],
   }
 })
 
@@ -71,7 +68,7 @@ describe('reader statistics overview', () => {
     renderPanel()
     expect(within(screen.getByText('reader.statsProgress').parentElement!).getByText('25%')).toBeInTheDocument()
     expect(within(screen.getByText('reader.statsReadingDays').parentElement!).getByText('2')).toBeInTheDocument()
-    expect(screen.getByText(/readingData.roundOrdinal/)).toBeInTheDocument()
+    expect(screen.getByText('readingData.status.finished')).toBeInTheDocument()
     expect(screen.queryByText('readingData.legacyHint')).not.toBeInTheDocument()
     expect(screen.queryByText('reader.statsTrend30')).not.toBeInTheDocument()
     expect(screen.getByText('reader.detailRecords')).toBeInTheDocument()

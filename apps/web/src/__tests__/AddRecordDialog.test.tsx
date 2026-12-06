@@ -6,10 +6,11 @@ import type { ReadingLedgerSession } from '@bookdock/shared'
 import { ApiError } from '@/api/client'
 import AddRecordDialog from '@/features/reader/components/AddRecordDialog'
 
-const state = vi.hoisted(() => ({ mutate: vi.fn(), update: vi.fn() }))
+const state = vi.hoisted(() => ({ mutate: vi.fn(), addCompletion: vi.fn(), update: vi.fn() }))
 vi.mock('@/api/hooks/reading-records', async (original) => ({
   ...await original<typeof import('@/api/hooks/reading-records')>(),
   useAddReadingRecord: () => ({ mutate: state.mutate, isPending: false }),
+  useAddReadingCompletion: () => ({ mutate: state.addCompletion, isPending: false }),
   useUpdateSession: () => ({ mutate: state.update, isPending: false }),
 }))
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (key: string) => key }))
@@ -25,7 +26,7 @@ beforeEach(() => vi.clearAllMocks())
 
 describe('retroactive reading entry', () => {
   const session: ReadingLedgerSession = {
-    id: 'session', roundId: 'round', source: 'manual', date: '2026-10-18',
+    id: 'session', source: 'manual', date: '2026-10-18',
     durationSeconds: 1813, startedAt: null, endedAt: null,
     startFraction: 0.2, endFraction: 0.4, progressScale: 0.8,
     coverage: [[0.2, 0.4]], fragments: [], timezone: 'UTC', wordCount: 80000,

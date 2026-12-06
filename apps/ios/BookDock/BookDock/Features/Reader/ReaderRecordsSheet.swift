@@ -213,13 +213,16 @@ struct ReaderRecordsSheet: View {
         return "\(rounded)%"
     }
 
-    private var roundBadgeLabel: String {
-        let round = ledger?.rounds.first(where: { $0.id == ledger?.currentRoundId }) ?? ledger?.rounds.first
-        if round?.status == "finished" || (round == nil && records.status == .finished) {
+    private var statusBadgeLabel: String {
+        let effectiveStatus = ledger?.readStatus.flatMap(ReaderReadStatus.init(rawValue:)) ?? records.status
+        let completionCount = ledger?.completions.count ?? (records.completions?.count ?? 0)
+        if completionCount > 1 {
+            return String(format: bookDockText("已读完 %lld 次"), completionCount)
+        }
+        if effectiveStatus == .finished {
             return bookDockText("已读完")
         }
-        let ordinal = max(1, round?.ordinal ?? 1)
-        return String(format: bookDockText("第 %lld 轮"), ordinal)
+        return effectiveStatus.label
     }
 
     private var deviceSessionWords: [Double] {
@@ -498,7 +501,7 @@ struct ReaderRecordsSheet: View {
                                     )
                                     .frame(width: 84, height: 84)
 
-                                    Text(roundBadgeLabel)
+                                    Text(statusBadgeLabel)
                                         .font(.caption2.weight(.medium))
                                         .foregroundStyle(.secondary)
                                         .padding(.horizontal, 8)
@@ -984,8 +987,8 @@ private struct CoverageRingView: View {
                 ],
                 initialLedger: BookDockServer.ReadingBookOverview.Ledger(
                     sourceAvailable: true,
-                    currentRoundId: "r1",
-                    rounds: [BookDockServer.ReadingBookOverview.Round(id: "r1", ordinal: 1, status: "reading", startedAt: nil, endedAt: nil, totalSeconds: 4500)],
+                    completions: [],
+                    readStatus: "reading",
                     coverage: 0.42,
                     coverageIntervals: [[0.0, 0.28], [0.34, 0.42]],
                     totalSeconds: 4500,
@@ -1020,8 +1023,8 @@ private struct CoverageRingView: View {
                 busy: false,
                 initialLedger: BookDockServer.ReadingBookOverview.Ledger(
                     sourceAvailable: true,
-                    currentRoundId: "r1",
-                    rounds: [BookDockServer.ReadingBookOverview.Round(id: "r1", ordinal: 1, status: "reading", startedAt: nil, endedAt: nil, totalSeconds: 4500)],
+                    completions: [],
+                    readStatus: "reading",
                     coverage: 0.42,
                     coverageIntervals: [[0.0, 0.28], [0.34, 0.42]],
                     totalSeconds: 4500,

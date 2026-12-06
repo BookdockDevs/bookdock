@@ -57,7 +57,6 @@ it('maps real CFI progress, quotes, bookmarks, coverage and point replacements w
   const deletedStart = text.indexOf(deleted)
   const position = { content: { book: ref, contentId: 'before' }, schemaVersion: 1 as const, kind: 'epub-cfi' as const, value: createEpubCfiTextOffset(first.content, 0, start)!, href: first.href }
   await repository.saveState({ book: ref, readStatus: 'reading', position, fraction: 0.4, coverage: { content: position.content, fraction: 1, available: true }, lastReadAt: 10, updatedAt: 10, version: 0 }, 0, [[0, 1]])
-  const roundId = (await repository.readReadingRounds(ref)).rounds[0]!.id
   const base = { book: ref, chapter: 'One', createdAt: 10, updatedAt: 10, version: 0 }
   await repository.saveNote({ ...base, id: 'keep', kind: 'highlight', text: quote, color: 'yellow', style: 'highlight', locator: { ...position, value: createEpubCfiTextRange(first.content, 0, start, start + quote.length)! } }, 0)
   await repository.saveNote({ ...base, id: 'deleted', kind: 'idea', body: 'Retain my thought', text: deleted, locator: { ...position, value: createEpubCfiTextRange(first.content, 0, deletedStart, deletedStart + deleted.length)! } }, 0)
@@ -81,9 +80,6 @@ it('maps real CFI progress, quotes, bookmarks, coverage and point replacements w
   expect(notes.find((note) => note.id === 'deleted')?.locator?.content.contentId).toBe('before')
   expect(notes.find((note) => note.id === 'bookmark')?.locator?.content.contentId).toBe('after')
   expect((await repository.readReplacements('relocation', ref.bookId)).data[0]).toMatchObject({ locationAvailable: true, originalText: quote })
-  const rounds = await repository.readReadingRounds(ref)
-  expect(rounds.rounds).toHaveLength(1)
-  expect(rounds.rounds[0]).toMatchObject({ id: roundId, coverage: { content: { contentId: 'after' } }, coverageHistory: [{ content: { contentId: 'before' }, intervals: [[0, 1]] }] })
   expect(new Uint8Array(await (await repository.getFile(ref)).arrayBuffer())).toEqual(new Uint8Array(await target.arrayBuffer()))
 })
 

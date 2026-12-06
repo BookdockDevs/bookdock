@@ -16,7 +16,7 @@ import type {
 } from '@bookdock/shared'
 
 import { getDb } from '../../db/client'
-import { bookStates, contentRevisions, libraries, libraryBooks, libraryBookTagValues, libraryBookVersions, readingArchives, readingBookStats, readingContributions, readingHourlyStats, readingRecords, readingRounds, readingSessions } from '../../db/schema'
+import { bookStates, contentRevisions, libraries, libraryBooks, libraryBookTagValues, libraryBookVersions, readingArchives, readingBookStats, readingCompletions, readingContributions, readingHourlyStats, readingRecords, readingSessions } from '../../db/schema'
 import { readProgressFile } from '../../lib/progress-file'
 import { getBook } from '../books/books.service'
 import { excludedReadingBookVersionIds } from './reading-visibility'
@@ -282,11 +282,11 @@ async function getSummaryAndDaily(userId: string, today: string, showHidden: boo
     ...scopedDuration.bookReference.keys(),
   ]).size
   const finishBounds = readingTimestampBounds(range)
-  const finished = db.select().from(readingRounds).where(and(
-    eq(readingRounds.userId, userId), eq(readingRounds.status, 'finished'),
-    finishBounds.from !== undefined ? gte(readingRounds.endedAt, finishBounds.from) : undefined,
-    finishBounds.until !== undefined ? lt(readingRounds.endedAt, finishBounds.until) : undefined,
-    hiddenIds.length ? notInArray(readingRounds.bookVersionId, hiddenIds) : undefined,
+  const finished = db.select().from(readingCompletions).where(and(
+    eq(readingCompletions.userId, userId),
+    finishBounds.from !== undefined ? gte(readingCompletions.completedAt, finishBounds.from) : undefined,
+    finishBounds.until !== undefined ? lt(readingCompletions.completedAt, finishBounds.until) : undefined,
+    hiddenIds.length ? notInArray(readingCompletions.bookVersionId, hiddenIds) : undefined,
   )).all()
   const scopedContributions = range.from || range.to ? db.select({ wordUnits: readingContributions.wordUnits })
     .from(readingContributions).where(and(
@@ -309,8 +309,7 @@ async function getSummaryAndDaily(userId: string, today: string, showHidden: boo
       referenceDurationSeconds: scopedDuration.referenceSeconds,
       totalBooks: scopedBooks,
       totalDays: scopedDays.filter((day) => day.durationSeconds >= 60).length,
-      finishedBooks: new Set(finished.map((round) => round.bookVersionId)).size,
-      finishedRounds: finished.length,
+      finishedBooks: new Set(finished.map((item) => item.bookVersionId)).size,
       totalWordsRead: !range.from && !range.to ? totalWordsRead : Math.round(scopedWordUnits / READING_WORD_UNITS_SCALE),
       wordsPartial: Boolean(range.from || range.to) && scopedContributions.some((row) => row.wordUnits === null),
     },
@@ -368,13 +367,12 @@ export async function getDaily(userId: string, range: ReadingRange, showHidden =
   )).groupBy(readingContributions.date).all()
   const wordsByDate = new Map(words.map(row => [row.date, row.units === null ? null : row.units / READING_WORD_UNITS_SCALE]))
   const bounds = readingTimestampBounds(range)
-  const completions = db.select({ id: readingRounds.bookVersionId, end: readingRounds.endedAt })
-    .from(readingRounds).where(and(
-      eq(readingRounds.userId, userId),
-      eq(readingRounds.status, 'finished'),
-      bounds.from !== undefined ? gte(readingRounds.endedAt, bounds.from) : undefined,
-      bounds.until !== undefined ? lt(readingRounds.endedAt, bounds.until) : undefined,
-      hiddenIds.length ? notInArray(readingRounds.bookVersionId, hiddenIds) : undefined,
+  const completions = db.select({ id: readingCompletions.bookVersionId, end: readingCompletions.completedAt })
+    .from(readingCompletions).where(and(
+      eq(readingCompletions.userId, userId),
+      bounds.from !== undefined ? gte(readingCompletions.completedAt, bounds.from) : undefined,
+      bounds.until !== undefined ? lt(readingCompletions.completedAt, bounds.until) : undefined,
+      hiddenIds.length ? notInArray(readingCompletions.bookVersionId, hiddenIds) : undefined,
     )).all()
   const formatter = new Intl.DateTimeFormat('sv-SE', {
     timeZone: range.timezone ?? 'UTC', year: 'numeric', month: '2-digit', day: '2-digit',

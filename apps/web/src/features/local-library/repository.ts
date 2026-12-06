@@ -1,5 +1,5 @@
-import { acceptsReadingTimerClaim, applyReaderBookSettingsPatch, classificationValueKey, clientBookRefSchema, settingsUpdateSchema, clientReplacementSchema, replacementCreateSchema, replacementUpdateSchema, clientNoteImageSchema, CONTENT_DRAFT_TTL_MS, IDEA_IMAGE_MAX_COUNT, clientBookKey, clientBookSchema, clientPublicationReplacementSchema, clientCatalogAttributesSchema, clientCatalogPreferencesSchema, clientManualTimerSnapshotSchema, clientNoteSchema, clientOrganizationSchema, emptyClientOrganization, clientReadingCaptureGroupSchema, clientReadingCaptureSchema, clientReadingEntrySchema, clientReadingCoverageIntervalsSchema, clientReadingGroupEntrySchema, clientReadingSessionSchema, clientReadingSessionCommandSchema, clientReadingLedgerClearSchema, clientReadingSessionUpdateSchema, clientReadingRoundsSchema, clientReadingStateSchema, clientReadingTimerDraftSchema, clientReviewSchema, migrateLegacyReaderBookSettings, readerBookSettingsPatchSchema, readerBookSettingsSchema, localDraftEnvelopeSchema, CONTENT_EDITOR_MAX_REQUEST_BYTES, mergeTimeFragments, readingTimerClaimSchema, sameClientBook, subtractTimeFragments } from '@bookdock/shared'
-import type { AiMessageRes, AiThreadDetailRes, AiThreadRes, AiThreadSettings, AiThreadUpdateReq, ArchiveDeleteRes, TrashSettings, ClientReplacement, TextReplacementRes, ReplacementCreateReq, ReplacementUpdateReq, ClientNoteImage, ClientBook, ClientTxtPublication, LocalEditorDraftEnvelope, ClientPublicationReplacement, EditorTxtSaveRes, ClientReadingLedgerClear, ClientVaultReadingSnapshot, ClientBookNotesSnapshot, ClientBookRef, ClassificationKind, ClientCatalogAttributes, ClientCatalogPreferences, ClientShelfItem, ClientManualTimerSnapshot, ClientNote, ClientOrganization, ClientReadingCapture, ClientReadingCaptureGroup, ClientReadingEntry, ClientReadingBookSnapshot, ClientReadingGroupEntry, ClientReadingLedger, ClientReadingSession, ClientReadingSessionCommand, ClientReadingSessionUpdate, ClientReadingRounds, ClientReadingRoundAction, ClientReadingState, ClientReadingTimerDraft, ClientReview, ClientReviewInput, ReadingTimerClaimInput, ReadingTimerLease, ReadStatus } from '@bookdock/shared'
+import { acceptsReadingTimerClaim, applyReaderBookSettingsPatch, classificationValueKey, clientBookRefSchema, settingsUpdateSchema, clientReplacementSchema, replacementCreateSchema, replacementUpdateSchema, clientNoteImageSchema, CONTENT_DRAFT_TTL_MS, IDEA_IMAGE_MAX_COUNT, clientBookKey, clientBookSchema, clientPublicationReplacementSchema, clientCatalogAttributesSchema, clientCatalogPreferencesSchema, clientManualTimerSnapshotSchema, clientNoteSchema, clientOrganizationSchema, emptyClientOrganization, clientReadingCaptureGroupSchema, clientReadingCaptureSchema, clientReadingEntrySchema, clientReadingCoverageIntervalsSchema, clientReadingGroupEntrySchema, clientReadingSessionSchema, clientReadingSessionCommandSchema, clientReadingLedgerClearSchema, clientReadingSessionUpdateSchema, clientReadingCompletionsSchema, clientReadingStateSchema, clientReadingTimerDraftSchema, clientReviewSchema, migrateLegacyReaderBookSettings, readerBookSettingsPatchSchema, readerBookSettingsSchema, localDraftEnvelopeSchema, CONTENT_EDITOR_MAX_REQUEST_BYTES, mergeTimeFragments, readingTimerClaimSchema, sameClientBook, subtractTimeFragments } from '@bookdock/shared'
+import type { AiMessageRes, AiThreadDetailRes, AiThreadRes, AiThreadSettings, AiThreadUpdateReq, ArchiveDeleteRes, TrashSettings, ClientReplacement, TextReplacementRes, ReplacementCreateReq, ReplacementUpdateReq, ClientNoteImage, ClientBook, ClientTxtPublication, LocalEditorDraftEnvelope, ClientPublicationReplacement, EditorTxtSaveRes, ClientReadingLedgerClear, ClientVaultReadingSnapshot, ClientBookNotesSnapshot, ClientBookRef, ClassificationKind, ClientCatalogAttributes, ClientCatalogPreferences, ClientShelfItem, ClientManualTimerSnapshot, ClientNote, ClientOrganization, ClientReadingCapture, ClientReadingCaptureGroup, ClientReadingEntry, ClientReadingBookSnapshot, ClientReadingGroupEntry, ClientReadingLedger, ClientReadingSession, ClientReadingSessionCommand, ClientReadingSessionUpdate, ClientReadingCompletion, ClientReadingCompletions, ClientReadingState, ClientReadingTimerDraft, ClientReview, ClientReviewInput, ReadingTimerClaimInput, ReadingTimerLease, ReadStatus } from '@bookdock/shared'
 import { validateDeviceOrganization } from '@bookdock/shared'
 
 import { createCoverThumbnail } from './cover-thumbnail'
@@ -39,7 +39,7 @@ export interface LocalBookTransferSnapshot {
   notes: ClientNote[]
   noteImages: Map<string, Blob>
   review: ClientReview | null
-  rounds: ClientReadingRounds['rounds']
+  completions: ClientReadingCompletions['completions']
   sessions: ClientReadingSession[]
   coverageIntervals: Array<[number, number]>
   preferences: Record<string, unknown>
@@ -557,12 +557,11 @@ export class LocalLibraryRepository {
       if (book.content?.contentId !== command.baseContentId) return null
       const state = await request<ClientReadingState | undefined>(tx.objectStore('states').get(key(ref))) ?? null
       const notes = (await request<ClientNote[]>(tx.objectStore('notes').index('book').getAll([ref.scope.kind === 'local' ? ref.scope.vaultId : '', ref.bookId]))).map((note) => clientNoteSchema.parse(note))
-      const rounds = await this.readingRoundsInTx(tx, ref)
       const settings = await request<Record<string, unknown> | undefined>(tx.objectStore('settings').get(key(ref))) ?? {}
       const rules = await request<ClientReplacement[] | undefined>(tx.objectStore('settings').get(JSON.stringify(['replacement-rules', ref.scope.kind === 'local' ? ref.scope.vaultId : '']))) ?? []
       const points = rules.filter((row) => row.book && sameClientBook(row.book, ref) && row.rule.matchType === 'point')
-      const needed = Boolean(state?.position || state?.fraction != null || state?.coverage || notes.some((note) => note.locator) || points.length || rounds.rounds.some((round) => round.coverage))
-      const snapshot: PublicationRelocationSnapshot = { structuralHeadingIndexes, book: ref, baseContentId: command.baseContentId, state, notes, rounds, points, intervals: clientReadingCoverageIntervalsSchema.parse(settings.coverageIntervals ?? []) }
+      const needed = Boolean(state?.position || state?.fraction != null || state?.coverage || notes.some((note) => note.locator) || points.length)
+      const snapshot: PublicationRelocationSnapshot = { structuralHeadingIndexes, book: ref, baseContentId: command.baseContentId, state, notes, points, intervals: clientReadingCoverageIntervalsSchema.parse(settings.coverageIntervals ?? []) }
       const source = await request<Blob | undefined>(tx.objectStore('files').get(book.format === 'txt' ? `publication:${key(ref)}` : key(ref)))
       if (book.deletedAt != null || book.availability !== 'available' || !source) throw new LocalLibraryError('unavailable-content', 'Publication source was removed')
       return { snapshot, source, needed }
@@ -592,16 +591,14 @@ export class LocalLibraryRepository {
       let unlocated: EditorTxtSaveRes['unlocated'] = { progress: 0, coverage: 0, highlights: 0, bookmarks: 0, notes: 0, pointReplacements: 0 }
       if (preparation) {
         const snapshot = preparation.snapshot
-        const currentRounds = await this.readingRoundsInTx(tx, ref)
         const rulesKey = JSON.stringify(['replacement-rules', ref.scope.kind === 'local' ? ref.scope.vaultId : ''])
         const rules = await request<ClientReplacement[] | undefined>(settings.get(rulesKey)) ?? []
         const points = rules.filter((row) => row.book && sameClientBook(row.book, ref) && row.rule.matchType === 'point')
         if ((state?.version ?? null) !== (snapshot.state?.version ?? null) || notes.length !== snapshot.notes.length || notes.some((note) => snapshot.notes.find((old) => old.id === note.id)?.version !== note.version)
-          || JSON.stringify(currentRounds) !== JSON.stringify(snapshot.rounds) || points.length !== snapshot.points.length || points.some((row) => snapshot.points.find((old) => old.id === row.id)?.version !== row.version)) throw new LocalLibraryError('conflict', 'Reading records changed while preparing publication relocation; retry the save')
+          || points.length !== snapshot.points.length || points.some((row) => snapshot.points.find((old) => old.id === row.id)?.version !== row.version)) throw new LocalLibraryError('conflict', 'Reading records changed while preparing publication relocation; retry the save')
         if (relocation) {
         if (relocation.state) await request(tx.objectStore('states').put(clientReadingStateSchema.parse(relocation.state), key(ref)))
         for (const note of relocation.notes.filter((note) => note.version !== snapshot.notes.find((old) => old.id === note.id)?.version)) await request(tx.objectStore('notes').put(clientNoteSchema.parse(note), noteKey(ref, note.id)))
-        await request(settings.put(clientReadingRoundsSchema.parse(relocation.rounds), JSON.stringify(['reading-rounds', ...clientBookKey(ref)])))
         const preferences = await request<Record<string, unknown> | undefined>(settings.get(key(ref))) ?? {}
         await request(settings.put({ ...preferences, coverageIntervals: relocation.intervals }, key(ref)))
         await request(settings.put(rules.map((row) => relocation.points.find((point) => point.id === row.id) ?? row), rulesKey))
@@ -717,11 +714,15 @@ export class LocalLibraryRepository {
 
   async setReadStatus(ref: ClientBookRef, readStatus: ReadStatus): Promise<void> {
     this.assertLocal(ref)
-    await this.transaction(['books', 'states'], 'readwrite', async (tx) => {
+    await this.transaction(['books', 'states', 'settings'], 'readwrite', async (tx) => {
       await this.requireBook(tx, ref)
       const current = await request<ClientReadingState | undefined>(tx.objectStore('states').get(key(ref)))
-      const next = clientReadingStateSchema.parse({ book: ref, position: null, fraction: null, coverage: null, lastReadAt: null, ...current, readStatus, updatedAt: Date.now(), version: (current?.version ?? 0) + 1 })
+      const now = Date.now()
+      const next = clientReadingStateSchema.parse({ book: ref, position: null, fraction: null, coverage: null, lastReadAt: null, ...current, readStatus, updatedAt: now, version: (current?.version ?? 0) + 1 })
       await request(tx.objectStore('states').put(next, key(ref)))
+      if (readStatus === 'finished' && current?.readStatus !== 'finished') {
+        await this.recordReadingCompletionInTx(tx, ref, now, true)
+      }
     })
   }
 
@@ -737,18 +738,14 @@ export class LocalLibraryRepository {
       if ((current?.version ?? 0) !== expectedVersion) throw new LocalLibraryError('conflict', 'Reading state was changed in another tab')
       const next = { ...state, ...(current?.positionHistory ? { positionHistory: current.positionHistory } : {}), fractionContent: state.position?.content ?? state.fractionContent ?? (state.fraction === null ? null : current?.fractionContent ?? null), version: expectedVersion + 1 }
       await request(tx.objectStore('states').put(next, key(state.book)))
+      if (state.readStatus === 'finished' && current?.readStatus !== 'finished') {
+        await this.recordReadingCompletionInTx(tx, state.book, Date.now(), true)
+      }
       if (coverageIntervals) {
         const settings = tx.objectStore('settings')
         const existing = await request<Record<string, unknown> | undefined>(settings.get(key(state.book))) ?? {}
         await request(settings.put({ ...existing, coverageIntervals }, key(state.book)))
-        const before = await this.readingRoundsInTx(tx, state.book)
-        if (state.coverage && (!before.rounds.length || before.rounds.at(-1)?.coverage?.content.contentId !== state.coverage.content.contentId || JSON.stringify(existing.coverageIntervals ?? []) !== JSON.stringify(coverageIntervals))) {
-          const rounds = await this.ensureReadingRoundsInTx(tx, state.book)
-          const round = rounds.rounds.at(-1)!
-          if (round.coverage && round.coverage.content.contentId !== state.coverage.content.contentId) round.coverageHistory = [...(round.coverageHistory ?? []), round.coverage]
-          round.coverage = { content: state.coverage.content, intervals: clientReadingCoverageIntervalsSchema.parse(coverageIntervals) }
-          rounds.version++
-          await request(settings.put(clientReadingRoundsSchema.parse(rounds), JSON.stringify(['reading-rounds', ...clientBookKey(state.book)])))
+        if (JSON.stringify(existing.coverageIntervals ?? []) !== JSON.stringify(coverageIntervals)) {
           await this.advanceReadingVersion(tx, state.book.scope.kind === 'local' ? state.book.scope.vaultId : '')
         }
       }
@@ -1542,85 +1539,115 @@ export class LocalLibraryRepository {
     await this.transaction(['settings'], 'readwrite', async (tx) => { await request(tx.objectStore('settings').delete(JSON.stringify(['reading-pending-group', vaultId, book.bookId, id]))) }, undefined, false)
   }
 
-  private async readingRoundsInTx(tx: IDBTransaction, book: ClientBookRef): Promise<ClientReadingRounds> {
-    const value = await request(tx.objectStore('settings').get(JSON.stringify(['reading-rounds', ...clientBookKey(book)])))
-    if (!value) return { book, version: 0, rounds: [] }
-    const history = clientReadingRoundsSchema.parse(value)
-    if (!sameClientBook(history.book, book)) throw new LocalLibraryError('storage-unavailable', 'Stored reading rounds belong to another book')
-    return history
-  }
-
-  private async ensureReadingRoundsInTx(tx: IDBTransaction, book: ClientBookRef): Promise<ClientReadingRounds> {
-    const history = await this.readingRoundsInTx(tx, book)
-    if (!history.rounds.length) {
-      const state = await request<ClientReadingState | undefined>(tx.objectStore('states').get(key(book)))
-      const status = state?.readStatus === 'finished' || state?.readStatus === 'abandoned' ? state.readStatus : 'reading'
-      const preferences = await request<Record<string, unknown> | undefined>(tx.objectStore('settings').get(key(book)))
-      const coverage = state?.coverage ? { content: state.coverage.content, intervals: clientReadingCoverageIntervalsSchema.parse(preferences?.coverageIntervals ?? []) } : undefined
-      history.rounds.push({ id: localRecordId(), ordinal: 1, status, startedAt: null, endedAt: null, ...(coverage ? { coverage } : {}) })
-      await request(tx.objectStore('settings').put(history, JSON.stringify(['reading-rounds', ...clientBookKey(book)])))
+  private async readingCompletionsInTx(tx: IDBTransaction, book: ClientBookRef): Promise<ClientReadingCompletions> {
+    const settings = tx.objectStore('settings')
+    const value = await request(settings.get(JSON.stringify(['reading-completions', ...clientBookKey(book)])))
+    if (value) {
+      const history = clientReadingCompletionsSchema.parse(value)
+      if (!sameClientBook(history.book, book)) throw new LocalLibraryError('storage-unavailable', 'Stored reading completions belong to another book')
+      return history
     }
-    return history
+    const legacy = await request<{ rounds?: Array<{ id?: unknown; status?: unknown; startedAt?: unknown; endedAt?: unknown }> } | undefined>(settings.get(JSON.stringify(['reading-rounds', ...clientBookKey(book)])))
+    if (legacy && Array.isArray(legacy.rounds)) {
+      const migrated: ClientReadingCompletion[] = legacy.rounds
+        .filter((round) => round.status === 'finished')
+        .map((round) => {
+          const ts = typeof round.endedAt === 'number' && round.endedAt > 0
+            ? round.endedAt
+            : typeof round.startedAt === 'number' && round.startedAt > 0
+              ? round.startedAt
+              : Date.now()
+          return { id: typeof round.id === 'string' && round.id ? `rcmp_${round.id}` : localRecordId(), completedAt: ts, createdAt: ts }
+        })
+      return { book, version: 0, completions: migrated }
+    }
+    return { book, version: 0, completions: [] }
   }
 
-  async readReadingRounds(book: ClientBookRef): Promise<ClientReadingRounds> {
+  private async recordReadingCompletionInTx(tx: IDBTransaction, book: ClientBookRef, completedAt: number, dedupeSameDay = false): Promise<ClientReadingCompletion> {
+    const history = await this.readingCompletionsInTx(tx, book)
+    if (dedupeSameDay) {
+      const targetDay = new Date(completedAt).toISOString().slice(0, 10)
+      const existing = history.completions.find((item) => new Date(item.completedAt).toISOString().slice(0, 10) === targetDay)
+      if (existing) return existing
+    }
+    const now = Date.now()
+    const item: ClientReadingCompletion = { id: localRecordId(), completedAt, createdAt: now }
+    const next = clientReadingCompletionsSchema.parse({
+      book,
+      version: history.version + 1,
+      completions: [...history.completions, item].sort((a, b) => b.completedAt - a.completedAt || b.createdAt - a.createdAt),
+    })
+    await request(tx.objectStore('settings').put(next, JSON.stringify(['reading-completions', ...clientBookKey(book)])))
+    await request(tx.objectStore('settings').delete(JSON.stringify(['reading-rounds', ...clientBookKey(book)])))
+    await this.advanceReadingVersion(tx, book.scope.kind === 'local' ? book.scope.vaultId : '')
+    return item
+  }
+
+  private async markFinishedStateInTx(tx: IDBTransaction, book: ClientBookRef, completedAt: number): Promise<void> {
+    const now = Date.now()
+    const states = tx.objectStore('states')
+    const current = await request<ClientReadingState | undefined>(states.get(key(book)))
+    const state = clientReadingStateSchema.parse({
+      book, position: null, fraction: null, coverage: null, lastReadAt: null, ...current,
+      readStatus: 'finished', updatedAt: now, version: (current?.version ?? 0) + 1,
+    })
+    await request(states.put(state, key(book)))
+    await this.recordReadingCompletionInTx(tx, book, completedAt, true)
+  }
+
+  async readReadingCompletions(book: ClientBookRef): Promise<ClientReadingCompletions> {
     this.assertLocal(book)
     return this.transaction(['books', 'settings'], 'readonly', async (tx) => {
       await this.requireBook(tx, book)
-      return this.readingRoundsInTx(tx, book)
+      return this.readingCompletionsInTx(tx, book)
     })
   }
 
-  private async changeReadingRoundInTx(tx: IDBTransaction, book: ClientBookRef, history: ClientReadingRounds, action: ClientReadingRoundAction): Promise<ClientReadingRounds> {
-    const vaultId = book.scope.kind === 'local' ? book.scope.vaultId : ''
-    let round = history.rounds.at(-1)!
-    const now = Date.now()
-    if (action === 'reread') {
-      if (round.status === 'reading') { round.status = 'abandoned'; round.endedAt = now }
-      round = { id: localRecordId(), ordinal: round.ordinal + 1, status: 'reading', startedAt: now, endedAt: null }
-      history.rounds.push(round)
-    } else {
-      const sessions = await request<ClientReadingSession[]>(tx.objectStore('reading-sessions').index('book').getAll([vaultId, book.bookId]))
-      const undo = action === 'continue' && round.status === 'reading' && round.ordinal > 1 && !round.coverage?.intervals.some(([start, end]) => start !== end) && !sessions.some((session) => clientReadingSessionSchema.parse(session).roundId === round.id)
-      if (undo) { history.rounds.pop(); round = history.rounds.at(-1)! }
-      else { round.status = action === 'finish' ? 'finished' : action === 'abandon' ? 'abandoned' : 'reading'; round.endedAt = round.status === 'reading' ? null : now }
-    }
-    history.version++
-    const parsed = clientReadingRoundsSchema.parse(history)
-    const states = tx.objectStore('states')
-    const current = await request<ClientReadingState | undefined>(states.get(key(book)))
-    const roundCoverage = round.coverage
-    const coverage = roundCoverage ? { content: roundCoverage.content, fraction: roundCoverage.intervals.reduce((sum, [start, end]) => sum + end - start, 0), available: true } : null
-    const state = clientReadingStateSchema.parse({ book, position: null, fraction: null, coverage: null, lastReadAt: null, ...current, ...(action === 'reread' || action === 'continue' ? { coverage } : {}), readStatus: round.status, updatedAt: now, version: (current?.version ?? 0) + 1 })
-    if (action === 'reread' || action === 'continue') {
-      const preferences = await request<Record<string, unknown> | undefined>(tx.objectStore('settings').get(key(book))) ?? {}
-      await request(tx.objectStore('settings').put({ ...preferences, coverageIntervals: roundCoverage?.intervals ?? [] }, key(book)))
-    }
-    await request(states.put(state, key(book)))
-    await request(tx.objectStore('settings').put(parsed, JSON.stringify(['reading-rounds', ...clientBookKey(book)])))
-    return parsed
+  async addReadingCompletion(book: ClientBookRef, completedAt: number): Promise<ClientReadingCompletion> {
+    this.assertLocal(book)
+    if (!Number.isSafeInteger(completedAt) || completedAt <= 0) throw new LocalLibraryError('invalid-input', 'Invalid completion timestamp')
+    return this.transaction(['books', 'settings'], 'readwrite', async (tx) => {
+      await this.requireBook(tx, book)
+      return this.recordReadingCompletionInTx(tx, book, completedAt, false)
+    })
   }
 
-  async changeReadingRound(book: ClientBookRef, action: ClientReadingRoundAction, expectedVersion: number, requestId: string): Promise<ClientReadingRounds> {
+  async updateReadingCompletion(book: ClientBookRef, completionId: string, completedAt: number): Promise<ClientReadingCompletion> {
     this.assertLocal(book)
-    if (!['reread', 'continue', 'finish', 'abandon'].includes(action) || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0 || !requestId || requestId.length > 100) throw new LocalLibraryError('invalid-input', 'Reading round command is invalid')
-    const vaultId = book.scope.kind === 'local' ? book.scope.vaultId : ''
-    const fingerprint = await readingWriteFingerprint({ book: clientBookKey(book), action, expectedVersion })
-    const receiptKey = JSON.stringify(['reading-round', vaultId, requestId])
-    return this.transaction(['books', 'states', 'settings', 'reading-sessions', 'reading-receipts'], 'readwrite', async (tx) => {
+    if (!Number.isSafeInteger(completedAt) || completedAt <= 0) throw new LocalLibraryError('invalid-input', 'Invalid completion timestamp')
+    return this.transaction(['books', 'settings'], 'readwrite', async (tx) => {
       await this.requireBook(tx, book)
-      const receipts = tx.objectStore('reading-receipts')
-      const receipt = await request<{ fingerprint: string } | undefined>(receipts.get(receiptKey))
-      if (receipt) {
-        if (receipt.fingerprint !== fingerprint) throw new LocalLibraryError('conflict', 'Reading round command identity was already used')
-        return this.readingRoundsInTx(tx, book)
-      }
-      const history = await this.ensureReadingRoundsInTx(tx, book)
-      if (history.version !== expectedVersion) throw new LocalLibraryError('conflict', 'Reading round changed in another view')
-      const parsed = await this.changeReadingRoundInTx(tx, book, history, action)
-      await request(receipts.put({ fingerprint }, receiptKey))
-      await this.advanceReadingVersion(tx, vaultId)
-      return parsed
+      const history = await this.readingCompletionsInTx(tx, book)
+      const target = history.completions.find((item) => item.id === completionId)
+      if (!target) throw new LocalLibraryError('conflict', 'Reading completion not found')
+      const updated: ClientReadingCompletion = { ...target, completedAt }
+      const next = clientReadingCompletionsSchema.parse({
+        book,
+        version: history.version + 1,
+        completions: history.completions.map((item) => item.id === completionId ? updated : item).sort((a, b) => b.completedAt - a.completedAt || b.createdAt - a.createdAt),
+      })
+      await request(tx.objectStore('settings').put(next, JSON.stringify(['reading-completions', ...clientBookKey(book)])))
+      await request(tx.objectStore('settings').delete(JSON.stringify(['reading-rounds', ...clientBookKey(book)])))
+      await this.advanceReadingVersion(tx, book.scope.kind === 'local' ? book.scope.vaultId : '')
+      return updated
+    })
+  }
+
+  async deleteReadingCompletion(book: ClientBookRef, completionId: string): Promise<void> {
+    this.assertLocal(book)
+    await this.transaction(['books', 'settings'], 'readwrite', async (tx) => {
+      await this.requireBook(tx, book)
+      const history = await this.readingCompletionsInTx(tx, book)
+      if (!history.completions.some((item) => item.id === completionId)) throw new LocalLibraryError('conflict', 'Reading completion not found')
+      const next = clientReadingCompletionsSchema.parse({
+        book,
+        version: history.version + 1,
+        completions: history.completions.filter((item) => item.id !== completionId),
+      })
+      await request(tx.objectStore('settings').put(next, JSON.stringify(['reading-completions', ...clientBookKey(book)])))
+      await request(tx.objectStore('settings').delete(JSON.stringify(['reading-rounds', ...clientBookKey(book)])))
+      await this.advanceReadingVersion(tx, book.scope.kind === 'local' ? book.scope.vaultId : '')
     })
   }
 
@@ -1636,7 +1663,6 @@ export class LocalLibraryRepository {
       const receiptKey = JSON.stringify(['reading-write', vaultId, capture.requestId])
       const prior = await request(receipts.get(receiptKey))
       if (prior) return this.writeReadingSessionInTx(tx, capture, fingerprint)
-      const history = await this.ensureReadingRoundsInTx(tx, capture.book)
       const supplied = readingCaptureFragments(capture)
       const overlap = (fragments: ClientReadingSession['acceptedFragments']) => fragments.some((a) => supplied.some((b) => a.startedAt < b.endedAt && a.endedAt > b.startedAt))
       const sessions = tx.objectStore('reading-sessions')
@@ -1645,19 +1671,22 @@ export class LocalLibraryRepository {
         for (const id of new Set(entry.replaceSessionIds)) {
           const value = await request(sessions.get(noteKey(capture.book, id)))
           const existing = value ? clientReadingSessionSchema.parse(value) : undefined
-          if (!existing || !sameClientBook(existing.capture.book, capture.book) || (existing.roundId ?? history.rounds[0]!.id) !== history.rounds.at(-1)!.id || !overlap(existing.acceptedFragments)) throw new LocalLibraryError('invalid-input', 'Only overlapping sessions in the current book and round can be replaced')
+          if (!existing || !sameClientBook(existing.capture.book, capture.book) || !overlap(existing.acceptedFragments)) throw new LocalLibraryError('invalid-input', 'Only overlapping sessions in the same book can be replaced')
           await request(sessions.delete(noteKey(capture.book, id)))
         }
       }
       if (capture.source === 'retroactive' && supplied.length) {
         const conflicts = (await request<ClientReadingSession[]>(sessions.index('vault').getAll(vaultId))).map((value) => clientReadingSessionSchema.parse(value)).filter((value) => overlap(value.acceptedFragments))
         if (conflicts.length) {
-          const hasUnreplaceableConflicts = conflicts.some((value) => !sameClientBook(value.capture.book, capture.book) || (value.roundId ?? history.rounds[0]!.id) !== history.rounds.at(-1)!.id)
+          const hasUnreplaceableConflicts = conflicts.some((value) => !sameClientBook(value.capture.book, capture.book))
           throw new LocalLibraryError('conflict', 'Reading interval overlaps existing records', { conflictingSessionIds: hasUnreplaceableConflicts ? [] : conflicts.map((value) => value.id), hasUnreplaceableConflicts })
         }
       }
       const result = await this.writeReadingSessionInTx(tx, capture, fingerprint)
-      if (result && entry.finished) await this.changeReadingRoundInTx(tx, capture.book, history, 'finish')
+      if (result && entry.finished) {
+        const completedAt = capture.endedAt ?? (capture.date ? Date.parse(`${capture.date}T12:00:00Z`) : Date.now())
+        await this.markFinishedStateInTx(tx, capture.book, Number.isFinite(completedAt) ? completedAt : Date.now())
+      }
       const manualKey = JSON.stringify(['reading-manual', vaultId, capture.book.bookId, capture.deviceId ?? ''])
       const manualValue = await request(tx.objectStore('settings').get(manualKey))
       if (manualValue) {
@@ -1697,7 +1726,11 @@ export class LocalLibraryRepository {
       }
       for (const capture of group.captures) if (await request(receipts.get(JSON.stringify(['reading-write', vaultId, capture.requestId])))) throw new LocalLibraryError('conflict', 'Reading chunk was already settled outside this group')
       await this.writeReadingCaptureGroupInTx(tx, group, fingerprints)
-      if (entry.finished) await this.changeReadingRoundInTx(tx, group.book, await this.ensureReadingRoundsInTx(tx, group.book), 'finish')
+      if (entry.finished) {
+        const lastCapture = group.captures.at(-1)
+        const completedAt = lastCapture?.endedAt ?? Date.now()
+        await this.markFinishedStateInTx(tx, group.book, completedAt)
+      }
       if (value) await request(settings.delete(manualKey))
       await request(receipts.put({ fingerprint, status: 'committed' }, receiptKey))
     })
@@ -1865,7 +1898,7 @@ export class LocalLibraryRepository {
     })
     const version = await request<number | undefined>(settings.get(JSON.stringify(['reading-ledger-version', vaultId]))) ?? 0
     if (!Number.isSafeInteger(version) || version < 0) throw new LocalLibraryError('storage-unavailable', 'Stored reading ledger version is invalid')
-    return { book, state, coverageIntervals, rounds: await this.readingRoundsInTx(tx, ref), ledger: { sessions, version } }
+    return { book, state, coverageIntervals, completions: await this.readingCompletionsInTx(tx, ref), ledger: { sessions, version } }
   }
 
   async readReadingBookSnapshot(ref: ClientBookRef): Promise<ClientReadingBookSnapshot> {
@@ -1928,7 +1961,7 @@ export class LocalLibraryRepository {
     return this.transaction(['books', 'states', 'reading-sessions', 'reading-receipts', 'settings'], 'readwrite', (tx) => this.writeReadingSessionInTx(tx, capture, fingerprint, expected))
   }
 
-  private async writeReadingSessionInTx(tx: IDBTransaction, capture: ClientReadingCapture, fingerprint: string, expected?: { id: string; version: number }, automaticMinimumSeconds = 60, groupId?: string, retained?: { roundId: string; revisionId?: string }): Promise<ClientReadingSession | null> {
+  private async writeReadingSessionInTx(tx: IDBTransaction, capture: ClientReadingCapture, fingerprint: string, expected?: { id: string; version: number }, automaticMinimumSeconds = 60, groupId?: string, retained?: { revisionId?: string }): Promise<ClientReadingSession | null> {
     const vaultId = capture.book.scope.kind === 'local' ? capture.book.scope.vaultId : ''
     const receiptKey = JSON.stringify(['reading-write', vaultId, capture.requestId])
     const book = await this.requireBook(tx, capture.book)
@@ -1961,8 +1994,7 @@ export class LocalLibraryRepository {
       return null
     }
     const now = Date.now()
-    const rounds = await this.ensureReadingRoundsInTx(tx, capture.book)
-    const session = clientReadingSessionSchema.parse({ id: existing?.id ?? localRecordId(), ...(groupId || existing?.groupId ? { groupId: groupId ?? existing!.groupId } : {}), roundId: retained?.roundId ?? existing?.roundId ?? (existing ? rounds.rounds[0]!.id : rounds.rounds.at(-1)!.id), capture, acceptedFragments, durationSeconds, version: existing ? existing.version + 1 : 0, createdAt: existing?.createdAt ?? now, updatedAt: now })
+    const session = clientReadingSessionSchema.parse({ id: existing?.id ?? localRecordId(), ...(groupId || existing?.groupId ? { groupId: groupId ?? existing!.groupId } : {}), capture, acceptedFragments, durationSeconds, version: existing ? existing.version + 1 : 0, createdAt: existing?.createdAt ?? now, updatedAt: now })
     await request(sessions.put(session, noteKey(capture.book, session.id)))
     await request(receipts.put({ fingerprint, sessionId: session.id }, receiptKey))
     await this.advanceReadingVersion(tx, vaultId)
@@ -2033,8 +2065,7 @@ export class LocalLibraryRepository {
         const others = currentRows.filter((row) => !currentMembers.some((member) => member.id === row.id)).flatMap((row) => row.acceptedFragments)
         if (JSON.stringify(subtractTimeFragments(fragments, others)) !== JSON.stringify(mergeTimeFragments(fragments))) throw new LocalLibraryError('conflict', 'Corrected reading time overlaps existing records')
       }
-      const history = await this.ensureReadingRoundsInTx(tx, book)
-      const retained = { roundId: view.roundId ?? history.rounds[0]!.id, revisionId: first.revisionId }
+      const retained = { revisionId: first.revisionId }
       for (const member of members) await request(tx.objectStore('reading-sessions').delete(noteKey(book, member.id)))
       for (let index = 0; index < captures.length; index++) {
         if (!await this.writeReadingSessionInTx(tx, captures[index]!, hashes[index]!, undefined, 0, command.id, retained)) throw new LocalLibraryError('invalid-input', 'Edited reading session has no accepted time')
@@ -2079,6 +2110,7 @@ export class LocalLibraryRepository {
         const prefixes = ['reading-pending', 'reading-pending-group', 'reading-draft', 'reading-manual'].map((kind) => `${JSON.stringify([kind, vaultId, book.bookId]).slice(0, -1)},`)
         if ((await request(settings.getAllKeys())).some((entry) => typeof entry === 'string' && prefixes.some((prefix) => entry.startsWith(prefix)))) throw new LocalLibraryError('pending-reading', 'Settle pending reading captures before clearing history')
         for (const session of snapshot.ledger.sessions) await request(tx.objectStore('reading-sessions').delete(noteKey(book, session.id)))
+        await request(settings.delete(JSON.stringify(['reading-completions', ...clientBookKey(book)])))
         await request(settings.delete(JSON.stringify(['reading-rounds', ...clientBookKey(book)])))
         const preferences = await request<Record<string, unknown> | undefined>(settings.get(key(book)))
         if (preferences) await request(settings.put({ ...preferences, coverageIntervals: [] }, key(book)))
@@ -2302,6 +2334,7 @@ export class LocalLibraryRepository {
   await request(tx.objectStore('files').delete(`cover:${key(ref)}`))
   await request(tx.objectStore('states').delete(key(ref)))
   await request(tx.objectStore('settings').delete(key(ref)))
+  await request(tx.objectStore('settings').delete(JSON.stringify(['reading-completions', ...clientBookKey(ref)])))
   await request(tx.objectStore('settings').delete(JSON.stringify(['reading-rounds', ...clientBookKey(ref)])))
   await request(tx.objectStore('settings').delete(JSON.stringify(['ai-threads', ...clientBookKey(ref)])))
   const vaultId = ref.scope.kind === 'local' ? ref.scope.vaultId : ''
@@ -2409,7 +2442,7 @@ export class LocalLibraryRepository {
         notes,
         noteImages,
         review,
-        rounds: snapshot.rounds.rounds,
+        completions: snapshot.completions.completions,
         sessions: snapshot.ledger.sessions,
         coverageIntervals,
         preferences,
@@ -2427,7 +2460,7 @@ export class LocalLibraryRepository {
       notes: result.notes,
       noteImages: result.noteImages,
       review: result.review,
-      rounds: result.rounds,
+      completions: result.completions,
       sessions: result.sessions,
       coverageIntervals: result.coverageIntervals,
       preferences: result.preferences,

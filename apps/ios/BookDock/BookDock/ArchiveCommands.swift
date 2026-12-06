@@ -4,15 +4,10 @@ enum ArchiveScope: String, Codable {
     case all, time, notes
 }
 
-enum ArchiveRoundAction: String, Codable {
-    case reread, `continue`, finish, abandon
-}
-
-struct DeviceReadingRound: Codable {
-    let ordinal: Int
-    var status: String
-    var startedAt: Int?
-    var endedAt: Int?
+struct DeviceReadingCompletion: Codable, Equatable, Identifiable {
+    let id: String
+    var completedAt: Int
+    let createdAt: Int
 }
 
 struct ReadingRecordConflictDetails: Decodable, Equatable {
@@ -109,10 +104,19 @@ extension BookDockServer {
         try await bookLifecycle("DELETE", ["reading-records", "sessions", sessionID])
     }
 
-    func changeArchiveRound(_ action: ArchiveRoundAction, for content: ReadingContent) async throws {
+    func addArchiveCompletion(completedAt: Int, for content: ReadingContent) async throws -> ReadingBookOverview.Completion {
         let scope = try readingScope(content)
-        struct Result: Decodable {}
-        let _: Result = try await readingMutation("POST", ["reading-records", "book", scope.book, "round"], ["action": action.rawValue])
+        return try await readingMutation("POST", ["reading-records", "book", scope.book, "completions"], ["completedAt": completedAt])
+    }
+
+    func updateArchiveCompletion(id: String, completedAt: Int, for content: ReadingContent) async throws -> ReadingBookOverview.Completion {
+        _ = try readingScope(content)
+        return try await readingMutation("PUT", ["reading-records", "completions", id], ["completedAt": completedAt])
+    }
+
+    func deleteArchiveCompletion(id: String, for content: ReadingContent) async throws {
+        _ = try readingScope(content)
+        try await bookLifecycle("DELETE", ["reading-records", "completions", id])
     }
 
     func clearArchive(_ scope: ArchiveScope, for content: ReadingContent) async throws -> Bool {
@@ -201,13 +205,30 @@ enum ArchiveCommands {
             scope: .notes, format: format, language: Locale.preferredLanguages.first ?? "zh-CN")
     }
 
-    static func changeRound(_ action: ArchiveRoundAction, content: ReadingContent, server: BookDockServer?) async throws {
+    static func addCompletion(completedAt: Int, content: ReadingContent, server: BookDockServer?) async throws {
         if case .server = content {
             guard let server else { throw ServerError.status(401) }
-            try await server.changeArchiveRound(action, for: content)
+            _ = try await server.addArchiveCompletion(completedAt: completedAt, for: content)
         } else {
-            if action == .reread { try DeviceReadingRecords(content: content).restartReading() }
-            else { _ = try DeviceReadingRecords(content: content).apply(.round(action)) }
+            _ = try DeviceReadingRecords(content: content).apply(.addCompletion(completedAt))
+        }
+    }
+
+    static func updateCompletion(id: String, completedAt: Int, content: ReadingContent, server: BookDockServer?) async throws {
+        if case .server = content {
+            guard let server else { throw ServerError.status(401) }
+            _ = try await server.updateArchiveCompletion(id: id, completedAt: completedAt, for: content)
+        } else {
+            _ = try DeviceReadingRecords(content: content).apply(.updateCompletion(id: id, completedAt: completedAt))
+        }
+    }
+
+    static func deleteCompletion(id: String, content: ReadingContent, server: BookDockServer?) async throws {
+        if case .server = content {
+            guard let server else { throw ServerError.status(401) }
+            try await server.deleteArchiveCompletion(id: id, for: content)
+        } else {
+            _ = try DeviceReadingRecords(content: content).apply(.deleteCompletion(id))
         }
     }
 
@@ -217,7 +238,7 @@ enum ArchiveCommands {
             return try await server.clearArchive(scope, for: content)
         }
         let records = try DeviceReadingRecords(content: content).apply(.clear(scope))
-        return !records.sessions.isEmpty || !records.marks.isEmpty || records.review != nil
+        return !records.sessions.isEmpty || !(records.completions ?? []).isEmpty || !records.marks.isEmpty || records.review != nil
     }
 
     static func conflictDetails(from error: Error) -> ReadingRecordConflictDetails? {

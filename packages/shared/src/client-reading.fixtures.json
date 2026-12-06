@@ -169,7 +169,7 @@
       "lastChapterIndex": null
     }
   ],
-  "localReadingRounds": {
+  "localReadingCompletions": {
     "book": {
       "scope": {
         "kind": "local",
@@ -177,21 +177,12 @@
       },
       "bookId": "fixture-book"
     },
-    "version": 2,
-    "rounds": [
+    "version": 1,
+    "completions": [
       {
-        "id": "round-1",
-        "ordinal": 1,
-        "status": "finished",
-        "startedAt": null,
-        "endedAt": null
-      },
-      {
-        "id": "round-2",
-        "ordinal": 2,
-        "status": "reading",
-        "startedAt": 1794000000000,
-        "endedAt": null
+        "id": "rcmp-1",
+        "completedAt": 1794000000000,
+        "createdAt": 1794000000000
       }
     ]
   },

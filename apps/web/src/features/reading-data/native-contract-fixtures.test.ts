@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { annotationCreateSchema, clientBookRefSchema, clientLocatorSchema, clientPresetBindingSchema, clientPublicationStructureSchema, clientReadingCaptureGroupSchema, clientReadingCaptureSchema, clientManualTimerSnapshotSchema, clientReadingRoundsSchema, clientReadingEntrySchema, clientReadingGroupEntrySchema, clientTxtPublicationSchema, countWords, loginSchema, readingProgressUpdateSchema, readingRecordCreateSchema, resolveClientPresetBinding, selectedTextTranslationRequestSchema, translationRequestSchema, ttsEdgeSpeechSchema, ttsSpeechSchema, TXT_EPUB_ARTIFACT_VERSION } from '@bookdock/shared'
+import { annotationCreateSchema, clientBookRefSchema, clientLocatorSchema, clientPresetBindingSchema, clientPublicationStructureSchema, clientReadingCaptureGroupSchema, clientReadingCaptureSchema, clientManualTimerSnapshotSchema, clientReadingCompletionsSchema, clientReadingEntrySchema, clientReadingGroupEntrySchema, clientTxtPublicationSchema, countWords, loginSchema, readingProgressUpdateSchema, readingRecordCreateSchema, resolveClientPresetBinding, selectedTextTranslationRequestSchema, translationRequestSchema, ttsEdgeSpeechSchema, ttsSpeechSchema, TXT_EPUB_ARTIFACT_VERSION } from '@bookdock/shared'
 import fixtures from '../../../../../packages/shared/src/client-reading.fixtures.json'
 
 describe('native handoff golden examples', () => {
@@ -19,10 +19,10 @@ describe('native handoff golden examples', () => {
     expect(readingRecordCreateSchema.safeParse({ ...wire, durationSeconds: 0.25 }).success).toBe(false)
   })
 
-  it('keeps unknown historical round clocks and explicit finish intent out of timed capture facts', () => {
-    const rounds = clientReadingRoundsSchema.parse(fixtures.localReadingRounds)
-    expect(rounds.rounds[0]).toMatchObject({ status: 'finished', startedAt: null, endedAt: null })
-    expect(clientReadingRoundsSchema.safeParse({ ...rounds, rounds: [rounds.rounds[1]] }).success).toBe(false)
+  it('keeps completion events and explicit finish intent out of timed capture facts', () => {
+    const completions = clientReadingCompletionsSchema.parse(fixtures.localReadingCompletions)
+    expect(completions.completions[0]).toMatchObject({ id: 'rcmp-1', completedAt: 1794000000000 })
+    expect(clientReadingCompletionsSchema.safeParse({ ...completions, completions: [completions.completions[0], completions.completions[0]] }).success).toBe(false)
     const entry = clientReadingEntrySchema.parse(fixtures.localReadingEntry)
     expect(entry.finished).toBe(true)
     expect(entry.capture.startedAt).toBeNull()

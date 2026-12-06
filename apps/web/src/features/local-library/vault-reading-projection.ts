@@ -52,7 +52,7 @@ export function projectLocalVaultReading(snapshot: ClientVaultReadingSnapshot, i
   const monthStart = `${currentDate.slice(0, 7)}-01`
   const previousMonthEnd = shiftDate(monthStart, -1)
   const previousMonthStart = `${previousMonthEnd.slice(0, 7)}-01`
-  const finished = books.flatMap((book) => book.snapshot.rounds.rounds.filter((round) => round.status === 'finished' && ((!range.from && !range.to) || round.endedAt !== null && inRange(formatDate(round.endedAt)))).map((round) => ({ book: book.snapshot.book.ref.bookId, round })))
+  const finished = books.flatMap((book) => book.snapshot.completions.completions.filter((item) => (!range.from && !range.to) || inRange(formatDate(item.completedAt))).map((item) => ({ book: book.snapshot.book.ref.bookId, item })))
   const wordState = (states: string[]) => states.every((state) => state === 'known') ? 'known' as const : states.every((state) => state === 'unknown') ? 'unknown' as const : 'partial' as const
   const summary: ReadingRecordSummaryRes = {
     wordState: wordState(books.filter((book) => book.all.overview.totalSeconds > 0).map((book) => book.all.overview.wordState)),
@@ -69,7 +69,7 @@ export function projectLocalVaultReading(snapshot: ClientVaultReadingSnapshot, i
       longestStreak: streak(scopedDays), totalSeconds: [...daily.values()].reduce((sum, seconds) => sum + seconds, 0),
       undatedDurationSeconds: 0, referenceDurationSeconds: 0,
       totalBooks: books.filter((book) => book.scoped.stats.totalSeconds > 0).length,
-      totalDays: scopedDays.length, finishedBooks: new Set(finished.map((item) => item.book)).size, finishedRounds: finished.length,
+      totalDays: scopedDays.length, finishedBooks: new Set(finished.map((item) => item.book)).size,
       totalWordsRead: books.reduce((sum, book) => sum + (book.scoped.stats.totalWordsRead ?? 0), 0),
       wordState: wordState(books.filter((book) => book.scoped.stats.totalSeconds > 0).map((book) => book.scoped.stats.wordState)),
       wordsPartial: books.some((book) => book.scoped.stats.wordState === 'unknown' || book.scoped.stats.wordState === 'partial'),

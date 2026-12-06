@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 import type { ClientBook, ClientNote, ClientOrganization, ClientReadingState, ClientReview } from './client-reading'
-import { clientBookRefSchema, clientContentRefSchema, sameClientBook } from './client-reading'
+import { clientBookRefSchema, sameClientBook } from './client-reading'
 import { readingImportScopeSchema } from './reading-import'
 import { readingTimeFragmentBoundsSchema } from './reading-ledger'
 import { readingRecordCreateSchema, readingRecordFieldsSchema, readingSessionUpdateFieldsSchema, isOrderedReadingSessionUpdate } from './schema'
@@ -34,7 +34,6 @@ export type ClientReadingCapture = z.infer<typeof clientReadingCaptureSchema>
 export const clientReadingSessionSchema = z.object({
   id: z.string().min(1),
   groupId: z.string().min(1).max(100).optional(),
-  roundId: z.string().min(1).optional(),
   capture: clientReadingCaptureSchema,
   acceptedFragments: z.array(readingRecordFieldsSchema.shape.fragments.unwrap().element),
   durationSeconds: z.number().finite().positive().max(86400),
@@ -103,30 +102,25 @@ export const clientManualTimerSnapshotSchema = z.object({
 export type ClientManualTimerSnapshot = z.infer<typeof clientManualTimerSnapshotSchema>
 
 
-const roundCoverageSchema = z.object({ content: clientContentRefSchema, intervals: readingRecordFieldsSchema.shape.coverage.unwrap() }).strict()
+export const clientReadingCompletionSchema = z.object({
+  id: z.string().min(1),
+  completedAt: z.number().int().positive(),
+  createdAt: z.number().int().nonnegative(),
+}).strict()
+export type ClientReadingCompletion = z.infer<typeof clientReadingCompletionSchema>
 
-export const clientReadingRoundsSchema = z.object({
+export const clientReadingCompletionsSchema = z.object({
   book: clientBookRefSchema,
   version: z.number().int().nonnegative(),
-  rounds: z.array(z.object({
-    id: z.string().min(1), ordinal: z.number().int().positive(),
-    status: z.enum(['reading', 'finished', 'abandoned']),
-    coverage: roundCoverageSchema.optional(),
-    coverageHistory: z.array(roundCoverageSchema).optional(),
-    startedAt: z.number().int().nonnegative().nullable(),
-    endedAt: z.number().int().nonnegative().nullable(),
-  }).strict()),
+  completions: z.array(clientReadingCompletionSchema),
 }).strict().superRefine((value, context) => {
   const ids = new Set<string>()
-  for (const [index, round] of value.rounds.entries()) {
-    if (round.coverage && !sameClientBook(round.coverage.content.book, value.book) || ids.has(round.id) || round.ordinal !== index + 1 || round.status === 'reading' && (round.endedAt !== null || index !== value.rounds.length - 1) || round.startedAt !== null && round.endedAt !== null && round.endedAt < round.startedAt) context.addIssue({ code: 'custom', path: ['rounds', index], message: 'Invalid reading round history' })
-    const bases = [...(round.coverage ? [round.coverage] : []), ...(round.coverageHistory ?? [])]
-    if (bases.some((basis) => !sameClientBook(basis.content.book, value.book)) || new Set(bases.map((basis) => basis.content.contentId)).size !== bases.length) context.addIssue({ code: 'custom', path: ['rounds', index, 'coverageHistory'], message: 'Invalid round coverage history' })
-    ids.add(round.id)
+  for (const [index, completion] of value.completions.entries()) {
+    if (ids.has(completion.id)) context.addIssue({ code: 'custom', path: ['completions', index], message: 'Duplicate reading completion id' })
+    ids.add(completion.id)
   }
 })
-export type ClientReadingRounds = z.infer<typeof clientReadingRoundsSchema>
-export type ClientReadingRoundAction = 'reread' | 'continue' | 'finish' | 'abandon'
+export type ClientReadingCompletions = z.infer<typeof clientReadingCompletionsSchema>
 
 
 export const clientReadingEntrySchema = z.object({
@@ -149,7 +143,7 @@ export type ClientReadingGroupEntry = z.infer<typeof clientReadingGroupEntrySche
 export interface ClientReadingBookSnapshot {
   book: ClientBook
   state: ClientReadingState | null
-  rounds: ClientReadingRounds
+  completions: ClientReadingCompletions
   ledger: ClientReadingLedger
   coverageIntervals: Array<[number, number]>
 }

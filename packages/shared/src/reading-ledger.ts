@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import type { BookFormat } from './constants'
+import type { BookFormat, ReadStatus } from './constants'
 
 import { calendarDateSchema } from './reading-range'
 
@@ -11,23 +11,14 @@ export interface ReadingTimeFragment { startedAt: number; endedAt: number }
 export type ReadingSource = 'auto' | 'manual' | 'retroactive' | 'legacy'
 export type ReadingWordState = 'known' | 'partial' | 'unknown'
 
-export interface ReadingLedgerRound {
+export interface ReadingCompletion {
   id: string
-  ordinal: number
-  status: 'reading' | 'finished' | 'abandoned'
-  startedAt: number | null
-  endedAt: number | null
-  coverage: number
-  totalSeconds: number
-  wordCount: number | null
-  legacyCoverage: boolean
-  unalignedCoverage?: boolean
-  coverageEstimated?: boolean
+  completedAt: number
+  createdAt: number
 }
 
 export interface ReadingLedgerSession {
   id: string
-  roundId: string | null
   clientMembers?: Array<{ id: string; version: number }>
   source: ReadingSource
   date: string
@@ -66,15 +57,16 @@ export interface ReadingLedgerRes {
   title: string
   author: string
   sourceAvailable: boolean
-  currentRoundId: string | null
+  readStatus?: ReadStatus | null
   legacyCoverage: boolean
-  rounds: ReadingLedgerRound[]
+  completions: ReadingCompletion[]
   sessions: ReadingLedgerSession[]
   coverage: number
   totalSeconds: number
   legacyDaily: Array<{ date: string; durationSeconds: number }>
   legacyIntervals: ReadingCoverageInterval[]
   legacyWordCount: number | null
+  contentWordCount?: number | null
   legacyRevisionId?: string | null
   projectedLegacyIntervals?: ReadingCoverageInterval[]
   unalignedCoverage?: boolean
@@ -92,9 +84,9 @@ export interface ReadingLedgerOverview {
   title: string
   author: string
   sourceAvailable: boolean
-  currentRoundId: string | null
+  readStatus?: ReadStatus | null
   legacyCoverage: boolean
-  rounds: ReadingLedgerRound[]
+  completions: ReadingCompletion[]
   coverage: number
   coverageIntervals: ReadingCoverageInterval[]
   totalSeconds: number
@@ -106,6 +98,7 @@ export interface ReadingLedgerOverview {
   earliestDate: string | null
   legacyIntervals: ReadingCoverageInterval[]
   legacyWordCount: number | null
+  contentWordCount?: number | null
   legacyRevisionId?: string | null
   projectedLegacyIntervals?: ReadingCoverageInterval[]
   unalignedCoverage?: boolean
@@ -173,7 +166,8 @@ export const readingTimeFragmentBoundsSchema = z.object({
 })
 export const readingTimeFragmentSchema = readingTimeFragmentBoundsSchema.refine((value) => value.endedAt > value.startedAt && value.endedAt - value.startedAt <= 24 * 3600_000, 'Invalid reading interval')
 export const readingCoverageSchema = z.tuple([z.number().min(0).max(1), z.number().min(0).max(1)])
-export const readingRoundActionSchema = z.object({ action: z.enum(['reread', 'continue', 'finish', 'abandon']) })
+export const readingCompletionCreateSchema = z.object({ completedAt: z.number().int().positive() })
+export const readingCompletionUpdateSchema = z.object({ completedAt: z.number().int().positive() })
 export const readingTimerClaimSchema = z.object({
   expectedUserId: z.string().min(1).max(100).optional(),
   deviceId: z.string().min(1).max(100),

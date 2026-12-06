@@ -161,9 +161,8 @@ describe('local-to-server import', () => {
         createdAt: 1400,
         updatedAt: 1400,
       },
-      rounds: [{ ordinal: 1, status: 'reading' as const, startedAt: null, endedAt: null }],
+      completions: [],
       sessions: [{
-        roundOrdinal: 1,
         requestId: 'local-sess-1',
         source: 'auto' as const,
         date: '2026-11-11',
@@ -217,7 +216,7 @@ describe('local-to-server import', () => {
     expect(review.ratingHalves).toBe(9)
 
     const ledger = await getReadingLedger(userId, res.book.id)
-    expect(ledger.rounds).toHaveLength(1)
+    expect(ledger.completions).toHaveLength(0)
     expect(ledger.totalSeconds).toBe(45)
 
     expect(getReaderBookSettings(userId, res.book.id)).toEqual({ font: { fontSize: 19 } })
@@ -256,7 +255,7 @@ describe('local-to-server import', () => {
         coverageContentId: 'untimed-content-1',
         lastReadAt: 1900,
       },
-      rounds: [{ ordinal: 1, status: 'reading', startedAt: null, endedAt: null }],
+      completions: [],
       notes: [],
       sessions: [],
       pointRules: [],

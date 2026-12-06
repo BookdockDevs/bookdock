@@ -681,11 +681,11 @@ describe('archive scoped deletion', () => {
       id: 'bind-1', userId: ownerId, source: 'weread', accountKey: 'vid:1', bookKey: 'src-1',
       mode: 'mounted', targetBookVersionId: bookId, createdAt: 1, updatedAt: 1,
     }).run()
-    db.insert(schema.readingRounds).values({
-      id: 'round-1', userId: ownerId, bookVersionId: bookId, ordinal: 1, status: 'reading', startedAt: 10, updatedAt: 10,
+    db.insert(schema.readingCompletions).values({
+      id: 'rcmp-1', userId: ownerId, bookVersionId: bookId, completedAt: 10, createdAt: 10,
     }).run()
     db.insert(schema.readingSessions).values({
-      id: 'sess-1', userId: ownerId, bookId, roundId: 'round-1', source: 'auto', date: '2026-10-02',
+      id: 'sess-1', userId: ownerId, bookId, source: 'auto', date: '2026-10-02',
       durationSeconds: 300, createdAt: 10,
     }).run()
     db.insert(schema.readingRecords).values({
@@ -719,7 +719,7 @@ describe('archive scoped deletion', () => {
     expect(res).toEqual({ ok: true, remaining: true })
     expect(db.select().from(schema.readingSessions).all()).toHaveLength(0)
     expect(db.select().from(schema.readingRecords).all()).toHaveLength(0)
-    expect(db.select().from(schema.readingRounds).all()).toHaveLength(0)
+    expect(db.select().from(schema.readingCompletions).all()).toHaveLength(0)
     expect(db.select().from(schema.readingDurationFacts).all()).toHaveLength(0)
     expect(db.select().from(schema.readingArchives).all()).toHaveLength(1)
     expect(db.select().from(schema.readingImportBindings).all()).toHaveLength(1)
@@ -761,7 +761,7 @@ describe('archive scoped deletion', () => {
   it('removes archive snapshot and bindings when notes are deleted on a notes-only book', async () => {
     db.delete(schema.readingSessions).run()
     db.delete(schema.readingRecords).run()
-    db.delete(schema.readingRounds).run()
+    db.delete(schema.readingCompletions).run()
     db.delete(schema.readingDurationFacts).run()
     db.update(schema.readingArchives).set({ legacyIntervals: [], legacyDaily: [] }).run()
 
@@ -776,7 +776,7 @@ describe('archive scoped deletion', () => {
     expect(res).toEqual({ ok: true, remaining: false })
     expect(db.select().from(schema.readingSessions).all()).toHaveLength(0)
     expect(db.select().from(schema.readingRecords).all()).toHaveLength(0)
-    expect(db.select().from(schema.readingRounds).all()).toHaveLength(0)
+    expect(db.select().from(schema.readingCompletions).all()).toHaveLength(0)
     expect(db.select().from(schema.readingDurationFacts).all()).toHaveLength(0)
     expect(db.select().from(schema.highlights).all()).toHaveLength(0)
     expect(db.select().from(schema.bookmarks).all()).toHaveLength(0)

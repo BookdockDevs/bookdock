@@ -20,7 +20,7 @@ import * as storage from '../../storage'
 import { getOverview, listBooks } from '../archive/archive.service'
 import { getDaily, getSummary } from './reading-records.service'
 import { noteArchive } from '../annotations/note-archive.service'
-import { addLedgerReading, changeReadingRound, claimReadingTimer, deleteLedgerSession, deleteReadingArchive, getReadingBookOverview, getReadingLedger, getReadingLedgerOverview, getReadingLedgerSessions, getReadingLedgerStats, rebuildAllReadingProjections, releaseReadingTimer, updateLedgerSession } from './reading-ledger.service'
+import { addLedgerReading, addReadingCompletion, claimReadingTimer, deleteLedgerSession, deleteReadingArchive, deleteReadingCompletion, getReadingBookOverview, getReadingLedger, getReadingLedgerOverview, getReadingLedgerSessions, getReadingLedgerStats, rebuildAllReadingProjections, releaseReadingTimer, updateLedgerSession, updateReadingCompletion } from './reading-ledger.service'
 import readingRecordsRoutes from './reading-records.routes'
 
 const migrationsFolder = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../db/migrations')
@@ -92,7 +92,7 @@ describe('reading ledger service', () => {
       db.update(schema.bookVersions).set({ size: 100 }).run()
       await books.purgeTrashToCapacity('u1', 1)
     } else await books.deleteBook('u1', 'v1')
-    for (const table of [schema.readingArchives, schema.readingSessions, schema.readingRecords, schema.readingRounds]) {
+    for (const table of [schema.readingArchives, schema.readingSessions, schema.readingRecords]) {
       expect(db.select().from(table).all().filter((row) => row.userId === 'u1')).toHaveLength(deleteUserData ? 0 : table === schema.readingRecords ? 2 : 1)
       expect(db.select().from(table).all().filter((row) => row.userId === 'u2')).toHaveLength(1)
     }
@@ -149,7 +149,7 @@ describe('reading ledger service', () => {
     const short = { bookId: 'v1', date: '2026-10-02', source: 'auto' as const, requestId: 'short-auto', durationSeconds: 59 }
     expect(await addLedgerReading('u1', short)).toMatchObject({ skipped: true })
     expect(await addLedgerReading('u1', short)).toMatchObject({ skipped: true })
-    expect(db.select().from(schema.readingRounds).all()).toHaveLength(0)
+    expect(db.select().from(schema.readingSessions).all()).toHaveLength(0)
     await addLedgerReading('u1', { bookId: 'v1', date: short.date, source: 'manual', durationSeconds: 60,
       fragments: [{ startedAt: start, endedAt: start + 60_000 }] })
     const overlap = { ...short, requestId: 'overlap-auto', durationSeconds: 90,
@@ -159,16 +159,24 @@ describe('reading ledger service', () => {
     expect(db.select().from(schema.readingSessions).all()).toHaveLength(1)
   })
 
-  it('restores the closed round unchanged when undoing an empty reread', async () => {
-    await addLedgerReading('u1', { bookId: 'v1', date: '2026-10-02', source: 'retroactive', durationSeconds: 120, startFraction: 0.2, endFraction: 0.4 })
-    const finished = await changeReadingRound('u1', 'v1', 'finish')
-    await changeReadingRound('u1', 'v1', 'reread')
-    const restored = await changeReadingRound('u1', 'v1', 'continue')
-    expect(restored.rounds).toEqual(finished.rounds)
+  it('decouples completion events from reading status and supports add, edit, and delete', async () => {
+    const t1 = Date.parse('2026-10-02T12:00:00Z')
+    const t2 = Date.parse('2026-10-10T12:00:00Z')
+    await addLedgerReading('u1', { bookId: 'v1', date: '2026-10-02', source: 'retroactive', durationSeconds: 120, startFraction: 0.2, endFraction: 0.4, endedAt: t1, finished: true })
     expect(db.select().from(schema.bookStates).get()?.readStatus).toBe('finished')
-    const continued = await changeReadingRound('u1', 'v1', 'continue')
-    expect(continued.rounds[0].status).toBe('reading')
-    expect(continued.rounds).toHaveLength(1)
+    let ledger = await getReadingLedger('u1', 'v1')
+    expect(ledger.completions).toHaveLength(1)
+    expect(ledger.completions[0]!.completedAt).toBe(t1)
+    await addLedgerReading('u1', { bookId: 'v1', date: '2026-10-03', source: 'manual', durationSeconds: 60, startFraction: 0.3, endFraction: 0.4 })
+    expect(db.select().from(schema.bookStates).get()?.readStatus).toBe('finished')
+    const second = await addReadingCompletion('u1', 'v1', t2)
+    expect((await getReadingLedger('u1', 'v1')).completions).toHaveLength(2)
+    const updated = updateReadingCompletion('u1', second.id, t2 + 86_400_000)
+    expect(updated.completedAt).toBe(t2 + 86_400_000)
+    expect(() => updateReadingCompletion('u2', second.id, t2)).toThrowError(AppError)
+    deleteReadingCompletion('u1', second.id)
+    ledger = await getReadingLedger('u1', 'v1')
+    expect(ledger.completions).toHaveLength(1)
   })
 
   it('replays stable request identities without double counting and rejects changed payloads', async () => {
@@ -228,31 +236,6 @@ describe('reading ledger service', () => {
     expect(ledger.totalSeconds).toBe(100)
     await expect(getReadingLedger('u2', 'v1')).rejects.toMatchObject({ code: 'BOOK_NOT_FOUND' })
     expect(sqlite.pragma('foreign_key_check')).toEqual([])
-  })
-
-  it('keeps reread coverage separate and only opens a new round explicitly', async () => {
-    await addLedgerReading('u1', { bookId: 'v1', date: '2026-10-02', durationSeconds: 60, source: 'manual', startFraction: 0.2, endFraction: 0.4 })
-    await changeReadingRound('u1', 'v1', 'finish')
-    await addLedgerReading('u1', { bookId: 'v1', date: '2026-10-03', durationSeconds: 60, source: 'manual', startFraction: 0.3, endFraction: 0.4 })
-    expect((await getReadingLedger('u1', 'v1')).rounds).toHaveLength(1)
-    const reread = await changeReadingRound('u1', 'v1', 'reread')
-    expect(reread.rounds).toHaveLength(2)
-    expect(reread.coverage).toBe(0)
-    expect(reread.totalSeconds).toBe(160)
-  })
-
-  it('preserves the recorded round when a device submits an automatic session after reread', async () => {
-    const start = Date.now() - 600_000
-    await addLedgerReading('u1', { bookId: 'v1', date: '2026-10-02', source: 'manual', startedAt: start - 120_000, durationSeconds: 60 })
-    const old = await changeReadingRound('u1', 'v1', 'finish')
-    const reread = await changeReadingRound('u1', 'v1', 'reread')
-    const delayed = await addLedgerReading('u1', {
-      bookId: 'v1', date: '2026-10-02', source: 'auto', durationSeconds: 90, timezone: 'UTC',
-      startedAt: start, endedAt: start + 90_000, fragments: [{ startedAt: start, endedAt: start + 90_000 }],
-      startFraction: 0.1, endFraction: 0.2,
-    })
-    expect(delayed).toMatchObject({ roundId: old.rounds[0].id })
-    expect((await getReadingLedger('u1', 'v1')).rounds.find((round) => round.id === reread.currentRoundId)?.totalSeconds).toBe(0)
   })
 
   it('returns the accepted session fragments and stable skip receipt without substituting a day total', async () => {
@@ -319,7 +302,7 @@ describe('reading ledger service', () => {
     await expect(addLedgerReading('u1', body)).resolves.toMatchObject({ deleted: true, durationSeconds: 0 })
   })
 
-  it('keeps fully deduplicated writes as replayable skipped receipts without empty rounds', async () => {
+  it('keeps fully deduplicated writes as replayable skipped receipts without creating sessions', async () => {
     const start = Date.parse('2026-10-17T10:00:00Z')
     const timing = { date: '2026-10-17', durationSeconds: 60, timezone: 'UTC', fragments: [{ startedAt: start, endedAt: start + 60_000 }] }
     await addLedgerReading('u1', { ...timing, bookId: 'v1', requestId: 'first-timed', source: 'auto' })
@@ -327,7 +310,6 @@ describe('reading ledger service', () => {
     const body = { ...timing, bookId: 'v2', requestId: 'duplicate-timed', source: 'auto' as const }
     expect(await addLedgerReading('u1', body)).toMatchObject({ skipped: true, durationSeconds: 0 })
     expect(await addLedgerReading('u1', body)).toMatchObject({ skipped: true, durationSeconds: 0 })
-    expect(db.select().from(schema.readingRounds).where(eq(schema.readingRounds.bookVersionId, 'v2')).all()).toHaveLength(0)
     expect(db.select().from(schema.readingSessions).all()).toHaveLength(1)
   })
 
@@ -356,15 +338,13 @@ describe('reading ledger service', () => {
     expect(db.select().from(schema.readingSessions).where(eq(schema.readingSessions.userId, 'u1')).all()).toHaveLength(1)
   })
 
-  it('identifies cross-book and previous-round conflicts as non-replaceable without changing records', async () => {
+  it('identifies cross-book conflicts as non-replaceable without changing records', async () => {
     db.insert(schema.readingArchives).values({ userId: 'u1', bookVersionId: 'v2', title: 'Second book', createdAt: 1, updatedAt: 1 }).run()
     const startedAt = Date.parse('2026-10-02T10:00:00Z')
     const timing = { date: '2026-10-02', durationSeconds: 1800, startedAt, continuous: true, source: 'retroactive' as const }
     const first = await addLedgerReading('u1', { ...timing, bookId: 'v1' })
     const expected = { code: 'VALIDATION_ERROR', details: { conflictingSessionIds: [], hasUnreplaceableConflicts: true } }
     await expect(addLedgerReading('u1', { ...timing, bookId: 'v2' })).rejects.toMatchObject(expected)
-    await changeReadingRound('u1', 'v1', 'reread')
-    await expect(addLedgerReading('u1', { ...timing, bookId: 'v1' })).rejects.toMatchObject(expected)
     expect(db.select().from(schema.readingSessions).all().map((row) => row.id)).toEqual([first.id])
     const saved = await addLedgerReading('u1', { ...timing, bookId: 'v2', startedAt: startedAt + 1800_000 })
     expect(saved.durationSeconds).toBe(1800)
@@ -378,7 +358,7 @@ describe('reading ledger service', () => {
     db.insert(schema.contentRevisions).values({ id: 'new-revision', bookVersionId: 'v1', revisionNo: 2, blobKey: 'new-blob', size: 2, wordCount: 2000, meta: { readingCompatibleRevisions: ['old-revision'] }, createdAt: 2 }).run()
     let ledger = await getReadingLedger('u1', 'v1')
     expect(ledger.coverage).toBeCloseTo(0.25)
-    expect(ledger.rounds[0].wordCount).toBe(2000)
+    expect(ledger.contentWordCount).toBe(2000)
     expect(ledger.sessions[0].projectedCoverage).toEqual([[0, 0.25]])
     expect(ledger.sessions[0]).toMatchObject({ startFraction: 0, endFraction: 0.5, progressScale: 0.5, durationSeconds: 60 })
     expect(ledger.sessions[0].coverage[0][1] * ledger.sessions[0].wordCount!).toBe(500)
@@ -449,7 +429,7 @@ describe('reading ledger service', () => {
     vi.mocked(books.getBook).mockRejectedValue(new AppError('BOOK_NOT_FOUND'))
     ledger = await getReadingLedger('u1', 'v1')
     expect(ledger.coverage).toBeCloseTo(0.5)
-    expect(ledger.rounds[0].wordCount).toBe(1000)
+    expect(ledger.contentWordCount).toBe(1000)
   })
 
   it('preserves metadata-only revision coverage after the previous revision is pruned', async () => {

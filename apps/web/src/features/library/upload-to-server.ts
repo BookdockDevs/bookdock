@@ -54,11 +54,6 @@ export async function uploadLocalBookToServer(
   const contentId = snapshot.book.content?.contentId
   if (!contentId) throw new Error('Local book content identity is missing')
 
-  const roundOrdinalById = new Map<string, number>()
-  for (const round of snapshot.rounds) {
-    roundOrdinalById.set(round.id, round.ordinal)
-  }
-
   const bindingParsed = clientPresetBindingSchema.safeParse(snapshot.preferences.presetBinding)
   const boundPresetId = bindingParsed.success
     ? resolveClientPresetBinding(bindingParsed.data, {
@@ -136,15 +131,11 @@ export async function uploadLocalBookToServer(
       createdAt: snapshot.review.createdAt,
       updatedAt: snapshot.review.updatedAt,
     } : null,
-    rounds: snapshot.rounds.map((round) => ({
-      ordinal: round.ordinal,
-      status: round.status,
-      startedAt: round.startedAt,
-      endedAt: round.endedAt,
-      coverageIntervals: round.coverage?.intervals,
+    completions: snapshot.completions.map((completion) => ({
+      completedAt: completion.completedAt,
+      createdAt: completion.createdAt,
     })),
     sessions: snapshot.sessions.map((session) => ({
-      roundOrdinal: (session.roundId ? roundOrdinalById.get(session.roundId) : undefined) ?? 1,
       requestId: session.capture.requestId,
       source: session.capture.source,
       date: session.capture.date,

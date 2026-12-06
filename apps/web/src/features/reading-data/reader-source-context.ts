@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { AiMessageRes, AiThreadDetailRes, AiThreadRes, AiThreadSettings, AiThreadUpdateReq, ClientArchiveBookDetailView, AnnotationCreateReq, AnnotationRes, AnnotationUpdateReq, ReadingRecordCreateReq, ClientReadingSessionUpdate, ReadingLedgerOverview, ReadingLedgerStatsRes, ReadingLedgerSessionPage, ReadingLedgerSession, ReadingRecordBookDetailRes, ReadingRange, ClientReadingRounds, ClientReadingRoundAction, ClientLibraryDetailView, ClientPublicationStructure, ReaderBookGroupsPatch, ReaderBookSettings, ReadingProgressRes, ReadingProgressUpdateReq, ReadingThemeSelectionState } from '@bookdock/shared'
+import type { AiMessageRes, AiThreadDetailRes, AiThreadRes, AiThreadSettings, AiThreadUpdateReq, ClientArchiveBookDetailView, AnnotationCreateReq, AnnotationRes, AnnotationUpdateReq, ReadingCompletion, ReadingRecordCreateReq, ClientReadingSessionUpdate, ReadingLedgerOverview, ReadingLedgerStatsRes, ReadingLedgerSessionPage, ReadingLedgerSession, ReadingRecordBookDetailRes, ReadingRange, ClientLibraryDetailView, ClientPublicationStructure, ReaderBookGroupsPatch, ReaderBookSettings, ReadingProgressRes, ReadingProgressUpdateReq, ReadingThemeSelectionState } from '@bookdock/shared'
 import type { ReaderBookProvider } from '../reader/content/book-provider'
 import type { ClientBookRef, ClientPreferenceOwner } from '@bookdock/shared'
 
@@ -29,7 +29,9 @@ export interface LocalReaderSession {
   updateReadingSession(id: string, members: NonNullable<ReadingLedgerSession['clientMembers']>, body: ClientReadingSessionUpdate): Promise<void>
   deleteReadingSession(id: string, members: NonNullable<ReadingLedgerSession['clientMembers']>): Promise<void>
   addReadingRecord(body: ReadingRecordCreateReq): Promise<void>
-  changeReadingRound(action: ClientReadingRoundAction): Promise<ClientReadingRounds>
+  addReadingCompletion(completedAt: number): Promise<ReadingCompletion>
+  updateReadingCompletion(id: string, completedAt: number): Promise<ReadingCompletion>
+  deleteReadingCompletion(id: string): Promise<void>
   getProgress(): Promise<{ data: ReadingProgressRes | null }>
   saveProgress(body: ReadingProgressUpdateReq): Promise<{ data: ReadingProgressRes | null }>
   captureCoverage(from: number, to: number): void

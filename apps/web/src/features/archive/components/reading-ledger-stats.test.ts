@@ -5,7 +5,7 @@ import type { ReadingLedgerSession } from '@bookdock/shared'
 import { ledgerCoverageByDate, ledgerEstimates, ledgerInitialFraction, ledgerScopedWords, ledgerTimeDistribution } from './reading-ledger-stats'
 
 function session(overrides: Partial<ReadingLedgerSession> = {}): ReadingLedgerSession {
-  return { id: 's1', roundId: 'r1', source: 'manual', date: '2026-10-17', startedAt: null, endedAt: null, durationSeconds: 120, startFraction: 0.1, endFraction: 0.2, wordCount: 10000, coverage: [[0.1, 0.2]], fragments: [], timezone: 'Asia/Shanghai', ...overrides }
+  return { id: 's1', source: 'manual', date: '2026-10-17', startedAt: null, endedAt: null, durationSeconds: 120, startFraction: 0.1, endFraction: 0.2, wordCount: 10000, coverage: [[0.1, 0.2]], fragments: [], timezone: 'Asia/Shanghai', ...overrides }
 }
 
 describe('reading ledger statistics', () => {
@@ -86,11 +86,9 @@ describe('reading ledger statistics', () => {
     expect(estimates.wordsPerMinute).toBeNull()
   })
 
-  it('computes initial fraction based on current round sessions and scale', () => {
-    const s1 = session({ roundId: 'r1', progressScale: 0.5, startFraction: 0.1, endFraction: 0.2 })
+  it('computes initial fraction based on sessions and scale', () => {
+    const s1 = session({ progressScale: 0.5, startFraction: 0.1, endFraction: 0.2 })
     expect(ledgerInitialFraction({
-      rounds: [{ id: 'r1', ordinal: 1, status: 'reading', startedAt: 0, endedAt: null, coverage: 0, totalSeconds: 0, wordCount: 1000, legacyCoverage: false }],
-      currentRoundId: 'r1',
       sessions: [s1],
     })).toBe(0.1)
     expect(ledgerInitialFraction(null)).toBeUndefined()

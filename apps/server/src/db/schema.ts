@@ -404,17 +404,15 @@ export const readingArchives = sqliteTable('reading_archives', {
   ).where(sql`${table.importSource} IS NOT NULL`),
 }))
 
-export const readingRounds = sqliteTable('reading_rounds', {
+export const readingCompletions = sqliteTable('reading_completions', {
   id: text('id').primaryKey(),
   userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
   bookVersionId: text('book_version_id').notNull(),
-  ordinal: integer('ordinal').notNull(),
-  status: text('status', { enum: ['reading', 'finished', 'abandoned'] }).notNull().default('reading'),
-  startedAt: integer('started_at').notNull(),
-  endedAt: integer('ended_at'),
+  completedAt: integer('completed_at').notNull(),
+  createdAt: integer('created_at').notNull(),
 }, (table) => ({
-  userVersionOrdinalIdx: uniqueIndex('reading_rounds_user_version_ordinal_idx').on(table.userId, table.bookVersionId, table.ordinal),
-  activeIdx: uniqueIndex('reading_rounds_active_idx').on(table.userId, table.bookVersionId).where(sql`${table.status} = 'reading'`),
+  userVersionIdx: index('reading_completions_user_version_idx').on(table.userId, table.bookVersionId, table.completedAt),
+  userCompletedIdx: index('reading_completions_user_completed_idx').on(table.userId, table.completedAt),
 }))
 
 export const readingTimerClaims = sqliteTable('reading_timer_claims', {
@@ -441,7 +439,6 @@ export const readingSessions = sqliteTable('reading_sessions', {
   requestId: text('request_id'),
   bodyHash: text('body_hash'),
   source: text('source', { enum: ['auto', 'manual', 'retroactive', 'legacy'] }).notNull().default('legacy'),
-  roundId: text('round_id').references(() => readingRounds.id, { onDelete: 'cascade' }),
   timezone: text('timezone'),
   fragments: text('fragments', { mode: 'json' }).$type<ReadingTimeFragment[]>().notNull().default([]),
   coverage: text('coverage', { mode: 'json' }).$type<ReadingCoverageInterval[]>().notNull().default([]),
@@ -455,7 +452,6 @@ export const readingSessions = sqliteTable('reading_sessions', {
   endChapterIndex: integer('end_chapter_index'),
 }, (table) => ({
   userRequestIdx: uniqueIndex('reading_sessions_user_request_idx').on(table.userId, table.requestId),
-  roundIdx: index('reading_sessions_round_idx').on(table.roundId),
   userDateIdx: index('reading_sessions_user_date_idx').on(table.userId, table.date),
   userBookIdIdx: index('reading_sessions_user_book_id_idx').on(table.userId, table.bookId, table.id),
   userBookSortIdx: index('reading_sessions_user_book_sort_idx').on(table.userId, table.bookId, table.sortDate, table.sortStartedAt, table.id),
@@ -494,7 +490,6 @@ export const readingContributions = sqliteTable('reading_contributions', {
   userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
   bookVersionId: text('book_version_id').notNull(),
   sessionId: text('session_id').references(() => readingSessions.id, { onDelete: 'cascade' }),
-  roundId: text('round_id').references(() => readingRounds.id, { onDelete: 'cascade' }),
   contributionKey: text('contribution_key').notNull(),
   date: text('date').notNull(),
   hour: integer('hour'),
@@ -518,21 +513,6 @@ export const readingHourlyStats = sqliteTable('reading_hourly_stats', {
 }, (table) => ({
   pk: primaryKey({ columns: [table.userId, table.bookVersionId, table.date, table.hour] }),
   bookHourIdx: index('reading_hourly_stats_book_hour_idx').on(table.userId, table.bookVersionId, table.hour, table.date),
-}))
-
-export const readingRoundStats = sqliteTable('reading_round_stats', {
-  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  roundId: text('round_id').notNull().references(() => readingRounds.id, { onDelete: 'cascade' }),
-  bookVersionId: text('book_version_id').notNull(),
-  factVersion: integer('fact_version').notNull(),
-  totalSeconds: integer('total_seconds').notNull(),
-  sessionCount: integer('session_count').notNull(),
-  coverage: text('coverage', { mode: 'json' }).$type<ReadingCoverageInterval[]>().notNull().default([]),
-  wordCount: integer('word_count'),
-  wordState: text('word_state', { enum: ['known', 'partial', 'unknown'] }).notNull(),
-}, (table) => ({
-  uniqueRound: uniqueIndex('reading_round_stats_user_round_idx').on(table.userId, table.roundId),
-  bookRoundIdx: index('reading_round_stats_book_idx').on(table.userId, table.bookVersionId, table.roundId),
 }))
 
 export const readingBookStats = sqliteTable('reading_book_stats', {

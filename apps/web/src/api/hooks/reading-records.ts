@@ -545,39 +545,79 @@ export function useReadingBookOverview(bookId: string, range?: ReadingRange, opt
   })
 }
 
-export function useReadingRound(bookId: string) {
+function invalidateCompletionQueries(queryClient: ReturnType<typeof useQueryClient>, local: ReturnType<typeof useLocalReader>, bookId: string, userId: string | null, revision: number) {
+  if (local) {
+    void queryClient.invalidateQueries({ queryKey: [...READING_RECORDS_KEY, local.namespace] })
+    void queryClient.invalidateQueries({ queryKey: [...READING_RECORDS_KEY, 'merged'] })
+    void queryClient.invalidateQueries({ queryKey: ['archive', 'merged'] })
+    void queryClient.invalidateQueries({ queryKey: ['archive', 'device'] })
+    void queryClient.invalidateQueries({ queryKey: ['book', local.namespace] })
+    void queryClient.invalidateQueries({ queryKey: ['client-catalog', ...clientScopeKey(local.ref.scope)] })
+    return
+  }
+  if (getAuthSessionRevision() !== revision || (useAuthStore.getState().user?.id ?? null) !== userId) return
+  void queryClient.invalidateQueries({ queryKey: READING_RECORDS_KEY })
+  void queryClient.invalidateQueries({ queryKey: ['books'] })
+  void queryClient.invalidateQueries({ queryKey: ['book', bookId] })
+  void queryClient.invalidateQueries({ queryKey: ['archive'] })
+}
+
+export function useAddReadingCompletion(bookId: string) {
   const queryClient = useQueryClient()
   const local = useLocalReader()
   const userId = useAuthStore((state) => state.user?.id ?? null)
   const revision = getAuthSessionRevision()
   return useMutation({
-    mutationKey: ['reading-round', local?.namespace ?? 'remote', ...(local ? [] : [userId, revision]), bookId],
+    mutationKey: ['reading-completion-add', local?.namespace ?? 'remote', ...(local ? [] : [userId, revision]), bookId],
     networkMode: local ? 'always' : 'online',
-    mutationFn: (action: 'reread' | 'continue' | 'finish' | 'abandon') => {
+    mutationFn: (completedAt: number) => {
       if (local) {
         if (local.bookId !== bookId) return Promise.reject(new Error('Reading book changed'))
-        return local.changeReadingRound(action)
+        return local.addReadingCompletion(completedAt)
       }
       if (getAuthSessionRevision() !== revision || (useAuthStore.getState().user?.id ?? null) !== userId) return Promise.reject(new DOMException('Reading account changed', 'AbortError'))
-      return apiPost(`/reading-records/book/${bookId}/round`, { action })
+      return apiPost(`/reading-records/book/${bookId}/completions`, { completedAt })
     },
-    onSuccess: () => {
+    onSuccess: () => invalidateCompletionQueries(queryClient, local, bookId, userId, revision),
+  })
+}
+
+export function useUpdateReadingCompletion(bookId: string) {
+  const queryClient = useQueryClient()
+  const local = useLocalReader()
+  const userId = useAuthStore((state) => state.user?.id ?? null)
+  const revision = getAuthSessionRevision()
+  return useMutation({
+    mutationKey: ['reading-completion-update', local?.namespace ?? 'remote', ...(local ? [] : [userId, revision]), bookId],
+    networkMode: local ? 'always' : 'online',
+    mutationFn: ({ id, completedAt }: { id: string; completedAt: number }) => {
       if (local) {
-        void queryClient.invalidateQueries({ queryKey: [...READING_RECORDS_KEY, local.namespace] })
-        void queryClient.invalidateQueries({ queryKey: [...READING_RECORDS_KEY, 'merged'] })
-        void queryClient.invalidateQueries({ queryKey: ['archive', 'merged'] })
-        void queryClient.invalidateQueries({ queryKey: ['archive', 'device'] })
-        void queryClient.invalidateQueries({ queryKey: ['book', local.namespace] })
-        void queryClient.invalidateQueries({ queryKey: ['progress', local.namespace] })
-        void queryClient.invalidateQueries({ queryKey: ['client-catalog', ...clientScopeKey(local.ref.scope)] })
-        return
+        if (local.bookId !== bookId) return Promise.reject(new Error('Reading book changed'))
+        return local.updateReadingCompletion(id, completedAt)
       }
-      if (getAuthSessionRevision() !== revision || (useAuthStore.getState().user?.id ?? null) !== userId) return
-      void queryClient.invalidateQueries({ queryKey: READING_RECORDS_KEY })
-      void queryClient.invalidateQueries({ queryKey: ['books'] })
-      void queryClient.invalidateQueries({ queryKey: ['book', bookId] })
-      void queryClient.invalidateQueries({ queryKey: ['progress', bookId] })
-      void queryClient.invalidateQueries({ queryKey: ['archive'] })
+      if (getAuthSessionRevision() !== revision || (useAuthStore.getState().user?.id ?? null) !== userId) return Promise.reject(new DOMException('Reading account changed', 'AbortError'))
+      return apiPut(`/reading-records/completions/${id}`, { completedAt })
     },
+    onSuccess: () => invalidateCompletionQueries(queryClient, local, bookId, userId, revision),
+  })
+}
+
+export function useDeleteReadingCompletion(bookId: string) {
+  const queryClient = useQueryClient()
+  const local = useLocalReader()
+  const userId = useAuthStore((state) => state.user?.id ?? null)
+  const revision = getAuthSessionRevision()
+  return useMutation({
+    mutationKey: ['reading-completion-delete', local?.namespace ?? 'remote', ...(local ? [] : [userId, revision]), bookId],
+    networkMode: local ? 'always' : 'online',
+    mutationFn: (id: string) => {
+      if (local) {
+        if (local.bookId !== bookId) return Promise.reject(new Error('Reading book changed'))
+        return local.deleteReadingCompletion(id)
+      }
+      if (getAuthSessionRevision() !== revision || (useAuthStore.getState().user?.id ?? null) !== userId) return Promise.reject(new DOMException('Reading account changed', 'AbortError'))
+      return apiDelete(`/reading-records/completions/${id}`)
+    },
+    onSuccess: () => invalidateCompletionQueries(queryClient, local, bookId, userId, revision),
   })
 }

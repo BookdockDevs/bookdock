@@ -3,19 +3,20 @@ import { Hono } from 'hono'
 import type { ReadingSessionWriteReceipt } from '@bookdock/shared'
 import {
   readingBookOverviewQuerySchema,
+  readingCompletionCreateSchema,
+  readingCompletionUpdateSchema,
   readingRecordCreateSchema,
   readingRecordHourlySchema,
   readingRecordRangeSchema,
   readingLedgerSessionsQuerySchema,
   readingLedgerStatsQuerySchema,
   readingSessionUpdateSchema,
-  readingRoundActionSchema,
   readingTimerClaimSchema,
   readingTimerReleaseSchema,
 } from '@bookdock/shared'
 
 import { AppError } from '../../middleware/error'
-import { addLedgerReading, changeReadingRound, claimReadingTimer, getReadingBookOverview, getReadingLedgerOverview, getReadingLedgerSessions, getReadingLedgerStats, releaseReadingTimer } from './reading-ledger.service'
+import { addLedgerReading, addReadingCompletion, claimReadingTimer, deleteReadingCompletion, getReadingBookOverview, getReadingLedgerOverview, getReadingLedgerSessions, getReadingLedgerStats, releaseReadingTimer, updateReadingCompletion } from './reading-ledger.service'
 
 import {
   addReadingTime,
@@ -71,10 +72,21 @@ readingRecordsRoutes.get('/book/:bookId/sessions', async (c) => {
   return c.json({ data: await getReadingLedgerSessions(c.get('user')!.id, c.req.param('bookId'), parsed.data, c.req.query('showHidden') === '1') })
 })
 
-readingRecordsRoutes.post('/book/:bookId/round', async (c) => {
-  const parsed = readingRoundActionSchema.safeParse(await c.req.json())
-  if (!parsed.success) throw new AppError('VALIDATION_ERROR', 'Invalid reading round action', parsed.error.flatten())
-  return c.json({ data: await changeReadingRound(c.get('user')!.id, c.req.param('bookId'), parsed.data.action, c.req.query('showHidden') === '1') })
+readingRecordsRoutes.post('/book/:bookId/completions', async (c) => {
+  const parsed = readingCompletionCreateSchema.safeParse(await c.req.json())
+  if (!parsed.success) throw new AppError('VALIDATION_ERROR', 'Invalid reading completion', parsed.error.flatten())
+  return c.json({ data: await addReadingCompletion(c.get('user')!.id, c.req.param('bookId'), parsed.data.completedAt, c.req.query('showHidden') === '1') })
+})
+
+readingRecordsRoutes.put('/completions/:id', async (c) => {
+  const parsed = readingCompletionUpdateSchema.safeParse(await c.req.json())
+  if (!parsed.success) throw new AppError('VALIDATION_ERROR', 'Invalid reading completion', parsed.error.flatten())
+  return c.json({ data: updateReadingCompletion(c.get('user')!.id, c.req.param('id'), parsed.data.completedAt) })
+})
+
+readingRecordsRoutes.delete('/completions/:id', async (c) => {
+  deleteReadingCompletion(c.get('user')!.id, c.req.param('id'))
+  return c.json({ data: { ok: true } })
 })
 
 readingRecordsRoutes.post('/claim', async (c) => {

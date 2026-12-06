@@ -63,7 +63,7 @@ const SUMMARY = {
   monthSeconds: 7200,
   prevMonthSeconds: 5400,
   totalWordsRead: 12345,
-  scope: { totalSeconds: 7384, totalDays: 12, totalBooks: 5, totalWordsRead: 12345, finishedBooks: 2, finishedRounds: 2, longestStreak: 2 },
+  scope: { totalSeconds: 7384, totalDays: 12, totalBooks: 5, totalWordsRead: 12345, finishedBooks: 2, longestStreak: 2 },
 }
 
 // The stats locale keys are managed separately; pin them to identity values so

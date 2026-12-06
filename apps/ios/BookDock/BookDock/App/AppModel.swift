@@ -313,13 +313,10 @@ struct ArchiveMarkItem: Identifiable, Hashable {
     }
 }
 
-struct ArchiveRoundSummary: Identifiable, Hashable {
+struct ArchiveCompletionItem: Identifiable, Hashable {
     let id: String
-    let ordinal: Int
-    let status: String
-    let startedAt: Int?
-    let endedAt: Int?
-    let totalSeconds: Int?
+    let completedAt: Int
+    let createdAt: Int
 }
 
 struct ArchiveBookDetailData {
@@ -328,9 +325,7 @@ struct ArchiveBookDetailData {
     let totalSeconds: Int
     let readingDays: Int
     var daily: [BookDockServer.ReadingDailyItem] = []
-    var roundCount: Int = 1
-    var rounds: [ArchiveRoundSummary] = []
-    var currentRound: ArchiveRoundSummary? = nil
+    var completions: [ArchiveCompletionItem] = []
     var sourceAvailable: Bool = true
     var nextSessionCursor: String? = nil
     var remainingSeconds: Int? = nil
@@ -1526,40 +1521,22 @@ final class AppModel {
                 BookDockServer.ReadingDailyItem(date: $0, durationSeconds: byDate[$0, default: 0],
                                               totalWordsRead: wordsByDay[$0], progressDelta: progressByDay[$0])
             }
-            let mappedRounds: [ArchiveRoundSummary]
-            if let rounds = record.rounds, !rounds.isEmpty {
-                mappedRounds = rounds.map {
-                    ArchiveRoundSummary(
-                        id: "device-round-\($0.ordinal)",
-                        ordinal: $0.ordinal,
-                        status: $0.status,
-                        startedAt: $0.startedAt,
-                        endedAt: $0.endedAt,
-                        totalSeconds: nil
+            let mappedCompletions = (record.completions ?? [])
+                .sorted { $0.completedAt < $1.completedAt }
+                .map {
+                    ArchiveCompletionItem(
+                        id: $0.id,
+                        completedAt: $0.completedAt,
+                        createdAt: $0.createdAt
                     )
                 }
-            } else {
-                let fallbackStatus = record.status == .finished ? "finished" : record.status == .abandoned ? "abandoned" : "reading"
-                mappedRounds = [
-                    ArchiveRoundSummary(
-                        id: "device-round-1",
-                        ordinal: 1,
-                        status: fallbackStatus,
-                        startedAt: record.sessions.compactMap(\.startedAt).min(),
-                        endedAt: nil,
-                        totalSeconds: totalSeconds
-                    )
-                ]
-            }
             return ArchiveBookDetailData(
                 marks: marks,
                 sessions: sessions,
                 totalSeconds: totalSeconds,
                 readingDays: days,
                 daily: daily,
-                roundCount: mappedRounds.count,
-                rounds: mappedRounds,
-                currentRound: mappedRounds.last,
+                completions: mappedCompletions,
                 sourceAvailable: book.deletedAt == nil && book.catalogRemoved != true,
                 totalWordsRead: wordsByDay.isEmpty ? nil : Int(wordsByDay.values.reduce(0, +).rounded()),
                 wordState: knownSessionCount == 0 ? "unknown" : knownSessionCount < sessions.count ? "partial" : "known",
@@ -1595,30 +1572,22 @@ final class AppModel {
             )
         }
         if let overview {
-            let mappedRounds = overview.ledger.rounds
-                .sorted { $0.ordinal < $1.ordinal }
+            let mappedCompletions = overview.ledger.completions
+                .sorted { $0.completedAt < $1.completedAt }
                 .map {
-                    ArchiveRoundSummary(
+                    ArchiveCompletionItem(
                         id: $0.id,
-                        ordinal: $0.ordinal,
-                        status: $0.status,
-                        startedAt: $0.startedAt,
-                        endedAt: $0.endedAt,
-                        totalSeconds: $0.totalSeconds
+                        completedAt: $0.completedAt,
+                        createdAt: $0.createdAt
                     )
                 }
-            let currentRound = overview.ledger.currentRoundId.flatMap { id in
-                mappedRounds.first { $0.id == id }
-            } ?? mappedRounds.last
             return ArchiveBookDetailData(
                 marks: marks,
                 sessions: overview.sessions.items,
                 totalSeconds: overview.stats.totalSeconds,
                 readingDays: overview.stats.readingDays,
                 daily: overview.stats.daily,
-                roundCount: max(1, overview.ledger.rounds.count),
-                rounds: mappedRounds,
-                currentRound: currentRound,
+                completions: mappedCompletions,
                 sourceAvailable: overview.ledger.sourceAvailable ?? (resolveLibraryItem(for: entry) != nil),
                 nextSessionCursor: overview.sessions.nextCursor,
                 remainingSeconds: overview.stats.remainingSeconds.map { Int($0.rounded()) },

@@ -21,7 +21,6 @@ export default function ScopedReadingSummary({ range, period, date }: ScopedRead
     [_('readingData.booksRead'), String(scope?.totalBooks ?? 0)],
     [_('readingData.days'), String(scope?.totalDays ?? 0)],
     [_('readingData.finishedBooks'), String(scope?.finishedBooks ?? 0)],
-    [_('readingData.finishedRounds'), String(scope?.finishedRounds ?? 0)],
     [_('readingData.words'), Math.round(scope?.totalWordsRead ?? 0).toLocaleString()],
   ]
   return <section><h2 className="mb-3 text-sm font-semibold">{_('readingData.periodSummary')} · {date ?? (period === 'all' ? _('readingData.all') : formatPeriodLabel(period, range))}</h2><div className="grid grid-cols-2 sm:grid-cols-3 gap-3">{cards.map(([label, value]) => <div key={label} className="rounded-xl border border-stone-200 bg-white p-3 dark:border-stone-800 dark:bg-stone-900"><p className="text-xs text-stone-500">{label}</p><p className="mt-2 text-lg font-semibold tabular-nums">{summary.isPending ? '—' : value}</p></div>)}</div>{scope?.wordsPartial && <p className="mt-2 text-xs text-stone-500">{_('readingData.wordsPartial')}</p>}</section>

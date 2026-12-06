@@ -207,7 +207,7 @@ describe('reading-records service', () => {
       monthSeconds: 650,
       prevMonthSeconds: 0,
       totalWordsRead: 0,
-      scope: { longestStreak: 2, totalSeconds: 650, undatedDurationSeconds: 0, referenceDurationSeconds: 0, totalBooks: 2, totalDays: 2, totalWordsRead: 0, wordsPartial: false, finishedBooks: 0, finishedRounds: 0 },
+      scope: { longestStreak: 2, totalSeconds: 650, undatedDurationSeconds: 0, referenceDurationSeconds: 0, totalBooks: 2, totalDays: 2, totalWordsRead: 0, wordsPartial: false, finishedBooks: 0 },
       monthlyComparison: {
         currentPeriodSeconds: 650,
         previousPeriodSeconds: 0,
@@ -246,10 +246,10 @@ describe('reading-records service', () => {
       bookId, date, durationSeconds: 100, source: 'manual', startFraction: 0.1, endFraction: 0.3,
     })
     const finishedAt = Date.parse('2026-07-14T20:00:00Z')
-    for (const [userId, id, ordinal] of [[ownerId, bookId, 4], [ownerId, bookId, 5], [otherId, book2Id, 1]] as const) {
-      db.insert(fullSchema.readingRounds).values({
-        id: createId('round'), userId, bookVersionId: id, ordinal, status: 'finished',
-        startedAt: finishedAt - 1000, endedAt: finishedAt,
+    for (const [userId, id] of [[ownerId, bookId], [ownerId, bookId], [otherId, book2Id]] as const) {
+      db.insert(fullSchema.readingCompletions).values({
+        id: createId('rcmp'), userId, bookVersionId: id,
+        completedAt: finishedAt, createdAt: finishedAt,
       }).run()
     }
     const range = { from: date, to: date, timezone: 'Asia/Shanghai' }
@@ -682,21 +682,23 @@ describe('reading-records service', () => {
     expect(spyExists).not.toHaveBeenCalled()
     spyExists.mockRestore()
   })
-  it('uses scoped qualifying dates for streaks and viewing-zone boundaries for completed rounds', async () => {
+  it('uses scoped qualifying dates for streaks and viewing-zone boundaries for completions', async () => {
     for (const date of ['2026-07-28', '2026-07-29', '2026-07-31']) {
       await addReadingTime(ownerId, { bookId, date, durationSeconds: 120 })
     }
     await addReadingTime(ownerId, { bookId: book2Id, date: '2026-07-31', durationSeconds: 30 })
-    db.update(schema.readingRounds).set({ status: 'finished', endedAt: Date.parse('2026-07-30T17:00:00Z') }).where(eq(schema.readingRounds.bookVersionId, bookId)).run()
-    db.update(schema.readingRounds).set({ status: 'finished', endedAt: Date.parse('2026-07-31T16:00:00Z') }).where(eq(schema.readingRounds.bookVersionId, book2Id)).run()
+    db.insert(schema.readingCompletions).values([
+      { id: createId('rcmp'), userId: ownerId, bookVersionId: bookId, completedAt: Date.parse('2026-07-30T17:00:00Z'), createdAt: Date.parse('2026-07-30T17:00:00Z') },
+      { id: createId('rcmp'), userId: ownerId, bookVersionId: book2Id, completedAt: Date.parse('2026-07-31T16:00:00Z'), createdAt: Date.parse('2026-07-31T16:00:00Z') },
+    ]).run()
     const range = { from: '2026-07-29', to: '2026-07-31', timezone: 'Asia/Shanghai' }
     const summary = await getSummary(ownerId, '2026-07-31', false, range)
     expect(summary.longestStreak).toBe(2)
-    expect(summary.scope).toMatchObject({ longestStreak: 1, totalSeconds: 270, totalDays: 2, finishedBooks: 1, finishedRounds: 1 })
+    expect(summary.scope).toMatchObject({ longestStreak: 1, totalSeconds: 270, totalDays: 2, finishedBooks: 1 })
     const detail = await getBookRecords(ownerId, bookId, false, range)
     expect(detail.totalSeconds).toBe(240)
     expect(detail.records.map((record) => record.date)).toEqual(['2026-07-31', '2026-07-29'])
-    expect((await getSummary(otherId, '2026-07-31', false, range)).scope).toMatchObject({ longestStreak: 0, totalSeconds: 0, finishedRounds: 0 })
+    expect((await getSummary(otherId, '2026-07-31', false, range)).scope).toMatchObject({ longestStreak: 0, totalSeconds: 0, finishedBooks: 0 })
   })
 
 })

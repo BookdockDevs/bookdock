@@ -1,5 +1,5 @@
 import { cfiSpineIndex, createEpubMarkupRevisionMap, extractEpubMarkupText, mapAnnotationAnchor, mapPointReplacementAnchor, mapRevisionFraction, mapRevisionTextPosition, projectRevisionCoverage, resolveEpubCfiTextStart } from '@bookdock/shared'
-import type { ClientBookRef, ClientNote, ClientReadingState, ClientReadingRounds, ClientReplacement, EditorTxtSaveRes } from '@bookdock/shared'
+import type { ClientBookRef, ClientNote, ClientReadingState, ClientReplacement, EditorTxtSaveRes } from '@bookdock/shared'
 
 export interface PublicationRelocationSnapshot {
   book: ClientBookRef
@@ -7,7 +7,6 @@ export interface PublicationRelocationSnapshot {
   structuralHeadingIndexes?: number[]
   state: ClientReadingState | null
   notes: ClientNote[]
-  rounds: ClientReadingRounds
   intervals: Array<[number, number]>
   points: ClientReplacement[]
 }
@@ -104,19 +103,12 @@ export function relocatePublication(snapshot: PublicationRelocationSnapshot, con
       version: note.version + 1,
     }
   })
-  const rounds = structuredClone(snapshot.rounds)
-  for (const round of rounds.rounds) {
-    if (round.coverage?.content.contentId !== snapshot.baseContentId) continue
-    round.coverageHistory = [...(round.coverageHistory ?? []), round.coverage]
-    round.coverage = { content, intervals: projectCoverage(round.coverage.intervals) }
-  }
-  rounds.version++
   const points = snapshot.points.map((row) => {
     if (row.contentId !== snapshot.baseContentId) { unlocated.pointReplacements++; return row }
     const mapped = mapPointReplacementAnchor({ spineHref: row.rule.spineHref ?? null, textOffset: row.rule.textOffset ?? null, originalText: row.rule.originalText ?? null }, mapping.segments, sourceTexts, targetTexts)
     if (!mapped) { unlocated.pointReplacements++; return row }
     return { ...row, contentId, rule: { ...row.rule, ...mapped }, version: row.version + 1 }
   })
-  return { state, notes, rounds, intervals, points, unlocated }
+  return { state, notes, intervals, points, unlocated }
 }
 export type PublicationRelocation = ReturnType<typeof relocatePublication>

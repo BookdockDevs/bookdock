@@ -69,14 +69,15 @@ describe('reading ledger migration', () => {
       })
       expect(sqlite.prepare('SELECT COUNT(*) AS n FROM reading_archives WHERE user_id = ? AND book_version_id = ?').get('u2', 'v2')).toEqual({ n: 0 })
       expect(sqlite.prepare('SELECT title,author FROM reading_archives WHERE user_id = ?').get('u2')).toEqual({ title: 'Unavailable book', author: '' })
-      expect(sqlite.prepare('SELECT status,ended_at FROM reading_rounds WHERE user_id = ? AND book_version_id = ?').get('u1', 'v1')).toEqual({ status: 'finished', ended_at: 1000 })
+      expect(sqlite.prepare('SELECT completed_at FROM reading_completions WHERE user_id = ? AND book_version_id = ?').get('u1', 'v1')).toEqual({ completed_at: 1000 })
+      expect(sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('reading_rounds', 'reading_round_stats')").all()).toEqual([])
       sqlite.exec("DELETE FROM library_book_versions; DELETE FROM library_books; DELETE FROM libraries; DELETE FROM book_versions;")
       expect(sqlite.prepare('SELECT COUNT(*) AS n FROM reading_sessions').get()).toEqual({ n: 1 })
       expect(sqlite.prepare('SELECT COUNT(*) AS n FROM reading_records').get()).toEqual({ n: 2 })
       retargetBookIdReferences(db)
       expect(sqlite.pragma('foreign_key_check')).toEqual([])
       sqlite.exec("INSERT INTO reading_timer_claims VALUES ('u1','device','auto',1,2); DELETE FROM users WHERE id = 'u1';")
-      for (const table of ['reading_sessions', 'reading_records', 'reading_rounds', 'reading_timer_claims']) {
+      for (const table of ['reading_sessions', 'reading_records', 'reading_completions', 'reading_timer_claims']) {
         expect(sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = 'u1'`).get()).toEqual({ n: 0 })
       }
       expect(sqlite.prepare('SELECT COUNT(*) AS n FROM reading_archives WHERE user_id = ?').get('u1')).toEqual({ n: 0 })

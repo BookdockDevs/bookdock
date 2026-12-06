@@ -2,6 +2,21 @@
 
 All notable changes to Bookdock are documented here.
 
+## [Unreleased]
+
+### Added
+
+- Track book completion milestones independently of reading sessions across both server and local device libraries. Marking a book as Finished (from status toggles, the end-of-book screen, or retroactive record entry) automatically logs a completion date (deduplicated per day), and retroactive entry now supports saving a completion date on its own without entering reading duration or progress.
+- Display completion milestones directly inside the Web reading archive’s Reading Details timeline as dedicated milestone cards, with inline editing via a custom calendar popover and deletion from the same card menu as reading sessions.
+
+### Changed
+
+- Simplified reading tracking by decoupling reading sessions, reading status, and completion milestones. Reopening a finished book no longer automatically changes its reading status, switching away from Finished preserves historical completion dates, and existing finished rounds are automatically migrated into completion records on upgrade.
+
+### Removed
+
+- Retired reading rounds (`reading_rounds`), round-switching actions (such as restarting a round), and per-round summary metrics (`finishedRounds`) from the server API, database schema, and Web reading archive.
+
 ## [0.8.15] - 2026-12-06
 
 ### Highlights
@@ -1601,6 +1616,21 @@ All notable changes to Bookdock are documented here.
 - This release does not include an in-app backup center or online restore.
 
 ## 中文
+
+### [Unreleased]
+
+#### 新增
+
+- 服务端书库与本机书库支持独立记录书籍的读完日期（里程碑）。通过切换状态为「已读完」、阅读末尾便捷标记或补录记录均可自动记入读完日期（同日去重）；补录阅读记录现也支持仅勾选「已读完」并选择日期保存，无需填写时长或进度。
+- Web 阅读档案的「阅读明细」时间线直接展示「读完本书」里程碑卡片，与阅读记录统一通过卡片右上角菜单操作，支持通过自定义日历弹层修改读完日期或删除记录。
+
+#### 优化
+
+- 简化阅读记录模型，将阅读会话、阅读状态与读完里程碑解耦：重新打开已读完的书籍不再自动改回在读状态，切走「已读完」状态时保留历史读完日期；升级时自动将原有已读完的轮次迁移为读完记录。
+
+#### 移除
+
+- 移除了服务端接口、数据库结构与 Web 阅读档案中的「阅读轮次」概念、轮次切换操作（如重新开始一轮）以及按轮次统计的指标。
 
 ### [0.8.15] - 2026-12-06
 

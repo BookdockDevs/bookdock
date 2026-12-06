@@ -2,9 +2,9 @@ import { useMemo, useRef, useState } from 'react'
 
 import { useQueryClient } from '@tanstack/react-query'
 
-import type { ReadingLedgerSession, ReadingRange } from '@bookdock/shared'
+import type { ReadingCompletion, ReadingLedgerSession, ReadingRange } from '@bookdock/shared'
 
-import { localDateString, readingRecordBookKey, useBookReadingSessions, useDeleteSession, useReadingBookOverview, useReadingLedgerRecovery } from '@/api/hooks/reading-records'
+import { localDateString, readingRecordBookKey, useBookReadingSessions, useDeleteReadingCompletion, useDeleteSession, useReadingBookOverview, useReadingLedgerRecovery, useUpdateReadingCompletion } from '@/api/hooks/reading-records'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import QueryErrorState from '@/components/ui/QueryErrorState'
 import AddRecordDialog from '@/features/reader/components/AddRecordDialog'
@@ -13,6 +13,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { formatDuration } from '@/lib/format-duration'
 
 import BookReadingTrendChart from './BookReadingTrendChart'
+import CompletionMilestoneCard from './CompletionMilestoneCard'
 import ReadingSessionCard from './ReadingSessionCard'
 import { useBook } from '@/features/library/hooks'
 import { useLocalReader } from '@/features/reading-data/reader-source-context'
@@ -36,6 +37,8 @@ export default function BookReadingData({ bookId, range, onSelectDate }: BookRea
     enabled: Boolean(overview),
   })
   const deleteMutation = useDeleteSession()
+  const updateCompletionMutation = useUpdateReadingCompletion(bookId)
+  const deleteCompletionMutation = useDeleteReadingCompletion(bookId)
   const queryClient = useQueryClient()
   const [localSelectedDate, setSelectedDate] = useState<string | null>(null)
   const selectedDate = onSelectDate ? range?.from === range?.to ? range?.from ?? null : null : localSelectedDate
@@ -43,6 +46,7 @@ export default function BookReadingData({ bookId, range, onSelectDate }: BookRea
   const bounded = Boolean(effectiveRange?.from || effectiveRange?.to)
   const [editingSession, setEditingSession] = useState<ReadingLedgerSession | null>(null)
   const [deletingSession, setDeletingSession] = useState<ReadingLedgerSession | null>(null)
+  const [deletingCompletion, setDeletingCompletion] = useState<ReadingCompletion | null>(null)
   const [addRecordOpen, setAddRecordOpen] = useState(false)
   const [deletingBusy, setDeletingBusy] = useState(false)
   const sourceScope = local?.namespace ?? `remote:${getAuthSessionRevision()}`
@@ -55,10 +59,25 @@ export default function BookReadingData({ bookId, range, onSelectDate }: BookRea
     setSelectedDate(null)
     setEditingSession(null)
     setDeletingSession(null)
+    setDeletingCompletion(null)
     setAddRecordOpen(false)
     setDeletingBusy(false)
   }
-  const currentRound = ledger?.rounds.find((r) => r.id === ledger.currentRoundId) ?? ledger?.rounds.at(-1)
+  const completions = useMemo(() => ledger?.completions ?? [], [ledger?.completions])
+  const completionOrdinalById = useMemo(() => {
+    const ordered = [...completions].sort((a, b) => a.completedAt - b.completedAt || a.createdAt - b.createdAt)
+    return new Map(ordered.map((item, index) => [item.id, index + 1]))
+  }, [completions])
+  const completionsByDate = useMemo(() => {
+    const map = new Map<string, ReadingCompletion[]>()
+    for (const item of completions) {
+      const date = localDateString(new Date(item.completedAt))
+      if (effectiveRange?.from && date < effectiveRange.from) continue
+      if (effectiveRange?.to && date > effectiveRange.to) continue
+      map.set(date, [...(map.get(date) ?? []), item])
+    }
+    return map
+  }, [completions, effectiveRange?.from, effectiveRange?.to])
   const statsVersionMismatch = Boolean(dataVersion !== undefined && overview?.stats?.dataVersion !== undefined && overview.stats.dataVersion !== dataVersion)
   const sessionsVersionStable = useMemo(() => {
     const pages = sessionsQuery.data?.pages ?? []
@@ -137,8 +156,9 @@ export default function BookReadingData({ bookId, range, onSelectDate }: BookRea
       result.set(displayDate, [...(result.get(displayDate) ?? []), session])
     }
     for (const day of stats?.daily ?? []) if (!selectedDate || day.date === selectedDate) result.set(day.date, result.get(day.date) ?? [])
+    for (const date of completionsByDate.keys()) result.set(date, result.get(date) ?? [])
     return [...result].sort(([a], [b]) => b.localeCompare(a))
-  }, [sessions, selectedDate, stats?.daily])
+  }, [sessions, selectedDate, stats?.daily, completionsByDate])
   const visibleGroups = groups
   function changeDate(date: string | null) {
     if (onSelectDate) onSelectDate(date)
@@ -235,11 +255,11 @@ export default function BookReadingData({ bookId, range, onSelectDate }: BookRea
     return ledger?.coverageIntervals ?? []
   }, [ledger?.coverageIntervals])
 
-  const endDate = useMemo(() => {
-    if (currentRound?.status !== 'finished') return null
-    if (currentRound.endedAt) return localDateString(new Date(currentRound.endedAt))
-    return stats?.daily.at(-1)?.date ?? null
-  }, [currentRound, stats?.daily])
+  const isFinished = ledger?.readStatus === 'finished' || book?.readStatus === 'finished'
+  const completionDateSet = useMemo(() => {
+    return new Set(completions.map((item) => localDateString(new Date(item.completedAt))))
+  }, [completions])
+  const latestCompletionDate = completions[0] ? localDateString(new Date(completions[0].completedAt)).replace(/-/g, '.') : null
 
   const calendarItems = useMemo(() => {
     const dates = [...distribution.days.keys()].sort()
@@ -346,6 +366,25 @@ export default function BookReadingData({ bookId, range, onSelectDate }: BookRea
         onClose={() => setEditingSession(null)}
       />
     )}
+    {deletingCompletion && (
+      <ConfirmDialog
+        title={_('settings.confirmDeleteTitle')}
+        message={_('readingData.completionDeleteConfirm')}
+        confirmLabel={_('reader.sessionDelete')}
+        errorFallback="readingData.completionActionFailed"
+        confirmDisabled={deletingBusy}
+        onClose={() => { if (!deletingBusy) setDeletingCompletion(null) }}
+        onConfirm={async () => {
+          setDeletingBusy(true)
+          try {
+            await deleteCompletionMutation.mutateAsync(deletingCompletion.id)
+            if (activeScopeRef.current === scopeKey) setDeletingCompletion(null)
+          } finally {
+            if (activeScopeRef.current === scopeKey) setDeletingBusy(false)
+          }
+        }}
+      />
+    )}
     {deletingSession && (
       <ConfirmDialog
         title={_('settings.confirmDeleteTitle')}
@@ -409,9 +448,11 @@ export default function BookReadingData({ bookId, range, onSelectDate }: BookRea
                   </span>
                 </div>
               </div>
-              {currentRound && (
-                <span className="inline-flex items-center rounded-full bg-stone-100 px-2.5 py-0.5 text-xs font-medium text-stone-600 dark:bg-stone-800 dark:text-stone-300">
-                  {currentRound.status === 'finished' ? _('readingData.status.finished') : _('readingData.roundOrdinal', { n: currentRound.ordinal })}
+              {(completions.length > 0 || isFinished) && (
+                <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+                  {completions.length > 1
+                    ? _('readingData.completedCount', { n: completions.length })
+                    : _('readingData.status.finished')}
                 </span>
               )}
             </div>
@@ -478,9 +519,10 @@ export default function BookReadingData({ bookId, range, onSelectDate }: BookRea
 
             {/* Bottom Estimate Sentence */}
             <div className="mt-4 border-t border-stone-100 pt-3 text-xs text-stone-500 dark:border-stone-800/80 dark:text-stone-400">
-              {currentRound?.status === 'finished' || coverage >= 1 ? (
+              {isFinished || coverage >= 1 ? (
                 <span className="font-medium text-emerald-600 dark:text-emerald-400">
                   {_('readingData.completedHint')}
+                  {latestCompletionDate ? ` · ${latestCompletionDate}` : ''}
                 </span>
               ) : remainingDays !== null && estimates.remainingSeconds !== null ? (
                 <span>
@@ -632,7 +674,7 @@ export default function BookReadingData({ bookId, range, onSelectDate }: BookRea
                         const seconds = distribution.days.get(date) ?? 0
                         const isReadingDay = seconds >= 60
                         const isStart = date === earliestDate
-                        const isEnd = Boolean(endDate && date === endDate)
+                        const isEnd = completionDateSet.has(date)
 
                         let cellClass = 'text-stone-400 dark:text-stone-600 font-normal'
                         if (isStart) {
@@ -651,7 +693,7 @@ export default function BookReadingData({ bookId, range, onSelectDate }: BookRea
                               isStart
                                 ? `${date} (开始日期) · ${formatDuration(seconds, _)}`
                                 : isEnd
-                                  ? `${date} (完读日期) · ${formatDuration(seconds, _)}`
+                                  ? `${date} (读完日期) · ${formatDuration(seconds, _)}`
                                   : isReadingDay
                                     ? `${date} · ${formatDuration(seconds, _)}`
                                     : date
@@ -723,8 +765,22 @@ export default function BookReadingData({ bookId, range, onSelectDate }: BookRea
       <div className="flex flex-col gap-3">
         {visibleGroups.map(([date, records]) => {
           const legacySec = includeLegacy ? (stats?.legacyDaily ?? []).find((day) => day.date === date)?.durationSeconds : undefined
+          const dayCompletions = completionsByDate.get(date) ?? []
           return (
             <div key={date} className="flex flex-col gap-2.5">
+              {dayCompletions.map((completion) => (
+                <CompletionMilestoneCard
+                  key={completion.id}
+                  completion={completion}
+                  ordinal={completionOrdinalById.get(completion.id)}
+                  totalCompletions={completions.length}
+                  busy={updateCompletionMutation.isPending || deleteCompletionMutation.isPending}
+                  onUpdate={async (id, completedAt) => {
+                    await updateCompletionMutation.mutateAsync({ id, completedAt })
+                  }}
+                  onDelete={(item) => setDeletingCompletion(item)}
+                />
+              ))}
               {legacySec !== undefined && legacySec > 0 && (
                 <div className="rounded-xl border border-dashed border-stone-200/80 px-3.5 py-2 text-xs text-stone-500 dark:border-stone-800 dark:text-stone-400">
                   {date} · {_('readingData.legacyDuration', { duration: formatDuration(legacySec, _) })}
@@ -734,7 +790,7 @@ export default function BookReadingData({ bookId, range, onSelectDate }: BookRea
                 <ReadingSessionCard
                   key={session.id}
                   session={session}
-                  totalWordCount={currentRound?.wordCount ?? ledger?.legacyWordCount ?? undefined}
+                  totalWordCount={ledger?.contentWordCount ?? ledger?.legacyWordCount ?? undefined}
                   onEdit={(s) => setEditingSession(s)}
                   onDelete={(s) => setDeletingSession(s)}
                   variant="default"

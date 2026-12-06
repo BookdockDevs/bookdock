@@ -1897,7 +1897,6 @@ export interface ReadingRecordSummaryRes {
     totalBooks: number
     totalDays: number
     finishedBooks: number
-    finishedRounds: number
     totalWordsRead: number
     wordsPartial?: boolean
     wordState?: ReadingWordState

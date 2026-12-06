@@ -678,8 +678,8 @@ struct BookArchiveView: View {
                         .background(Color(.systemGroupedBackground), in: Capsule())
                     }
 
-                    if effectiveDetail.roundCount > 1 {
-                        Text(bookDockText("第 \(effectiveDetail.roundCount) 遍"))
+                    if effectiveDetail.completions.count > 1 {
+                        Text(String(format: bookDockText("已读完 %lld 次"), effectiveDetail.completions.count))
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 7)
@@ -2392,10 +2392,10 @@ struct ArchiveTimeFormSheet: View {
 
                 if !conflictingIDs.isEmpty && isArchiveCreate {
                     Section {
-                        Toggle(bookDockText("替换当前轮次的重叠记录"), isOn: $replaceOverlaps)
+                        Toggle(bookDockText("替换重叠记录"), isOn: $replaceOverlaps)
                             .tint(.orange)
                     } footer: {
-                        Text(bookDockText("所选时间段与本书当前轮次已有记录重叠。开启后将替换重叠记录并保存。"))
+                        Text(bookDockText("所选时间段与本书已有记录重叠。开启后将替换重叠记录并保存。"))
                     }
                 }
 
@@ -2553,7 +2553,7 @@ struct ArchiveTimeFormSheet: View {
                         errorMessage = bookDockText("该时间段与已有阅读记录重叠，请调整开始时间或时长。")
                     } else {
                         conflictingIDs = conflict.conflictingSessionIds
-                        errorMessage = bookDockText("该时间段与当前轮次已有记录重叠，可勾选下方选项替换后保存。")
+                        errorMessage = bookDockText("该时间段与已有记录重叠，可勾选下方选项替换后保存。")
                     }
                 } else {
                     errorMessage = error.localizedDescription
@@ -2687,7 +2687,9 @@ private extension ArchiveBookDetailData {
                 .init(date: "2026-11-25", durationSeconds: 3_600, totalWordsRead: 7_400, progressDelta: 0.09),
                 .init(date: "2026-11-26", durationSeconds: 2_700, totalWordsRead: 5_600, progressDelta: 0.07),
             ],
-            roundCount: 2,
+            completions: [
+                ArchiveCompletionItem(id: "c1", completedAt: nowMs - 86_400_000, createdAt: nowMs - 86_400_000)
+            ],
             remainingSeconds: 14_400,
             totalWordsRead: 32_500,
             wordState: "partial",

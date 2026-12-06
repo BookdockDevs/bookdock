@@ -968,7 +968,7 @@ export async function exportNotes(userId: string, bookId?: string): Promise<Note
 
 /** Read-only data export (用户数据导出). Sessions are queried directly instead
  * of through the ledger's detail entry point: that one creates a missing
- * archive as a side effect and computes rounds, coverage projections and
+ * archive as a side effect and computes coverage projections and
  * progress scales the export drops anyway. A full export flattens every book's
  * sessions, so each row carries its own book attribution. */
 export async function exportArchiveData(userId: string, scope: ReadingImportScope, bookId?: string): Promise<ArchiveDataExport> {
@@ -1022,7 +1022,6 @@ export async function exportArchiveData(userId: string, scope: ReadingImportScop
       title: titles.get(row.bookId)?.title ?? null,
       author: titles.get(row.bookId)?.author ?? null,
       id: row.id,
-      roundId: row.roundId,
       source: row.source,
       date: row.date,
       startedAt: row.startedAt,

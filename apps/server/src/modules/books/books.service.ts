@@ -11,7 +11,7 @@ import {
   libraryBookTagValues, libraryBookVersions, settings,
   libraryMemberships, users as usersTable, shelves,
   highlights, bookmarks, aiThreads, textReplacements,
-  readingArchives, readingDurationFacts, readingImportBindings, readingBookStats, readingContributions, readingHourlyStats, readingProjectionStates, readingRecords, readingRoundStats, readingRounds, readingSessions, readingWriteReceipts, bookReviews,
+  readingArchives, readingDurationFacts, readingImportBindings, readingBookStats, readingCompletions, readingContributions, readingHourlyStats, readingProjectionStates, readingRecords, readingSessions, readingWriteReceipts, bookReviews,
 } from '../../db/schema'
 import { getStorage } from '../../storage'
 import { getParser } from '../../formats/registry'
@@ -2852,13 +2852,21 @@ export async function updateBook(userId: string, bookId: string, data: { readSta
         percent: data.progress ?? 0, cfi: null, chapter: null, lastReadAt: null, updatedAt: now,
       }).run()
     }
-    if (data.readStatus === 'finished' || data.readStatus === 'abandoned' || data.readStatus === 'reading') {
-      const latest = db.select().from(readingRounds).where(and(eq(readingRounds.userId, userId), eq(readingRounds.bookVersionId, bookId)))
-        .orderBy(desc(readingRounds.ordinal)).get()
-      if (latest) db.update(readingRounds).set({
-        status: data.readStatus,
-        endedAt: data.readStatus === 'reading' ? null : now,
-      }).where(eq(readingRounds.id, latest.id)).run()
+    if (data.readStatus === 'finished' && state?.readStatus !== 'finished') {
+      const targetDay = new Date(now).toISOString().slice(0, 10)
+      const sameDay = db.select({ completedAt: readingCompletions.completedAt }).from(readingCompletions)
+        .where(and(eq(readingCompletions.userId, userId), eq(readingCompletions.bookVersionId, bookId)))
+        .all()
+        .some((row) => new Date(row.completedAt).toISOString().slice(0, 10) === targetDay)
+      if (!sameDay) {
+        db.insert(readingCompletions).values({
+          id: createId('rcmp'),
+          userId,
+          bookVersionId: bookId,
+          completedAt: now,
+          createdAt: now,
+        }).run()
+      }
     }
     })
   }
@@ -4243,10 +4251,9 @@ export async function deleteBook(userId: string, bookId: string, opts?: { delete
         tx.delete(readingRecords).where(and(eq(readingRecords.userId, userId), eq(readingRecords.bookId, versionId))).run()
         tx.delete(readingContributions).where(and(eq(readingContributions.userId, userId), eq(readingContributions.bookVersionId, versionId))).run()
         tx.delete(readingHourlyStats).where(and(eq(readingHourlyStats.userId, userId), eq(readingHourlyStats.bookVersionId, versionId))).run()
-        tx.delete(readingRoundStats).where(and(eq(readingRoundStats.userId, userId), eq(readingRoundStats.bookVersionId, versionId))).run()
         tx.delete(readingBookStats).where(and(eq(readingBookStats.userId, userId), eq(readingBookStats.bookVersionId, versionId))).run()
         tx.delete(readingProjectionStates).where(and(eq(readingProjectionStates.userId, userId), eq(readingProjectionStates.bookVersionId, versionId))).run()
-        tx.delete(readingRounds).where(and(eq(readingRounds.userId, userId), eq(readingRounds.bookVersionId, versionId))).run()
+        tx.delete(readingCompletions).where(and(eq(readingCompletions.userId, userId), eq(readingCompletions.bookVersionId, versionId))).run()
         tx.delete(readingArchives).where(and(eq(readingArchives.userId, userId), eq(readingArchives.bookVersionId, versionId))).run()
         // A source binding points at this version after mounting; without the
         // rows it targeted, the binding would resolve to nothing. Keeping the

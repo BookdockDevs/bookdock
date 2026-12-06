@@ -94,7 +94,6 @@ export default function StatsPanel({ bookId }: StatsPanelProps) {
   const displayLedger = isConsistentReady ? ledger : fallback?.ledger
   const displayStats = isConsistentReady ? stats : fallback?.stats
   const displaySessions = isConsistentReady ? sessions : (fallback?.sessions ?? [])
-  const round = displayLedger?.rounds.find((item) => item.id === displayLedger.currentRoundId) ?? displayLedger?.rounds[0]
   const sortedSessions = displaySessions
   const visibleSessions = sortedSessions
   const days = displayStats?.readingDays ?? 0
@@ -283,9 +282,13 @@ export default function StatsPanel({ bookId }: StatsPanelProps) {
                 </span>
               </div>
             </div>
-            <span className="mt-1.5 inline-flex items-center rounded-full bg-stone-500/10 px-2 py-0.5 text-[10px] font-medium text-[var(--bd-read-sub)]">
-              {round?.status === 'finished' ? _('readingData.status.finished') : _('readingData.roundOrdinal', { n: round?.ordinal ?? 1 })}
-            </span>
+            {(displayLedger?.readStatus === 'finished' || book?.readStatus === 'finished' || (displayLedger?.completions.length ?? 0) > 0) && (
+              <span className="mt-1.5 inline-flex items-center rounded-full bg-stone-500/10 px-2 py-0.5 text-[10px] font-medium text-[var(--bd-read-sub)]">
+                {(displayLedger?.completions.length ?? 0) > 1
+                  ? _('readingData.completedCount', { n: displayLedger!.completions.length })
+                  : _('readingData.status.finished')}
+              </span>
+            )}
           </div>
 
           {/* 右侧核心数据矩阵：总时长与已读字数 */}
@@ -349,7 +352,7 @@ export default function StatsPanel({ bookId }: StatsPanelProps) {
               <ReadingSessionCard
                 key={session.id}
                 session={session}
-                totalWordCount={round?.wordCount ?? displayLedger?.legacyWordCount ?? undefined}
+                totalWordCount={displayLedger?.contentWordCount ?? displayLedger?.legacyWordCount ?? undefined}
                 onEdit={(s) => setEditingSession(s)}
                 onDelete={(s) => setDeletingSession(s)}
                 variant="reader"
