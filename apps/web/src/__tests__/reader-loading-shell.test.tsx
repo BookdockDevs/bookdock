@@ -34,8 +34,9 @@ vi.mock('@/api/client', () => ({
 }))
 
 vi.mock('@/api/hooks/reading-records', () => ({
+  useBookReadingLedgerStats: () => ({ data: undefined }),
   usePrefetchBookReadingStats: () => vi.fn(),
-  useReadingRound: () => ({ mutate: vi.fn(), isPending: false }),
+  useReadingLedger: () => ({ data: undefined }),
 }))
 
 vi.mock('@/api/hooks/useReplacements', () => ({

@@ -1593,7 +1593,7 @@ export class Paginator extends HTMLElement {
     static observedAttributes = [
         'flow', 'gap', 'gutter', 'top-margin', 'bottom-margin',
         'margin-top', 'margin-bottom', 'margin-left', 'margin-right',
-        'background-color', 'show-header', 'show-footer', 'animated',
+        'background-color', 'scrolled-page-color', 'scrolled-outside-color', 'show-header', 'show-footer', 'animated',
         'snap-turn', 'continuous',
         'max-inline-size', 'max-block-size', 'max-column-count',
         'no-preload', 'no-background', 'no-continuous-scroll',
@@ -1891,9 +1891,16 @@ export class Paginator extends HTMLElement {
             max-width: 100%;
             padding: 2px 5px;
             border-radius: 3px;
-            background: var(--_background-color, Canvas);
-            color: color-mix(in srgb, currentColor 65%, var(--_background-color, Canvas));
+            background: var(--_marginal-bg, var(--_background-color, Canvas));
+            color: color-mix(in srgb, currentColor 65%, var(--_marginal-bg, var(--_background-color, Canvas)));
             opacity: 1;
+        }
+        :host([flow="scrolled"]) :is(#header, #footer) > :nth-child(2) > *,
+        :host([flow="scrolled"]) :is(#header, #footer) > * > [data-surface="page"] {
+            --_marginal-bg: var(--_scrolled-page-bg, var(--_background-color, Canvas));
+        }
+        :host([flow="scrolled"]) :is(#header, #footer) > * > [data-surface="outside"] {
+            --_marginal-bg: var(--_scrolled-outside-bg, var(--_background-color, Canvas));
         }
         :host([flow="scrolled"]) #header > :first-child,
         :host([flow="scrolled"]) #header > :last-child,
@@ -2231,6 +2238,7 @@ export class Paginator extends HTMLElement {
                         if (i !== this.#primaryIndex) this.#destroyView(i)
                     }
                 }
+                this.#syncScrolledMarginalSurfaces()
                 this.render()
                 break
             case 'gap':
@@ -2254,6 +2262,12 @@ export class Paginator extends HTMLElement {
                 break
             case 'background-color':
                 this.#top.style.setProperty('--_background-color', value || 'Canvas')
+                this.#syncScrolledMarginalColors()
+                this.#replaceBackground()
+                break
+            case 'scrolled-page-color':
+            case 'scrolled-outside-color':
+                this.#syncScrolledMarginalColors()
                 this.#replaceBackground()
                 break
             case 'show-header':
@@ -2560,6 +2574,7 @@ export class Paginator extends HTMLElement {
             const outsideImage = this.getAttribute('scrolled-outside-image') || ''
             const transparentCanvas = Boolean(outsideImage) || Boolean(this.#outsideStyle.textContent) || hasTexture
             const pageColor = hasTexture ? '' : (this.getAttribute('scrolled-page-color') || (transparentCanvas ? canvasBg : ''))
+            this.#syncScrolledMarginalColors(pageColor || outsideBg || canvasBg || 'Canvas', outsideBg || canvasBg || 'Canvas')
             this.#background.style.background = ''
             this.#syncPageFullscreen(atPosition)
             this.#background.innerHTML = ''
@@ -2688,6 +2703,7 @@ export class Paginator extends HTMLElement {
             const columnWidth = maxInlineSize
 
             this.#ensureMarginals()
+            this.#syncScrolledMarginalSurfaces()
 
             this.columnCount = 1
             this.#replaceBackground()
@@ -2721,6 +2737,7 @@ export class Paginator extends HTMLElement {
         this.#replaceBackground()
 
         this.#ensureMarginals()
+        this.#syncScrolledMarginalSurfaces()
 
         const layout = {
             width, height,
@@ -2760,6 +2777,45 @@ export class Paginator extends HTMLElement {
             }
             this.#footer.dataset.layout = 'three-up'
         }
+        this.#syncScrolledMarginalSurfaces()
+    }
+    #syncScrolledMarginalColors(pageColor, outsideBg) {
+        const canvasBg = this.getAttribute('background-color') || 'Canvas'
+        const outside = outsideBg || this.getAttribute('scrolled-outside-color') || canvasBg
+        const page = pageColor || this.getAttribute('scrolled-page-color') || outside
+        this.#top.style.setProperty('--_scrolled-outside-bg', outside)
+        this.#top.style.setProperty('--_scrolled-page-bg', page)
+    }
+    #syncScrolledMarginalSurfaces() {
+        const heads = this.heads ?? []
+        const feet = this.feet ?? []
+        if (!this.scrolled) {
+            for (const el of heads) el.removeAttribute('data-surface')
+            for (const el of feet) el.removeAttribute('data-surface')
+            return
+        }
+        const style = getComputedStyle(this.#top)
+        const maxInlineSize = parseFloat(style.getPropertyValue('--_max-inline-size'))
+        const containerRect = this.#container?.getBoundingClientRect()
+        const width = containerRect?.width || this.#lastLayout?.width || 0
+        const hasOutsideGutters = !this.#vertical && Number.isFinite(maxInlineSize) && width > maxInlineSize
+        const pageLeft = hasOutsideGutters ? (width - maxInlineSize) / 2 : 0
+        const pageRight = hasOutsideGutters ? (width + maxInlineSize) / 2 : width
+        const applySlot = (el, index) => {
+            if (index === 1 || !hasOutsideGutters) {
+                el.setAttribute('data-surface', 'page')
+                return
+            }
+            const rect = containerRect && containerRect.width > 0 ? el.getBoundingClientRect() : null
+            if (rect && rect.width > 0) {
+                const center = (rect.left + rect.right) / 2 - containerRect.left
+                el.setAttribute('data-surface', center >= pageLeft && center <= pageRight ? 'page' : 'outside')
+                return
+            }
+            el.setAttribute('data-surface', width > maxInlineSize + 32 ? 'outside' : 'page')
+        }
+        for (const [i, el] of heads.entries()) applySlot(el, i)
+        for (const [i, el] of feet.entries()) applySlot(el, i)
     }
     setMarginals({ header, footer, fontSize, configuredHeader, configuredFooter } = {}) {
         if (header !== undefined)
@@ -2778,7 +2834,8 @@ export class Paginator extends HTMLElement {
             const renderedFontSize = fontSize || 12
             this.#top.style.setProperty('--_marginal-band', `${Math.max(28, Math.ceil(renderedFontSize * 1.4 + 6))}px`)
         }
-        this.#setMarginalTexts()
+        if (!this.heads || !this.feet) this.#ensureMarginals()
+        else this.#setMarginalTexts()
     }
     updateSectionStyles(update) {
         if (!this.#primaryView || !this.#lastLayout) {

@@ -147,6 +147,62 @@ describe('foliate paginator renderer contract', () => {
     expect(renderer.shadowRoot?.textContent).not.toContain('padding-inline-start: max(var(--_margin-top)')
   })
 
+  it('matches scrolled marginal pill backgrounds to the page column or outside surface by geometry', () => {
+    const renderer = document.createElement('foliate-paginator') as InstanceType<typeof Paginator>
+    const top = renderer.shadowRoot?.querySelector('#top') as HTMLElement
+    const container = renderer.shadowRoot?.querySelector('#container') as HTMLElement
+    const shadowText = renderer.shadowRoot?.textContent ?? ''
+
+    expect(Paginator.observedAttributes).toEqual(expect.arrayContaining([
+      'scrolled-page-color',
+      'scrolled-outside-color',
+    ]))
+    expect(shadowText).toContain('--_scrolled-page-bg')
+    expect(shadowText).toContain('--_scrolled-outside-bg')
+
+    renderer.setAttribute('background-color', '#ded6cc')
+    renderer.setAttribute('scrolled-page-color', '#f4ece4')
+    renderer.setAttribute('scrolled-outside-color', '#ded6cc')
+    renderer.setAttribute('max-inline-size', '720px')
+    expect(top.style.getPropertyValue('--_scrolled-page-bg')).toBe('#f4ece4')
+    expect(top.style.getPropertyValue('--_scrolled-outside-bg')).toBe('#ded6cc')
+
+    let containerWidth = 1200
+    vi.spyOn(container, 'getBoundingClientRect').mockImplementation(() => ({
+      left: 0, right: containerWidth, width: containerWidth, top: 0, bottom: 800, height: 800, x: 0, y: 0, toJSON: () => ({}),
+    }))
+
+    renderer.setAttribute('flow', 'scrolled')
+    renderer.setMarginals({
+      header: ['Left', 'Center', 'Right'],
+      footer: ['4160字', '12%', '23:30'],
+    })
+
+    const feet = renderer.feet as HTMLElement[]
+    vi.spyOn(feet[0], 'getBoundingClientRect').mockReturnValue({
+      left: 28, right: 88, width: 60, top: 770, bottom: 790, height: 20, x: 28, y: 770, toJSON: () => ({}),
+    })
+    vi.spyOn(feet[2], 'getBoundingClientRect').mockImplementation(() => ({
+      left: containerWidth - 88, right: containerWidth - 28, width: 60, top: 770, bottom: 790, height: 20, x: containerWidth - 88, y: 770, toJSON: () => ({}),
+    }))
+
+    renderer.setMarginals({ footer: ['4160字', '12%', '23:30'] })
+    expect(feet[0].getAttribute('data-surface')).toBe('outside')
+    expect(feet[1].getAttribute('data-surface')).toBe('page')
+    expect(feet[2].getAttribute('data-surface')).toBe('outside')
+
+    containerWidth = 800
+    renderer.setMarginals({ footer: ['4160字', '12%', '23:30'] })
+    expect(feet[0].getAttribute('data-surface')).toBe('page')
+    expect(feet[1].getAttribute('data-surface')).toBe('page')
+    expect(feet[2].getAttribute('data-surface')).toBe('page')
+
+    renderer.setAttribute('flow', 'paginated')
+    expect(feet[0].hasAttribute('data-surface')).toBe(false)
+    expect(feet[1].hasAttribute('data-surface')).toBe(false)
+    expect(feet[2].hasAttribute('data-surface')).toBe(false)
+  })
+
   it('honors explicit page column counts on narrow viewports', () => {
     expect(resolvePaginatedColumnCount('paginated', 1, 874, 1250)).toBe(1)
     expect(resolvePaginatedColumnCount('paginated', 2, 874, 1250)).toBe(2)

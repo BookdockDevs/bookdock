@@ -19,6 +19,11 @@ All notable changes to Bookdock are documented here.
 - Retired reading rounds (`reading_rounds`), round-switching actions (such as restarting a round), and per-round summary metrics (`finishedRounds`) from the server API, database schema, and Web reading archive.
 - Retired the separate per-progress reading-speed sample window (`rateSamples`) from progress updates and reader state.
 
+### Fixed
+
+- In Web reader scroll mode with separate page and outside background colors, header and footer slot pills now automatically match the underlying page column or outside surface color based on their position.
+- Reader context menu items now use the reading theme's hover and text tokens (`--bd-sel-*`) instead of hardcoded light gray hover backgrounds.
+
 ## [0.8.15] - 2026-12-06
 
 ### Highlights
@@ -1635,6 +1640,11 @@ All notable changes to Bookdock are documented here.
 
 - 移除了服务端接口、数据库结构与 Web 阅读档案中的「阅读轮次」概念、轮次切换操作（如重新开始一轮）以及按轮次统计的指标。
 - 移除了阅读进度接口与阅读器状态中独立的轻量测速采样窗口（`rateSamples`）。
+
+#### 修复
+
+- 修复 Web 阅读器滚动模式下区分「正文背景」与「环境底色」时，页眉和页脚各槽位胶囊底色未与下方实际区域匹配的问题，改为根据槽位位置自动匹配正文背景或环境底色。
+- 修复阅读器右键菜单项悬停高亮仍硬编码浅灰白背景的问题，改为使用阅读主题派生变量（`--bd-sel-*`）以贴合当前主题配色。
 
 ### [0.8.15] - 2026-12-06
 
