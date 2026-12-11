@@ -74,7 +74,7 @@ import { createShelf, updateShelf } from '../shelves/shelves.service'
 import { updateTagValue } from '../classification/classification.service'
 import { upsertProgress } from '../progress/progress.service'
 import { createTocRule } from '../toc-rules/toc-rules.service'
-import { getEditorAccess, getEditorEpubContent, saveEditorEpubContent, saveEditorTxtContent } from './content-editor.service'
+import { getEditorAccess, getEditorEpubContent, getEditorEpubDocument, getEditorEpubOutline, getEditorTxtBodies, getEditorTxtOutline, previewEditorTxtRechapter, saveEditorEpubContent, saveEditorTxtContent } from './content-editor.service'
 import { extractEpubSpineText } from './epub-revision-map'
 import { readEpubEditorPackage } from './epub-editor-package'
 import { loadEpubSpineMarkup } from '../../formats/epub'
@@ -2631,7 +2631,7 @@ describe('editor TXT save', () => {
     expect((await extractEpubSpineText(savedEpub)).get(sourceHref)!.slice(savedRange.start, savedRange.end)).toBe('目标结尾')
   })
 
-  it('preserves every other TXT chapter after adding two characters to an existing chapter', async () => {
+  it.each(['full', 'sparse'])('preserves every other TXT chapter after a small edit with a %s draft', async (mode) => {
     const source = '序言文字。\n\n第一卷\n\n第一章\n\n第一段正文。\n\n第二章\n\n第二段正文。\n\n第二卷\n\n第三章\n\n第三段正文。'
     const { book } = await uploadBook(ownerId, new File([source], 'book.txt', { type: 'text/plain' }))
     const text = await getBookContent(ownerId, book.id)
@@ -2643,11 +2643,45 @@ describe('editor TXT save', () => {
     const edited = input.findIndex((chapter) => chapter.title === '第二章')
     expect(edited).toBeGreaterThanOrEqual(0)
     input[edited]!.content += '新增'
-    await saveEditorTxtContent(ownerId, book.id, { baseRevisionId: book.revisionId!, chapters: input })
+    const request = mode === 'sparse' ? input.map(({ content, ...chapter }, index) => (
+      index === edited ? { ...chapter, content } : chapter
+    )) : input
+    await saveEditorTxtContent(ownerId, book.id, { baseRevisionId: book.revisionId!, chapters: request })
     const savedText = await getBookContent(ownerId, book.id)
     const savedChapters = await getBookChapters(ownerId, book.id)
     expect(savedChapters.map((chapter) => ({ title: chapter.title, level: chapter.level, content: savedText.slice(chapter.contentStartOffset, chapter.endOffset) })))
       .toEqual(input.map(({ title, level, content }) => ({ title, level, content })))
+  })
+
+  it('previews a reordered unsaved TXT draft and saves derived chapters without receiving their bodies', async () => {
+    const source = '第一章\n\n第一段原文。\n\n第二章\n\n第二段原文。'
+    const { book } = await uploadBook(ownerId, new File([source], 'book.txt', { type: 'text/plain' }))
+    const baseRevisionId = book.revisionId!
+    const outline = await getEditorTxtOutline(ownerId, book.id, baseRevisionId, false)
+    const first = outline.units.find(({ title }) => title === '第一章')!
+    const second = outline.units.find(({ title }) => title === '第二章')!
+    expect(first).not.toHaveProperty('content')
+    expect(await getEditorTxtBodies(ownerId, book.id, { revisionId: baseRevisionId, unitIds: [first.id] }, false)).toEqual({
+      revisionId: baseRevisionId, units: [{ id: first.id, content: '第一段原文。\n\n' }],
+    })
+    const chapters = [second, { ...first, content: '尚未保存的改动。' }]
+    const previewId = 'c0d8c652-d02e-44de-ba40-fae120b11c42'
+    const selection = { ruleId: 'custom', patterns: [{ level: 1, regex: '^第.+章$', replacement: null, enabled: true }], label: '章节', auto: false }
+    const preview = await previewEditorTxtRechapter(ownerId, book.id, { baseRevisionId, chapters, previewId, selection, singleTitle: '全书正文' }, false)
+    expect(preview.units.map(({ title }) => title)).toEqual(['第二章', '第一章'])
+    expect(preview.units.every((unit) => !('content' in unit))).toBe(true)
+    expect((await getActiveBook(ownerId, book.id)).revisionId).toBe(baseRevisionId)
+
+    const rechapterSteps = [{ id: previewId, chapters, patterns: preview.patterns, singleTitle: '全书正文', excludedIds: [] }]
+    const derivedId = preview.units[1]!.id
+    expect((await getEditorTxtBodies(ownerId, book.id, { revisionId: baseRevisionId, unitIds: [derivedId], rechapterSteps }, false)).units)
+      .toEqual([{ id: derivedId, content: '尚未保存的改动。' }])
+    await saveEditorTxtContent(ownerId, book.id, { baseRevisionId, rechapterSteps, tocRuleSelection: selection,
+      chapters: preview.units.map((unit) => unit.id === derivedId ? { ...unit, content: '预览后又改了一次。' } : unit),
+    })
+    expect(await getBookContent(ownerId, book.id)).toBe('第二章\n\n第二段原文。\n\n第一章\n\n预览后又改了一次。')
+    await expect(getEditorTxtBodies(ownerId, book.id, { revisionId: baseRevisionId, unitIds: [derivedId], rechapterSteps }, false))
+      .rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
   })
 
   it('preserves chapter boundaries after saving TXT with empty volume nodes', async () => {
@@ -3142,20 +3176,25 @@ describe('editor EPUB save', () => {
     })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
   })
 
-  it('reuses the parsed package when the same revision is opened again', async () => {
+  it('reads only the outline and accepts single-document reads from the same package revision', async () => {
     const epub = await convertTxtToEpub({ title: 'EPUB Reopen', id: 'epub-reopen' }, [
       { id: 'one', title: 'One', level: 0 }, { id: 'two', title: 'Two', level: 0 },
     ], (index) => `<p>Body ${index + 1} is only read twice.</p>`)
     const book = seedBook(db, ownerId, { format: 'epub', size: epub.length, filePath: `blobs/epub/${createId('hash')}.epub` })
     await storage.getStorage().put(book.filePath, epub)
 
-    const first = await getEditorEpubContent(ownerId, book.id)
+    const active = await getActiveBook(ownerId, book.id)
+    const outline = await getEditorEpubOutline(ownerId, book.id, active.revisionId!)
     const read = vi.spyOn(storage.getStorage(), 'get')
-    const second = await getEditorEpubContent(ownerId, book.id)
-
-    expect(read).not.toHaveBeenCalled()
-    expect(second.documents).toBe(first.documents)
-    expect(second.revisionId).toBe(first.revisionId)
+    try {
+      const full = await getEditorEpubContent(ownerId, book.id)
+      const target = full.documents[1]!
+      expect(outline).toEqual({ ...full, documents: full.documents.map(({ href }) => ({ href })) })
+      expect(await getEditorEpubDocument(ownerId, book.id, full.revisionId, target.href)).toEqual({ ...target, revisionId: full.revisionId })
+      await expect(getEditorEpubDocument(ownerId, book.id, full.revisionId, 'META-INF/container.xml')).rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
+      await expect(getEditorEpubDocument(ownerId, book.id, 'stale-revision', target.href)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
+      expect(read).not.toHaveBeenCalled()
+    } finally { read.mockRestore() }
   })
 })
 

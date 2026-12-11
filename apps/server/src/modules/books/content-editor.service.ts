@@ -1,7 +1,7 @@
 import { and, desc, eq, or } from 'drizzle-orm'
 
-import { mapPointReplacementAnchor, mapAnnotationAnchorWithEvidence, buildTxtEditorSource, normalizeTxtEditorContent } from '@bookdock/shared'
-import type { AnnotationAnchorFragment, EditorEpubLoadRes, EditorEpubSaveReq, EditorTxtSaveReq, EditorTxtSaveRes, TocRulePattern } from '@bookdock/shared'
+import { mapPointReplacementAnchor, mapAnnotationAnchorWithEvidence, buildTxtEditorSource, createTxtEditorUnits, normalizeTxtEditorContent, normalizeTxtText, pickTxtTocRule } from '@bookdock/shared'
+import type { AnnotationAnchorFragment, Chapter, EditorEpubDocumentRes, EditorEpubLoadRes, EditorEpubOutlineRes, EditorEpubSaveReq, EditorTxtBodiesReq, EditorTxtBodiesRes, EditorTxtOutlineRes, EditorTxtRechapterPreviewReq, EditorTxtRechapterPreviewRes, EditorTxtSaveReq, EditorTxtSparseSaveReq, EditorTxtSaveRes, TocRulePattern } from '@bookdock/shared'
 
 import { getDb } from '../../db/client'
 import { blobKeyReferenced } from '../../db/blob-refs'
@@ -18,26 +18,21 @@ import { countWords } from '../../lib/word-count'
 import { createEpubRevisionMap, extractEpubSpineText } from './epub-revision-map'
 import { composeRevisionStructuralRanges, persistContentRevisionMaps } from './revision-map.persistence'
 import { composeRevisionMaps, mapRevisionTextPosition, projectRevisionCoverage, type RevisionMapSegment, type RevisionSectionPosition } from './revision-map'
-import { getTocRuleForExecution } from '../toc-rules/toc-rules.service'
+import { getTocRuleForExecution, listTocRules } from '../toc-rules/toc-rules.service'
 import { enqueueReaderArchivePreparation } from './reader-content.service'
 import { bufferFromStream, getActiveBook, getOrRecoverTxtNormalized, resolveLibraryBook } from './books.service'
 import { unionLength } from '../../lib/intervals'
 import type { ProgressFileData } from '../../lib/progress-file'
-import { patchEpubPackage, readEpubEditorPackage } from './epub-editor-package'
+import { openEpubEditorPackage, patchEpubPackage } from './epub-editor-package'
 import { loadEpubSpineMarkup } from '../../formats/epub'
 import { EpubParser } from '../../formats/epub'
 import { cfiSpineIndex, createEpubCfiTextOffset, resolveEpubCfiTextStart } from './epub-cfi-position'
+import { rechapterTxtEditorDraft, resolveTxtEditorChapters, serializeTxtEditorChapters, txtEditorOriginals } from './txt-editor-rechapter'
 
 type RevisionProjection = Awaited<ReturnType<typeof createEpubRevisionMap>>
 
-/**
- * Opening the EPUB workbench decompresses every spine document, which costs
- * hundreds of milliseconds on a few-hundred-chapter book. Keeping the last two
- * packages makes reopening (reload, second tab, back navigation) free; a save
- * produces a new revision and therefore a new key, so entries go stale safely.
- */
 const EDITOR_PACKAGE_CACHE_ENTRIES = 2
-const editorPackageCache = new Map<string, Omit<EditorEpubLoadRes, 'revisionId'>>()
+const editorPackageCache = new Map<string, ReturnType<typeof openEpubEditorPackage>>()
 
 function cachedEditorPackage(key: string) {
   const cached = editorPackageCache.get(key)
@@ -47,7 +42,7 @@ function cachedEditorPackage(key: string) {
   return cached
 }
 
-function storeEditorPackage(key: string, value: Omit<EditorEpubLoadRes, 'revisionId'>) {
+function storeEditorPackage(key: string, value: ReturnType<typeof openEpubEditorPackage>) {
   editorPackageCache.delete(key)
   editorPackageCache.set(key, value)
   while (editorPackageCache.size > EDITOR_PACKAGE_CACHE_ENTRIES) {
@@ -281,8 +276,55 @@ async function prepareReaderStateRevisionMaps(
   return projections
 }
 
-export async function saveEditorTxtContent(userId: string, bookId: string, input: EditorTxtSaveReq): Promise<EditorTxtSaveRes> {
+export async function saveEditorTxtContent(userId: string, bookId: string, input: EditorTxtSparseSaveReq): Promise<EditorTxtSaveRes> {
   return saveTxtContent(userId, bookId, input)
+}
+
+async function getEditorTxtUnits(userId: string, bookId: string, revisionId: string, showHidden: boolean) {
+  const book = await getActiveBook(userId, bookId, { showHidden })
+  if (book.format !== 'txt') throw new AppError('UNSUPPORTED_FORMAT', 'TXT editor content is unavailable for this format')
+  if (book.revisionId !== revisionId) throw new AppError('VALIDATION_ERROR', 'Content revision changed; reopen the editor')
+  const chapters = Array.isArray(book.meta.chapters) ? book.meta.chapters as Chapter[] : []
+  return createTxtEditorUnits(await getOrRecoverTxtNormalized(book), chapters)
+}
+
+export async function getEditorTxtOutline(userId: string, bookId: string, revisionId: string, showHidden: boolean): Promise<EditorTxtOutlineRes> {
+  const units = await getEditorTxtUnits(userId, bookId, revisionId, showHidden)
+  return { revisionId, units: txtEditorOutlineUnits(units) }
+}
+
+function txtEditorOutlineUnits(units: EditorTxtSaveReq['chapters']): EditorTxtOutlineRes['units'] {
+  return units.map(({ content, id, title, level }) => ({ id, title, level, contentLength: content.length, wordCount: countWords(content) }))
+}
+
+export async function getEditorTxtBodies(userId: string, bookId: string, { revisionId, unitIds, rechapterSteps }: EditorTxtBodiesReq, showHidden: boolean): Promise<EditorTxtBodiesRes> {
+  const units = await getEditorTxtUnits(userId, bookId, revisionId, showHidden)
+  const originals = txtEditorOriginals(revisionId, units, rechapterSteps)
+  return { revisionId, units: [...new Set(unitIds)].map((id) => {
+    const content = originals.get(id)
+    if (content === undefined) throw new AppError('VALIDATION_ERROR', 'TXT editor chapter is unavailable')
+    return { id, content }
+  }) }
+}
+
+export async function previewEditorTxtRechapter(userId: string, bookId: string, request: EditorTxtRechapterPreviewReq, showHidden: boolean): Promise<EditorTxtRechapterPreviewRes> {
+  const { baseRevisionId, rechapterSteps, chapters, previewId, singleTitle } = request
+  const units = await getEditorTxtUnits(userId, bookId, baseRevisionId, showHidden)
+  const originals = txtEditorOriginals(baseRevisionId, units, rechapterSteps)
+  const text = serializeTxtEditorChapters(resolveTxtEditorChapters(chapters, originals, baseRevisionId))
+  let selection = request.selection
+  let patterns = selection.patterns
+  let fallback = false
+  if (selection.auto) {
+    const rules = listTocRules(userId)
+    const rule = pickTxtTocRule(rules, normalizeTxtText(text))
+    const matched = rules.find(({ id }) => id === rule?.id)
+    fallback = !matched
+    selection = { ruleId: matched?.id ?? null, patterns: matched?.patterns ?? null, label: matched?.name ?? null, auto: true }
+    patterns = matched?.patterns ?? [{ level: 1, regex: '^第.+章', replacement: null, enabled: true }]
+  }
+  const preview = rechapterTxtEditorDraft(text, { id: previewId, patterns, singleTitle, excludedIds: [] })
+  return { revisionId: baseRevisionId, units: txtEditorOutlineUnits(preview), patterns, selection, fallback }
 }
 
 export async function saveManagedEditorTxtContent(
@@ -291,7 +333,7 @@ export async function saveManagedEditorTxtContent(
   libraryBookId: string,
   versionLinkId: string,
   expectedBookVersionId: string,
-  input: EditorTxtSaveReq,
+  input: EditorTxtSparseSaveReq,
 ): Promise<EditorTxtSaveRes> {
   await assertManagedEditorTarget(userId, expectedBookVersionId, { libraryId, libraryBookId, versionLinkId })
   return saveTxtContent(userId, expectedBookVersionId, input, { libraryId, libraryBookId })
@@ -301,19 +343,57 @@ export async function saveEditorEpubContent(userId: string, bookId: string, inpu
   return saveEpubContent(userId, bookId, input)
 }
 
-export async function getEditorEpubContent(userId: string, bookId: string): Promise<EditorEpubLoadRes> {
+async function getEditorEpubPackage(userId: string, bookId: string, expectedRevision?: string) {
   const book = await getActiveBook(userId, bookId, { showHidden: true })
   if (book.format !== 'epub') throw new AppError('UNSUPPORTED_FORMAT', 'EPUB editor content is unavailable for this format')
   if (!book.revisionId) throw new AppError('BOOK_NOT_FOUND', 'Book content revision is unavailable')
+  if (expectedRevision && expectedRevision !== book.revisionId) throw new AppError('VALIDATION_ERROR', 'Content revision changed; reopen the editor')
   const cacheKey = `${book.filePath}:${book.revisionId}`
-  const cached = cachedEditorPackage(cacheKey)
-  if (cached) return { revisionId: book.revisionId, ...cached }
-  const storage = getStorage()
-  if (!(await storage.exists(book.filePath))) throw new AppError('BOOK_FILE_MISSING', 'Book file not found')
+  let pending = cachedEditorPackage(cacheKey)
+  if (!pending) {
+    pending = (async () => {
+      const storage = getStorage()
+      if (!(await storage.exists(book.filePath))) throw new AppError('BOOK_FILE_MISSING', 'Book file not found')
+      return openEpubEditorPackage(await bufferFromStream(await storage.get(book.filePath)))
+    })()
+    storeEditorPackage(cacheKey, pending)
+  }
   try {
-    const parsed = await readEpubEditorPackage(await bufferFromStream(await storage.get(book.filePath)))
-    storeEditorPackage(cacheKey, parsed)
-    return { revisionId: book.revisionId, ...parsed }
+    return { revisionId: book.revisionId, ...(await pending) }
+  } catch (error) {
+    if (editorPackageCache.get(cacheKey) === pending) editorPackageCache.delete(cacheKey)
+    if (error instanceof AppError) throw error
+    throw new AppError('READER_ENTRY_FAILED', 'EPUB editor content could not be loaded', error instanceof Error ? error.message : undefined)
+  }
+}
+
+export async function getEditorEpubOutline(userId: string, bookId: string, expectedRevision: string): Promise<EditorEpubOutlineRes> {
+  const { revisionId, outline } = await getEditorEpubPackage(userId, bookId, expectedRevision)
+  return { revisionId, ...outline }
+}
+
+export async function getEditorEpubDocument(userId: string, bookId: string, expectedRevision: string, href: string): Promise<EditorEpubDocumentRes> {
+  const { revisionId, documents } = await getEditorEpubPackage(userId, bookId, expectedRevision)
+  const readMarkup = documents.get(href)
+  if (!readMarkup) throw new AppError('VALIDATION_ERROR', 'EPUB document is not editable')
+  try {
+    return { revisionId, href, content: await readMarkup() }
+  } catch (error) {
+    throw new AppError('READER_ENTRY_FAILED', 'EPUB editor content could not be loaded', error instanceof Error ? error.message : undefined)
+  }
+}
+
+export async function readEditorEpub(userId: string, bookId: string, { revisionId, href }: { revisionId?: string; href?: string }) {
+  if (!revisionId) return getEditorEpubContent(userId, bookId)
+  return href ? getEditorEpubDocument(userId, bookId, revisionId, href) : getEditorEpubOutline(userId, bookId, revisionId)
+}
+
+export async function getEditorEpubContent(userId: string, bookId: string): Promise<EditorEpubLoadRes> {
+  const { revisionId, outline, documents } = await getEditorEpubPackage(userId, bookId)
+  try {
+    const loaded: EditorEpubLoadRes['documents'] = []
+    for (const [href, readMarkup] of documents) loaded.push({ href, content: await readMarkup() })
+    return { ...outline, revisionId, documents: loaded }
   } catch (error) {
     throw new AppError('READER_ENTRY_FAILED', 'EPUB editor content could not be loaded', error instanceof Error ? error.message : undefined)
   }
@@ -512,7 +592,7 @@ async function saveEpubContent(
 async function saveTxtContent(
   userId: string,
   bookId: string,
-  input: EditorTxtSaveReq,
+  input: EditorTxtSparseSaveReq,
   managedContext?: { libraryId: string; libraryBookId: string },
 ): Promise<EditorTxtSaveRes> {
   const db = getDb()
@@ -527,12 +607,16 @@ async function saveTxtContent(
   }
 
   const originalText = await getOrRecoverTxtNormalized(book)
-  const { text: normalized, chapters, sourceChapters: chaptersToSave } = buildTxtEditorSource(input.chapters)
+  const originalChapters = Array.isArray(book.meta.chapters)
+    ? book.meta.chapters as Chapter[]
+    : []
+  const baselineBodies = input.chapters.some((chapter) => chapter.content === undefined)
+    ? txtEditorOriginals(input.baseRevisionId, createTxtEditorUnits(originalText, originalChapters), input.rechapterSteps)
+    : new Map<string, string>()
+  const completeChapters = resolveTxtEditorChapters(input.chapters, baselineBodies, input.baseRevisionId)
+  const { text: normalized, chapters, sourceChapters: chaptersToSave } = buildTxtEditorSource(completeChapters)
   const now = Date.now()
   const wordCount = chapters.reduce((sum, chapter) => sum + chapter.wordCount, 0)
-  const originalChapters = Array.isArray(book.meta.chapters)
-    ? book.meta.chapters as Array<{ id?: string; title?: string; contentStartOffset?: number; endOffset?: number }>
-    : []
   const sameTextAndSpine = normalizeTxtEditorContent(originalText) === normalizeTxtEditorContent(normalized)
     && originalChapters.length === chaptersToSave.length
     && originalChapters.every((chapter, index) => chapter.title === chaptersToSave[index]!.title

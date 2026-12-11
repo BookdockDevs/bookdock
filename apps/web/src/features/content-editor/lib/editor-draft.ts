@@ -1,9 +1,13 @@
-import type { TocRulePattern } from '@bookdock/shared'
+import type { EditorTxtRechapterStep, EditorTxtSparseSaveReq, TocRulePattern } from '@bookdock/shared'
 
 export interface EditorUnit {
   id: string
   title: string
   content: string
+  unloaded?: boolean
+  derived?: boolean
+  contentLength?: number
+  wordCount?: number
   level?: number
   structureOnlyTitle?: boolean
   titleChanged?: boolean
@@ -21,6 +25,7 @@ interface EditorSnapshot {
   units: EditorUnit[]
   tocRuleSelection: EditorTocRuleSelection
   weight: number
+  rechapterSteps?: EditorTxtRechapterStep[]
 }
 
 const HISTORY_BYTE_BUDGET = 48 * 1024 * 1024
@@ -36,6 +41,7 @@ export interface EditorDraft {
   readonly undoStack: readonly EditorSnapshot[]
   readonly redoStack: readonly EditorSnapshot[]
   readonly lastEdit?: { key: string; at: number }
+  readonly rechapterSteps?: EditorTxtRechapterStep[]
 }
 
 export interface EditorUnitDiff {
@@ -89,8 +95,8 @@ function snapshotWeight(units: readonly EditorUnit[], baseline: readonly EditorU
   }, 64)
 }
 
-function snapshotDraft(draft: Pick<EditorDraft, 'units' | 'baseline' | 'tocRuleSelection'>): EditorSnapshot {
-  return { units: draft.units as EditorUnit[], tocRuleSelection: selectionSnapshot(draft.tocRuleSelection), weight: snapshotWeight(draft.units, draft.baseline) }
+function snapshotDraft(draft: Pick<EditorDraft, 'units' | 'baseline' | 'tocRuleSelection' | 'rechapterSteps'>): EditorSnapshot {
+  return { units: draft.units as EditorUnit[], tocRuleSelection: selectionSnapshot(draft.tocRuleSelection), weight: snapshotWeight(draft.units, draft.baseline), rechapterSteps: draft.rechapterSteps }
 }
 
 function trimHistory(undoStack: EditorSnapshot[], redoStack: EditorSnapshot[]): { undoStack: EditorSnapshot[]; redoStack: EditorSnapshot[] } {
@@ -138,6 +144,46 @@ export function createEditorDraft(units: readonly EditorUnit[], tocRuleSelection
   }
 }
 
+export function loadTxtEditorBodies(draft: EditorDraft, bodies: readonly { id: string; content: string }[]): EditorDraft {
+  const contents = new Map(bodies.map(({ id, content }) => [id, content]))
+  function load(units: readonly EditorUnit[]) {
+    return units.map((unit) => {
+      const content = contents.get(unit.id)
+      return unit.unloaded && content !== undefined
+        ? { ...unit, content, unloaded: undefined, ...(unit.derived ? {} : { contentLength: undefined, wordCount: undefined }) }
+        : unit
+    })
+  }
+  const baseline = load(draft.baseline)
+  const units = load(draft.units)
+  if (baseline.every((unit, index) => unit === draft.baseline[index]) && units.every((unit, index) => unit === draft.units[index])) return draft
+  return { ...draft, baseline, units }
+}
+
+export function txtEditorSaveInput(draft: EditorDraft, baseRevisionId: string, sparse = true): EditorTxtSparseSaveReq {
+  const baseline = new Map(draft.baseline.map((unit) => [unit.id, unit]))
+  return {
+    baseRevisionId,
+    chapters: draft.units.map(({ id, title, content, unloaded, derived, contentChanged, level, structureOnlyTitle }) => ({
+      id, title, level: level ?? 0,
+      ...(!unloaded && (!sparse || (derived ? contentChanged : baseline.get(id)?.unloaded || baseline.get(id)?.content !== content)) ? { content } : {}),
+      ...(structureOnlyTitle ? { structureOnlyTitle: true } : {}),
+    })),
+    tocRuleSelection: draft.tocRuleSelection,
+    ...(draft.rechapterSteps?.length ? { rechapterSteps: draft.rechapterSteps } : {}),
+  }
+}
+
+function restoreLoadedBodies(units: readonly EditorUnit[], baseline: readonly EditorUnit[]) {
+  const originals = new Map(baseline.map((unit) => [unit.id, unit]))
+  return units.map((unit) => {
+    const original = originals.get(unit.id)
+    return unit.unloaded && original && !original.unloaded
+      ? { ...unit, content: original.content, unloaded: undefined, contentLength: undefined, wordCount: undefined }
+      : { ...unit }
+  })
+}
+
 export function setEditorDraftTocRule(draft: EditorDraft, selection: EditorTocRuleSelection): EditorDraft {
   if (sameSelection(draft.tocRuleSelection, selection)) return draft
   return pushUndo(draft, draft.units, selection)
@@ -161,7 +207,7 @@ export function editEditorUnit(
       ...unit,
       ...change,
       ...(change.title !== undefined ? { titleChanged: change.title !== baseline?.title } : {}),
-      ...(change.content !== undefined ? { contentChanged: change.content !== baseline?.content } : {}),
+      ...(change.content !== undefined ? { contentChanged: Boolean(baseline?.unloaded) || change.content !== baseline?.content, contentLength: undefined, wordCount: undefined } : {}),
       ...(change.title !== undefined && change.title !== unit.title ? { structureOnlyTitle: false } : {}),
     }
     : unit)
@@ -346,7 +392,7 @@ export function splitEditorUnit(draft: EditorDraft, id: string, offset: number, 
   const boundedOffset = Math.max(0, Math.min(offset, current.content.length))
   const nextUnit = { ...newUnit, level: current.level ?? 0 }
   const units = [...draft.units]
-  units[index] = { ...current, content: current.content.slice(0, boundedOffset) }
+  units[index] = { ...current, content: current.content.slice(0, boundedOffset), contentLength: undefined, wordCount: undefined, ...(current.derived ? { contentChanged: true } : {}) }
   units.splice(index + 1, 0, { ...nextUnit, content: current.content.slice(boundedOffset) })
   return { ...applyEditorBatch(draft, units), activeUnitId: newUnit.id }
 }
@@ -361,6 +407,9 @@ export function mergeEditorUnits(draft: EditorDraft, ids: readonly string[]): Ed
   const merged = {
     ...selected[0]!,
     content: selected.map((unit) => unit.content).filter(Boolean).join('\n\n'),
+    contentLength: undefined,
+    wordCount: undefined,
+    ...(selected[0]!.derived ? { contentChanged: true } : {}),
   }
   return applyEditorBatch(draft, [
     ...draft.units.slice(0, indexes[0]),
@@ -374,8 +423,9 @@ export function undoEditorDraft(draft: EditorDraft): EditorDraft {
   if (!previous) return draft
   return {
     ...draft,
-    units: snapshot(previous.units),
+    units: restoreLoadedBodies(previous.units, draft.baseline),
     tocRuleSelection: selectionSnapshot(previous.tocRuleSelection),
+    rechapterSteps: previous.rechapterSteps,
     activeUnitId: previous.units.some((unit) => unit.id === draft.activeUnitId)
       ? draft.activeUnitId
       : previous.units[0]?.id ?? null,
@@ -390,8 +440,9 @@ export function redoEditorDraft(draft: EditorDraft): EditorDraft {
   if (!next) return draft
   return {
     ...draft,
-    units: snapshot(next.units),
+    units: restoreLoadedBodies(next.units, draft.baseline),
     tocRuleSelection: selectionSnapshot(next.tocRuleSelection),
+    rechapterSteps: next.rechapterSteps,
     activeUnitId: next.units.some((unit) => unit.id === draft.activeUnitId)
       ? draft.activeUnitId
       : next.units[0]?.id ?? null,
@@ -456,7 +507,7 @@ export function getEditorDraftDiff(draft: EditorDraft): EditorUnitDiff[] {
     if (original && current) {
       const levelChanged = (original.level ?? 0) !== (current.level ?? 0)
       const titleChanged = current.titleChanged ?? original.title !== current.title
-      const contentChanged = current.contentChanged ?? original.content !== current.content
+      const contentChanged = current.contentChanged ?? (!current.unloaded && (Boolean(original.unloaded) || original.content !== current.content))
       // Order changed ONLY if relative order among surviving chapters has shifted
       const orderChanged = survivingBeforeOrder.get(id) !== survivingAfterOrder.get(id)
 
@@ -484,6 +535,7 @@ export function discardEditorDraft(draft: EditorDraft): EditorDraft {
     ...draft,
     units: restored,
     tocRuleSelection: selectionSnapshot(draft.baselineTocRuleSelection),
+    rechapterSteps: undefined,
     activeUnitId: restored.some((unit) => unit.id === draft.activeUnitId)
       ? draft.activeUnitId
       : restored[0]?.id ?? null,

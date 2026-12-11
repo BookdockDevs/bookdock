@@ -14,6 +14,8 @@ interface EpubEditorDiffModalProps {
   onClose: () => void
   onSave: () => void
   onDiscard?: () => void
+  onExpandDocument?: (href: string | undefined) => void
+  retryOriginal?: () => void
 }
 
 function documentTitle(diff: EpubEditorDocumentDiff, draft: EpubEditorDraftState): string {
@@ -42,7 +44,7 @@ function tocEntryLabel(entry: { title: string; level: number } | null, other: { 
   return entry.level !== other?.level ? `${entry.title}（层级 ${entry.level}）` : entry.title
 }
 
-export default function EpubEditorDiffModal({ draft, saving, onClose, onSave, onDiscard }: EpubEditorDiffModalProps) {
+export default function EpubEditorDiffModal({ draft, saving, onClose, onSave, onDiscard, onExpandDocument, retryOriginal }: EpubEditorDiffModalProps) {
   const _ = useTranslation()
   const diff = getEpubEditorDiff(draft)
   const [expandedId, setExpandedId] = useState<string | null>(diff.documents[0]?.id ?? null)
@@ -75,7 +77,7 @@ export default function EpubEditorDiffModal({ draft, saving, onClose, onSave, on
                   <button
                     type="button"
                     aria-expanded={isExpanded}
-                    onClick={() => setExpandedId(isExpanded ? null : item.id)}
+                    onClick={() => { setExpandedId(isExpanded ? null : item.id); onExpandDocument?.(isExpanded ? undefined : item.href) }}
                     className="flex w-full items-center justify-between gap-3 bg-stone-50 px-3 py-2.5 text-left text-sm font-medium text-stone-800 dark:bg-stone-900/60 dark:text-stone-200"
                   >
                     <span className="min-w-0 truncate">{title}</span>
@@ -83,7 +85,10 @@ export default function EpubEditorDiffModal({ draft, saving, onClose, onSave, on
                   </button>
                   {isExpanded && (
                     <div className="flex flex-col gap-2 p-3">
-                      {!item.before || !item.after ? (
+                      {item.before?.unloaded ? (
+                        retryOriginal ? <Button variant="secondary" onClick={retryOriginal}>{_('common.retry')}</Button>
+                          : <p role="status" className="text-xs text-stone-500">{_('editor.loadingContent')}</p>
+                      ) : !item.before || !item.after ? (
                         <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                           {item.before && <TextPanel label="原文" tone="red" text={item.textChange?.before ?? '（无可见文字变化）'} />}
                           {item.after && <TextPanel label="修改后" tone="green" text={item.textChange?.after ?? '（无可见文字变化）'} />}

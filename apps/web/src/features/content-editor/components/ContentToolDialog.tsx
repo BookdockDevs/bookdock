@@ -1,4 +1,4 @@
-import type { TocRulePattern, TocRuleRes } from '@bookdock/shared'
+import type { EditorTxtRechapterStep, EditorTxtSparseSaveReq, TocRulePattern, TocRuleRes } from '@bookdock/shared'
 import type { EditorTocRuleSelection, EditorUnit } from '../lib/editor-draft'
 import ContentAppendModal from './ContentAppendModal'
 import ContentRechapterModal from './ContentRechapterModal'
@@ -7,13 +7,14 @@ interface ContentToolDialogProps {
   mode: 'add' | 'rechapter'
   bookId: string
   initialText: string
+  remoteDraft?: EditorTxtSparseSaveReq
   rules: TocRuleRes[]
   customPatterns?: TocRulePattern[]
   existingUnits: readonly EditorUnit[]
   initialRuleId?: string | null
   unitCount: number
   defaultInsertIndex: number
-  onApply: (units: EditorUnit[], insertIndex: number, selection: EditorTocRuleSelection) => void
+  onApply: (units: EditorUnit[], insertIndex: number, selection: EditorTocRuleSelection, step?: EditorTxtRechapterStep) => void
   onClose: () => void
 }
 
@@ -21,6 +22,7 @@ export default function ContentToolDialog({
   mode,
   bookId,
   initialText,
+  remoteDraft,
   rules,
   customPatterns,
   existingUnits,
@@ -50,6 +52,7 @@ export default function ContentToolDialog({
   return (
     <ContentRechapterModal
       initialText={initialText}
+      remoteDraft={remoteDraft ? { bookId, draft: remoteDraft } : undefined}
       rules={rules}
       customPatterns={customPatterns}
       initialRuleId={initialRuleId}

@@ -63,6 +63,30 @@ export const continuousScrollTrimBefore = (views, primaryIndex, scrollStart, max
     return indices
 }
 
+// In scrolled mode, when all mounted sections combined are shorter than the
+// viewport (e.g. a short title-only chapter in single-chapter scroll, or a
+// short book / trailing section in continuous scroll), return the minimum
+// block size for each section so the last section extends to the viewport
+// edge instead of cutting off the page column mid-viewport.
+export const scrolledViewportFloor = (naturalSizes, viewportSize) => {
+    if (!Array.isArray(naturalSizes)) return []
+    const floors = naturalSizes.map(() => 0)
+    if (!Number.isFinite(viewportSize) || viewportSize <= 0 || naturalSizes.length === 0) {
+        return floors
+    }
+    let total = 0
+    for (const size of naturalSizes) {
+        if (Number.isFinite(size) && size > 0) total += size
+    }
+    if (total < viewportSize) {
+        const lastIdx = naturalSizes.length - 1
+        const lastSize = Number.isFinite(naturalSizes[lastIdx]) && naturalSizes[lastIdx] > 0
+            ? naturalSizes[lastIdx] : 0
+        floors[lastIdx] = Math.max(0, viewportSize - (total - lastSize))
+    }
+    return floors
+}
+
 const debounce = (f, wait, immediate) => {
     let timeout
     return (...args) => {
@@ -774,6 +798,9 @@ class View {
     #contentPages = 0
     #cover
     #bgImageSize = null
+    #scrolledContentSize = 0
+    #scrolledNaturalSize = 0
+    #scrolledFloor = 0
     // elements carrying a `duokan-bleed` (detected once, then trusted) and the
     // subset whose top bleed was cancelled because they do not open a section
     #bleeding = new WeakSet()
@@ -1119,6 +1146,9 @@ class View {
         this.#columnCount = columnCount || 1
 
         const doc = this.document
+        this.#scrolledFloor = 0
+        doc.body.style.removeProperty('min-height')
+        doc.body.style.removeProperty('min-width')
         const horizontalColumnGap = columnCount > 1 ? (marginLeft + marginRight) / 4 + gap / 2 : (marginLeft + marginRight) / 2 + gap
         const sidePaddingLeft = columnCount > 1 ? marginLeft / 4 + gap / 4 : marginLeft / 2 + gap / 2
         const sidePaddingRight = columnCount > 1 ? marginRight / 4 + gap / 4 : marginRight / 2 + gap / 2
@@ -1368,7 +1398,7 @@ class View {
                 bodyEl.style.removeProperty('min-width')
             }
             const contentSize = documentElement.getBoundingClientRect()[side]
-            let expandedSize = contentSize
+            let naturalSize = contentSize
             // If the section has a background image, ensure the view is
             // at least as large as the image scaled to fit the cross axis.
             // The image paints at body width (background-size: 100% auto), so
@@ -1388,34 +1418,71 @@ class View {
                     const scaledSize = this.#vertical
                         ? imgW * crossSize / imgH
                         : imgH * crossSize / imgW
-                    expandedSize = Math.max(expandedSize, scaledSize)
+                    naturalSize = Math.max(naturalSize, scaledSize)
                 }
             } else if (this.#bgImageSize) {
                 const viewportSize = (this.#vertical ? this.#layout.width : this.#layout.height) || 0
-                if (viewportSize > 0) expandedSize = Math.max(expandedSize, viewportSize)
+                if (viewportSize > 0) naturalSize = Math.max(naturalSize, viewportSize)
             }
-            this.#iframe.style[side] = `${expandedSize}px`
-            this.#element.style[side] = `${expandedSize}px`
-            // A background image can exceed the text height. The in-document
-            // background paints the body box, so without this the illustration
-            // is cut off at the content height even though the view is tall
-            // enough. Only grows: min-height never shrinks real content, and
-            // re-expands converge because the floor above is cleared first.
-            if (bodyEl && expandedSize > contentSize) {
-                setStyles(bodyEl, this.#vertical
-                    ? { 'min-width': `${expandedSize}px` }
-                    : { 'min-height': `${expandedSize}px` })
-            }
-            if (this.#overlayer) {
-                this.#overlayer.element.style.margin = '0'
-                this.#overlayer.element.style.left = '0'
-                this.#overlayer.element.style.top = '0'
-                this.#overlayer.element.style[side] = `${expandedSize}px`
-                this.#overlayer.element.style[otherSide] = '100%'
-                this.#overlayer.redraw()
-            }
+            this.#scrolledContentSize = contentSize
+            this.#scrolledNaturalSize = naturalSize
+            this.#applyScrolledSize()
         }
         this.onExpand(this.#contentPages !== previousPages)
+    }
+    get scrolledNaturalSize() {
+        if (this.#cover) return (this.#vertical ? this.#layout?.width : this.#layout?.height) || 0
+        return this.#scrolledNaturalSize
+    }
+    setScrolledFloor(floor) {
+        const next = Number.isFinite(floor) && floor > 0 ? floor : 0
+        if (Math.abs(next - this.#scrolledFloor) < 0.5) return
+        this.#scrolledFloor = next
+        if (!this.#column && !this.#cover && this.document?.documentElement) {
+            this.#applyScrolledSize()
+        }
+    }
+    #applyScrolledSize() {
+        const side = this.#vertical ? 'width' : 'height'
+        const otherSide = this.#vertical ? 'height' : 'width'
+        const bodyEl = this.document?.body
+        const expandedSize = Math.max(this.#scrolledNaturalSize, this.#scrolledFloor)
+        this.#iframe.style[side] = `${expandedSize}px`
+        this.#element.style[side] = `${expandedSize}px`
+        // A background image or scrolled viewport floor can exceed the text
+        // height. The in-document background paints the body box, so without
+        // this the page color or illustration is cut off at the content height
+        // even though the view is tall enough. Only grows: min-height never
+        // shrinks real content, and re-expands converge because the floor
+        // above is cleared first.
+        if (bodyEl) {
+            if (expandedSize > this.#scrolledContentSize) {
+                let minSize = expandedSize
+                const computed = this.document.defaultView?.getComputedStyle(bodyEl)
+                if (computed?.boxSizing === 'content-box') {
+                    const extra = this.#vertical
+                        ? parseFloat(computed.paddingLeft) + parseFloat(computed.paddingRight)
+                            + parseFloat(computed.borderLeftWidth) + parseFloat(computed.borderRightWidth)
+                        : parseFloat(computed.paddingTop) + parseFloat(computed.paddingBottom)
+                            + parseFloat(computed.borderTopWidth) + parseFloat(computed.borderBottomWidth)
+                    if (Number.isFinite(extra) && extra > 0) minSize = Math.max(0, expandedSize - extra)
+                }
+                setStyles(bodyEl, this.#vertical
+                    ? { 'min-width': `${minSize}px` }
+                    : { 'min-height': `${minSize}px` })
+            } else {
+                bodyEl.style.removeProperty('min-height')
+                bodyEl.style.removeProperty('min-width')
+            }
+        }
+        if (this.#overlayer) {
+            this.#overlayer.element.style.margin = '0'
+            this.#overlayer.element.style.left = '0'
+            this.#overlayer.element.style.top = '0'
+            this.#overlayer.element.style[side] = `${expandedSize}px`
+            this.#overlayer.element.style[otherSide] = '100%'
+            this.#overlayer.redraw()
+        }
     }
     set overlayer(overlayer) {
         this.#overlayer = overlayer
@@ -2345,6 +2412,7 @@ export class Paginator extends HTMLElement {
         view = new View({
             container: this,
             onExpand: pagesChanged => {
+                if (this.scrolled) this.#syncScrolledViewportFloor()
                 if (pagesChanged && this.pageSurfaceBackgrounds && !this.scrolled) this.#replaceBackground()
                 if (expandHandler) {
                     expandHandler(view)
@@ -2405,6 +2473,20 @@ export class Paginator extends HTMLElement {
         this.#container.removeChild(view.element)
         this.#views.delete(index)
         this.sections[index]?.unload?.()
+        if (this.scrolled) this.#syncScrolledViewportFloor()
+    }
+    #syncScrolledViewportFloor() {
+        if (!this.scrolled) {
+            for (const [, view] of this.#views) view.setScrolledFloor(0)
+            return
+        }
+        const layout = this.#lastLayout
+        const viewportSize = (this.#vertical ? layout?.width : layout?.height) || 0
+        const entries = this.#sortedViews.filter(([i]) => i !== this.#pageBufferLoad?.index)
+        const floors = scrolledViewportFloor(entries.map(([, view]) => view.scrolledNaturalSize), viewportSize)
+        for (let i = 0; i < entries.length; i++) {
+            entries[i][1].setScrolledFloor(floors[i])
+        }
     }
     #destroyAllViews() {
         for (const [index] of this.#views) this.#destroyView(index)
@@ -2888,6 +2970,7 @@ export class Paginator extends HTMLElement {
         for (const [, view] of this.#views) {
             if (view.document) view.render(layout)
         }
+        this.#syncScrolledViewportFloor()
         if (this.pageSurfaceBackgrounds) this.#replaceBackground()
         // Mode-specific reader styles are applied after the flow attribute,
         // so restore the captured text after those styles have reflowed it.

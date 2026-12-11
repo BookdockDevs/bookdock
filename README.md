@@ -64,7 +64,7 @@
 | **本机书籍** | 在浏览器本地保存和阅读 EPUB / TXT 而不上传服务器，离线与未登录也可用，支持统一书架、存储空间查看，以及一键「上传」迁移到服务端私人书库。 |
 | **离线全本缓存** | 为可读的服务端书籍建立浏览器全本缓存，离线继续阅读并记录进度、标注与阅读时长，重连后自动同步；支持更新缓存与清除缓存。 |
 | **浏览器扩展** | 通过独立发布的 Chrome / Edge / Firefox 扩展，在网页上拖拽投送或批量上传书籍到私人书库。 |
-| **书籍信息** | 从内置或个人安装的元数据来源搜索并更新书籍信息和封面。个人来源所需的 API 密钥、站点地址等参数可在设置中配置。 |
+| **书籍信息** | 从内置或个人安装的元数据来源搜索并更新书籍信息和封面，支持在设置中配置来源参数，或基于 [元数据来源模板](https://github.com/BookdockDevs/metadata-source-template) 自行扩展。 |
 | **阅读书源** | 生成「阅读」书源，在支持书源的阅读器中浏览、搜索和阅读书库。 |
 
 ### 阅读与辅助
@@ -93,7 +93,7 @@
 | 功能 | 说明 |
 | :--- | :--- |
 | **共享与交流** | 创建共享书库，管理成员和访问权限，为有权管理的服务端书籍创建免登录下载链接，发表书评并参与讨论。 |
-| **外部 API** | 使用带操作权限的访问令牌查询和更新书库，以及读取个人阅读档案。 |
+| **外部 API** | 使用带操作权限的访问令牌查询和更新书库、读取个人阅读档案，并可配合 [Agent Skill](https://github.com/BookdockDevs/bookdock-skill) 接入 AI 助手。 |
 | **部署与管理** | 使用 Docker 自托管，管理账户、注册和游客访问，并在应用内更新。 |
 
 ## 快速部署
@@ -131,9 +131,15 @@ docker compose up -d
 - **数据备份**：书库文件、数据库与配置均保存在挂载目录 `./data` 中，升级或迁移前备份该目录即可。
 - **进阶配置**：端口、日志级别及其他环境变量说明可参考 [docker-compose.yml](./docker-compose.yml) 与 [架构文档](./docs/architecture.md)。
 
+## 生态与扩展
+
+- **[浏览器扩展](./apps/extension/README.md)**：Chrome / Edge / Firefox 独立扩展，支持网页拖拽与批量推送书籍。
+- **[书坞 Agent Skill](https://github.com/BookdockDevs/bookdock-skill)**：接入 AI Agent，通过对话检索、上传、整理书籍及查看阅读记录。
+- **[元数据来源模板](https://github.com/BookdockDevs/metadata-source-template)**：用于编写自定义个人书籍元数据来源的 GitHub 模板仓库。
+
 ## 文档与本地开发
 
-- [文档索引](./docs/README.md) · [架构设计](./docs/architecture.md) · [更新日志](./CHANGELOG.md) · [浏览器扩展说明](./apps/extension/README.md)
+- [文档索引](./docs/README.md) · [架构设计](./docs/architecture.md) · [更新日志](./CHANGELOG.md)
 
 本地开发需要 Node.js 22+ 与 pnpm：
 

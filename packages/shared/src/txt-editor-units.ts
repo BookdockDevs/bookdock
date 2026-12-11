@@ -1,8 +1,8 @@
-import type { EditorUnit } from './editor-draft'
+import type { EditorTxtSaveReq } from './contract'
 
-export function createUnits(source: string, chapters: Array<{ id: string; title: string; level: number; startOffset: number; endOffset: number; contentStartOffset?: number }>): EditorUnit[] {
+export function createTxtEditorUnits(source: string, chapters: readonly { id: string; title: string; level: number; startOffset: number; endOffset: number; contentStartOffset?: number }[]): EditorTxtSaveReq['chapters'] {
   if (chapters.length === 0) return [{ id: 'body', title: '正文', content: source, level: 0 }]
-  const units: EditorUnit[] = []
+  const units: EditorTxtSaveReq['chapters'] = []
   let cursor = 0
   for (const chapter of chapters) {
     const start = Math.max(cursor, Math.min(chapter.startOffset, source.length))

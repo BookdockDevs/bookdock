@@ -1,8 +1,8 @@
 import type { QueryClient } from '@tanstack/react-query'
 
-import type { ClientLibraryDetailView, EditorEpubLoadRes } from '@bookdock/shared'
+import type { ClientLibraryDetailView, EditorEpubDocumentRes, EditorEpubOutlineRes, EditorTxtBodiesReq, EditorTxtBodiesRes, EditorTxtOutlineRes, EditorTxtRechapterPreviewReq, EditorTxtRechapterPreviewRes } from '@bookdock/shared'
 
-import { apiGet, BASE_URL } from '@/api/client'
+import { apiGet, apiPost } from '@/api/client'
 import { withReveal } from '@/lib/reveal-hidden'
 import { getAuthSessionRevision } from '@/stores/auth.store'
 
@@ -21,22 +21,41 @@ export function editorEpubPath(bookId: string, target?: ManagedEditorTarget): st
 }
 
 export function remoteEditorTxtSourceKey(bookId: string, revisionId: string | null | undefined, epoch: number) {
-  return ['content-editor', bookId, 'txt-source', revisionId, epoch]
+  return ['content-editor', bookId, 'txt-outline', revisionId, epoch]
 }
 
 export function remoteEditorEpubSourceKey(bookId: string, revisionId: string | null | undefined, target: ManagedEditorTarget | undefined, epoch: number) {
   return ['content-editor', 'epub-source', bookId, revisionId, target?.versionLinkId, epoch]
 }
 
-export async function fetchEditorTxtSource(book: EditorBookIdentity, signal?: AbortSignal): Promise<string> {
-  const url = withReveal(`${BASE_URL}/books/${encodeURIComponent(book.id)}/content?revisionId=${encodeURIComponent(book.revisionId ?? '')}`)
-  const response = await fetch(url, { credentials: 'include', signal })
-  if (!response.ok) throw new Error('Book content could not be loaded')
-  return response.text()
+export async function fetchEditorTxtSource(book: EditorBookIdentity, signal?: AbortSignal): Promise<EditorTxtOutlineRes> {
+  const { data } = await apiGet<{ data: EditorTxtOutlineRes }>(withReveal(`/books/${encodeURIComponent(book.id)}/editor-content?${new URLSearchParams({ revisionId: book.revisionId ?? '' })}`), signal)
+  if (data.revisionId !== book.revisionId) throw new Error('TXT revision changed')
+  return data
 }
 
-export function fetchEditorEpubSource(bookId: string, target?: ManagedEditorTarget, signal?: AbortSignal) {
-  return apiGet<{ data: EditorEpubLoadRes }>(editorEpubPath(bookId, target), signal)
+export async function fetchEditorTxtBodies(bookId: string, request: EditorTxtBodiesReq, signal?: AbortSignal): Promise<EditorTxtBodiesRes['units']> {
+  const epoch = getAuthSessionRevision()
+  const { data } = await apiPost<{ data: EditorTxtBodiesRes }>(withReveal(`/books/${encodeURIComponent(bookId)}/editor-txt-bodies`), request, signal)
+  if (getAuthSessionRevision() !== epoch) throw new DOMException('Editor account changed', 'AbortError')
+  if (data.revisionId !== request.revisionId) throw new Error('TXT revision changed')
+  return data.units
+}
+
+export async function fetchEditorTxtRechapterPreview(bookId: string, request: EditorTxtRechapterPreviewReq, signal?: AbortSignal): Promise<EditorTxtRechapterPreviewRes> {
+  const epoch = getAuthSessionRevision()
+  const { data } = await apiPost<{ data: EditorTxtRechapterPreviewRes }>(withReveal(`/books/${encodeURIComponent(bookId)}/editor-txt-rechapter-preview`), request, signal)
+  if (getAuthSessionRevision() !== epoch) throw new DOMException('Editor account changed', 'AbortError')
+  if (data.revisionId !== request.baseRevisionId) throw new Error('TXT revision changed')
+  return data
+}
+
+export function fetchEditorEpubSource(bookId: string, revisionId: string, target?: ManagedEditorTarget, signal?: AbortSignal) {
+  return apiGet<{ data: EditorEpubOutlineRes }>(`${editorEpubPath(bookId, target)}?${new URLSearchParams({ revisionId })}`, signal)
+}
+
+export function fetchEditorEpubDocument(bookId: string, revisionId: string, href: string, target?: ManagedEditorTarget, signal?: AbortSignal) {
+  return apiGet<{ data: EditorEpubDocumentRes }>(`${editorEpubPath(bookId, target)}?${new URLSearchParams({ revisionId, href })}`, signal)
 }
 
 export function preloadEditorRouteModule(): void {
@@ -67,9 +86,10 @@ export function warmEditorEntry(queryClient: QueryClient | undefined, { bookId, 
     return
   }
   if (book.format === 'epub') {
+    const revisionId = book.revisionId
     void queryClient.prefetchQuery({
-      queryKey: remoteEditorEpubSourceKey(bookId, book.revisionId, target, epoch),
-      queryFn: () => fetchEditorEpubSource(bookId, target),
+      queryKey: remoteEditorEpubSourceKey(bookId, revisionId, target, epoch),
+      queryFn: ({ signal }) => fetchEditorEpubSource(bookId, revisionId, target, signal),
     })
   }
 }

@@ -26,7 +26,7 @@ describe('warmEditorEntry', () => {
   beforeEach(() => {
     mocks.epoch = 7
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    fetchMock = vi.fn(async () => new Response('整本正文'))
+    fetchMock = vi.fn(async () => Response.json({ data: { revisionId: 'rev-1', units: [] } }))
     vi.stubGlobal('fetch', fetchMock)
   })
 
@@ -35,13 +35,13 @@ describe('warmEditorEntry', () => {
     queryClient.clear()
   })
 
-  it('loads the txt source for the revision the opening surface already cached', async () => {
+  it('prefetches only the TXT outline of the revision the opening surface already cached', async () => {
     seedBook(queryClient, { id: 'book-1', format: 'txt', revisionId: 'rev-1' })
     warmEditorEntry(queryClient, { bookId: 'book-1' })
 
-    await waitFor(() => expect(queryClient.getQueryData(remoteEditorTxtSourceKey('book-1', 'rev-1', 7))).toBe('整本正文'))
+    await waitFor(() => expect(queryClient.getQueryData(remoteEditorTxtSourceKey('book-1', 'rev-1', 7))).toEqual({ revisionId: 'rev-1', units: [] }))
     expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(String(fetchMock.mock.calls[0]![0])).toContain('/books/book-1/content')
+    expect(String(fetchMock.mock.calls[0]![0])).toContain('/books/book-1/editor-content?revisionId=rev-1')
   })
 
   it('does nothing without a cached detail, so an unopened book is never downloaded', async () => {

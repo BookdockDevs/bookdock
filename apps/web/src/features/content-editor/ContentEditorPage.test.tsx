@@ -1,14 +1,16 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { createTxtEditorUnits } from '@bookdock/shared'
 
 import i18n from '@/i18n/i18n'
 import { useToastStore } from '@/stores/toast.store'
 
 import ContentEditorPage from './ContentEditorPage'
-import { createUnits } from './lib/create-editor-units'
 
-const mocks = vi.hoisted(() => ({ save: vi.fn(), clear: vi.fn(), bookRevision: 'rev-1', pending: false, multiChapter: false, sourcePending: false }))
+const mocks = vi.hoisted(() => ({ save: vi.fn(), clear: vi.fn(), bookRevision: 'rev-1', pending: false, multiChapter: false, sourcePending: false, remote: false, requestedBodies: new Set<string>() }))
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children: ReactNode }) => <a href="/books/book-1">{children}</a>,
@@ -31,7 +33,18 @@ vi.mock('./hooks/useEditorContent', () => ({
   },
   useEditorTxtSource: () => mocks.sourcePending
     ? { data: undefined, isPending: true }
+    : mocks.remote ? { data: { revisionId: mocks.bookRevision, units: [
+      { id: 'chapter-1', title: '第一章', level: 1, contentLength: 3, wordCount: 3 },
+      { id: 'chapter-2', title: '第二章', level: 1, contentLength: 3, wordCount: 3 },
+    ] } }
     : { data: mocks.multiChapter ? '第一章\n\n正文一\n\n第二章\n\n正文二\n\n第三章\n\n正文三' : '第一章\n\n正文' },
+  useEditorTxtBody: (_bookId: string, _revisionId: string, id?: string) => {
+    if (mocks.remote && id) {
+      mocks.requestedBodies.add(id)
+      return { data: { id, content: id === 'chapter-1' ? '正文一' : '正文二' } }
+    }
+    return { data: undefined }
+  },
   useSaveEditorTxt: (_id: string, _target: unknown, clearSavedDraft: () => Promise<boolean>) => ({
     mutateAsync: async (input: unknown) => {
       const result = await mocks.save(input)
@@ -76,12 +89,30 @@ describe('ContentEditorPage', () => {
   })
 
   it('paints the chapter list while the book text is still loading', async () => {
+    mocks.remote = false
     mocks.sourcePending = true
     render(<ContentEditorPage />)
 
     expect(await screen.findByText('第一章')).toBeInTheDocument()
     expect(screen.getByText('正在载入编辑内容…')).toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: '章节正文' })).not.toBeInTheDocument()
+  })
+
+  it('loads one remote TXT body and saves an explicit clear without uploading the other chapter', async () => {
+    mocks.remote = true
+    mocks.requestedBodies.clear()
+    try {
+      render(<ContentEditorPage />)
+      const body = await screen.findByRole('textbox', { name: '章节正文' })
+      expect(body).toHaveValue('正文一')
+      expect([...mocks.requestedBodies]).toEqual(['chapter-1'])
+      fireEvent.change(body, { target: { value: '' } })
+      fireEvent.click(screen.getByRole('button', { name: '保存' }))
+      await waitFor(() => expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ baseRevisionId: 'rev-1', chapters: [
+        { id: 'chapter-1', title: '第一章', level: 1, content: '' },
+        { id: 'chapter-2', title: '第二章', level: 1 },
+      ] })))
+    } finally { mocks.remote = false }
   })
 
   it('keeps text changes in one draft, supports undo, and saves against the opened revision', async () => {
@@ -205,7 +236,7 @@ describe('ContentEditorPage', () => {
   it('does not turn inter-chapter whitespace into a new draft chapter', () => {
     const source = '第一章\n\n正文一\n\n第二章\n\n正文二'
     const secondStart = source.indexOf('第二章')
-    const units = createUnits(source, [
+    const units = createTxtEditorUnits(source, [
       { id: 'ch-1', title: '第一章', level: 1, startOffset: 0, contentStartOffset: 5, endOffset: source.indexOf('\n\n第二章') },
       { id: 'ch-2', title: '第二章', level: 1, startOffset: secondStart, contentStartOffset: secondStart + 5, endOffset: source.length },
     ])
@@ -251,7 +282,7 @@ describe('ContentEditorPage', () => {
   })
 
   it('reopens content tools with the TOC rule selection already applied to the draft', async () => {
-    render(<ContentEditorPage />)
+    render(<QueryClientProvider client={new QueryClient()}><ContentEditorPage /></QueryClientProvider>)
     await screen.findByRole('textbox', { name: '章节正文' })
     fireEvent.click(screen.getByRole('button', { name: '更换目录规则' }))
     fireEvent.click(screen.getByLabelText('新建目录规则'))

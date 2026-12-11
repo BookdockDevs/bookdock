@@ -168,16 +168,18 @@ export function getEpubEditorDiff(draft: EpubEditorDraftState, includeText = tru
   const documentIds = [...baselineDocIds, ...currentDocIds.filter((id) => !baselineDocuments.has(id))]
   const documents = documentIds.flatMap((id) => {
     const before = baselineDocuments.get(id) ?? null
-    const after = currentDocuments.get(id) ?? null
-    if (before && after ? normalizeEpubLineEndings(before.content) === normalizeEpubLineEndings(after.content) : before === after) return []
-    const beforeText = includeText ? visibleText(before) : ''
-    const afterText = includeText ? visibleText(after) : ''
+    const current = currentDocuments.get(id) ?? null
+    const after = current?.unloaded ? before ?? current : current
+    if (before && after ? before === after || (!before.unloaded && !after.unloaded && normalizeEpubLineEndings(before.content) === normalizeEpubLineEndings(after.content)) : before === after) return []
+    const hasText = includeText && !before?.unloaded && !after?.unloaded
+    const beforeText = hasText ? visibleText(before) : ''
+    const afterText = hasText ? visibleText(after) : ''
     return [{
       id,
       href: after?.href ?? before!.href,
       before,
       after,
-      textChange: !includeText || beforeText === afterText ? null : localTextChange(beforeText, afterText),
+      textChange: !hasText || beforeText === afterText ? null : localTextChange(beforeText, afterText),
     }]
   })
 

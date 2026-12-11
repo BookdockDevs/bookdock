@@ -2149,6 +2149,47 @@ export interface EditorTxtSaveReq {
   tocRuleSelection?: { ruleId: string | null; patterns: TocRulePattern[] | null; label: string | null; auto: boolean }
 }
 
+export interface EditorTxtSparseSaveReq extends Omit<EditorTxtSaveReq, 'chapters'> {
+  chapters: Array<Omit<EditorTxtSaveReq['chapters'][number], 'content'> & { content?: string }>
+  rechapterSteps?: EditorTxtRechapterStep[]
+}
+
+export interface EditorTxtRechapterStep {
+  id: string
+  chapters: EditorTxtSparseSaveReq['chapters']
+  patterns: TocRulePattern[] | null
+  singleTitle: string
+  excludedIds: string[]
+}
+
+export interface EditorTxtRechapterPreviewReq extends EditorTxtSparseSaveReq {
+  previewId: string
+  selection: NonNullable<EditorTxtSaveReq['tocRuleSelection']>
+  singleTitle: string
+}
+
+export interface EditorTxtRechapterPreviewRes extends EditorTxtOutlineRes {
+  patterns: TocRulePattern[] | null
+  selection: NonNullable<EditorTxtSaveReq['tocRuleSelection']>
+  fallback: boolean
+}
+
+export interface EditorTxtOutlineRes {
+  revisionId: string
+  units: Array<{ id: string; title: string; level: number; contentLength: number; wordCount: number }>
+}
+
+export interface EditorTxtBodiesReq {
+  revisionId: string
+  unitIds: string[]
+  rechapterSteps?: EditorTxtRechapterStep[]
+}
+
+export interface EditorTxtBodiesRes {
+  revisionId: string
+  units: Array<{ id: string; content: string }>
+}
+
 export interface EditorEpubSaveReq {
   baseRevisionId: string
   documents: Array<{ href: string; content: string }>
@@ -2165,6 +2206,16 @@ export interface EditorEpubLoadRes {
   documents: Array<{ href: string; content: string }>
   tocEntries: Array<{ href: string; title: string; level: number }>
   spineOrder: string[]
+}
+
+export interface EditorEpubOutlineRes extends Omit<EditorEpubLoadRes, 'documents'> {
+  documents: Array<{ href: string }>
+}
+
+export interface EditorEpubDocumentRes {
+  revisionId: string
+  href: string
+  content: string
 }
 
 export interface EditorTxtSaveRes {

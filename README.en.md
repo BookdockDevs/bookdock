@@ -64,7 +64,7 @@ Organize EPUB and TXT books, read them online, and keep your highlights, notes, 
 | **Device books** | Save and read EPUB and TXT books locally in your browser without uploading to the server, with offline/signed-out support, device storage overview, and a one-click **Upload** migration into your private server library. |
 | **Offline full-book cache** | Cache a readable server book in the browser to keep reading and recording progress, annotations and reading time offline; queued writes sync on reconnect, with explicit cache update and clear actions. |
 | **Browser extension** | Deliver EPUB and TXT files from any ordinary web page or upload tab via standalone Chrome/Edge and Firefox release packages. |
-| **Book metadata** | Search built-in or personally installed sources to update book information and covers. Configure source settings such as API keys and site URLs in Settings. |
+| **Book metadata** | Search built-in or personally installed sources to update book information and covers. Configure source settings in Settings, or build your own with the [metadata source template](https://github.com/BookdockDevs/metadata-source-template). |
 | **Legado book source** | Generate a book source to browse, search, and read your library in readers that support it. |
 
 ### Reading & Tools
@@ -93,7 +93,7 @@ Organize EPUB and TXT books, read them online, and keep your highlights, notes, 
 | Feature | Description |
 | :--- | :--- |
 | **Sharing and discussion** | Create shared libraries, manage membership and access, share managed server books with download links, write reviews, and join discussions. |
-| **External API** | Use scoped access tokens to query and update libraries and read personal reading archives. |
+| **External API** | Use scoped access tokens to query and update libraries, read personal reading archives, or connect an AI assistant via the [Agent Skill](https://github.com/BookdockDevs/bookdock-skill). |
 | **Deployment and administration** | Self-host with Docker, manage accounts, registration, and guest access, and update from within the app. |
 
 ## Quick start
@@ -131,9 +131,15 @@ Open [http://localhost:18423](http://localhost:18423) and follow the setup scree
 - **Backups**: Books, database files, and instance data live under `./data`. Back up this directory before upgrading or migrating.
 - **Configuration**: See [docker-compose.yml](./docker-compose.yml) and [the architecture guide](./docs/architecture.md) for optional environment variables.
 
+## Ecosystem
+
+- **[Browser extension](./apps/extension/README.md)**: Standalone Chrome, Edge, and Firefox extension for dragging or batch-pushing books from web pages.
+- **[Bookdock Agent Skill](https://github.com/BookdockDevs/bookdock-skill)**: Connect an AI agent to search, upload, organize, and share books or inspect reading records in chat.
+- **[Metadata source template](https://github.com/BookdockDevs/metadata-source-template)**: GitHub template repository for building custom personal book metadata sources.
+
 ## Documentation & Development
 
-- [Docs index](./docs/README.md) · [Architecture](./docs/architecture.md) · [Changelog](./CHANGELOG.md) · [Browser extension guide](./apps/extension/README.md)
+- [Docs index](./docs/README.md) · [Architecture](./docs/architecture.md) · [Changelog](./CHANGELOG.md)
 
 Local development requires Node.js 22+ and pnpm:
 

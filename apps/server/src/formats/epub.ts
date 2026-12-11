@@ -856,6 +856,14 @@ export async function loadEpubSpineMarkup(buffer: Buffer): Promise<{ href: strin
 
 /** Same as `loadEpubSpineMarkup` for callers that already opened the archive. */
 export async function loadEpubSpineMarkupFromZip(zip: JSZip): Promise<{ href: string; markup: string; coverPage: boolean }[]> {
+  const sections: { href: string; markup: string; coverPage: boolean }[] = []
+  for (const { href, readMarkup, coverPage } of await describeEpubSpineFromZip(zip)) {
+    sections.push({ href, markup: await readMarkup(), coverPage })
+  }
+  return sections
+}
+
+export async function describeEpubSpineFromZip(zip: JSZip) {
   const findFile = createArchiveFileLookup(zip)
   const container = findFile('META-INF/container.xml')
   if (!container) throw new Error('Missing EPUB container')
@@ -878,7 +886,7 @@ export async function loadEpubSpineMarkupFromZip(zip: JSZip): Promise<{ href: st
   const coverPaths = new Set(elementsByLocalName(opf, 'reference')
     .filter((reference) => (getAttribute(reference, 'type') ?? '').toLowerCase() === 'cover')
     .map((reference) => joinPath(opfPath, getAttribute(reference, 'href') ?? '')))
-  const sections: { href: string; markup: string; coverPage: boolean }[] = []
+  const sections: { href: string; readMarkup: () => Promise<string>; coverPage: boolean }[] = []
   const visited = new Set<string>()
   for (const itemref of elementsByLocalName(opf, 'itemref')) {
     const item = manifest.get(getAttribute(itemref, 'idref') ?? '')
@@ -886,7 +894,7 @@ export async function loadEpubSpineMarkupFromZip(zip: JSZip): Promise<{ href: st
     visited.add(item.href)
     const file = findFile(item.href)
     if (!file) throw new Error('Missing EPUB spine document')
-    sections.push({ href: item.href, markup: await readArchiveText(file), coverPage: coverPaths.has(item.href) })
+    sections.push({ href: item.href, readMarkup: () => readArchiveText(file), coverPage: coverPaths.has(item.href) })
   }
   return sections
 }

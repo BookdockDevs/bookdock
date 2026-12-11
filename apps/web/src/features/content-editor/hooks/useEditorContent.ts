@@ -1,10 +1,9 @@
 import { useEffect, useMemo } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import type { BookDetailRes, ClientLibraryDetailView, EditorAccessRes, EditorEpubSaveReq, EditorTxtDecodeRes, EditorTxtSaveReq, EditorTxtSaveRes } from '@bookdock/shared'
+import type { BookDetailRes, ClientLibraryDetailView, EditorAccessRes, EditorEpubLoadRes, EditorEpubOutlineRes, EditorEpubSaveReq, EditorTxtDecodeRes, EditorTxtOutlineRes, EditorTxtRechapterStep, EditorTxtSaveReq, EditorTxtSaveRes, EditorTxtSparseSaveReq } from '@bookdock/shared'
 
 import { apiGet, apiPut, apiUpload } from '@/api/client'
-import { useBookChapters } from '@/api/hooks/useBookChapters'
 import { useBook } from '@/features/library/hooks'
 import { useLocalCatalog } from '@/features/reading-data/catalog-source-context'
 import { getAuthSessionRevision, useAuthStore } from '@/stores/auth.store'
@@ -14,8 +13,10 @@ import type { EditorPublicationSource } from '../lib/editor-publication-source'
 import { editorSourceRevision } from '../lib/editor-publication-source'
 import {
   editorEpubPath,
+  fetchEditorEpubDocument,
   fetchEditorEpubSource,
   fetchEditorTxtSource,
+  fetchEditorTxtBodies,
   remoteEditorEpubSourceKey,
   remoteEditorTxtSourceKey,
   type ManagedEditorTarget,
@@ -49,14 +50,14 @@ export function decodeEditorTxtFile(bookId: string, file: File) {
 }
 
 export function useSaveEditorTxt(bookId: string, target: ManagedEditorTarget | undefined, clearSavedDraft: () => Promise<boolean>) {
-  return useSaveEditorContent<EditorTxtSaveReq>('txt', bookId, target, clearSavedDraft)
+  return useSaveEditorContent<EditorTxtSparseSaveReq>('txt', bookId, target, clearSavedDraft)
 }
 
 export function useSaveEditorEpub(bookId: string, target: ManagedEditorTarget | undefined, clearSavedDraft: () => Promise<boolean>) {
   return useSaveEditorContent<EditorEpubSaveReq>('epub', bookId, target, clearSavedDraft)
 }
 
-function useSaveEditorContent<T extends EditorTxtSaveReq | EditorEpubSaveReq>(
+function useSaveEditorContent<T extends EditorTxtSparseSaveReq | EditorEpubSaveReq>(
   format: 'txt' | 'epub', bookId: string, target: ManagedEditorTarget | undefined, clearSavedDraft: () => Promise<boolean>,
 ) {
   const queryClient = useQueryClient()
@@ -129,21 +130,37 @@ export function useEditorEpubSource(bookId: string, revisionId: string | null | 
       ? ['content-editor', 'epub-source', `local:${JSON.stringify(local.scope)}:${bookId}`, revisionId]
       : remoteEditorEpubSourceKey(bookId, revisionId, target, epoch),
     networkMode: local ? 'always' : 'online',
-    queryFn: async ({ signal }) => {
+    queryFn: async ({ signal }): Promise<{ data: EditorEpubLoadRes | EditorEpubOutlineRes }> => {
       if (local) return local.operations.readEpubSource({ scope: local.scope, bookId }, revisionId!, signal)
       if (getAuthSessionRevision() !== epoch) throw new DOMException('Editor account changed', 'AbortError')
-      const result = await fetchEditorEpubSource(bookId, target, signal)
+      const result = await fetchEditorEpubSource(bookId, revisionId!, target, signal)
       if (getAuthSessionRevision() !== epoch) throw new DOMException('Editor account changed', 'AbortError')
+      if (result.data.revisionId !== revisionId) throw new Error('EPUB revision changed')
       return result
     },
     enabled: enabled && Boolean(revisionId),
   })
 }
 
+export function useEditorEpubDocument(bookId: string | undefined, revisionId: string | undefined, href: string | undefined, target?: ManagedEditorTarget) {
+  const epoch = getAuthSessionRevision()
+  return useQuery({
+    queryKey: ['content-editor', 'epub-document', bookId, revisionId, target, epoch, href],
+    enabled: Boolean(bookId && revisionId && href),
+    staleTime: Infinity,
+    queryFn: async ({ signal }) => {
+      if (getAuthSessionRevision() !== epoch) throw new DOMException('Editor account changed', 'AbortError')
+      const { data } = await fetchEditorEpubDocument(bookId!, revisionId!, href!, target, signal)
+      if (getAuthSessionRevision() !== epoch) throw new DOMException('Editor account changed', 'AbortError')
+      if (data.revisionId !== revisionId || data.href !== href) throw new Error('EPUB document changed')
+      return data.content
+    },
+  })
+}
+
 export function useEditorChapters(bookId: string, enabled: boolean, revisionId?: string | null) {
   const local = useLocalCatalog()
-  const remote = useBookChapters(bookId, enabled && !local)
-  const device = useQuery({
+  return useQuery({
     queryKey: ['content-editor', local ? `local:${JSON.stringify(local.scope)}:${bookId}` : null, 'txt-chapters', revisionId],
     networkMode: 'always', enabled: Boolean(local && enabled && revisionId),
     queryFn: async () => {
@@ -152,7 +169,6 @@ export function useEditorChapters(bookId: string, enabled: boolean, revisionId?:
       return { data: entry.book.textSource.chapters.map((chapter, index) => ({ ...chapter, id: `ch-${index}-${chapter.startOffset}` })) }
     },
   })
-  return local ? device : remote
 }
 
 export function useEditorTxtSource(book: ClientLibraryDetailView | undefined) {
@@ -163,7 +179,7 @@ export function useEditorTxtSource(book: ClientLibraryDetailView | undefined) {
       ? ['content-editor', `local:${JSON.stringify(local.scope)}:${book?.id}`, 'txt-source', book?.revisionId]
       : remoteEditorTxtSourceKey(book?.id ?? '', book?.revisionId, epoch),
     networkMode: local ? 'always' : 'online',
-    queryFn: async ({ signal }) => {
+    queryFn: async ({ signal }): Promise<string | EditorTxtOutlineRes> => {
       if (!book) throw new Error('Book content is unavailable')
       if (local) return local.operations.readTxtSource({ scope: local.scope, bookId: book.id }, book.revisionId!, signal)
       if (getAuthSessionRevision() !== epoch) throw new DOMException('Editor account changed', 'AbortError')
@@ -172,6 +188,19 @@ export function useEditorTxtSource(book: ClientLibraryDetailView | undefined) {
       return text
     },
     enabled: Boolean(book?.format === 'txt'),
+  })
+}
+
+export function useEditorTxtBody(bookId: string, revisionId: string | null, unitId: string | undefined, rechapterSteps?: EditorTxtRechapterStep[]) {
+  const epoch = getAuthSessionRevision()
+  return useQuery({
+    queryKey: ['content-editor', bookId, 'txt-body', revisionId, epoch, unitId, rechapterSteps?.map(({ id }) => id)],
+    enabled: Boolean(revisionId && unitId), staleTime: Infinity,
+    queryFn: async ({ signal }) => {
+      const [unit] = await fetchEditorTxtBodies(bookId, { revisionId: revisionId!, unitIds: [unitId!], rechapterSteps }, signal)
+      if (unit?.id !== unitId) throw new Error('TXT chapter body is unavailable')
+      return unit
+    },
   })
 }
 

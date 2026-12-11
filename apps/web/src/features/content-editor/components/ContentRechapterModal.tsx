@@ -1,9 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
+
+import { useQuery } from '@tanstack/react-query'
 import {
+  countWords,
   normalizeTxtText,
   pickTxtTocRule,
   type TocRulePattern,
   type TocRuleRes,
+  type EditorTxtRechapterStep,
+  type EditorTxtSparseSaveReq,
 } from '@bookdock/shared'
 
 import { Button } from '@/components/ui/Button'
@@ -12,6 +17,7 @@ import TocRuleFormModal from '@/features/settings/components/TocRuleFormModal'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import type { EditorTocRuleSelection, EditorUnit } from '../lib/editor-draft'
+import { fetchEditorTxtRechapterPreview } from '../lib/editor-entry-prefetch'
 import { previewTextChapters } from '../lib/text-tools'
 
 type RuleEditorState =
@@ -22,16 +28,18 @@ type RuleEditorState =
 
 interface ContentRechapterModalProps {
   initialText: string
+  remoteDraft?: { bookId: string; draft: EditorTxtSparseSaveReq }
   rules: TocRuleRes[]
   customPatterns?: TocRulePattern[]
   initialRuleId?: string | null
   unitCount: number
-  onApply: (units: EditorUnit[], insertIndex: number, selection: EditorTocRuleSelection) => void
+  onApply: (units: EditorUnit[], insertIndex: number, selection: EditorTocRuleSelection, step?: EditorTxtRechapterStep) => void
   onClose: () => void
 }
 
 export default function ContentRechapterModal({
   initialText,
+  remoteDraft,
   rules,
   customPatterns,
   initialRuleId,
@@ -40,6 +48,8 @@ export default function ContentRechapterModal({
   onClose,
 }: ContentRechapterModalProps) {
   const _ = useTranslation()
+  const [remote] = useState(remoteDraft)
+  const [previewId] = useState(() => globalThis.crypto.randomUUID())
 
   const [savedRuleOverrides, setSavedRuleOverrides] = useState<Record<string, TocRuleRes>>({})
   const mergedRules = useMemo(() => {
@@ -72,16 +82,38 @@ export default function ContentRechapterModal({
   const normalizedText = useMemo(() => normalizeTxtText(initialText), [initialText])
   const autoRule = useMemo(() => (validRules.length > 0 ? pickTxtTocRule(validRules, normalizedText) : undefined), [normalizedText, validRules])
   const autoRuleObj = useMemo(() => mergedRules.find((r) => r.id === autoRule?.id), [autoRule, mergedRules])
+  const namedRule = mergedRules.find((rule) => rule.id === selectedTarget)
+  const singleTitle = _('editor.singleChapterTitle') || '全书正文'
+  const requestedSelection = {
+    ruleId: selectedTarget === 'custom' ? 'custom' : namedRule?.id ?? null,
+    patterns: selectedTarget === 'custom' ? (activeCustomPatterns.length ? activeCustomPatterns : null) : namedRule?.patterns ?? null,
+    label: selectedTarget === 'custom' ? _('library.tocRuleCustom') : namedRule?.name ?? null,
+    auto: selectedTarget === 'auto',
+  }
+  const remotePreview = useQuery({
+    queryKey: ['editor-rechapter-preview', previewId, requestedSelection, singleTitle],
+    enabled: Boolean(remote), retry: false, gcTime: 0, staleTime: Infinity,
+    queryFn: ({ signal }) => fetchEditorTxtRechapterPreview(remote!.bookId, { ...remote!.draft, previewId, singleTitle, selection: requestedSelection }, signal),
+  })
+  const autoRuleName = remote ? (requestedSelection.auto ? remotePreview.data?.selection.label : null) : autoRuleObj?.name
 
   // Reset exclusions on target change
   useEffect(() => {
     setExcludedChapterIds([])
-  }, [selectedTarget])
+  }, [selectedTarget, activeCustomPatterns])
 
   // Compute live chapter preview for selected rule
-  const { previewChapters, levelCounts, isFallback } = useMemo(() => {
+  const { previewChapters, levelCounts } = useMemo(() => {
+    if (remote) {
+      const result = remotePreview.data
+      const counts: Record<number, number> = {}
+      const chapters: EditorUnit[] = (result?.units ?? []).map((unit) => {
+        counts[unit.level + 1] = (counts[unit.level + 1] ?? 0) + 1
+        return { ...unit, content: '', unloaded: true, derived: true }
+      })
+      return { previewChapters: chapters, levelCounts: counts }
+    }
     let patternsToUse: TocRulePattern[] = []
-    let fallback = false
 
     if (selectedTarget === 'custom') {
       patternsToUse = activeCustomPatterns
@@ -89,7 +121,6 @@ export default function ContentRechapterModal({
       if (autoRule && autoRule.patterns.length > 0) {
         patternsToUse = [...autoRule.patterns] as TocRulePattern[]
       } else {
-        fallback = true
         patternsToUse = [{ level: 1, regex: '^第.+章', replacement: null, enabled: true }]
       }
     } else {
@@ -105,7 +136,6 @@ export default function ContentRechapterModal({
           { id: 'single-chapter', title: _('editor.singleChapterTitle') || '全书正文', content: initialText, level: 0 },
         ],
         levelCounts: { 1: 1 },
-        isFallback: false,
       }
     }
 
@@ -119,9 +149,8 @@ export default function ContentRechapterModal({
     return {
       previewChapters: rawChapters,
       levelCounts: counts,
-      isFallback: fallback,
     }
-  }, [activeCustomPatterns, autoRule, initialText, mergedRules, selectedTarget, _])
+  }, [activeCustomPatterns, autoRule, initialText, mergedRules, remote, remotePreview.data, selectedTarget, _])
 
   // Level counts after user exclusions
   const displayedStats = useMemo(() => {
@@ -157,7 +186,10 @@ export default function ContentRechapterModal({
       if (isExcluded) {
         if (finalUnits.length > 0) {
           const last = finalUnits[finalUnits.length - 1]!
-          last.content = `${last.content}\n\n${ch.title}\n\n${ch.content}`
+          if (remote) {
+            last.contentLength = (last.contentLength ?? 0) + ch.title.length + (ch.contentLength ?? 0) + 4
+            last.wordCount = (last.wordCount ?? 0) + countWords(ch.title) + (ch.wordCount ?? 0)
+          } else last.content = `${last.content}\n\n${ch.title}\n\n${ch.content}`
         }
       } else {
         finalUnits.push({ ...ch })
@@ -166,6 +198,14 @@ export default function ContentRechapterModal({
 
     if (finalUnits.length === 0) {
       finalUnits.push(previewChapters[0]!)
+    }
+
+    if (remote && remotePreview.data) {
+      onApply(finalUnits, 0, remotePreview.data.selection, {
+        id: previewId, chapters: remote.draft.chapters, patterns: remotePreview.data.patterns, singleTitle, excludedIds: excludedChapterIds,
+      })
+      onClose()
+      return
     }
 
     let selection: EditorTocRuleSelection
@@ -212,11 +252,22 @@ export default function ContentRechapterModal({
         onClose={onClose}
         size="wide"
         actions={headerActions}
+        panelClassName="h-[min(40rem,calc(100dvh-1rem))] sm:h-[min(40rem,85dvh)]"
+        contentClassName="sm:overflow-y-hidden"
+        footer={
+          <div className="ml-auto flex items-center gap-2">
+            <Button variant="secondary" onClick={onClose}>
+              {_('common.cancel') || '取消'}
+            </Button>
+            <Button variant="primary" disabled={previewChapters.length === 0} onClick={handleApply}>
+              {_('editor.applyToDraft') || '应用到草稿'}
+            </Button>
+          </div>
+        }
       >
-        {/* 2-Column Layout identical to TocRulePicker */}
-        <div className="flex flex-col gap-4 sm:min-h-[55vh] sm:flex-row sm:gap-6">
+        <div className="flex flex-col gap-4 sm:h-full sm:flex-row sm:gap-6">
           {/* Left Column: Rule Selection List */}
-          <div className="flex flex-col gap-1 sm:w-5/12 sm:border-r sm:border-stone-100 sm:pr-4 sm:dark:border-stone-800">
+          <div className="flex flex-col gap-1 sm:w-5/12 sm:overflow-y-auto sm:border-r sm:border-stone-100 sm:pr-4 sm:dark:border-stone-800">
             <ul className="flex flex-col gap-1">
               {/* 1. Auto Split option */}
               <li>
@@ -238,7 +289,7 @@ export default function ContentRechapterModal({
                         selectedTarget === 'auto' ? 'text-white/70 dark:text-stone-700' : 'text-stone-400',
                       )}
                     >
-                      {autoRuleObj ? autoRuleObj.name : (_('library.tocRuleAutoScored') || '自动匹配')}
+                      {autoRuleName ?? _('library.tocRuleAutoScored')}
                     </span>
                   ) : (
                     <span
@@ -247,7 +298,7 @@ export default function ContentRechapterModal({
                         selectedTarget === 'auto' ? 'text-white/50 dark:text-stone-500' : 'text-stone-400',
                       )}
                     >
-                      {autoRuleObj ? autoRuleObj.name : (_('library.tocRuleNoneHint') || '自动选择')}
+                      {autoRuleName ?? _('library.tocRuleNoneHint')}
                     </span>
                   )}
                 </button>
@@ -389,28 +440,29 @@ export default function ContentRechapterModal({
               </div>
             </div>
 
-            {/* Fallback Warning */}
-            {isFallback && (
-              <div className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-950/40 dark:text-amber-400">
-                ⚠️ {_('library.tocRulePreviewFallbackWarning') || '未匹配到预设分章规则，已采用默认规则'}
-              </div>
-            )}
-
             {/* Chapter tree preview */}
-            <div className="min-h-0 max-h-[55vh] flex-1 overflow-y-auto rounded-xl border border-stone-100 p-2 custom-scrollbar dark:border-stone-800">
-              {previewChapters.length === 0 ? (
+            <div className="flex-1 overflow-y-auto min-h-32 max-h-[45dvh] rounded-xl border border-stone-100 p-2 custom-scrollbar dark:border-stone-800 sm:min-h-0 sm:max-h-none">
+              {remote && remotePreview.isPending ? (
+                <p role="status" className="py-8 text-center text-xs text-stone-500">{_('editor.rechapterPreviewLoading')}</p>
+              ) : remote && remotePreview.isError ? (
+                <div role="alert" className="py-8 text-center text-xs text-stone-500">
+                  <p>{_('editor.rechapterPreviewFailed')}</p>
+                  <Button variant="secondary" onClick={() => void remotePreview.refetch()}>{_('common.retry')}</Button>
+                </div>
+              ) : previewChapters.length === 0 ? (
                 <p className="py-8 text-center text-xs text-stone-400">
                   {_('library.tocRulePreviewEmpty') || '未匹配到任何章节'}
                 </p>
               ) : (
                 <ul className="flex flex-col gap-0.5 text-xs">
-                  {previewChapters.map((ch) => {
+                  {previewChapters.map((ch, index) => {
                     const isExcluded = excludedChapterIds.includes(ch.id)
-                    const wordCount = ch.content?.length ?? 0
+                    const wordCount = ch.contentLength ?? ch.content.length
                     return (
                       <li key={ch.id}>
                         <button
                           type="button"
+                          disabled={Boolean(remote && index === 0)}
                           aria-pressed={isExcluded}
                           onClick={() => handleToggleExclusion(ch.id)}
                           className={cn(
@@ -436,20 +488,6 @@ export default function ContentRechapterModal({
               )}
             </div>
           </div>
-        </div>
-
-        {/* Footer actions */}
-        <div className="mt-4 flex items-center justify-end gap-2 border-t border-stone-100 pt-3 dark:border-stone-800">
-          <Button variant="secondary" onClick={onClose}>
-            {_('common.cancel') || '取消'}
-          </Button>
-          <Button
-            variant="primary"
-            disabled={previewChapters.length === 0}
-            onClick={handleApply}
-          >
-            {_('editor.applyToDraft') || '应用到草稿'}
-          </Button>
         </div>
       </Modal>
 

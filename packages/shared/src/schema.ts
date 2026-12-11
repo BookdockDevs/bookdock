@@ -721,24 +721,56 @@ export const appendContentSchema = z.object({
   startOffset: z.coerce.number().int().min(0).optional(),
 })
 
-export const editorTxtSaveSchema = z.object({
+const editorTxtChapterSchema = z.object({
+  id: z.string().min(1).max(128),
+  title: z.string().max(2000),
+  content: z.string(),
+  level: z.number().int().min(0).max(20),
+  structureOnlyTitle: z.boolean().optional(),
+})
+
+const editorTxtRuleSelectionSchema = z.object({
+  ruleId: z.string().max(128).nullable(),
+  patterns: tocRulePatternsSchema.nullable(),
+  label: z.string().max(200).nullable(),
+  auto: z.boolean(),
+})
+
+const editorTxtSaveBaseSchema = z.object({
   baseRevisionId: z.string().min(1).max(128),
-  chapters: z.array(z.object({
-    id: z.string().min(1).max(128),
-    title: z.string().max(2000),
-    content: z.string(),
-    level: z.number().int().min(0).max(20),
-    structureOnlyTitle: z.boolean().optional(),
-  })).min(1).max(CONTENT_EDITOR_MAX_ITEMS),
-  tocRuleSelection: z.object({
-    ruleId: z.string().max(128).nullable(),
-    patterns: tocRulePatternsSchema.nullable(),
-    label: z.string().max(200).nullable(),
-    auto: z.boolean(),
-  }).optional(),
+  tocRuleSelection: editorTxtRuleSelectionSchema.optional(),
+})
+
+export const editorTxtSaveSchema = editorTxtSaveBaseSchema.extend({
+  chapters: z.array(editorTxtChapterSchema).min(1).max(CONTENT_EDITOR_MAX_ITEMS),
 }).refine((value) => value.chapters.reduce((sum, chapter) => sum + chapter.title.length + chapter.content.length, 0) <= CONTENT_EDITOR_MAX_TEXT_CHARS, {
   message: 'editor content is too large',
   path: ['chapters'],
+})
+
+const sparseEditorTxtChaptersSchema = z.array(editorTxtChapterSchema.partial({ content: true })).min(1).max(CONTENT_EDITOR_MAX_ITEMS)
+  .refine((chapters) => chapters.reduce((sum, chapter) => sum + chapter.title.length + (chapter.content?.length ?? 0), 0) <= CONTENT_EDITOR_MAX_TEXT_CHARS, {
+    message: 'editor content is too large',
+  })
+
+const rechapterIdSchema = z.string().uuid()
+export const editorTxtRechapterStepsSchema = z.array(z.object({
+  id: rechapterIdSchema,
+  chapters: sparseEditorTxtChaptersSchema,
+  patterns: tocRulePatternsSchema.nullable(),
+  singleTitle: z.string().max(2000),
+  excludedIds: z.array(z.string().max(128)).max(CONTENT_EDITOR_MAX_ITEMS),
+})).max(100).refine((steps) => new Set(steps.map(({ id }) => id)).size === steps.length)
+
+export const editorTxtSparseSaveSchema = editorTxtSaveBaseSchema.extend({
+  chapters: sparseEditorTxtChaptersSchema,
+  rechapterSteps: editorTxtRechapterStepsSchema.optional(),
+})
+
+export const editorTxtRechapterPreviewSchema = editorTxtSparseSaveSchema.extend({
+  previewId: rechapterIdSchema,
+  selection: editorTxtRuleSelectionSchema,
+  singleTitle: z.string().max(2000),
 })
 
 export const editorEpubSaveSchema = z.object({
@@ -1183,6 +1215,14 @@ export const bookSaveSchema = z.object({
 export type BookSaveReq = z.infer<typeof bookSaveSchema>
 
 export const readRevisionSchema = z.object({ revisionId: z.string().min(1).max(128) })
+
+export const readEditorEpubSchema = readRevisionSchema.partial().extend({ href: z.string().min(1).max(2000).optional() })
+  .refine(({ revisionId, href }) => href === undefined || revisionId !== undefined)
+
+export const readEditorTxtBodiesSchema = readRevisionSchema.extend({
+  unitIds: z.array(z.string().min(1).max(128)).min(1).max(CONTENT_EDITOR_MAX_ITEMS),
+  rechapterSteps: editorTxtRechapterStepsSchema.optional(),
+})
 
 export const fontExportSchema = z.object({
   ids: z.array(z.string().min(1).max(100)).min(1),

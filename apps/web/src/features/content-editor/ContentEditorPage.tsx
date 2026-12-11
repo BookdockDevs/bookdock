@@ -16,7 +16,8 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import type { TocRulePattern } from '@bookdock/shared'
+import { createTxtEditorUnits } from '@bookdock/shared'
+import type { EditorTxtRechapterStep, TocRulePattern } from '@bookdock/shared'
 
 import { useTocRules } from '@/api/hooks/useTocRules'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
@@ -37,18 +38,20 @@ import {
   getEditorUnitSubtreeEnd,
   getEditorUnitSubtreeIndexes,
   insertEditorUnits,
+  loadTxtEditorBodies,
   mergeEditorUnits,
   moveEditorUnitsTo,
   redoEditorDraft,
   splitEditorUnit,
+  txtEditorSaveInput,
   undoEditorDraft,
   type EditorDraft,
   type EditorMovePlacement,
   type EditorTocRuleSelection,
   type EditorUnit,
 } from './lib/editor-draft'
-import { createUnits } from './lib/create-editor-units'
-import { useEditorBook, useEditorChapters, useEditorTxtSource, useSaveEditorTxt } from './hooks/useEditorContent'
+import { useEditorBook, useEditorChapters, useEditorTxtBody, useEditorTxtSource, useSaveEditorTxt } from './hooks/useEditorContent'
+import { fetchEditorTxtBodies } from './lib/editor-entry-prefetch'
 import ContentToolDialog from './components/ContentToolDialog'
 import ContentEditorPending from './components/ContentEditorPending'
 import ContentEditorLoading from './components/ContentEditorLoading'
@@ -254,7 +257,7 @@ function ChapterSortableRow({
 
         {/* Word Count */}
         <span className="ml-auto shrink-0 pr-1 text-xs text-stone-400 tabular-nums">
-          {formatWordCount(unit.content.length)}
+          {formatWordCount(unit.contentLength ?? unit.content.length)}
         </span>
       </button>
       {dropPlacement === 'after' && (
@@ -288,15 +291,18 @@ function ContentEditorWorkbench() {
   usePageTitle(book ? _('editor.documentTitle', { title: book.title }) : _('editor.title'))
   const chaptersQuery = useEditorChapters(id, book?.format === 'txt', book?.revisionId)
   const sourceQuery = useEditorTxtSource(book)
+  const needsChapters = typeof sourceQuery.data === 'string'
   const tocRulesQuery = useTocRules(!local || Boolean(serviceAccount))
 
   const [draft, setDraft] = useState<EditorDraft | null>(null)
   const [discardConfirm, setDiscardConfirm] = useState(false)
   const [diffModalOpen, setDiffModalOpen] = useState(false)
+  const [diffUnitId, setDiffUnitId] = useState<string | undefined>()
   const [saveError, setSaveError] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveConflict, setSaveConflict] = useState(false)
   const [contentTool, setContentTool] = useState<'add' | 'rechapter' | null>(null)
+  const [preparingBodies, setPreparingBodies] = useState(false)
   const [chapterSearch, setChapterSearch] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [collapsedIds, setCollapsedIds] = useState<string[]>([])
@@ -315,14 +321,23 @@ function ContentEditorWorkbench() {
   const lastSelectedIdRef = useRef<string | null>(null)
   const draggedIds = useRef<string[]>([])
   const initializedKey = useRef<string | null>(null)
+  const draftUsesRemoteOutline = useRef(false)
   const draftRevisionId = useRef<string | null>(null)
+  const openedRevision = draftRevisionId.current
   const bodyRef = useRef<HTMLTextAreaElement>(null)
   const savingRef = useRef(false)
   const [hasCursor, setHasCursor] = useState(false)
 
   const activeUnit = draft?.units.find((unit) => unit.id === draft.activeUnitId) ?? null
+  const activeOriginalUnloaded = draft?.baseline.some((unit) => unit.id === activeUnit?.id && unit.unloaded)
   const activeIndex = draft?.units.findIndex((unit) => unit.id === activeUnit?.id) ?? -1
   const differences = useMemo(() => (draft ? getEditorDraftDiff(draft) : []), [draft])
+  const activeBodyQuery = useEditorTxtBody(id, openedRevision, activeOriginalUnloaded || activeUnit?.unloaded ? activeUnit?.id : undefined,
+    activeUnit?.derived ? draft?.rechapterSteps : undefined)
+  const diffUnit = diffModalOpen ? differences.find((item) => item.id === diffUnitId) ?? differences[0] : undefined
+  const diffBody = (diffUnit?.contentChanged || !diffUnit?.after) && diffUnit?.before?.unloaded ? diffUnit.before
+    : !diffUnit?.before && diffUnit?.after?.unloaded ? diffUnit.after : undefined
+  const diffBodyQuery = useEditorTxtBody(id, openedRevision, diffBody?.id, diffBody?.derived ? draft?.rechapterSteps : undefined)
   const customPatterns = Array.isArray(book?.meta?.customTocPatterns) ? (book.meta.customTocPatterns as TocRulePattern[]) : undefined
 
   const validSelectedIds = useMemo(() => {
@@ -427,13 +442,16 @@ function ContentEditorWorkbench() {
   }
 
   useEffect(() => {
-    if (!book || sourceQuery.data === undefined || !chaptersQuery.data) return
+    if (!book || sourceQuery.data === undefined || (typeof sourceQuery.data === 'string' && !chaptersQuery.data)) return
     const key = book.id
     if (initializedKey.current === key) return
     const meta = book.meta as Record<string, unknown> | undefined
     const custom = Array.isArray(meta?.customTocPatterns) ? (meta.customTocPatterns as TocRulePattern[]) : null
+    const units = typeof sourceQuery.data === 'string'
+      ? createTxtEditorUnits(sourceQuery.data, chaptersQuery.data!.data)
+      : sourceQuery.data.units.map((unit) => ({ ...unit, content: '', unloaded: true }))
     setDraft(
-      createEditorDraft(createUnits(sourceQuery.data, chaptersQuery.data.data), {
+      createEditorDraft(units, {
         ruleId: typeof meta?.tocRuleId === 'string' ? meta.tocRuleId : null,
         patterns: custom,
         label: typeof meta?.tocRuleLabel === 'string' ? meta.tocRuleLabel : null,
@@ -441,8 +459,36 @@ function ContentEditorWorkbench() {
       }),
     )
     draftRevisionId.current = book.revisionId ?? null
+    draftUsesRemoteOutline.current = typeof sourceQuery.data !== 'string'
     initializedKey.current = key
   }, [book, chaptersQuery.data, sourceQuery.data])
+
+  useEffect(() => {
+    const bodies = [activeBodyQuery.data, diffBodyQuery.data].filter((unit) => unit !== undefined)
+    if (!openedRevision || bodies.length === 0) return
+    setDraft((current) => current && draftRevisionId.current === openedRevision ? loadTxtEditorBodies(current, bodies) : current)
+  }, [openedRevision, activeBodyQuery.data, diffBodyQuery.data])
+
+  async function mergeSelected() {
+    const revisionId = draftRevisionId.current
+    if (!draft || !canMergeSelected || !revisionId || preparingBodies || savingRef.current) return
+    const units = draft.units.filter((unit) => validSelectedIds.includes(unit.id))
+    const unitIds = units.filter((unit) => unit.unloaded).map((unit) => unit.id)
+    if (unitIds.length === 0) {
+      update((current) => mergeEditorUnits(current, validSelectedIds))
+      setSelectedIds([])
+      return
+    }
+    setPreparingBodies(true)
+    try {
+      const bodies = await fetchEditorTxtBodies(id, { revisionId, unitIds, rechapterSteps: units.some((unit) => unit.derived) ? draft?.rechapterSteps : undefined })
+      if (draftRevisionId.current !== revisionId) return
+      update((current) => mergeEditorUnits(loadTxtEditorBodies(current, bodies), validSelectedIds))
+      setSelectedIds([])
+    } catch {
+      notify.error({ key: 'editor.bodyLoadFailed' })
+    } finally { setPreparingBodies(false) }
+  }
 
   function update(change: (current: EditorDraft) => EditorDraft) {
     if (savingRef.current) return
@@ -454,7 +500,7 @@ function ContentEditorWorkbench() {
   }, [activeUnit?.id])
 
   function splitAtCursor() {
-    if (!draft || !activeUnit || !bodyRef.current) return
+    if (!draft || !activeUnit || activeUnit.unloaded || !bodyRef.current) return
     const offset = bodyRef.current.selectionStart ?? 0
     update((current) =>
       splitEditorUnit(current, activeUnit.id, offset, {
@@ -475,7 +521,7 @@ function ContentEditorWorkbench() {
   }
 
   async function saveDraft() {
-    if (savingRef.current || !draftRevisionId.current || !draft || (differences.length === 0 && !ruleSelectionChanged)) return
+    if (savingRef.current || preparingBodies || !draftRevisionId.current || !draft || (differences.length === 0 && !ruleSelectionChanged)) return
     if ((libraryId || libraryBookId || versionLinkId) && !managedTarget) {
       setSaveError(true)
       return
@@ -485,22 +531,13 @@ function ContentEditorWorkbench() {
     savingRef.current = true
     setSaving(true)
     try {
-      const response = await saveMutation.mutateAsync({
-        baseRevisionId: draftRevisionId.current,
-        chapters: draft.units.map(({ id: unitId, title, content, level, structureOnlyTitle }) => ({
-          id: unitId,
-          title,
-          content,
-          level: level ?? 0,
-          ...(structureOnlyTitle ? { structureOnlyTitle: true } : {}),
-        })),
-        tocRuleSelection: draft.tocRuleSelection,
-      })
+      const response = await saveMutation.mutateAsync(txtEditorSaveInput(draft, draftRevisionId.current, draftUsesRemoteOutline.current))
       const savedIds = new Map(draft.units.map((unit, index) => [unit.id, response.data.chapterIds?.[index] ?? unit.id]))
       const savedDraft = createEditorDraft(draft.units.map((unit) => {
         const savedUnit = { ...unit, id: savedIds.get(unit.id)!, structureOnlyTitle: false }
         delete savedUnit.titleChanged
         delete savedUnit.contentChanged
+        delete savedUnit.derived
         return savedUnit
       }), draft.tocRuleSelection)
       setDraft({ ...savedDraft, activeUnitId: savedIds.get(draft.activeUnitId ?? '') ?? savedDraft.activeUnitId })
@@ -525,9 +562,12 @@ function ContentEditorWorkbench() {
     return draft!.units.map((unit) => `${unit.title ? `${unit.title}\n\n` : ''}${unit.content}`).join('\n\n')
   }
 
-  function applyContentTool(units: EditorUnit[], insertIndex: number, ruleSelection: EditorTocRuleSelection) {
+  function applyContentTool(units: EditorUnit[], insertIndex: number, ruleSelection: EditorTocRuleSelection, step?: EditorTxtRechapterStep) {
     if (contentTool === 'add') update((current) => insertEditorUnits(current, insertIndex, units))
-    else if (contentTool === 'rechapter') update((current) => applyEditorBatch(current, units, ruleSelection))
+    else if (contentTool === 'rechapter') update((current) => {
+      const next = applyEditorBatch(current, units, ruleSelection)
+      return step ? { ...next, rechapterSteps: [...(current.rechapterSteps ?? []), step] } : next
+    })
     setContentTool(null)
   }
 
@@ -576,7 +616,7 @@ function ContentEditorWorkbench() {
   const access = useEditorAccess(id, book?.revisionId, managedTarget, book?.format === 'txt' && !invalidTarget)
   const localDraft = useLocalEditorDraft({
     bookId: id, format: 'txt', target: managedTarget, revisionId: draftRevisionId.current,
-    enabled: Boolean(book?.format === 'txt' && access === 'allowed' && draft && !sourceQuery.isError && !chaptersQuery.isError),
+    enabled: Boolean(book?.format === 'txt' && access === 'allowed' && draft && !sourceQuery.isError && (!needsChapters || !chaptersQuery.isError)),
     dirty: hasChanges, saving, schema: txtPayloadSchema, changeToken: draft,
     payload: () => serializeTxtDraft(draft!),
     restore: (payload) => { const recovered = draft && restoreTxtDraft(draft, payload); if (!recovered) return false; setDraft(recovered); return true },
@@ -600,10 +640,10 @@ function ContentEditorWorkbench() {
     return <main className="mx-auto max-w-3xl p-8 text-stone-600 dark:text-stone-300">此格式暂不支持内容编辑。</main>
   }
   if (access === 'error') return <main className="p-8 text-red-600">无法确认当前内容或编辑权限，请返回后重试。本地草稿已保留。</main>
-  if (sourceQuery.isPending || chaptersQuery.isPending) {
+  if (!draft && (sourceQuery.isPending || (needsChapters && chaptersQuery.isPending))) {
     return <ContentEditorLoading bookId={book.id} title={book.title} chapters={chaptersQuery.data?.data} />
   }
-  if (sourceQuery.isError || chaptersQuery.isError) {
+  if (!draft && (sourceQuery.isError || (needsChapters && chaptersQuery.isError))) {
     return (
       <main className="mx-auto max-w-3xl p-8 text-sm text-red-600 dark:text-red-400">
         正文读取失败，请返回后重试。
@@ -644,7 +684,7 @@ function ContentEditorWorkbench() {
         onRedo={() => update(redoEditorDraft)}
         onSave={() => void saveDraft()}
         onDiscard={() => setDiscardConfirm(true)}
-        onOpenDiff={() => setDiffModalOpen(true)}
+        onOpenDiff={() => { setDiffUnitId(differences[0]?.id); setDiffModalOpen(true) }}
         onDeleteChapter={activeUnit ? handleDeleteActiveChapter : undefined}
         onSplitAtCursor={hasCursor && activeUnit ? splitAtCursor : undefined}
         onBack={handleBack}
@@ -660,7 +700,8 @@ function ContentEditorWorkbench() {
         </div>
       )}
       {/* Main Workbench Body */}
-      <fieldset disabled={saving || saveMutation.isPending} className="contents">
+      {preparingBodies && <div role="status" className="px-4 py-2 text-sm text-stone-500">{_('editor.loadingContent')}</div>}
+      <fieldset disabled={saving || saveMutation.isPending || preparingBodies} className="contents">
         <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,2fr)_minmax(0,3fr)] md:grid-cols-[280px_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] lg:grid-cols-[320px_minmax(0,1fr)]">
           {/* Left: Table of Contents & Structure Navigation */}
           <aside className="flex min-h-0 flex-col overflow-hidden border-b border-stone-200 bg-white dark:border-stone-800 dark:bg-stone-900 md:border-b-0 md:border-r">
@@ -735,12 +776,8 @@ function ContentEditorWorkbench() {
                   </button>
                   <button
                     type="button"
-                    disabled={!canMergeSelected}
-                    onClick={() => {
-                      if (!canMergeSelected) return
-                      update((current) => mergeEditorUnits(current, validSelectedIds))
-                      setSelectedIds([])
-                    }}
+                    disabled={!canMergeSelected || preparingBodies}
+                    onClick={() => void mergeSelected()}
                     className={cn(
                       'flex h-7 w-7 items-center justify-center rounded-lg transition-colors',
                       canMergeSelected
@@ -879,6 +916,7 @@ function ContentEditorWorkbench() {
 
                   <button
                     type="button"
+                    disabled={preparingBodies}
                     onClick={() => setContentTool('rechapter')}
                     className="flex h-7 w-7 items-center justify-center rounded-lg text-stone-400 transition-colors hover:bg-stone-500/10 hover:text-stone-700 dark:hover:text-stone-200"
                     title={_('editor.rechapter') || '更换目录规则'}
@@ -972,15 +1010,20 @@ function ContentEditorWorkbench() {
                     </span>
                     <span>•</span>
                     <span>
-                      {_('editor.chapterWordCount', { count: activeUnit.content.length }) ||
-                        `${activeUnit.content.length} 字`}
+                      {_('editor.chapterWordCount', { count: activeUnit.contentLength ?? activeUnit.content.length })}
                     </span>
                   </div>
                 </div>
 
                 {/* Textarea Editor */}
                 <div className="relative flex flex-1 flex-col min-h-0">
-                  <textarea
+                  {activeUnit.unloaded ? (
+                    <div className="m-auto text-sm text-stone-500" role={activeBodyQuery.isError ? 'alert' : 'status'}>
+                      {activeBodyQuery.isError ? (
+                        <button type="button" className="underline" onClick={() => void activeBodyQuery.refetch()}>{_('common.retry')}</button>
+                      ) : _('editor.loadingContent')}
+                    </div>
+                  ) : <textarea
                     ref={bodyRef}
                     aria-label={_('editor.chapterBody') || '章节正文'}
                     value={activeUnit.content}
@@ -994,7 +1037,7 @@ function ContentEditorWorkbench() {
                     onKeyUp={() => setHasCursor(true)}
                     placeholder="在此输入章节正文…"
                     className="h-full w-full resize-none bg-transparent px-4 pt-3 pb-8 font-serif text-base leading-relaxed tracking-normal text-stone-800 outline-none transition-colors placeholder:text-stone-300 custom-scrollbar dark:text-stone-200 dark:placeholder:text-stone-600 sm:px-6 sm:leading-8"
-                  />
+                  />}
                 </div>
               </div>
             ) : (
@@ -1009,7 +1052,7 @@ function ContentEditorWorkbench() {
         </div>
 
         {/* Diff Review Modal */}
-        <ContentEditorDiffModal
+        {diffModalOpen && <ContentEditorDiffModal
           open={diffModalOpen}
           differences={differences}
           ruleChanged={ruleSelectionChanged}
@@ -1023,6 +1066,8 @@ function ContentEditorWorkbench() {
             ?? tocRulesQuery.data?.data?.find((r) => r.id === draft.tocRuleSelection.ruleId)?.name
             ?? draft.tocRuleSelection.ruleId
           }
+          onSelectDifference={setDiffUnitId}
+          retryOriginal={diffBodyQuery.isError ? () => void diffBodyQuery.refetch() : undefined}
           onClose={() => setDiffModalOpen(false)}
           onSave={() => void saveDraft()}
           onDiscard={() => {
@@ -1030,7 +1075,7 @@ function ContentEditorWorkbench() {
             setDiscardConfirm(true)
           }}
           saving={saving || saveMutation.isPending}
-        />
+        />}
 
         {/* Leave Page Confirm Dialog */}
         {navigation.blocked && <LeaveEditorDialog saving={saving || saveMutation.isPending}
@@ -1058,7 +1103,8 @@ function ContentEditorWorkbench() {
           <ContentToolDialog
             mode={contentTool}
             bookId={book.id}
-            initialText={contentTool === 'rechapter' ? serializeDraft() : ''}
+            initialText={contentTool === 'rechapter' && !draftUsesRemoteOutline.current ? serializeDraft() : ''}
+            remoteDraft={contentTool === 'rechapter' && draftUsesRemoteOutline.current && draftRevisionId.current ? txtEditorSaveInput(draft, draftRevisionId.current) : undefined}
             rules={tocRulesQuery.data?.data ?? []}
             customPatterns={
               draft.tocRuleSelection.ruleId === 'custom'

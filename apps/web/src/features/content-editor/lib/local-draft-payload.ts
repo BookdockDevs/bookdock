@@ -9,8 +9,11 @@ export function serializeTxtDraft(draft: EditorDraft): TxtPayload {
   const baseline = new Map(draft.baseline.map((item) => [item.id, item]))
   return { units: draft.units.map((item) => {
     const original = baseline.get(item.id)
-    return { id: item.id, ...(item.title !== original?.title ? { title: item.title } : {}), ...(item.content !== original?.content ? { content: item.content } : {}), level: item.level, structureOnlyTitle: item.structureOnlyTitle, titleChanged: item.titleChanged, contentChanged: item.contentChanged }
-  }), tocRuleSelection: draft.tocRuleSelection, activeUnitId: draft.activeUnitId }
+    const bodyChanged = item.derived ? item.contentChanged : original?.unloaded || item.content !== original?.content
+    return { id: item.id, ...(item.title !== original?.title ? { title: item.title } : {}), ...(!item.unloaded && bodyChanged ? { content: item.content } : {}),
+      ...(item.derived ? { derived: true as const, contentLength: item.contentLength, wordCount: item.wordCount } : {}),
+      level: item.level, structureOnlyTitle: item.structureOnlyTitle, titleChanged: item.titleChanged, contentChanged: item.contentChanged }
+  }), tocRuleSelection: draft.tocRuleSelection, activeUnitId: draft.activeUnitId, ...(draft.rechapterSteps?.length ? { rechapterSteps: draft.rechapterSteps } : {}) }
 }
 
 export function restoreTxtDraft(base: EditorDraft, payload: TxtPayload): EditorDraft | null {
@@ -18,10 +21,13 @@ export function restoreTxtDraft(base: EditorDraft, payload: TxtPayload): EditorD
   const units: EditorUnit[] = []
   for (const item of payload.units) {
     const previous = original.get(item.id)
-    if ((!previous && (item.title === undefined || item.content === undefined))) return null
-    units.push({ ...previous, ...item, title: item.title ?? previous!.title, content: item.content ?? previous!.content })
+    if (!previous && (item.title === undefined || (item.content === undefined && !(item.derived && payload.rechapterSteps?.length)))) return null
+    units.push({ ...previous, ...item, title: item.title ?? previous!.title, content: item.content ?? previous?.content ?? '',
+      ...(!previous && item.derived && item.content === undefined ? { unloaded: true } : {}),
+      ...(item.content !== undefined ? { unloaded: undefined, contentLength: undefined, wordCount: undefined } : {}),
+    })
   }
-  return { ...base, units, tocRuleSelection: payload.tocRuleSelection, activeUnitId: units.some((item) => item.id === payload.activeUnitId) ? payload.activeUnitId : units[0]?.id ?? null, undoStack: [], redoStack: [] }
+  return { ...base, units, tocRuleSelection: payload.tocRuleSelection, activeUnitId: units.some((item) => item.id === payload.activeUnitId) ? payload.activeUnitId : units[0]?.id ?? null, undoStack: [], redoStack: [], rechapterSteps: payload.rechapterSteps }
 }
 
 export const epubPayloadSchema = epubLocalDraftSchema
@@ -34,5 +40,5 @@ export function restoreEpubDraft(base: EpubEditorDraftState, payload: EpubPayloa
   const hrefs = base.tocEntries.map((entry) => entry.href).sort()
   const restoredHrefs = payload.tocEntries.map((entry) => entry.href).sort()
   if (hrefs.length !== restoredHrefs.length || hrefs.some((href, index) => href !== restoredHrefs[index])) return null
-  return { ...base, documents: base.documents.map((item) => changed.has(item.href) ? { ...item, content: changed.get(item.href)!, changed: changed.get(item.href) !== item.content } : item), tocEntries: payload.tocEntries, spineOrder: payload.spineOrder, undoStack: [], redoStack: [] }
+  return { ...base, documents: base.documents.map((item) => changed.has(item.href) ? { href: item.href, content: changed.get(item.href)!, changed: item.unloaded || changed.get(item.href) !== item.content } : item), tocEntries: payload.tocEntries, spineOrder: payload.spineOrder, undoStack: [], redoStack: [] }
 }

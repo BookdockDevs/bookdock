@@ -2,7 +2,7 @@ import { DOMParser, Element as XmlElement, XMLSerializer, type Document as XmlDo
 import JSZip from 'jszip'
 
 import { CONTENT_EDITOR_MAX_TEXT_CHARS } from './constants'
-import type { EditorEpubLoadRes, EditorEpubSaveReq } from './contract'
+import type { EditorEpubLoadRes, EditorEpubOutlineRes, EditorEpubSaveReq } from './contract'
 
 const EPUB_NS = 'http://www.idpf.org/2007/ops'
 const XHTML_NS = 'http://www.w3.org/1999/xhtml'
@@ -79,6 +79,17 @@ function replaceChildren(parent: XmlElement, children: XmlElement[]) {
 
 export async function readEpubEditorPackage(source: Uint8Array, loadSpine?: (source: Uint8Array, zip: JSZip) => Promise<{ href: string; markup: string }[]>): Promise<Omit<EditorEpubLoadRes, 'revisionId'>> {
   const zip = await JSZip.loadAsync(source)
+  return readEpubEditorStructure(zip, async (hrefs) => {
+    if (loadSpine) return (await loadSpine(source, zip)).map(({ href, markup }) => ({ href, content: markup }))
+    return Promise.all(hrefs.map(async (href) => ({ href, content: await zip.file(href)!.async('string') })))
+  }, loadSpine === undefined)
+}
+
+export function readEpubEditorOutline(zip: JSZip, editableHrefs?: readonly string[]): Promise<Omit<EditorEpubOutlineRes, 'revisionId'>> {
+  return readEpubEditorStructure(zip, (hrefs) => (editableHrefs ?? hrefs).map((href) => ({ href })), editableHrefs === undefined)
+}
+
+async function readEpubEditorStructure<T>(zip: JSZip, readDocuments: (hrefs: string[]) => T[] | Promise<T[]>, validateEntries: boolean) {
   const containerFile = zip.file('META-INF/container.xml')
   if (!containerFile) throw new Error('EPUB container document is missing')
   const container = parseXml(await containerFile.async('string'))
@@ -95,11 +106,12 @@ export async function readEpubEditorPackage(source: Uint8Array, loadSpine?: (sou
     if (!item) throw new Error('EPUB spine references a missing manifest item')
     return archivePath(packagePath, item.getAttribute('href'))
   })
-  const documents = loadSpine ? await loadSpine(source, zip) : await Promise.all(spineOrder.flatMap((href) => {
+  const editableHrefs = spineOrder.flatMap((href) => {
     const item = manifestItems.find((item) => archivePath(packagePath, item.getAttribute('href')) === href)
     if (!item || !/^(application\/(xhtml\+xml|xml)|text\/html)$/i.test(item.getAttribute('media-type') ?? '') || (item.getAttribute('properties') ?? '').split(/\s+/).includes('nav')) return []
-    return [(async () => { const file = zip.file(href); if (!file) throw new Error('EPUB spine document is missing'); return { href, markup: await file.async('string') } })()]
-  }))
+    if (validateEntries && !zip.file(href)) throw new Error('EPUB spine document is missing')
+    return [href]
+  })
   const navItem = manifestItems.find((item) => (item.getAttribute('properties') ?? '').split(/\s+/).includes('nav'))
   const ncxItem = itemsById.get(spine.getAttribute('toc'))
   const navigationPath = navItem
@@ -148,7 +160,7 @@ export async function readEpubEditorPackage(source: Uint8Array, loadSpine?: (sou
     }
     if (navMap) visitPoints(navMap, 1)
   }
-  return { documents: documents.map(({ href, markup }) => ({ href, content: markup })), tocEntries, spineOrder }
+  return { documents: await readDocuments(editableHrefs), tocEntries, spineOrder }
 }
 
 export async function patchEpubPackage(source: Uint8Array, request: EditorEpubSaveReq, loadSpine?: (source: Uint8Array, zip: JSZip) => Promise<{ href: string; markup: string }[]>): Promise<Uint8Array> {

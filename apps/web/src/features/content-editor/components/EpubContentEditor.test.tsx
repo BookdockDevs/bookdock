@@ -39,11 +39,21 @@ const { save, source, queryState } = vi.hoisted(() => ({ save: vi.fn(), source: 
   spineOrder: ['Text/one.xhtml', 'Text/two.xhtml'],
 } satisfies EditorEpubLoadRes }, queryState: { current: { isPending: false, isError: false, refetch: vi.fn() } } }))
 const previewState = vi.hoisted(() => ({ manifest: undefined as unknown, content: undefined as string | undefined }))
+const lazy = vi.hoisted(() => ({ enabled: false, requested: new Set<string>() }))
 
 vi.mock('../hooks/useEditorContent', () => ({
-  useEditorEpubSource: () => ({ data: queryState.current.isError ? undefined : { data: source.current }, ...queryState.current }),
+  useEditorEpubSource: () => ({
+    data: queryState.current.isError ? undefined : { data: lazy.enabled
+      ? { ...source.current, documents: source.current.documents.map(({ href }) => ({ href })) }
+      : source.current },
+    ...queryState.current,
+  }),
   useEditorManifest: () => ({ data: previewState.manifest }),
   useEditorSpineText: () => ({ data: previewState.content, isPending: false }),
+  useEditorEpubDocument: (_bookId: string, _revisionId: string, href?: string) => {
+    if (href) lazy.requested.add(href)
+    return { data: source.current.documents.find((document) => document.href === href)?.content, isError: false }
+  },
   useSaveEditorEpub: () => ({ mutateAsync: save, isPending: false }),
 }))
 
@@ -75,6 +85,8 @@ describe('EPUB content editor', () => {
     queryState.current = { isPending: false, isError: false, refetch: vi.fn() }
     previewState.manifest = undefined
     previewState.content = undefined
+    lazy.enabled = false
+    lazy.requested.clear()
   })
 
   it('shows one warning instead of both success and warning when reading information cannot be matched', async () => {
@@ -86,8 +98,10 @@ describe('EPUB content editor', () => {
   })
 
   it('keeps XHTML body edits in the shared draft while switching spine documents', async () => {
+    lazy.enabled = true
     render(<EpubContentEditor book={book} />)
     const frame = await screen.findByTitle('EPUB 正文编辑区')
+    expect([...lazy.requested]).toEqual(['Text/one.xhtml'])
     const body = frame.contentDocument!.body
     body.innerHTML = '<p>One</p>'
     fireEvent.load(frame)
@@ -96,6 +110,7 @@ describe('EPUB content editor', () => {
     fireEvent.change(screen.getByRole('textbox', { name: '目录标题 1' }), { target: { value: 'Renamed One' } })
     fireEvent.click(screen.getByRole('button', { name: 'Two' }))
     const secondFrame = await screen.findByTitle('EPUB 正文编辑区')
+    expect([...lazy.requested]).toEqual(['Text/one.xhtml', 'Text/two.xhtml'])
     secondFrame.contentDocument!.body.innerHTML = '<p>Two</p>'
     fireEvent.load(secondFrame)
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
@@ -107,22 +122,25 @@ describe('EPUB content editor', () => {
   })
 
   it('reloads the selected XHTML after saving so editing can continue in place', async () => {
+    lazy.enabled = true
     const view = render(<EpubContentEditor book={book} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Two' }))
     const frame = await screen.findByTitle('EPUB 正文编辑区')
     const body = frame.contentDocument!.body
-    body.innerHTML = '<p>One</p>'
+    body.innerHTML = '<p>Two</p>'
     fireEvent.load(frame)
     body.innerHTML = '<p>Saved text</p>'
     fireEvent.input(body)
-    queryState.current.refetch.mockImplementationOnce(async () => {
+    save.mockImplementationOnce(async () => {
       source.current = {
         ...source.current,
         revisionId: 'rev-2',
-        documents: source.current.documents.map((document) => document.href === 'Text/one.xhtml'
+        documents: source.current.documents.map((document) => document.href === 'Text/two.xhtml'
           ? { ...document, content: '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Saved text</p></body></html>' }
           : document),
       }
       view.rerender(<EpubContentEditor book={{ ...book, revisionId: 'rev-2' }} />)
+      return { data: saved }
     })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
 
@@ -133,6 +151,7 @@ describe('EPUB content editor', () => {
       reloadedFrame = currentFrame
     })
     await waitFor(() => expect(reloadedFrame.srcdoc).toContain('Saved text'))
+    expect(screen.getByRole('treeitem', { name: 'Two', selected: true })).toBeInTheDocument()
     expect(screen.queryByTitle('暂存只在当前浏览器生效，不会正式保存。点击查看修改。')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
     fireEvent.load(reloadedFrame)

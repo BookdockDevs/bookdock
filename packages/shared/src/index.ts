@@ -60,6 +60,7 @@ export type { SelectionToolbarActionKey } from './contract'
 export type { SidebarModule } from './contract'
 export { boundAiHistory, createAiContextCitations, normalizeAiCitationMarkers, sanitizeAiCitationMarkers } from './ai-citations'
 export { buildTxtEditorSource, normalizeTxtEditorContent, DEFAULT_TXT_TOC_PATTERNS, fallbackTxtChapters, normalizeTxtText, pickTxtTocRule, predictTxtContinuationStart, scanTxtChapterBoundaries } from './txt-chapter-tools'
+export { createTxtEditorUnits } from './txt-editor-units'
 export type { TxtChapterBoundary, TxtTocPattern } from './txt-chapter-tools'
 export { expandAiPrompt, getAiPromptVariables } from './ai-prompts'
 export type { AiPromptValues, AiPromptVariable } from './ai-prompts'
@@ -294,9 +295,18 @@ export type {
   ReplacementOverrideReq,
   TextReplacementRes,
   EditorTxtSaveReq,
+  EditorTxtSparseSaveReq,
+  EditorTxtOutlineRes,
+  EditorTxtRechapterStep,
+  EditorTxtRechapterPreviewReq,
+  EditorTxtRechapterPreviewRes,
+  EditorTxtBodiesReq,
+  EditorTxtBodiesRes,
   EditorEpubSaveReq,
   EditorAccessRes,
   EditorEpubLoadRes,
+  EditorEpubOutlineRes,
+  EditorEpubDocumentRes,
   EditorTxtSaveRes,
   EditorTxtDecodeRes,
   TocRuleCreateReq,
@@ -376,6 +386,8 @@ export {
   reTocSchema,
   appendContentSchema,
   editorTxtSaveSchema,
+  editorTxtSparseSaveSchema,
+  editorTxtRechapterPreviewSchema,
   editorEpubSaveSchema,
   setupSchema,
   setupRequiredSchema,
@@ -416,6 +428,8 @@ export {
   highlightRuleGroupSchema,
   highlightRuleSchema,
   readRevisionSchema,
+  readEditorEpubSchema,
+  readEditorTxtBodiesSchema,
   fontExportSchema,
   dictionaryExportSchema,
   instanceThemeItemKindSchema,
@@ -689,7 +703,7 @@ export * from './reading-timer-claim'
 
 export type { LocalEditorDraftEnvelope } from './local-editor-draft-schema'
 
-export { patchEpubPackage, readEpubEditorPackage } from './epub-editor-package'
+export { patchEpubPackage, readEpubEditorOutline, readEpubEditorPackage } from './epub-editor-package'
 
 export { clientNoteImageSchema } from './client-reading'
 export type { ClientNoteImage } from './client-reading'

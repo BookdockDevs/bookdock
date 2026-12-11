@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -38,6 +39,7 @@ describe('ContentRechapterModal rule editor', () => {
 
   it('supports creating global or book-only rules, compact template import, and deleting the last level', () => {
     render(
+      <QueryClientProvider client={new QueryClient()}>
       <ContentRechapterModal
         initialText={'第一章 开始\n正文内容'}
         rules={sampleRules}
@@ -46,7 +48,8 @@ describe('ContentRechapterModal rule editor', () => {
         unitCount={1}
         onApply={vi.fn()}
         onClose={vi.fn()}
-      />,
+      />
+      </QueryClientProvider>,
     )
 
     // 1. Click "+" to create a rule -> defaults to global rule with name input & compact import

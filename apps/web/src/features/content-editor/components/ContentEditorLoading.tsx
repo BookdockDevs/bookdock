@@ -72,11 +72,14 @@ export default function ContentEditorLoading({ bookId, title, format = 'txt', ch
           </ol>
         </aside>
 
-        <section className="min-h-0 overflow-hidden bg-white p-4 dark:bg-stone-900 sm:p-6">
-          <div className="mx-auto max-w-2xl space-y-3">
-            <div className="h-7 w-1/3 animate-pulse rounded bg-stone-200/70 dark:bg-stone-800" />
+        <section className="flex min-h-0 flex-col overflow-hidden bg-white dark:bg-stone-900">
+          <div className="mx-4 mt-3 flex items-center justify-between gap-4 border-b border-stone-200 pb-2.5 sm:mx-6 sm:mt-4 dark:border-stone-800">
+            <div className="h-7 w-48 animate-pulse rounded bg-stone-200/70 sm:h-8 sm:w-64 dark:bg-stone-800" />
+            <div className="h-4 w-24 animate-pulse rounded bg-stone-200/60 dark:bg-stone-800/80" />
+          </div>
+          <div className="space-y-3.5 px-4 pt-4 pb-8 sm:px-6">
             {Array.from({ length: 10 }, (_, index) => (
-              <div key={index} className="h-4 animate-pulse rounded bg-stone-200/60 dark:bg-stone-800/80" style={{ width: `${72 + ((index * 13) % 28)}%` }} />
+              <div key={index} className="h-4 animate-pulse rounded bg-stone-200/60 dark:bg-stone-800/80" style={{ width: `${65 + ((index * 13) % 32)}%` }} />
             ))}
           </div>
         </section>

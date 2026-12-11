@@ -1,12 +1,12 @@
 import { editorSourceRevision, editorSourceEntries } from '../lib/editor-publication-source'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { ClientLibraryDetailView, EditorEpubLoadRes, EditorEpubSaveReq } from '@bookdock/shared'
+import type { ClientLibraryDetailView, EditorEpubLoadRes, EditorEpubOutlineRes, EditorEpubSaveReq } from '@bookdock/shared'
 import { closestCenter, DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent, type DragOverEvent } from '@dnd-kit/core'
 import { SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy } from '@dnd-kit/sortable'
 
 import type { ManagedEditorTarget } from '../hooks/useEditorContent'
-import { useEditorEpubSource, useEditorManifest, useEditorSpineText, useSaveEditorEpub } from '../hooks/useEditorContent'
+import { useEditorEpubDocument, useEditorEpubSource, useEditorManifest, useEditorSpineText, useSaveEditorEpub } from '../hooks/useEditorContent'
 import { useDraftNavigationGuard } from '../hooks/useDraftNavigationGuard'
 import {
   createEpubEditorDraft,
@@ -14,8 +14,10 @@ import {
   editEpubTocEntry,
   getEpubTocSubtreeEnd,
   hasEpubEditorChanges,
+  loadEpubEditorOriginal,
   moveEpubTocSelection,
   redoEpubEditorDraft,
+  resolveEpubEditorDocument,
   undoEpubEditorDraft,
   type EpubEditorDraftState,
 } from '../lib/epub-editor-draft'
@@ -46,8 +48,9 @@ interface EpubContentEditorProps {
   target?: ManagedEditorTarget
 }
 
-function initialDraft(source: EditorEpubLoadRes): EpubEditorDraftState {
-  return createEpubEditorDraft({ documents: source.documents, tocEntries: source.tocEntries, spineOrder: source.spineOrder })
+function initialDraft(source: EditorEpubLoadRes | EditorEpubOutlineRes): EpubEditorDraftState {
+  const documents = source.documents.map((document) => 'content' in document ? document : { ...document, content: '', unloaded: true })
+  return createEpubEditorDraft({ documents, tocEntries: source.tocEntries, spineOrder: source.spineOrder })
 }
 
 function changedDocuments(draft: EpubEditorDraftState): EditorEpubSaveReq['documents'] {
@@ -97,7 +100,8 @@ function canMoveTocSelection(entries: EpubEditorDraftState['tocEntries'], indice
 
 export default function EpubContentEditor({ book, target }: EpubContentEditorProps) {
   const _ = useTranslation()
-  const sourceQuery = useEditorEpubSource(book.id, book.revisionId, book.format === 'epub', target)
+  const [savedRevision, setSavedRevision] = useState<string | null>(null)
+  const sourceQuery = useEditorEpubSource(book.id, savedRevision ?? book.revisionId, book.format === 'epub', target)
   const manifestQuery = useEditorManifest(book)
   const source = sourceQuery.data?.data
   const [draft, setDraft] = useState<EpubEditorDraftState | null>(null)
@@ -118,6 +122,7 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
   const [expandedTocIndices, setExpandedTocIndices] = useState<Set<number>>(() => new Set())
   const [navigationMessage, setNavigationMessage] = useState<string | null>(null)
   const [showDiff, setShowDiff] = useState(false)
+  const [diffHref, setDiffHref] = useState<string | undefined>()
   const [searchOpen, setSearchOpen] = useState(false)
   const [view, setView] = useState<'toc' | 'files'>('toc')
   const [editorMode, setEditorMode] = useState<'wysiwyg' | 'source' | 'split'>('wysiwyg')
@@ -131,8 +136,15 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
   const darkTheme = useUiStore((state) => state.systemTheme === 'dark')
   const searchInputRef = useRef<HTMLInputElement>(null)
 
-  const editableDocument = draft?.documents.find((document) => document.href === activeHref) ?? null
-  const previewEntry = !editableDocument && activeHref && source && manifestQuery.data && editorSourceRevision(manifestQuery.data) === source.revisionId
+  const sourceRevision = useRef<string | null>(null)
+  const savedLocation = useRef<{ href: string | null; fragment: string | null; tocIndex: number | null } | null>(null)
+  const openedRevision = sourceRevision.current ?? undefined
+  const original = draft?.baseline.documents.find((document) => document.href === activeHref)
+  const missingDiffOriginal = showDiff && draft?.baseline.documents.some((item) => item.href === diffHref && item.unloaded)
+  const documentQuery = useEditorEpubDocument(book.id, openedRevision, original?.unloaded ? original.href : undefined, target)
+  const diffOriginalQuery = useEditorEpubDocument(book.id, openedRevision, missingDiffOriginal ? diffHref : undefined, target)
+  const editableDocument = !original?.unloaded && draft && activeHref ? resolveEpubEditorDocument(draft, activeHref) ?? null : null
+  const previewEntry = !original && activeHref && source && manifestQuery.data && editorSourceRevision(manifestQuery.data) === source.revisionId
     ? editorSourceEntries(manifestQuery.data).find((entry) => entry.path === activeHref) : undefined
   const previewIsText = Boolean(previewEntry && /^(application\/(xhtml\+xml|xml)|text\/html)$/i.test(previewEntry.mediaType) && !/\.(opf|ncx)$/i.test(previewEntry.path))
   const previewIsCodeText = Boolean(
@@ -217,7 +229,6 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
   const activeDocumentRef = useRef(activeDocument)
   const previewOnlyRef = useRef(previewOnly)
   const activeFragmentRef = useRef(activeFragment)
-  const sourceRevision = useRef<string | null>(null)
   const savingRef = useRef(false)
   const frameEditTimer = useRef<number | null>(null)
   const pendingFrameEditRef = useRef<{ href: string; markup: string; body: Element } | null>(null)
@@ -226,10 +237,12 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
   activeDocumentRef.current = activeDocument
   previewOnlyRef.current = previewOnly
   activeFragmentRef.current = activeFragment
+  const originalMarkup = original?.unloaded ? undefined : original?.content
   const iframeContent = useMemo(() => {
-    const document = activeHref ? draftRef.current?.documents.find((item) => item.href === activeHref) ?? (previewContent ? { content: previewContent } : null) : null
-    return { key: `${activeHref}:${frameGeneration}`, srcDoc: document ? epubEditorFrame(document.content) : undefined }
-  }, [activeHref, frameGeneration, previewContent])
+    const document = activeHref && draftRef.current && originalMarkup !== undefined ? resolveEpubEditorDocument(draftRef.current, activeHref) : undefined
+    const content = document?.content ?? previewContent
+    return { key: `${activeHref}:${frameGeneration}`, srcDoc: content === undefined ? undefined : epubEditorFrame(content) }
+  }, [activeHref, frameGeneration, originalMarkup, previewContent])
   const dirty = Boolean(draft && hasEpubEditorChanges(draft)) || pendingFrameEdit
   const localChangeToken = useMemo(() => ({ draft, view, activeHref, activeTocIndex, pendingFrameEdit }), [draft, view, activeHref, activeTocIndex, pendingFrameEdit])
   const access = useEditorAccess(book.id, source?.revisionId, target)
@@ -258,7 +271,7 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
   const tocDndIndices = visibleIndices(filteredTocTree, expandedTocIndices, searchActive)
   const selectedIndices = [...selectedTocIndices].filter((index) => index >= 0 && index < (draft?.tocEntries.length ?? 0)).sort((a, b) => a - b)
   const currentTocEntry = activeTocIndex !== null ? draft?.tocEntries[activeTocIndex] ?? null : null
-  const currentDocument = currentTocEntry && draft ? draft.documents.find((document) => document.href === splitTocHref(currentTocEntry.href).documentHref) : null
+  const currentDocument = currentTocEntry && draft ? resolveEpubEditorDocument(draft, splitTocHref(currentTocEntry.href).documentHref) : null
   const baselineHeadingEntry = currentTocEntry && draft
     ? draft.baseline.tocEntries.filter((entry) => entry.href === currentTocEntry.href)
     : []
@@ -333,20 +346,39 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
   }, [splitFrameDocument, splitInitial, splitContent, manifestQuery.data, originalStyles])
 
   useEffect(() => {
-    if (!source || sourceRevision.current === source.revisionId || (draft && dirty)) return
+    if (!openedRevision) return
+    const active = original?.unloaded && documentQuery.data !== undefined ? { href: original.href, content: documentQuery.data } : null
+    const expanded = missingDiffOriginal && diffHref && diffOriginalQuery.data !== undefined ? { href: diffHref, content: diffOriginalQuery.data } : null
+    if (!active && !expanded) return
+    setDraft((current) => {
+      if (!current || openedRevision !== sourceRevision.current) return current
+      const withActive = active ? loadEpubEditorOriginal(current, active.href, active.content) : current
+      return expanded ? loadEpubEditorOriginal(withActive, expanded.href, expanded.content) : withActive
+    })
+  }, [openedRevision, original, documentQuery.data, missingDiffOriginal, diffHref, diffOriginalQuery.data])
+
+  useEffect(() => {
+    if (savedRevision && savedRevision === book.revisionId) setSavedRevision(null)
+  }, [book.revisionId, savedRevision])
+
+  useEffect(() => {
+    if (!source || (savedRevision && source.revisionId !== savedRevision) || sourceRevision.current === source.revisionId || (draft && dirty)) return
     setDraft(initialDraft(source))
+    const resume = savedLocation.current
+    savedLocation.current = null
     const firstTocEntry = source.tocEntries.find((entry) => source.documents.some((document) => document.href === splitTocHref(entry.href).documentHref))
     const firstLocation = firstTocEntry ? splitTocHref(firstTocEntry.href) : null
-    setActiveHref(firstLocation?.documentHref ?? source.spineOrder[0] ?? null)
-    setActiveFragment(firstLocation?.fragment ?? null)
+    setActiveHref(resume?.href ?? firstLocation?.documentHref ?? source.spineOrder[0] ?? null)
+    setActiveFragment(resume ? resume.fragment : firstLocation?.fragment ?? null)
     setExpandedTocIndices(setOfIndices(parentIndices(buildEpubTocTree(source.tocEntries))))
-    const firstTocIndex = firstTocEntry ? source.tocEntries.indexOf(firstTocEntry) : -1
-    setSelectedTocIndices(firstTocIndex >= 0 ? new Set([firstTocIndex]) : new Set())
-    setActiveTocIndex(firstTocIndex >= 0 ? firstTocIndex : null)
-    lastSelectedTocIndexRef.current = firstTocIndex >= 0 ? firstTocIndex : null
+    const index = resume ? resume.tocIndex : firstTocEntry ? source.tocEntries.indexOf(firstTocEntry) : null
+    const tocIndex = index !== null && source.tocEntries[index] ? index : null
+    setSelectedTocIndices(tocIndex === null ? new Set() : new Set([tocIndex]))
+    setActiveTocIndex(tocIndex)
+    lastSelectedTocIndexRef.current = tocIndex
     setFrameGeneration((value) => value + 1)
     sourceRevision.current = source.revisionId
-  }, [dirty, draft, source])
+  }, [dirty, draft, savedRevision, source])
 
 
   function flushPendingFrameEdit(): EpubEditorDraftState | null {
@@ -634,9 +666,10 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
       const unlocatedCount = unlocated.progress + unlocated.coverage + unlocated.highlights + unlocated.bookmarks + unlocated.notes + unlocated.pointReplacements
       if (unlocatedCount) notify.warning({ key: 'editor.savePartial', params: { count: unlocatedCount } })
       else notify.success({ key: 'editor.saveSuccess' })
+      savedLocation.current = { href: activeHref, fragment: activeFragment, tocIndex: activeTocIndex }
+      setSavedRevision(result.data.revisionId)
       sourceRevision.current = null
       setDraft(null)
-      await sourceQuery.refetch()
     } catch {
       if (iframeRef.current?.contentDocument?.body) iframeRef.current.contentDocument.body.contentEditable = previewOnlyRef.current ? 'false' : 'true'
       setSaveError(true)
@@ -721,7 +754,11 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
         }}
         onSave={() => void save()}
         onDiscard={() => setDiscardConfirm(true)}
-        onOpenDiff={() => { flushPendingFrameEdit(); setShowDiff(true) }}
+        onOpenDiff={() => {
+          const current = flushPendingFrameEdit()
+          setDiffHref(current ? getEpubEditorDiff(current, false).documents[0]?.href : undefined)
+          setShowDiff(true)
+        }}
         onBack={handleBack}
       />
 
@@ -1048,7 +1085,13 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
               </div>
             )}
 
-            {editableDocument && editorMode === 'source' ? (
+            {original?.unloaded ? (
+              <div className="m-auto text-sm text-stone-500" role={documentQuery.isError ? 'alert' : 'status'}>
+                {documentQuery.isError ? (
+                  <Button variant="secondary" onClick={() => void documentQuery.refetch()}>{_('common.retry')}</Button>
+                ) : _('editor.loadingContent')}
+              </div>
+            ) : editableDocument && editorMode === 'source' ? (
               <div className="flex min-h-0 flex-1 flex-col p-3 sm:p-4">
                 <CodeEditor
                   ariaLabel="EPUB 源码编辑区"
@@ -1127,7 +1170,9 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
 
         </div>
 
-        {showDiff && <EpubEditorDiffModal draft={draft} saving={saving || saveMutation.isPending} onClose={() => setShowDiff(false)} onSave={() => { setShowDiff(false); void save() }} onDiscard={() => { setShowDiff(false); setDiscardConfirm(true) }} />}
+        {showDiff && <EpubEditorDiffModal draft={draft} saving={saving || saveMutation.isPending} onExpandDocument={setDiffHref}
+          retryOriginal={diffOriginalQuery.isError ? () => void diffOriginalQuery.refetch() : undefined}
+          onClose={() => setShowDiff(false)} onSave={() => { setShowDiff(false); void save() }} onDiscard={() => { setShowDiff(false); setDiscardConfirm(true) }} />}
 
         {/* Leave Draft Confirm Dialog */}
         {navigation.blocked && <LeaveEditorDialog saving={saving || saveMutation.isPending}

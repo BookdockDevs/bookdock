@@ -3061,6 +3061,7 @@
   "editor": {
     "opening": "正在打开编辑工作台…",
     "loadingContent": "正在载入编辑内容…",
+    "bodyLoadFailed": "无法读取章节正文，请重试。",
     "checkingAccess": "正在确认编辑权限…",
     "title": "内容编辑",
     "documentTitle": "{{title}} · 内容编辑",
@@ -3087,6 +3088,8 @@
     "addChapter": "新建章节",
     "appendContent": "导入章节",
     "rechapter": "更换目录规则",
+    "rechapterPreviewLoading": "正在生成目录预览…",
+    "rechapterPreviewFailed": "无法生成目录预览，请重试。",
     "pasteTextPlaceholder": "在此粘贴需要导入的内容…",
     "importPreview": "即时预览",
     "importPreviewList": "分章预览",

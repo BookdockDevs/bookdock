@@ -2,6 +2,7 @@ export interface EpubEditorDocument {
   href: string
   content: string
   changed?: boolean
+  unloaded?: boolean
 }
 
 export interface EpubEditorTocEntry {
@@ -97,14 +98,31 @@ export function normalizeEpubLineEndings(value: string): string {
   return value.replace(/\r\n?/g, '\n')
 }
 
+export function resolveEpubEditorDocument(state: EpubEditorDraftState, href: string): EpubEditorDocument | undefined {
+  const document = state.documents.find((item) => item.href === href)
+  const resolved = document?.unloaded ? state.baseline.documents.find((item) => item.href === href) : document
+  return resolved?.unloaded ? undefined : resolved
+}
+
+export function loadEpubEditorOriginal(state: EpubEditorDraftState, href: string, content: string): EpubEditorDraftState {
+  if (!state.baseline.documents.some((item) => item.href === href && item.unloaded)) return state
+  return {
+    ...state,
+    baseline: { ...state.baseline, documents: state.baseline.documents.map((item) => item.href === href ? { href, content } : item) },
+    documents: state.documents.map((item) => item.href === href && item.changed
+      ? { ...item, changed: normalizeEpubLineEndings(item.content) !== normalizeEpubLineEndings(content) }
+      : item),
+  }
+}
+
 export function editEpubDocument(state: EpubEditorDraftState, href: string, content: string): EpubEditorDraftState {
-  const current = state.documents.find((document) => document.href === href)
+  const current = resolveEpubEditorDocument(state, href)
   const baseline = state.baseline.documents.find((document) => document.href === href)
-  if (!current || !baseline || current.content === content) return state
+  if (!current || !baseline || baseline.unloaded || current.content === content) return state
   const changed = normalizeEpubLineEndings(content) !== normalizeEpubLineEndings(baseline.content)
   return pushUndo(state, {
     ...state,
-    documents: state.documents.map((document) => document.href === href ? { ...document, content, changed } : document),
+    documents: state.documents.map((document) => document.href === href ? { href, content, changed } : document),
   }, `document:${href}`, true)
 }
 

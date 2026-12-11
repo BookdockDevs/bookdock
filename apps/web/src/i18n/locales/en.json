@@ -2987,6 +2987,7 @@
   "editor": {
     "opening": "Opening the editing workspace…",
     "loadingContent": "Loading content for editing…",
+    "bodyLoadFailed": "Could not load chapter text. Try again.",
     "checkingAccess": "Checking editing permissions…",
     "title": "Content Editor",
     "documentTitle": "{{title}} · Content Editor",
@@ -3013,6 +3014,8 @@
     "addChapter": "New Chapter",
     "appendContent": "Import Chapters",
     "rechapter": "Change TOC Rule",
+    "rechapterPreviewLoading": "Generating table of contents preview…",
+    "rechapterPreviewFailed": "Could not generate the table of contents preview. Try again.",
     "pasteTextPlaceholder": "Paste content to import here…",
     "importPreview": "Import Preview",
     "importPreviewList": "Chapter Preview",

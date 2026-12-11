@@ -12,7 +12,8 @@ import {
   catalogWorkSaveSchema,
   collectBookSchema,
   editorEpubSaveSchema,
-  editorTxtSaveSchema,
+  editorTxtSparseSaveSchema,
+  readEditorEpubSchema,
   pushVersionSchema,
   reTocSchema,
   tocPreviewSchema,
@@ -90,7 +91,7 @@ import { AppError } from '../../middleware/error'
 import { undoReceiptPayload } from '../../lib/undo'
 import { readJsonOrMultipartPayload } from '../../lib/multipart-payload'
 import { decodeTextBuffer } from '../../formats/txt'
-import { getEditorAccess, getEditorEpubContent, saveManagedEditorEpubContent, saveManagedEditorTxtContent } from '../books/content-editor.service'
+import { getEditorAccess, readEditorEpub, saveManagedEditorEpubContent, saveManagedEditorTxtContent } from '../books/content-editor.service'
 
 import { effectiveUploadMaxBytes } from '../auth/auth.service'
 import { isTitleNormalizeEnabled } from '../settings/settings.service'
@@ -496,7 +497,7 @@ librariesRoutes.get('/:id/books/:bookId/versions/:versionLinkId/content/:bookVer
 librariesRoutes.put('/:id/books/:bookId/versions/:versionLinkId/content/:bookVersionId/editor-content', async (c) => {
   const user = c.get('user')
   if (!user) return c.json({ error: { code: 'UNAUTHORIZED', message: 'Login required' } }, 401)
-  const parsed = editorTxtSaveSchema.safeParse(await c.req.json().catch(() => null))
+  const parsed = editorTxtSparseSaveSchema.safeParse(await c.req.json().catch(() => null))
   if (!parsed.success) {
     return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid input', details: parsed.error.flatten() } }, 400)
   }
@@ -514,7 +515,9 @@ librariesRoutes.put('/:id/books/:bookId/versions/:versionLinkId/content/:bookVer
 librariesRoutes.get('/:id/books/:bookId/versions/:versionLinkId/content/:bookVersionId/editor-epub-content', async (c) => {
   const user = c.get('user')
   if (!user) return c.json({ error: { code: 'UNAUTHORIZED', message: 'Login required' } }, 401)
-  const result = await getEditorEpubContent(user.id, c.req.param('bookVersionId'))
+  const parsed = readEditorEpubSchema.safeParse(c.req.query())
+  if (!parsed.success) throw new AppError('VALIDATION_ERROR', 'Invalid editor EPUB read')
+  const result = await readEditorEpub(user.id, c.req.param('bookVersionId'), parsed.data)
   return c.json({ data: result }, 200, { 'Cache-Control': 'private, no-store' })
 })
 

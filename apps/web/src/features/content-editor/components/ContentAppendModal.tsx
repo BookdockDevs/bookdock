@@ -353,7 +353,7 @@ export default function ContentAppendModal({
   const appendStats = useMemo(() => {
     if (candidateUnits.length === 0) return null
     const originalChapterCount = existingUnits.length
-    const originalWordCount = existingUnits.reduce((acc, u) => acc + u.content.length, 0)
+    const originalWordCount = existingUnits.reduce((acc, u) => acc + (u.contentLength ?? u.content.length), 0)
     const candidates = candidateUnits
     const boundedIndex = Math.min(Math.max(0, selectedStartIndex), candidates.length)
     const chaptersToAppend = candidates.slice(boundedIndex)

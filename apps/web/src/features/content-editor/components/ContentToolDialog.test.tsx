@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -61,7 +62,7 @@ describe('ContentToolDialog', () => {
 
   it('validates and applies book-specific directory rules with canonical levels', () => {
     const onApply = vi.fn()
-    render(<ContentToolDialog
+    render(<QueryClientProvider client={new QueryClient()}><ContentToolDialog
       mode="rechapter"
       bookId="book-1"
       initialText={'第一节\n\n内容'}
@@ -71,7 +72,7 @@ describe('ContentToolDialog', () => {
       defaultInsertIndex={0}
       onApply={onApply}
       onClose={vi.fn()}
-    />)
+    /></QueryClientProvider>)
 
     fireEvent.click(screen.getByLabelText('新建目录规则'))
     fireEvent.click(screen.getByRole('button', { name: '仅本书' }))

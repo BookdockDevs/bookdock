@@ -15,6 +15,8 @@ interface ContentEditorDiffModalProps {
   onSave?: () => void
   onDiscard?: () => void
   saving?: boolean
+  onSelectDifference?: (id: string) => void
+  retryOriginal?: () => void
 }
 
 export const ContentEditorDiffModal = memo(function ContentEditorDiffModal({
@@ -27,6 +29,8 @@ export const ContentEditorDiffModal = memo(function ContentEditorDiffModal({
   onSave,
   onDiscard,
   saving,
+  onSelectDifference,
+  retryOriginal,
 }: ContentEditorDiffModalProps) {
   const _ = useTranslation()
   const [activeDiffId, setActiveDiffId] = useState<string | null>(differences[0]?.id ?? null)
@@ -85,7 +89,7 @@ export const ContentEditorDiffModal = memo(function ContentEditorDiffModal({
                   <button
                     key={diff.id}
                     type="button"
-                    onClick={() => setActiveDiffId(diff.id)}
+                    onClick={() => { setActiveDiffId(diff.id); onSelectDifference?.(diff.id) }}
                     className={cn(
                       'flex flex-col gap-1 rounded-xl p-2.5 text-left text-sm transition-all',
                       isSelected
@@ -132,9 +136,12 @@ export const ContentEditorDiffModal = memo(function ContentEditorDiffModal({
                         </span>
                         <span>第 {(selectedDiff.afterIndex ?? 0) + 1} 章</span>
                         <span>•</span>
-                        <span>{selectedDiff.after?.content.length ?? 0} 字</span>
+                        <span>{selectedDiff.after?.contentLength ?? selectedDiff.after?.content.length ?? 0} 字</span>
                       </div>
-                      {selectedDiff.after?.content ? (
+                      {selectedDiff.after?.unloaded ? (
+                        retryOriginal ? <Button variant="secondary" onClick={retryOriginal}>{_('common.retry')}</Button>
+                          : <p role="status">{_('editor.loadingContent')}</p>
+                      ) : selectedDiff.after?.content ? (
                         <div className="mt-1 flex min-h-0 flex-1 flex-col gap-1.5">
                           <span className="shrink-0 font-medium text-stone-500">正文预览：</span>
                           <pre className="min-h-0 flex-1 overflow-auto rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-3 whitespace-pre-wrap font-sans text-xs leading-relaxed text-stone-800 custom-scrollbar dark:border-emerald-900/60 dark:bg-emerald-950/20 dark:text-stone-200">
@@ -155,9 +162,12 @@ export const ContentEditorDiffModal = memo(function ContentEditorDiffModal({
                         </span>
                         <span>原第 {(selectedDiff.beforeIndex ?? 0) + 1} 章</span>
                         <span>•</span>
-                        <span>{selectedDiff.before?.content.length ?? 0} 字</span>
+                        <span>{selectedDiff.before?.contentLength ?? selectedDiff.before?.content.length ?? 0} 字</span>
                       </div>
-                      {selectedDiff.before?.content ? (
+                      {selectedDiff.before?.unloaded ? (
+                        retryOriginal ? <Button variant="secondary" onClick={retryOriginal}>{_('common.retry')}</Button>
+                          : <p role="status">{_('editor.loadingContent')}</p>
+                      ) : selectedDiff.before?.content ? (
                         <div className="mt-1 flex min-h-0 flex-1 flex-col gap-1.5">
                           <span className="shrink-0 font-medium text-stone-500">原正文内容备份：</span>
                           <pre className="min-h-0 flex-1 overflow-auto rounded-xl border border-red-200/80 bg-red-50/60 p-3 whitespace-pre-wrap font-sans text-xs leading-relaxed text-stone-800 custom-scrollbar dark:border-red-900/60 dark:bg-red-950/20 dark:text-stone-200">
@@ -207,9 +217,12 @@ export const ContentEditorDiffModal = memo(function ContentEditorDiffModal({
                           <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 md:grid-cols-2">
                             <div className="flex min-h-0 flex-col rounded-xl border border-red-200/80 bg-red-50/60 p-2.5 text-xs text-stone-800 dark:border-red-900/60 dark:bg-red-950/20 dark:text-stone-200">
                               <span className="mb-1 shrink-0 text-[11px] font-semibold text-red-700 dark:text-red-400">原正文内容</span>
-                              <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap font-sans text-xs leading-relaxed custom-scrollbar">
+                              {selectedDiff.before?.unloaded ? (
+                                retryOriginal ? <Button variant="secondary" onClick={retryOriginal}>{_('common.retry')}</Button>
+                                  : <p role="status">{_('editor.loadingContent')}</p>
+                              ) : <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap font-sans text-xs leading-relaxed custom-scrollbar">
                                 {selectedDiff.before?.content || '（原正文为空）'}
-                              </pre>
+                              </pre>}
                             </div>
                             <div className="flex min-h-0 flex-col rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-2.5 text-xs text-stone-800 dark:border-emerald-900/60 dark:bg-emerald-950/20 dark:text-stone-200">
                               <span className="mb-1 shrink-0 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">修改后正文</span>

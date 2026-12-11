@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createEditorDraft, editEditorUnit } from './editor-draft'
+import { createEditorDraft, editEditorUnit, loadTxtEditorBodies, txtEditorSaveInput } from './editor-draft'
 import { createEpubEditorDraft, editEpubDocument, moveEpubTocEntry } from './epub-editor-draft'
 import { restoreEpubDraft, restoreTxtDraft, serializeTxtDraft, epubPayloadSchema, txtPayloadSchema } from './local-draft-payload'
 import { draftKey } from './local-draft-store'
@@ -28,6 +28,24 @@ describe('local draft payload', () => {
     expect(restored.spineOrder).toEqual(['b', 'a'])
     expect(restored.undoStack).toEqual([])
     expect(restoreEpubDraft(baseline, { ...payload, spineOrder: ['a', 'a'] })).toBeNull()
+  })
+
+  it('restores a rechaptered TXT draft with unloaded derived bodies and saves only subsequent overrides', () => {
+    const baseline = createEditorDraft([{ id: 'a', title: 'A', content: '', unloaded: true }])
+    const step = { id: 'b6f174d9-4add-4f4d-8a30-d99a6166f256', chapters: [{ id: 'a', title: 'A', level: 1 }], patterns: null, singleTitle: 'New', excludedIds: [] }
+    const id = `${step.id}-0`
+    const draft = { ...baseline, rechapterSteps: [step], activeUnitId: id,
+      units: [{ id, title: 'New', level: 0, content: '', derived: true, unloaded: true, contentLength: 3, wordCount: 1 }],
+    }
+    const parsed = txtPayloadSchema.parse(serializeTxtDraft(draft))
+    const restored = restoreTxtDraft(baseline, parsed)!
+    expect(restored.activeUnitId).toBe(id)
+    expect(restored.units[0]).toMatchObject({ derived: true, unloaded: true })
+    const opened = loadTxtEditorBodies(restored, [{ id, content: 'abc' }])
+    expect(txtEditorSaveInput(opened, 'base')).toMatchObject({ rechapterSteps: [step], chapters: [{ id, title: 'New', level: 0 }] })
+    expect(txtEditorSaveInput(opened, 'base').chapters[0]).not.toHaveProperty('content')
+    const edited = editEditorUnit(opened, id, { content: '' })
+    expect(txtEditorSaveInput(edited, 'base').chapters[0]).toMatchObject({ id, content: '' })
   })
 
   it('distinguishes account, content, format and shared version target', () => {

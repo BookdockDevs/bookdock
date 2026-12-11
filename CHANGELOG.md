@@ -17,6 +17,8 @@ All notable changes to Bookdock are documented here.
 - Unified Web reader chapter remaining-time estimates with the book's reading-ledger speed (using recorded sessions with a 50–5000 words/min sanity range and an 800 words/min fallback when unavailable), keeping chapter estimates consistent with reading archive statistics and resilient to tab switching.
 - The Web TXT editor decodes imported files in the browser first. Imported chapters use the same heading levels shown in the preview and keep the book’s current table of contents rule.
 - The Web TXT editor’s changes dialog gives long chapter lists and body text their own scroll areas.
+- When editing server-hosted TXT and EPUB books on the Web, the editor opens with the table of contents and the current chapter. Other chapters load on demand, and saving uploads only changed chapter text or XHTML along with the updated structure.
+- Changing the TOC rule for a server-hosted TXT book previews the new chapter layout on the server, including unsaved edits and chapter moves. You can apply the preview to the draft and resume editing after reopening it.
 
 ### Removed
 
@@ -27,6 +29,8 @@ All notable changes to Bookdock are documented here.
 
 - In Web reader scroll mode with separate page and outside background colors, header and footer slot pills now automatically match the underlying page column or outside surface color based on their position.
 - Reader context menu items now use the reading theme's hover and text tokens (`--bd-sel-*`) instead of hardcoded light gray hover backgrounds.
+- The Web TXT editor’s TOC rule dialog keeps its size and action buttons steady while loading a new preview.
+- Saving in the Web EPUB editor keeps the current chapter open so you can keep editing in place.
 
 ## [0.8.15] - 2026-12-06
 
@@ -1643,6 +1647,8 @@ All notable changes to Bookdock are documented here.
 - 将 Web 阅读器「章余时」所用的阅读速度与该书阅读记录账本统一（复用已有阅读记录算出的单书速度，并设置 50–5000 字/词每分钟的合理区间保护，无记录或越界时回退默认 800），与阅读档案统计保持同源，避免切换标签页拉低估算速度。
 - Web TXT 编辑器优先在浏览器中解码导入文件。导入章节的层级与预览一致，并沿用本书现有的目录规则。
 - Web TXT 编辑器的变更对比弹窗支持分别滚动章节列表和长篇正文。
+- 在 Web 工作台编辑服务端 TXT 和 EPUB 书籍时，打开只加载目录和当前章，切换章节时按需读取正文。保存时只上传改动的章节正文或 XHTML，以及更新后的目录结构。
+- 更换服务端 TXT 书籍的目录规则时，服务端会根据当前草稿生成分章预览，包含尚未保存的正文修改和章节重排。可以将预览应用到草稿，重新打开后继续编辑。
 
 #### 移除
 
@@ -1653,6 +1659,8 @@ All notable changes to Bookdock are documented here.
 
 - 修复 Web 阅读器滚动模式下区分「正文背景」与「环境底色」时，页眉和页脚各槽位胶囊底色未与下方实际区域匹配的问题，改为根据槽位位置自动匹配正文背景或环境底色。
 - 修复阅读器右键菜单项悬停高亮仍硬编码浅灰白背景的问题，改为使用阅读主题派生变量（`--bd-sel-*`）以贴合当前主题配色。
+- 修复 Web TXT 编辑器切换目录规则时弹窗短暂缩小、底部按钮随之跳动的问题。
+- Web EPUB 编辑器保存后保留当前章节，可以在原位继续编辑。
 
 ### [0.8.15] - 2026-12-06
 

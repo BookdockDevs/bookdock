@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
-import { permanentBookDeleteQuerySchema } from '@bookdock/shared'
-import { appendContentSchema, batchOrganizeSchema, batchSelectionSchema, CONTENT_EDITOR_MAX_REQUEST_BYTES, editorEpubSaveSchema, editorTxtSaveSchema, LOCAL_IMPORT_MAX_IMAGES, LOCAL_IMPORT_MAX_PAYLOAD_BYTES, localBookDuplicateCheckSchema, localBookImportPayloadSchema, privateBatchTrashSchema, privateBatchUpdateSchema, paginationSchema, bookMembershipSchema, bookUploadOptionsSchema, bookFormatSchema, bookUpdateSchema, bookSaveSchema, readerBookSettingsPatchSchema, readRevisionSchema, reTocSchema, tocPreviewSchema, parseCategoryQuery } from '@bookdock/shared'
+import { editorTxtRechapterPreviewSchema, permanentBookDeleteQuerySchema, readEditorEpubSchema, readEditorTxtBodiesSchema } from '@bookdock/shared'
+import { appendContentSchema, batchOrganizeSchema, batchSelectionSchema, CONTENT_EDITOR_MAX_REQUEST_BYTES, editorEpubSaveSchema, editorTxtSparseSaveSchema, LOCAL_IMPORT_MAX_IMAGES, LOCAL_IMPORT_MAX_PAYLOAD_BYTES, localBookDuplicateCheckSchema, localBookImportPayloadSchema, privateBatchTrashSchema, privateBatchUpdateSchema, paginationSchema, bookMembershipSchema, bookUploadOptionsSchema, bookFormatSchema, bookUpdateSchema, bookSaveSchema, readerBookSettingsPatchSchema, readRevisionSchema, reTocSchema, tocPreviewSchema, parseCategoryQuery } from '@bookdock/shared'
 import {
   listBooks,
   getActiveBook,
@@ -53,7 +53,7 @@ import { safeFileBase, streamBookFile } from './book-file-response'
 import { requestUserId } from '../../middleware/auth.guard'
 import { decodeTextBuffer } from '../../formats/txt'
 import { exportEpubBook, exportTxtBook } from './txt-export'
-import { getEditorAccess, getEditorEpubContent, saveEditorEpubContent, saveEditorTxtContent } from './content-editor.service'
+import { getEditorAccess, getEditorTxtBodies, getEditorTxtOutline, previewEditorTxtRechapter, readEditorEpub, saveEditorEpubContent, saveEditorTxtContent } from './content-editor.service'
 import { checkLocalBookDuplicate, importLocalBookFromClient } from './local-import.service'
 
 const booksRoutes = new Hono()
@@ -295,10 +295,37 @@ booksRoutes.get('/:id/editor-access', async (c) => {
   return c.json({ data: await getEditorAccess(user.id, c.req.param('id')) }, 200, { 'Cache-Control': 'private, no-store' })
 })
 
+booksRoutes.get('/:id/editor-content', async (c) => {
+  const user = c.get('user')
+  if (!user) throw new AppError('UNAUTHORIZED', 'Login required')
+  const parsed = readRevisionSchema.safeParse(c.req.query())
+  if (!parsed.success) throw new AppError('VALIDATION_ERROR', 'Invalid editor TXT revision')
+  const data = await getEditorTxtOutline(user.id, c.req.param('id'), parsed.data.revisionId, requestShowHidden(c))
+  return c.json({ data }, 200, { 'Cache-Control': 'private, no-store' })
+})
+
+booksRoutes.post('/:id/editor-txt-bodies', bodyLimit({ maxSize: CONTENT_EDITOR_MAX_REQUEST_BYTES, onError: () => { throw new AppError('UPLOAD_TOO_LARGE', 'Editor request is too large') } }), async (c) => {
+  const user = c.get('user')
+  if (!user) throw new AppError('UNAUTHORIZED', 'Login required')
+  const parsed = readEditorTxtBodiesSchema.safeParse(await c.req.json().catch(() => null))
+  if (!parsed.success) throw new AppError('VALIDATION_ERROR', 'Invalid editor TXT body request')
+  const data = await getEditorTxtBodies(user.id, c.req.param('id'), parsed.data, requestShowHidden(c))
+  return c.json({ data }, 200, { 'Cache-Control': 'private, no-store' })
+})
+
+booksRoutes.post('/:id/editor-txt-rechapter-preview', bodyLimit({ maxSize: CONTENT_EDITOR_MAX_REQUEST_BYTES, onError: () => { throw new AppError('UPLOAD_TOO_LARGE', 'Editor request is too large') } }), async (c) => {
+  const user = c.get('user')
+  if (!user) throw new AppError('UNAUTHORIZED', 'Login required')
+  const parsed = editorTxtRechapterPreviewSchema.safeParse(await c.req.json().catch(() => null))
+  if (!parsed.success) throw new AppError('VALIDATION_ERROR', 'Invalid editor TXT rechapter preview')
+  const data = await previewEditorTxtRechapter(user.id, c.req.param('id'), parsed.data, requestShowHidden(c))
+  return c.json({ data }, 200, { 'Cache-Control': 'private, no-store' })
+})
+
 booksRoutes.put('/:id/editor-content', bodyLimit({ maxSize: CONTENT_EDITOR_MAX_REQUEST_BYTES, onError: () => { throw new AppError('UPLOAD_TOO_LARGE', 'Editor draft is too large') } }), async (c) => {
   const user = c.get('user')
   if (!user) throw new AppError('UNAUTHORIZED', 'Login required')
-  const parsed = editorTxtSaveSchema.safeParse(await c.req.json().catch(() => null))
+  const parsed = editorTxtSparseSaveSchema.safeParse(await c.req.json().catch(() => null))
   if (!parsed.success) throw new AppError('VALIDATION_ERROR', 'Invalid editor draft', parsed.error.flatten())
   const result = await saveEditorTxtContent(user.id, c.req.param('id'), parsed.data)
   return c.json({ data: result })
@@ -326,7 +353,9 @@ booksRoutes.post('/:id/editor-txt-decode', async (c) => {
 booksRoutes.get('/:id/editor-epub-content', async (c) => {
   const user = c.get('user')
   if (!user) throw new AppError('UNAUTHORIZED', 'Login required')
-  const result = await getEditorEpubContent(user.id, c.req.param('id'))
+  const parsed = readEditorEpubSchema.safeParse(c.req.query())
+  if (!parsed.success) throw new AppError('VALIDATION_ERROR', 'Invalid editor EPUB read')
+  const result = await readEditorEpub(user.id, c.req.param('id'), parsed.data)
   return c.json({ data: result }, 200, { 'Cache-Control': 'private, no-store' })
 })
 

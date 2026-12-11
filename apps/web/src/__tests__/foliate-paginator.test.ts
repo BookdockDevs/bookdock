@@ -15,6 +15,7 @@ describe('foliate paginator renderer contract', () => {
   let Paginator: typeof import('../../public/foliate-js/paginator.js').Paginator
   let getDocumentBackground: typeof import('../../public/foliate-js/paginator.js').getDocumentBackground
   let continuousScrollTrimBefore: typeof import('../../public/foliate-js/paginator.js').continuousScrollTrimBefore
+  let scrolledViewportFloor: typeof import('../../public/foliate-js/paginator.js').scrolledViewportFloor
   let snapWheelStep: typeof import('../../public/foliate-js/paginator.js').snapWheelStep
   let resolvePaginatedColumnCount: typeof import('../../public/foliate-js/paginator.js').resolvePaginatedColumnCount
   let resolveNativeHorizontalLayout: typeof import('../../public/foliate-js/paginator.js').resolveNativeHorizontalLayout
@@ -24,7 +25,7 @@ describe('foliate paginator renderer contract', () => {
 
   beforeAll(async () => {
     vi.stubGlobal('ResizeObserver', ResizeObserverStub)
-    ;({ Paginator, getDocumentBackground, continuousScrollTrimBefore, snapWheelStep, resolvePaginatedColumnCount, resolveNativeHorizontalLayout, getVisibleRange, paintBookBackground, syncDocumentBackgroundForFlow } = await import('../../public/foliate-js/paginator.js'))
+    ;({ Paginator, getDocumentBackground, continuousScrollTrimBefore, scrolledViewportFloor, snapWheelStep, resolvePaginatedColumnCount, resolveNativeHorizontalLayout, getVisibleRange, paintBookBackground, syncDocumentBackgroundForFlow } = await import('../../public/foliate-js/paginator.js'))
   })
 
   it('supports preload and continuous-scroll controls', () => {
@@ -363,6 +364,25 @@ describe('foliate paginator renderer contract', () => {
       1900,
       1800,
     )).toEqual([])
+  })
+
+  it('extends only the trailing scrolled section to fill the viewport when mounted content is short', () => {
+    // Single short chapter (e.g. volume title page in single-chapter scroll)
+    expect(scrolledViewportFloor([320], 900)).toEqual([900])
+    // Single chapter already taller than the viewport
+    expect(scrolledViewportFloor([1200], 900)).toEqual([0])
+    // Continuous scroll where stacked sections are still shorter than one viewport
+    expect(scrolledViewportFloor([250, 300], 900)).toEqual([0, 650])
+    // Continuous scroll where stacked sections already cover the viewport:
+    // intermediate short chapters keep their natural height
+    expect(scrolledViewportFloor([250, 1200], 900)).toEqual([0, 0])
+    // Edge cases: empty list or missing viewport height
+    expect(scrolledViewportFloor([], 900)).toEqual([])
+    expect(scrolledViewportFloor([320], 0)).toEqual([0])
+    expect(scrolledViewportFloor([320], Number.NaN)).toEqual([0])
+    // Paginated columnize clears any scrolled floor so it cannot leak across flow switches
+    expect(paginatorSource).toContain('#syncScrolledViewportFloor()')
+    expect(paginatorSource).toMatch(/columnize\([\s\S]*?this\.#scrolledFloor = 0[\s\S]*?doc\.body\.style\.removeProperty\('min-height'\)/)
   })
 
   it('requires a second same-direction wheel segment at a snap boundary', () => {

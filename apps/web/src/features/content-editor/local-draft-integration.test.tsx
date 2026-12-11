@@ -15,8 +15,10 @@ vi.mock('./hooks/useEditorContent', () => ({
   useEditorBook: () => ({ data: { data: { id: 'book', title: 'Book', format: 'txt', revisionId: 'rev', updatedAt: 1 } } }),
   useEditorChapters: () => ({ data: { data: [{ id: 'chapter', title: 'Chapter', level: 1, startOffset: 0, contentStartOffset: 0, endOffset: 3 }] } }),
   useEditorTxtSource: () => ({ data: 'old' }), useSaveEditorTxt: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useEditorTxtBody: () => ({ data: undefined }),
   useEditorEpubSource: () => ({ data: { data: { revisionId: 'rev', documents: [{ href: 'one.xhtml', content: '<html><body><p>One</p></body></html>' }], tocEntries: [{ href: 'one.xhtml', title: 'One', level: 1 }], spineOrder: ['one.xhtml'] } }, isPending: false, isError: false }),
   useEditorManifest: () => ({ data: undefined }), useEditorSpineText: () => ({ data: undefined }),
+  useEditorEpubDocument: () => ({ data: undefined, isError: false }),
   useSaveEditorEpub: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }))
 vi.mock('./lib/local-draft-store', () => ({
