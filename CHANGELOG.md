@@ -8,11 +8,15 @@ All notable changes to Bookdock are documented here.
 
 - Track book completion milestones independently of reading sessions across both server and local device libraries. Marking a book as Finished (from status toggles, the end-of-book screen, or retroactive record entry) automatically logs a completion date (deduplicated per day), and retroactive entry now supports saving a completion date on its own without entering reading duration or progress.
 - Display completion milestones directly inside the Web reading archive’s Reading Details timeline as dedicated milestone cards, with inline editing via a custom calendar popover and deletion from the same card menu as reading sessions.
+- Choose where to import chapters in the Web TXT editor by moving the insertion marker in the outline or jumping to the end of the current chapter or volume. The preview suggests where to resume based on the selected position, and you can review skipped chapters or choose a different starting chapter.
+- Drag chapters and volumes before, after, or into other entries in the Web TXT editor’s outline. Moving a volume carries its nested chapters with it.
 
 ### Changed
 
 - Simplified reading tracking by decoupling reading sessions, reading status, and completion milestones. Reopening a finished book no longer automatically changes its reading status, switching away from Finished preserves historical completion dates, and existing finished rounds are automatically migrated into completion records on upgrade.
 - Unified Web reader chapter remaining-time estimates with the book's reading-ledger speed (using recorded sessions with a 50–5000 words/min sanity range and an 800 words/min fallback when unavailable), keeping chapter estimates consistent with reading archive statistics and resilient to tab switching.
+- The Web TXT editor decodes imported files in the browser first. Imported chapters use the same heading levels shown in the preview and keep the book’s current table of contents rule.
+- The Web TXT editor’s changes dialog gives long chapter lists and body text their own scroll areas.
 
 ### Removed
 
@@ -1630,11 +1634,15 @@ All notable changes to Bookdock are documented here.
 
 - 服务端书库与本机书库支持独立记录书籍的读完日期（里程碑）。通过切换状态为「已读完」、阅读末尾便捷标记或补录记录均可自动记入读完日期（同日去重）；补录阅读记录现也支持仅勾选「已读完」并选择日期保存，无需填写时长或进度。
 - Web 阅读档案的「阅读明细」时间线直接展示「读完本书」里程碑卡片，与阅读记录统一通过卡片右上角菜单操作，支持通过自定义日历弹层修改读完日期或删除记录。
+- Web TXT 编辑器导入章节时，可以在目录中拖动插入标记，也可以跳到当前章或整卷之后。预览会根据插入位置建议从哪一章开始导入，也可以展开已忽略的章节或手动选择起点。
+- Web TXT 编辑器支持将章节或卷拖到其他目录项之前、之后或内部。移动整卷时，卷内章节会一起移动。
 
 #### 优化
 
 - 简化阅读记录模型，将阅读会话、阅读状态与读完里程碑解耦：重新打开已读完的书籍不再自动改回在读状态，切走「已读完」状态时保留历史读完日期；升级时自动将原有已读完的轮次迁移为读完记录。
 - 将 Web 阅读器「章余时」所用的阅读速度与该书阅读记录账本统一（复用已有阅读记录算出的单书速度，并设置 50–5000 字/词每分钟的合理区间保护，无记录或越界时回退默认 800），与阅读档案统计保持同源，避免切换标签页拉低估算速度。
+- Web TXT 编辑器优先在浏览器中解码导入文件。导入章节的层级与预览一致，并沿用本书现有的目录规则。
+- Web TXT 编辑器的变更对比弹窗支持分别滚动章节列表和长篇正文。
 
 #### 移除
 

@@ -190,17 +190,24 @@ export function insertEditorUnits(draft: EditorDraft, index: number, inserted: r
   return { ...next, activeUnitId: inserted[0]?.id ?? next.activeUnitId }
 }
 
+const MAX_EDITOR_UNIT_LEVEL = 20
+
+export type EditorMovePlacement = 'before' | 'after' | 'inside'
+
+export function getEditorUnitSubtreeEnd(units: readonly EditorUnit[], index: number): number {
+  const rootLevel = units[index]?.level ?? 0
+  let end = index + 1
+  while (end < units.length && (units[end]!.level ?? 0) > rootLevel) end += 1
+  return end
+}
+
 export function getEditorUnitSubtreeIndexes(units: readonly EditorUnit[], ids: readonly string[]): Set<number> {
   const selectedIds = new Set(ids)
   const selectedIndexes = new Set<number>()
   for (let index = 0; index < units.length; index += 1) {
     if (!selectedIds.has(units[index]!.id) || selectedIndexes.has(index)) continue
-    const rootLevel = units[index]!.level ?? 0
-    selectedIndexes.add(index)
-    for (let child = index + 1; child < units.length; child += 1) {
-      if ((units[child]!.level ?? 0) <= rootLevel) break
-      selectedIndexes.add(child)
-    }
+    const end = getEditorUnitSubtreeEnd(units, index)
+    for (let child = index; child < end; child += 1) selectedIndexes.add(child)
   }
   return selectedIndexes
 }
@@ -240,12 +247,60 @@ export function moveEditorUnitsBy(draft: EditorDraft, ids: readonly string[], di
   return moveEditorUnits(draft, ids, targetIndex)
 }
 
-export function moveEditorUnitsBefore(draft: EditorDraft, ids: readonly string[], targetId: string): EditorDraft {
+export function moveEditorUnitsTo(
+  draft: EditorDraft,
+  ids: readonly string[],
+  targetId: string,
+  placement: EditorMovePlacement,
+): EditorDraft {
   const targetIndex = draft.units.findIndex((unit) => unit.id === targetId)
   const selectedIndexes = getEditorUnitSubtreeIndexes(draft.units, ids)
-  if (targetIndex < 0 || selectedIndexes.has(targetIndex)) return draft
-  const adjustedIndex = targetIndex - [...selectedIndexes].filter((index) => index < targetIndex).length
-  return moveEditorUnits(draft, ids, adjustedIndex)
+  if (targetIndex < 0 || selectedIndexes.size === 0 || selectedIndexes.has(targetIndex)) return draft
+
+  const selected = draft.units.filter((_, index) => selectedIndexes.has(index))
+  const remaining = draft.units.filter((_, index) => !selectedIndexes.has(index))
+  const boundary = placement === 'before'
+    ? targetIndex
+    : getEditorUnitSubtreeEnd(draft.units, targetIndex)
+  const insertionIndex = boundary - [...selectedIndexes].filter((index) => index < boundary).length
+
+  let moved = selected
+  if (placement === 'inside') {
+    const targetLevel = draft.units[targetIndex]!.level ?? 0
+    const movedMinLevel = Math.min(...selected.map((unit) => unit.level ?? 0))
+    const delta = targetLevel + 1 - movedMinLevel
+    if (delta !== 0) {
+      moved = selected.map((unit) => ({ ...unit, level: Math.max(0, (unit.level ?? 0) + delta) }))
+    }
+    if (moved.some((unit) => (unit.level ?? 0) > MAX_EDITOR_UNIT_LEVEL)) return draft
+  }
+
+  const units = [...remaining.slice(0, insertionIndex), ...moved, ...remaining.slice(insertionIndex)]
+  if (units.some((unit, index) => (unit.level ?? 0) > ((units[index - 1]?.level ?? 0) + 1))) return draft
+  return applyEditorBatch(draft, units)
+}
+
+export function moveEditorUnitsBefore(draft: EditorDraft, ids: readonly string[], targetId: string): EditorDraft {
+  return moveEditorUnitsTo(draft, ids, targetId, 'before')
+}
+
+export function alignImportedEditorUnits(
+  existingUnits: readonly EditorUnit[],
+  importedUnits: readonly EditorUnit[],
+  ruleMinLevel = 1,
+): EditorUnit[] {
+  if (importedUnits.length === 0) return []
+  const bookMinLevel = existingUnits.length > 0
+    ? Math.min(...existingUnits.map((unit) => unit.level ?? 0))
+    : ruleMinLevel
+  const bookHasMultiLevel = existingUnits.some((unit) => (unit.level ?? 0) > bookMinLevel)
+  const importMinLevel = Math.min(...importedUnits.map((unit) => unit.level ?? ruleMinLevel))
+  const baseLevel = bookHasMultiLevel ? ruleMinLevel : importMinLevel
+  const offset = bookMinLevel - baseLevel
+  return importedUnits.map((unit) => ({
+    ...unit,
+    level: Math.min(MAX_EDITOR_UNIT_LEVEL, Math.max(0, (unit.level ?? baseLevel) + offset)),
+  }))
 }
 
 export function adjustEditorUnitLevel(draft: EditorDraft, id: string, level: number): EditorDraft {

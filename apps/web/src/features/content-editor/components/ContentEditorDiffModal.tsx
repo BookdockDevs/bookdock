@@ -55,9 +55,9 @@ export const ContentEditorDiffModal = memo(function ContentEditorDiffModal({
             {_('editor.diffNoChanges') || '当前草稿与已保存版本一致，没有修改。'}
           </div>
         ) : (
-          <div className="grid min-h-[420px] grid-cols-1 gap-4 md:grid-cols-[260px_1fr]">
+          <div className="grid h-[min(60vh,520px)] min-h-[420px] grid-cols-1 gap-4 md:grid-cols-[260px_1fr]">
             {/* Left list of changed chapters */}
-            <div className="flex flex-col gap-1 overflow-y-auto pr-1">
+            <div className="flex min-h-0 flex-col gap-1 overflow-y-auto pr-1 custom-scrollbar">
               {ruleChanged && (
                 <div className="rounded-xl border border-stone-200 bg-stone-50 p-2.5 text-xs dark:border-stone-700 dark:bg-stone-800/60">
                   <span className="font-medium text-stone-800 dark:text-stone-200">
@@ -117,16 +117,16 @@ export const ContentEditorDiffModal = memo(function ContentEditorDiffModal({
             </div>
 
             {/* Right details of selected chapter diff */}
-            <div className="flex flex-col gap-3 rounded-2xl border border-stone-200 bg-stone-50/50 p-4 dark:border-stone-800 dark:bg-stone-900/40">
+            <div className="flex min-h-0 flex-col gap-3 rounded-2xl border border-stone-200 bg-stone-50/50 p-4 dark:border-stone-800 dark:bg-stone-900/40">
               {selectedDiff ? (
                 <>
-                  <div className="border-b border-stone-200 pb-2 text-sm font-semibold text-stone-800 dark:border-stone-800 dark:text-stone-100">
+                  <div className="shrink-0 border-b border-stone-200 pb-2 text-sm font-semibold text-stone-800 dark:border-stone-800 dark:text-stone-100">
                     {selectedDiff.after?.title || selectedDiff.before?.title || '未命名章节'}
                   </div>
 
-                                    {!selectedDiff.before && (
-                    <div className="flex flex-col gap-2 text-xs text-stone-600 dark:text-stone-300">
-                      <div className="flex items-center gap-2">
+                  {!selectedDiff.before && (
+                    <div className="flex min-h-0 flex-1 flex-col gap-2 text-xs text-stone-600 dark:text-stone-300">
+                      <div className="flex shrink-0 items-center gap-2">
                         <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-medium text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300">
                           {_('editor.tagAdded') || '新增'}
                         </span>
@@ -135,9 +135,9 @@ export const ContentEditorDiffModal = memo(function ContentEditorDiffModal({
                         <span>{selectedDiff.after?.content.length ?? 0} 字</span>
                       </div>
                       {selectedDiff.after?.content ? (
-                        <div className="mt-1 flex flex-1 flex-col gap-1.5 min-h-0">
-                          <span className="font-medium text-stone-500">正文预览：</span>
-                          <pre className="max-h-60 flex-1 overflow-auto rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-2.5 whitespace-pre-wrap font-sans text-xs text-stone-800 custom-scrollbar dark:border-emerald-900/60 dark:bg-emerald-950/20 dark:text-stone-200">
+                        <div className="mt-1 flex min-h-0 flex-1 flex-col gap-1.5">
+                          <span className="shrink-0 font-medium text-stone-500">正文预览：</span>
+                          <pre className="min-h-0 flex-1 overflow-auto rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-3 whitespace-pre-wrap font-sans text-xs leading-relaxed text-stone-800 custom-scrollbar dark:border-emerald-900/60 dark:bg-emerald-950/20 dark:text-stone-200">
                             {selectedDiff.after.content}
                           </pre>
                         </div>
@@ -148,8 +148,8 @@ export const ContentEditorDiffModal = memo(function ContentEditorDiffModal({
                   )}
 
                   {!selectedDiff.after && (
-                    <div className="flex flex-col gap-2 text-xs text-stone-600 dark:text-stone-300">
-                      <div className="flex items-center gap-2">
+                    <div className="flex min-h-0 flex-1 flex-col gap-2 text-xs text-stone-600 dark:text-stone-300">
+                      <div className="flex shrink-0 items-center gap-2">
                         <span className="rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-medium text-red-800 dark:bg-red-950/80 dark:text-red-300">
                           {_('editor.tagDeleted') || '删除'}
                         </span>
@@ -158,9 +158,9 @@ export const ContentEditorDiffModal = memo(function ContentEditorDiffModal({
                         <span>{selectedDiff.before?.content.length ?? 0} 字</span>
                       </div>
                       {selectedDiff.before?.content ? (
-                        <div className="mt-1 flex flex-1 flex-col gap-1.5 min-h-0">
-                          <span className="font-medium text-stone-500">原正文内容备份：</span>
-                          <pre className="max-h-60 flex-1 overflow-auto rounded-xl border border-red-200/80 bg-red-50/60 p-2.5 whitespace-pre-wrap font-sans text-xs text-stone-800 custom-scrollbar dark:border-red-900/60 dark:bg-red-950/20 dark:text-stone-200">
+                        <div className="mt-1 flex min-h-0 flex-1 flex-col gap-1.5">
+                          <span className="shrink-0 font-medium text-stone-500">原正文内容备份：</span>
+                          <pre className="min-h-0 flex-1 overflow-auto rounded-xl border border-red-200/80 bg-red-50/60 p-3 whitespace-pre-wrap font-sans text-xs leading-relaxed text-stone-800 custom-scrollbar dark:border-red-900/60 dark:bg-red-950/20 dark:text-stone-200">
                             {selectedDiff.before.content}
                           </pre>
                         </div>
@@ -204,16 +204,16 @@ export const ContentEditorDiffModal = memo(function ContentEditorDiffModal({
                           <span className="text-xs font-medium text-stone-500">
                             {_('editor.tagBody') || '正文'}变化对比：
                           </span>
-                          <div className="grid flex-1 grid-cols-1 gap-2 md:grid-cols-2">
-                            <div className="flex flex-col rounded-xl border border-red-200/80 bg-red-50/60 p-2.5 text-xs text-stone-800 dark:border-red-900/60 dark:bg-red-950/20 dark:text-stone-200">
-                              <span className="mb-1 text-[11px] font-semibold text-red-700 dark:text-red-400">原正文内容</span>
-                              <pre className="max-h-60 flex-1 overflow-auto whitespace-pre-wrap font-sans text-xs custom-scrollbar">
+                          <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 md:grid-cols-2">
+                            <div className="flex min-h-0 flex-col rounded-xl border border-red-200/80 bg-red-50/60 p-2.5 text-xs text-stone-800 dark:border-red-900/60 dark:bg-red-950/20 dark:text-stone-200">
+                              <span className="mb-1 shrink-0 text-[11px] font-semibold text-red-700 dark:text-red-400">原正文内容</span>
+                              <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap font-sans text-xs leading-relaxed custom-scrollbar">
                                 {selectedDiff.before?.content || '（原正文为空）'}
                               </pre>
                             </div>
-                            <div className="flex flex-col rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-2.5 text-xs text-stone-800 dark:border-emerald-900/60 dark:bg-emerald-950/20 dark:text-stone-200">
-                              <span className="mb-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">修改后正文</span>
-                              <pre className="max-h-60 flex-1 overflow-auto whitespace-pre-wrap font-sans text-xs custom-scrollbar">
+                            <div className="flex min-h-0 flex-col rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-2.5 text-xs text-stone-800 dark:border-emerald-900/60 dark:bg-emerald-950/20 dark:text-stone-200">
+                              <span className="mb-1 shrink-0 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">修改后正文</span>
+                              <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap font-sans text-xs leading-relaxed custom-scrollbar">
                                 {selectedDiff.after?.content || '（现正文为空）'}
                               </pre>
                             </div>

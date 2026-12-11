@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   adjustEditorUnitLevel,
   adjustEditorUnitsLevel,
+  alignImportedEditorUnits,
   applyEditorBatch,
   createEditorDraft,
   discardEditorDraft,
@@ -14,6 +15,7 @@ import {
   moveEditorUnits,
   moveEditorUnitsBefore,
   moveEditorUnitsBy,
+  moveEditorUnitsTo,
   redoEditorDraft,
   selectEditorUnit,
   setEditorDraftTocRule,
@@ -284,5 +286,85 @@ describe('editor draft', () => {
     const orderChanged = diffsAfterDelete.filter((d) => d.orderChanged)
     expect(orderChanged).toHaveLength(0)
     expect(diffsAfterDelete.find((d) => d.id === 'c3')?.after).toBeNull()
+  })
+
+  it('moves units after a volume subtree or inside an empty/non-empty volume with level alignment', () => {
+    const initial = createEditorDraft([
+      { id: 'v1', title: '第一卷', content: '', level: 0 },
+      { id: 'c1', title: '第一章', content: 'one', level: 1 },
+      { id: 'v2', title: '第二卷', content: '', level: 0 },
+      { id: 'v3', title: '第三卷', content: '', level: 0 },
+      { id: 'c3', title: '第三章', content: 'three', level: 1 },
+    ])
+
+    // Move c1 into empty volume v2
+    const intoEmpty = moveEditorUnitsTo(initial, ['c1'], 'v2', 'inside')
+    expect(intoEmpty.units.map((u) => [u.id, u.level])).toEqual([
+      ['v1', 0], ['v2', 0], ['c1', 1], ['v3', 0], ['c3', 1],
+    ])
+
+    // Move c1 into non-empty volume v3 (appended to end of v3)
+    const intoNonEmpty = moveEditorUnitsTo(initial, ['c1'], 'v3', 'inside')
+    expect(intoNonEmpty.units.map((u) => [u.id, u.level])).toEqual([
+      ['v1', 0], ['v2', 0], ['v3', 0], ['c3', 1], ['c1', 1],
+    ])
+
+    // Move v1 after v3 (placed after v3's entire subtree)
+    const afterVolume = moveEditorUnitsTo(initial, ['v1'], 'v3', 'after')
+    expect(afterVolume.units.map((u) => [u.id, u.level])).toEqual([
+      ['v2', 0], ['v3', 0], ['c3', 1], ['v1', 0], ['c1', 1],
+    ])
+
+    // Move top-level chapter into volume adjusts its level to targetLevel + 1
+    const flatChapterDraft = createEditorDraft([
+      { id: 'v1', title: '第一卷', content: '', level: 0 },
+      { id: 'c1', title: '第一章', content: '', level: 1 },
+      { id: 'extra', title: '番外', content: '', level: 0 },
+    ])
+    const nestedExtra = moveEditorUnitsTo(flatChapterDraft, ['extra'], 'v1', 'inside')
+    expect(nestedExtra.units.map((u) => [u.id, u.level])).toEqual([
+      ['v1', 0], ['c1', 1], ['extra', 1],
+    ])
+
+    // Reject dropping a two-level subtree into a level-19 node (would exceed max level 20)
+    const deepDraft = createEditorDraft([
+      ...Array.from({ length: 20 }, (_, level) => ({
+        id: `level-${level}`,
+        title: `Level ${level}`,
+        content: '',
+        level,
+      })),
+      { id: 'sub-v', title: 'SubVol', content: '', level: 0 },
+      { id: 'sub-c', title: 'SubCh', content: '', level: 1 },
+    ])
+    expect(moveEditorUnitsTo(deepDraft, ['sub-v'], 'level-19', 'inside')).toBe(deepDraft)
+  })
+
+  it('aligns imported unit levels from the TOC rule base onto the book level base', () => {
+    const zeroBasedBook = [
+      { id: 'v1', title: '第一卷', content: '', level: 0 },
+      { id: 'c1', title: '第一章', content: '', level: 1 },
+    ]
+    const oneBasedBook = [
+      { id: 'v1', title: '第一卷', content: '', level: 1 },
+      { id: 'c1', title: '第一章', content: '', level: 2 },
+    ]
+    // Rule has level 1 = volume, level 2 = chapter
+    const importedChaptersOnly = [
+      { id: 'n1', title: '第二章', content: 'a', level: 2 },
+      { id: 'n2', title: '第三章', content: 'b', level: 2 },
+    ]
+    const importedVolumeAndChapter = [
+      { id: 'nv', title: '第二卷', content: '', level: 1 },
+      { id: 'nc', title: '新章', content: 'c', level: 2 },
+    ]
+
+    expect(alignImportedEditorUnits(zeroBasedBook, importedChaptersOnly, 1).map((u) => u.level)).toEqual([1, 1])
+    expect(alignImportedEditorUnits(zeroBasedBook, importedVolumeAndChapter, 1).map((u) => u.level)).toEqual([0, 1])
+    expect(alignImportedEditorUnits(oneBasedBook, importedChaptersOnly, 1).map((u) => u.level)).toEqual([2, 2])
+    expect(alignImportedEditorUnits(oneBasedBook, importedVolumeAndChapter, 1).map((u) => u.level)).toEqual([1, 2])
+
+    const tooDeep = [{ id: 'deep-chapter', title: 'Deep chapter', content: '', level: 21 }]
+    expect(alignImportedEditorUnits(oneBasedBook, tooDeep, 1).map((u) => u.level)).toEqual([20])
   })
 })

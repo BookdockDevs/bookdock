@@ -7,6 +7,8 @@ import {
   useSensor,
   useSensors,
   type DragEndEvent,
+  type DragMoveEvent,
+  type DragOverEvent,
 } from '@dnd-kit/core'
 import {
   SortableContext,
@@ -32,13 +34,16 @@ import {
   deleteEditorUnits,
   editEditorUnit,
   getEditorDraftDiff,
+  getEditorUnitSubtreeEnd,
+  getEditorUnitSubtreeIndexes,
   insertEditorUnits,
   mergeEditorUnits,
-  moveEditorUnitsBefore,
+  moveEditorUnitsTo,
   redoEditorDraft,
   splitEditorUnit,
   undoEditorDraft,
   type EditorDraft,
+  type EditorMovePlacement,
   type EditorTocRuleSelection,
   type EditorUnit,
 } from './lib/editor-draft'
@@ -67,17 +72,30 @@ function formatWordCount(count: number): string {
   return String(count)
 }
 
+function resolveDropPlacement(ratio: number, canDropInside: boolean): EditorMovePlacement {
+  if (canDropInside) {
+    if (ratio < 0.28) return 'before'
+    if (ratio > 0.72) return 'after'
+    return 'inside'
+  }
+  return ratio >= 0.5 ? 'after' : 'before'
+}
+
 interface ChapterSortableRowProps {
   unit: EditorUnit
   isActive: boolean
   isSelected: boolean
   selectedIds: readonly string[]
   hasChildren: boolean
+  canDropInside: boolean
+  dropPlacement: EditorMovePlacement | null
   isCollapsed: boolean
   minLevel: number
   onToggleCollapse: () => void
   onSelect: (event: React.MouseEvent) => void
-  onHtmlDrop: (draggedIds: string[]) => void
+  onHtmlDragOver: (placement: EditorMovePlacement) => void
+  onHtmlDragLeave: () => void
+  onHtmlDrop: (draggedIds: string[], placement: EditorMovePlacement) => void
   draggedIdsRef: React.MutableRefObject<string[]>
 }
 
@@ -87,14 +105,19 @@ function ChapterSortableRow({
   isSelected,
   selectedIds,
   hasChildren,
+  canDropInside,
+  dropPlacement,
   isCollapsed,
   minLevel,
   onToggleCollapse,
   onSelect,
+  onHtmlDragOver,
+  onHtmlDragLeave,
   onHtmlDrop,
   draggedIdsRef,
 }: ChapterSortableRowProps) {
   const dragged = useRef(false)
+  const rowRef = useRef<HTMLLIElement | null>(null)
   const {
     attributes,
     listeners,
@@ -110,9 +133,19 @@ function ChapterSortableRow({
 
   const displayDepth = Math.max(1, (unit.level ?? 0) - minLevel + 1)
 
+  function htmlPlacementFromEvent(event: React.DragEvent<HTMLLIElement>): EditorMovePlacement {
+    const rect = rowRef.current?.getBoundingClientRect()
+    if (!rect || rect.height <= 0) return 'before'
+    const ratio = (event.clientY - rect.top) / rect.height
+    return resolveDropPlacement(ratio, canDropInside)
+  }
+
   return (
     <li
-      ref={setNodeRef}
+      ref={(node) => {
+        rowRef.current = node
+        setNodeRef(node)
+      }}
       style={{
         transform: CSS.Translate.toString(transform),
         transition,
@@ -124,13 +157,25 @@ function ChapterSortableRow({
         event.dataTransfer.effectAllowed = 'move'
         event.dataTransfer.setData('text/plain', unit.id)
       }}
-      onDragOver={(event) => event.preventDefault()}
+      onDragOver={(event) => {
+        event.preventDefault()
+        if (draggedIdsRef.current.length && !draggedIdsRef.current.includes(unit.id)) {
+          onHtmlDragOver(htmlPlacementFromEvent(event))
+        }
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          onHtmlDragLeave()
+        }
+      }}
       onDrop={(event) => {
         event.preventDefault()
         const ids = [...draggedIdsRef.current]
+        const placement = htmlPlacementFromEvent(event)
         draggedIdsRef.current = []
+        onHtmlDragLeave()
         if (ids.length && !ids.includes(unit.id)) {
-          onHtmlDrop(ids)
+          onHtmlDrop(ids, placement)
         }
       }}
       onPointerDownCapture={() => {
@@ -144,6 +189,12 @@ function ChapterSortableRow({
         isDragging && 'z-30 opacity-60',
       )}
     >
+      {dropPlacement === 'before' && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-1.5 top-0 z-20 h-0.5 rounded-full bg-stone-900 dark:bg-stone-100"
+        />
+      )}
       <button
         ref={setActivatorNodeRef}
         type="button"
@@ -154,11 +205,13 @@ function ChapterSortableRow({
         }}
         className={cn(
           'group relative flex w-full items-center gap-1.5 rounded-lg py-1.5 pr-2 text-left text-sm transition-colors select-none',
-          isActive
-            ? 'font-medium text-stone-900 ring-1 ring-stone-500/20 bg-stone-500/12 dark:text-stone-100'
-            : isSelected
-              ? 'bg-stone-500/8 text-stone-900 ring-1 ring-stone-500/10 dark:bg-stone-500/15 dark:text-stone-100'
-              : 'text-stone-600 hover:bg-stone-500/5 hover:text-stone-900 dark:text-stone-400 dark:hover:bg-stone-500/10 dark:hover:text-stone-100',
+          dropPlacement === 'inside'
+            ? 'bg-emerald-50 text-emerald-900 ring-2 ring-emerald-500/70 dark:bg-emerald-950/40 dark:text-emerald-100 dark:ring-emerald-400/70'
+            : isActive
+              ? 'font-medium text-stone-900 ring-1 ring-stone-500/20 bg-stone-500/12 dark:text-stone-100'
+              : isSelected
+                ? 'bg-stone-500/8 text-stone-900 ring-1 ring-stone-500/10 dark:bg-stone-500/15 dark:text-stone-100'
+                : 'text-stone-600 hover:bg-stone-500/5 hover:text-stone-900 dark:text-stone-400 dark:hover:bg-stone-500/10 dark:hover:text-stone-100',
         )}
         style={{ paddingLeft: `${(displayDepth - 1) * 14 + 8}px` }}
         title={unit.title}
@@ -204,6 +257,12 @@ function ChapterSortableRow({
           {formatWordCount(unit.content.length)}
         </span>
       </button>
+      {dropPlacement === 'after' && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-1.5 bottom-0 z-20 h-0.5 rounded-full bg-stone-900 dark:bg-stone-100"
+        />
+      )}
     </li>
   )
 }
@@ -252,6 +311,7 @@ function ContentEditorWorkbench() {
   )
 
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [dropTarget, setDropTarget] = useState<{ id: string; placement: EditorMovePlacement } | null>(null)
   const lastSelectedIdRef = useRef<string | null>(null)
   const draggedIds = useRef<string[]>([])
   const initializedKey = useRef<string | null>(null)
@@ -316,16 +376,54 @@ function ContentEditorWorkbench() {
     }
   }
 
-  function handleDndEnd({ active, over }: DragEndEvent) {
-    if (!over || active.id === over.id || !draft) return
-    const idsToMove = validSelectedIds.includes(active.id as string) && validSelectedIds.length > 1
-      ? validSelectedIds
-      : [active.id as string]
-    const oldIndex = draft.units.findIndex((u) => u.id === active.id)
-    const newIndex = draft.units.findIndex((u) => u.id === over.id)
-    if (oldIndex < 0 || newIndex < 0) return
+  function canUnitAcceptInsideDrop(unitId: string): boolean {
+    if (!draft || !hasMultiLevel) return false
+    const index = unitIndexById.get(unitId) ?? -1
+    if (index < 0) return false
+    const unit = draft.units[index]!
+    const hasChildren = (draft.units[index + 1]?.level ?? 0) > (unit.level ?? 0)
+    return hasChildren || (unit.level ?? 0) === minLevel
+  }
 
-    update((current) => moveEditorUnitsBefore(current, idsToMove, over.id as string))
+  function resolveDndTarget(event: DragMoveEvent | DragOverEvent | DragEndEvent): { idsToMove: string[]; targetId: string; placement: EditorMovePlacement } | null {
+    const { active, over } = event
+    if (!over || active.id === over.id || !draft) return null
+    const activeId = String(active.id)
+    const targetId = String(over.id)
+    const idsToMove = validSelectedIds.includes(activeId) && validSelectedIds.length > 1
+      ? validSelectedIds
+      : [activeId]
+    const targetIndex = unitIndexById.get(targetId) ?? -1
+    if (targetIndex < 0) return null
+    const selectedSubtree = getEditorUnitSubtreeIndexes(draft.units, idsToMove)
+    if (selectedSubtree.has(targetIndex)) return null
+
+    const translated = active.rect.current.translated
+    const centerY = translated ? translated.top + translated.height / 2 : null
+    const ratio = over.rect.height > 0 && centerY !== null
+      ? (centerY - over.rect.top) / over.rect.height
+      : 0
+    const placement = resolveDropPlacement(ratio, canUnitAcceptInsideDrop(targetId))
+    return { idsToMove, targetId, placement }
+  }
+
+  function handleDndOver(event: DragMoveEvent | DragOverEvent) {
+    const resolved = resolveDndTarget(event)
+    setDropTarget(resolved ? { id: resolved.targetId, placement: resolved.placement } : null)
+  }
+
+  function applyMove(idsToMove: string[], targetId: string, placement: EditorMovePlacement) {
+    update((current) => moveEditorUnitsTo(current, idsToMove, targetId, placement))
+    if (placement === 'inside') {
+      setCollapsedIds((prev) => prev.filter((idValue) => idValue !== targetId))
+    }
+  }
+
+  function handleDndEnd(event: DragEndEvent) {
+    const resolved = resolveDndTarget(event)
+    setDropTarget(null)
+    if (!resolved) return
+    applyMove(resolved.idsToMove, resolved.targetId, resolved.placement)
   }
 
   useEffect(() => {
@@ -428,7 +526,7 @@ function ContentEditorWorkbench() {
   }
 
   function applyContentTool(units: EditorUnit[], insertIndex: number, ruleSelection: EditorTocRuleSelection) {
-    if (contentTool === 'add') update((current) => insertEditorUnits(current, insertIndex, units, ruleSelection))
+    if (contentTool === 'add') update((current) => insertEditorUnits(current, insertIndex, units))
     else if (contentTool === 'rechapter') update((current) => applyEditorBatch(current, units, ruleSelection))
     setContentTool(null)
   }
@@ -803,6 +901,9 @@ function ContentEditorWorkbench() {
             <DndContext
               sensors={sensors}
               collisionDetection={closestCenter}
+              onDragMove={handleDndOver}
+              onDragOver={handleDndOver}
+              onDragCancel={() => setDropTarget(null)}
               onDragEnd={handleDndEnd}
             >
               <SortableContext
@@ -813,6 +914,7 @@ function ContentEditorWorkbench() {
                   {visibleUnits.map((unit) => {
                     const index = unitIndexById.get(unit.id) ?? -1
                     const hasChildren = (draft.units[index + 1]?.level ?? 0) > (unit.level ?? 0)
+                    const canDropInside = hasChildren || (hasMultiLevel && (unit.level ?? 0) === minLevel)
                     const isCollapsed = collapsedIds.includes(unit.id)
                     const isActive = unit.id === activeUnit?.id
                     const isSelected = validSelectedIds.includes(unit.id)
@@ -825,6 +927,8 @@ function ContentEditorWorkbench() {
                         isSelected={isSelected}
                         selectedIds={validSelectedIds}
                         hasChildren={hasChildren}
+                        canDropInside={canDropInside}
+                        dropPlacement={dropTarget?.id === unit.id ? dropTarget.placement : null}
                         isCollapsed={isCollapsed}
                         minLevel={minLevel}
                         onToggleCollapse={() =>
@@ -833,7 +937,9 @@ function ContentEditorWorkbench() {
                           )
                         }
                         onSelect={(e) => handleChapterSelect(unit.id, e)}
-                        onHtmlDrop={(ids) => update((current) => moveEditorUnitsBefore(current, ids, unit.id))}
+                        onHtmlDragOver={(placement) => setDropTarget({ id: unit.id, placement })}
+                        onHtmlDragLeave={() => setDropTarget((current) => (current?.id === unit.id ? null : current))}
+                        onHtmlDrop={(ids, placement) => applyMove(ids, unit.id, placement)}
                         draggedIdsRef={draggedIds}
                       />
                     )
@@ -907,8 +1013,16 @@ function ContentEditorWorkbench() {
           open={diffModalOpen}
           differences={differences}
           ruleChanged={ruleSelectionChanged}
-          baselineRuleLabel={draft.baselineTocRuleSelection.label ?? draft.baselineTocRuleSelection.ruleId}
-          currentRuleLabel={draft.tocRuleSelection.label ?? draft.tocRuleSelection.ruleId}
+          baselineRuleLabel={
+            draft.baselineTocRuleSelection.label
+            ?? tocRulesQuery.data?.data?.find((r) => r.id === draft.baselineTocRuleSelection.ruleId)?.name
+            ?? (draft.baselineTocRuleSelection.ruleId ? '旧目录规则' : null)
+          }
+          currentRuleLabel={
+            draft.tocRuleSelection.label
+            ?? tocRulesQuery.data?.data?.find((r) => r.id === draft.tocRuleSelection.ruleId)?.name
+            ?? draft.tocRuleSelection.ruleId
+          }
           onClose={() => setDiffModalOpen(false)}
           onSave={() => void saveDraft()}
           onDiscard={() => {
@@ -958,7 +1072,7 @@ function ContentEditorWorkbench() {
                 : draft.tocRuleSelection.ruleId ?? 'none'
             }
             unitCount={draft.units.length}
-            defaultInsertIndex={Math.max(0, activeIndex + 1)}
+            defaultInsertIndex={activeIndex >= 0 ? getEditorUnitSubtreeEnd(draft.units, activeIndex) : draft.units.length}
             onApply={applyContentTool}
             onClose={() => setContentTool(null)}
           />
