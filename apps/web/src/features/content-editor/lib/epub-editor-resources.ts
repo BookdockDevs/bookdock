@@ -1,6 +1,6 @@
 import type { EditorPublicationSource } from '../lib/editor-publication-source'
 import { editorSourceEntries } from '../lib/editor-publication-source'
-import { readEditorResource } from '@/features/local-library/epub-editor'
+import { openEditorArchive, readEditorArchiveEntry, type OpenedEditorArchive } from '@/features/local-library/epub-editor'
 
 import { ReaderContentSession } from '@/features/reader/lib/reader-content-client'
 
@@ -33,7 +33,16 @@ async function loadReaderLoader(): Promise<LoaderModule> {
   return dynamicImport('/foliate-js/epub.js')
 }
 
-export function prepareEditorResources(document: Document, markup: string, href: string, source: EditorPublicationSource | undefined, loadModule = loadReaderLoader, onMissing?: () => void, includeStyles = true): () => void {
+export function prepareEditorResources(
+  document: Document,
+  markup: string,
+  href: string,
+  source: EditorPublicationSource | undefined,
+  loadModule = loadReaderLoader,
+  onMissing?: () => void,
+  includeStyles = true,
+  sharedSession?: ReaderContentSession | null,
+): () => void {
   if (!includeStyles) {
     for (const element of document.body.querySelectorAll('[style]')) {
       setEpubPresentationAttribute(element, 'style', '')
@@ -45,7 +54,33 @@ export function prepareEditorResources(document: Document, markup: string, href:
   if (!source) return () => clearEpubPresentation(document.documentElement)
 
   const controller = new AbortController()
-  const session = source.kind === 'local' ? null : new ReaderContentSession(source.manifest, source.accountScope, source.epoch, source.contentUrl, true)
+  let ownedSession: ReaderContentSession | null = null
+  let releaseSharedSession: (() => void) | null = null
+  let session: ReaderContentSession | null = null
+  if (source.kind !== 'local') {
+    if (sharedSession) {
+      try {
+        releaseSharedSession = sharedSession.retain()
+        session = sharedSession
+      } catch {
+        // Fall through to a fresh session if the shared one was already closed.
+      }
+    }
+    if (!session) {
+      ownedSession = new ReaderContentSession(source.manifest, source.accountScope, source.epoch, source.contentUrl, true)
+      session = ownedSession
+    }
+  }
+  let archivePromise: Promise<OpenedEditorArchive> | null = null
+  const getArchive = () => {
+    archivePromise ??= openEditorArchive((source as Extract<EditorPublicationSource, { kind: 'local' }>).file, controller.signal)
+    return archivePromise
+  }
+  const readLocal = async (path: string, type: string | undefined, signal?: AbortSignal) => {
+    const mergedSignal = AbortSignal.any([controller.signal, ...(signal ? [signal] : [])])
+    const archive = await getArchive()
+    return readEditorArchiveEntry(archive, path, type, mergedSignal)
+  }
   const entryList = editorSourceEntries(source).map((entry) => ({ href: entry.path, mediaType: entry.mediaType, size: entry.size }))
   const entries = new Map(entryList.map((entry) => [entry.href, entry]))
   const entriesLower = new Map(entryList.map((entry) => [entry.href.toLowerCase(), entry]))
@@ -57,8 +92,8 @@ export function prepareEditorResources(document: Document, markup: string, href:
     if (disposed) return
     loader = new module.Loader({
       resources: { manifest: entryList }, entries,
-      loadText: (path: string, signal: AbortSignal) => source.kind === 'local' ? readEditorResource(source.file, path, undefined, AbortSignal.any([controller.signal, ...(signal ? [signal] : [])])) : session!.loadText(path, 'foreground', signal),
-      loadBlob: (path: string, type: string, signal: AbortSignal) => source.kind === 'local' ? readEditorResource(source.file, path, type, AbortSignal.any([controller.signal, ...(signal ? [signal] : [])])) : session!.loadBlob(path, type, 'foreground', signal),
+      loadText: (path: string, signal: AbortSignal) => source.kind === 'local' ? readLocal(path, undefined, signal) : session!.loadText(path, 'foreground', signal),
+      loadBlob: (path: string, type: string, signal: AbortSignal) => source.kind === 'local' ? readLocal(path, type, signal) : session!.loadBlob(path, type, 'foreground', signal),
     })
     const activeLoader = loader
     let totalBytes = 0
@@ -171,6 +206,14 @@ export function prepareEditorResources(document: Document, markup: string, href:
     controller.abort()
     clearEpubPresentation(document.documentElement)
     for (const style of insertedStyles) style.remove()
-    void task.finally(() => { loader?.destroy(); session?.destroy() })
+    void task.finally(async () => {
+      loader?.destroy()
+      releaseSharedSession?.()
+      ownedSession?.destroy()
+      if (archivePromise) {
+        const archive = await archivePromise.catch(() => null)
+        await archive?.release().catch(() => undefined)
+      }
+    })
   }
 }

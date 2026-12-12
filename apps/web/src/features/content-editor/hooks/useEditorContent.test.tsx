@@ -1,9 +1,13 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
-import type { ReactNode } from 'react'
+import { StrictMode, type ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { READER_MANIFEST_FORMAT_VERSION, type ReaderManifest } from '@bookdock/shared'
+
 import * as apiClient from '@/api/client'
+import { getSessionEpoch } from '@/lib/session-scope'
+import { ReaderContentSession } from '@/features/reader/lib/reader-content-client'
 
 vi.mock('@/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof apiClient>()
@@ -12,7 +16,7 @@ vi.mock('@/api/client', async (importOriginal) => {
 vi.mock('@/features/reading-data/catalog-source-context', () => ({ useLocalCatalog: () => null }))
 
 import { useAuthStore } from '@/stores/auth.store'
-import { useSaveEditorEpub, useSaveEditorTxt } from './useEditorContent'
+import { useEditorReaderSession, useEditorSpineText, useSaveEditorEpub, useSaveEditorTxt } from './useEditorContent'
 
 const bookId = 'book-1'
 const readerEntryKeys = [['book', bookId], ['chapters', bookId], ['progress', bookId, 'user']]
@@ -59,5 +63,58 @@ describe('editor save retires the caches it paints from', () => {
 
     await waitFor(() => expect(result.current.isError).toBe(true))
     expect(clearSavedDraft).not.toHaveBeenCalled()
+  })
+})
+
+describe('useEditorReaderSession and useEditorSpineText lifecycle', () => {
+  const manifest: ReaderManifest = {
+    formatVersion: READER_MANIFEST_FORMAT_VERSION,
+    bookId: 'book-1',
+    revisionId: 'rev-1',
+    format: 'epub',
+    size: 100,
+    entries: [{ path: 'OEBPS/style.css', mediaType: 'text/css', size: 12 }],
+    startupFiles: [{ path: 'OEBPS/style.css', text: 'body{margin:0}' }],
+  }
+
+  it('survives React StrictMode remount with a live session and destroys it on unmount', async () => {
+    const loaded = {
+      manifest,
+      contentUrl: '/api/v1/books/book-1/file?reader=1&revisionId=rev-1',
+      epoch: getSessionEpoch(),
+      accountScope: 'user:u1',
+    }
+    const strictWrapper = ({ children }: { children: ReactNode }) => <StrictMode>{children}</StrictMode>
+    const { result, unmount } = renderHook(() => useEditorReaderSession(loaded), { wrapper: strictWrapper })
+
+    await waitFor(() => expect(result.current).toBeInstanceOf(ReaderContentSession))
+    const active = result.current!
+    // Must still be retainable/readable after StrictMode double-effect cycle.
+    expect(() => active.assertReadable()).not.toThrow()
+    expect(await active.loadText('OEBPS/style.css')).toBe('body{margin:0}')
+
+    unmount()
+    expect(() => active.assertReadable()).toThrow()
+  })
+
+  it('falls back to a fresh session in useEditorSpineText when the shared session is already destroyed', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const loaded = {
+      manifest,
+      contentUrl: '/api/v1/books/book-1/file?reader=1&revisionId=rev-1',
+      epoch: getSessionEpoch(),
+      accountScope: 'user:u1',
+    }
+    const destroyed = new ReaderContentSession(manifest, loaded.accountScope, loaded.epoch, loaded.contentUrl, true)
+    destroyed.destroy()
+
+    const book = { id: 'book-1', format: 'epub', revisionId: 'rev-1' } as never
+    const { result } = renderHook(
+      () => useEditorSpineText(book, loaded, 'OEBPS/style.css', destroyed),
+      { wrapper: wrapper(queryClient) },
+    )
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(result.current.data).toBe('body{margin:0}')
   })
 })

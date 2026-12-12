@@ -6,7 +6,7 @@ import { closestCenter, DndContext, KeyboardSensor, PointerSensor, useSensor, us
 import { SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy } from '@dnd-kit/sortable'
 
 import type { ManagedEditorTarget } from '../hooks/useEditorContent'
-import { useEditorEpubDocument, useEditorEpubSource, useEditorManifest, useEditorSpineText, useSaveEditorEpub } from '../hooks/useEditorContent'
+import { useEditorEpubDocument, useEditorEpubSource, useEditorManifest, useEditorReaderSession, useEditorSpineText, useSaveEditorEpub } from '../hooks/useEditorContent'
 import { useDraftNavigationGuard } from '../hooks/useDraftNavigationGuard'
 import {
   createEpubEditorDraft,
@@ -104,6 +104,7 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
   const [savedRevision, setSavedRevision] = useState<string | null>(null)
   const sourceQuery = useEditorEpubSource(book.id, savedRevision ?? book.revisionId, book.format === 'epub', target)
   const manifestQuery = useEditorManifest(book)
+  const readerSession = useEditorReaderSession(manifestQuery.data)
   const source = sourceQuery.data?.data
   const [draft, setDraft] = useState<EpubEditorDraftState | null>(null)
   const [activeHref, setActiveHref] = useState<string | null>(null)
@@ -155,7 +156,7 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
       /\.(css|opf|ncx|xml|txt)$/i.test(previewEntry.path)),
   )
   const previewIsImage = Boolean(previewEntry && /^image\/(png|jpe?g|gif|webp|avif|svg\+xml)$/i.test(previewEntry.mediaType))
-  const previewQuery = useEditorSpineText(book, manifestQuery.data, previewIsText || previewIsCodeText ? activeHref ?? undefined : undefined)
+  const previewQuery = useEditorSpineText(book, manifestQuery.data, previewIsText || previewIsCodeText ? activeHref ?? undefined : undefined, readerSession)
   const previewContent = previewIsText ? previewQuery.data : previewIsImage && activeHref
     ? `<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><img alt="封面或书内图片" src="./${encodeURIComponent(activeHref.split('/').at(-1) ?? '')}${activeFragment ? `#${encodeURIComponent(activeFragment)}` : ''}"/></body></html>`
     : undefined
@@ -311,8 +312,8 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
     if (!frameDocument || frameDocument !== iframeRef.current?.contentDocument || !active) return
     setResourceWarning(false)
     const resources = loaded && editorSourceRevision(loaded) === sourceRevision.current ? loaded : undefined
-    return prepareEditorResources(frameDocument, active.content, active.href, resources, undefined, () => setResourceWarning(true), originalStyles)
-  }, [editorMode, frameDocument, manifestQuery.data, activeHref, frameGeneration, originalStyles])
+    return prepareEditorResources(frameDocument, active.content, active.href, resources, undefined, () => setResourceWarning(true), originalStyles, readerSession)
+  }, [editorMode, frameDocument, manifestQuery.data, activeHref, frameGeneration, originalStyles, readerSession])
 
   useEffect(() => {
     if (editorMode !== 'split') return
@@ -346,8 +347,8 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
     if (!splitInitial || !splitContent || !splitFrameDocument || splitFrameDocument !== splitIframeRef.current?.contentDocument) return
     const loaded = manifestQuery.data
     const resources = loaded && editorSourceRevision(loaded) === sourceRevision.current ? loaded : undefined
-    return prepareEditorResources(splitFrameDocument, splitContent, splitInitial.href, resources, undefined, undefined, originalStyles)
-  }, [splitFrameDocument, splitInitial, splitContent, manifestQuery.data, originalStyles])
+    return prepareEditorResources(splitFrameDocument, splitContent, splitInitial.href, resources, undefined, undefined, originalStyles, readerSession)
+  }, [splitFrameDocument, splitInitial, splitContent, manifestQuery.data, originalStyles, readerSession])
 
   useEffect(() => {
     if (!openedRevision) return
@@ -731,7 +732,13 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
   if (sourceQuery.isPending || !draft) {
     return <ContentEditorPending stage="content" />
   }
-  if (access === 'pending' || (!localDraft.ready && !localDraft.candidate)) return <main className="p-8">正在检查本地草稿…</main>
+  if (access === 'pending' || (!localDraft.ready && !localDraft.candidate)) {
+    return (
+      <main role="status" aria-busy="true" className="flex min-h-screen items-center justify-center bg-stone-50 p-8 text-sm text-stone-500 dark:bg-stone-950 dark:text-stone-400">
+        <span className="animate-deferred-loading">正在检查本地草稿…</span>
+      </main>
+    )
+  }
   if (localDraft.candidate) return <LocalDraftRecovery record={localDraft.candidate} revisionId={sourceRevision.current!}
     text={[localDraft.candidate.payload.tocEntries.map((item) => `${item.title} (${item.href})`).join('\n'), ...localDraft.candidate.payload.documents.map((item) => `${item.href}\n\n${item.content}`)].join('\n\n')}
     onRestore={localDraft.restore} onDiscard={localDraft.discard} failure={localDraft.failure} />
@@ -1090,7 +1097,11 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
             )}
 
             {original?.unloaded ? (
-              <div className="m-auto text-sm text-stone-500" role={documentQuery.isError ? 'alert' : 'status'}>
+              <div
+                key={activeHref ?? 'loading'}
+                className={cn('m-auto text-sm text-stone-500', !documentQuery.isError && 'animate-deferred-loading')}
+                role={documentQuery.isError ? 'alert' : 'status'}
+              >
                 {documentQuery.isError ? (
                   <Button variant="secondary" onClick={() => void documentQuery.refetch()}>{_('common.retry')}</Button>
                 ) : _('editor.loadingContent')}
@@ -1141,7 +1152,7 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
               </div>
             ) : previewIsCodeText && activeHref ? (
               previewQuery.isPending ? (
-                <div className="m-auto text-sm text-stone-400">正在加载源码…</div>
+                <div key={activeHref} className="m-auto text-sm text-stone-400 animate-deferred-loading">正在加载源码…</div>
               ) : previewQuery.data !== undefined ? (
                 <div className="flex min-h-0 flex-1 flex-col p-3 sm:p-4">
                   <CodeEditor

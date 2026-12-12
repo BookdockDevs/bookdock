@@ -738,6 +738,8 @@ export {
   type LocalBookImportSession,
 } from './local-book-transfer'
 export { cleanAuthor, normalizeBookTitle, splitAuthors } from './book-title'
+export { applyTxtRecoveryMeta, recoverTxtNormalizedFromEpub, TxtEpubRecoveryError } from './txt-epub-recovery'
+export type { TxtRecoveryChapterMeta, TxtRecoveryMeta } from './txt-epub-recovery'
 
 export { applyReaderBookSettingsPatch, mergeReaderBookGroups, migrateLegacyReaderBookSettings } from './reader-book-settings'
 export type { ReaderBookGroupsPatch, ReaderBookSettingsPatch } from './reader-book-settings'

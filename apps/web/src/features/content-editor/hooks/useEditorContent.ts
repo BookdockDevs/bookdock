@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import type { BookDetailRes, ClientLibraryDetailView, EditorAccessRes, EditorEpubLoadRes, EditorEpubOutlineRes, EditorEpubSaveReq, EditorTxtDecodeRes, EditorTxtOutlineRes, EditorTxtRechapterStep, EditorTxtSaveReq, EditorTxtSaveRes, EditorTxtSparseSaveReq } from '@bookdock/shared'
@@ -21,6 +21,13 @@ import {
   remoteEditorTxtSourceKey,
   type ManagedEditorTarget,
 } from '../lib/editor-entry-prefetch'
+import {
+  readCachedRemoteEpubManifest,
+  readCachedRemoteEpubSource,
+  readCachedRemoteTxtSource,
+  readStoredEditorManifest,
+  type CachedRemoteTxtSource,
+} from '../lib/editor-cache-source'
 import { readEditorResource } from '@/features/local-library/epub-editor'
 import { fetchReaderManifest, ReaderContentSession } from '@/features/reader/lib/reader-content-client'
 
@@ -124,6 +131,7 @@ function useSaveEditorContent<T extends EditorTxtSparseSaveReq | EditorEpubSaveR
 
 export function useEditorEpubSource(bookId: string, revisionId: string | null | undefined, enabled: boolean, target?: ManagedEditorTarget) {
   const local = useLocalCatalog()
+  const userId = useAuthStore((state) => state.user?.id ?? null)
   const epoch = getAuthSessionRevision()
   return useQuery({
     queryKey: local
@@ -133,6 +141,8 @@ export function useEditorEpubSource(bookId: string, revisionId: string | null | 
     queryFn: async ({ signal }): Promise<{ data: EditorEpubLoadRes | EditorEpubOutlineRes }> => {
       if (local) return local.operations.readEpubSource({ scope: local.scope, bookId }, revisionId!, signal)
       if (getAuthSessionRevision() !== epoch) throw new DOMException('Editor account changed', 'AbortError')
+      const cached = await readCachedRemoteEpubSource(bookId, revisionId!, userId, epoch, signal)
+      if (cached) return cached
       const result = await fetchEditorEpubSource(bookId, revisionId!, target, signal)
       if (getAuthSessionRevision() !== epoch) throw new DOMException('Editor account changed', 'AbortError')
       if (result.data.revisionId !== revisionId) throw new Error('EPUB revision changed')
@@ -173,16 +183,19 @@ export function useEditorChapters(bookId: string, enabled: boolean, revisionId?:
 
 export function useEditorTxtSource(book: ClientLibraryDetailView | undefined) {
   const local = useLocalCatalog()
+  const userId = useAuthStore((state) => state.user?.id ?? null)
   const epoch = getAuthSessionRevision()
   return useQuery({
     queryKey: local
       ? ['content-editor', `local:${JSON.stringify(local.scope)}:${book?.id}`, 'txt-source', book?.revisionId]
       : remoteEditorTxtSourceKey(book?.id ?? '', book?.revisionId, epoch),
     networkMode: local ? 'always' : 'online',
-    queryFn: async ({ signal }): Promise<string | EditorTxtOutlineRes> => {
+    queryFn: async ({ signal }): Promise<string | EditorTxtOutlineRes | CachedRemoteTxtSource> => {
       if (!book) throw new Error('Book content is unavailable')
       if (local) return local.operations.readTxtSource({ scope: local.scope, bookId: book.id }, book.revisionId!, signal)
       if (getAuthSessionRevision() !== epoch) throw new DOMException('Editor account changed', 'AbortError')
+      const cached = await readCachedRemoteTxtSource(book, userId, epoch, signal)
+      if (cached) return cached
       const text = await fetchEditorTxtSource(book, signal)
       if (getAuthSessionRevision() !== epoch) throw new DOMException('Editor account changed', 'AbortError')
       return text
@@ -206,6 +219,7 @@ export function useEditorTxtBody(bookId: string, revisionId: string | null, unit
 
 export function useEditorManifest(book: ClientLibraryDetailView | undefined) {
   const local = useLocalCatalog()
+  const userId = useAuthStore((state) => state.user?.id ?? null)
   const epoch = getAuthSessionRevision()
   const contentUrl = book && !local ? editorContentUrl(book) : null
   return useQuery({
@@ -215,6 +229,12 @@ export function useEditorManifest(book: ClientLibraryDetailView | undefined) {
       if (!book) throw new Error('Book content is unavailable')
       if (local) return local.operations.epubResources({ scope: local.scope, bookId: book.id }, book.revisionId!, signal)
       if (!contentUrl || getAuthSessionRevision() !== epoch) throw new DOMException('Editor account changed', 'AbortError')
+      if (book.revisionId) {
+        const cachedArchive = await readCachedRemoteEpubManifest(book.id, book.revisionId, userId, epoch, signal)
+        if (cachedArchive) return cachedArchive
+        const storedManifest = await readStoredEditorManifest(book.id, book.revisionId, contentUrl, epoch, signal)
+        if (storedManifest) return storedManifest
+      }
       const loaded = await fetchReaderManifest(contentUrl, signal)
       if (getAuthSessionRevision() !== epoch) throw new DOMException('Editor account changed', 'AbortError')
       if (book.revisionId && loaded.manifest.revisionId !== book.revisionId) throw new Error('Book content revision changed while opening the editor')
@@ -224,7 +244,43 @@ export function useEditorManifest(book: ClientLibraryDetailView | undefined) {
   })
 }
 
-export function useEditorSpineText(book: ClientLibraryDetailView | undefined, loaded: EditorPublicationSource | undefined, path: string | undefined) {
+export function useEditorReaderSession(loaded: EditorPublicationSource | undefined): ReaderContentSession | null {
+  const [session, setSession] = useState<ReaderContentSession | null>(null)
+  const manifest = loaded && loaded.kind !== 'local' ? loaded.manifest : null
+  const accountScope = loaded && loaded.kind !== 'local' ? loaded.accountScope : null
+  const epoch = loaded && loaded.kind !== 'local' ? loaded.epoch : null
+  const contentUrl = loaded && loaded.kind !== 'local' ? loaded.contentUrl : null
+
+  useEffect(() => {
+    if (!manifest || accountScope === null || epoch === null || !contentUrl) {
+      setSession(null)
+      return
+    }
+    const next = new ReaderContentSession(manifest, accountScope, epoch, contentUrl, true)
+    let release: (() => void) | null = null
+    try {
+      release = next.retain()
+    } catch {
+      next.destroy()
+      setSession(null)
+      return
+    }
+    setSession(next)
+    return () => {
+      setSession((current) => (current === next ? null : current))
+      release?.()
+    }
+  }, [manifest, accountScope, epoch, contentUrl])
+
+  return session
+}
+
+export function useEditorSpineText(
+  book: ClientLibraryDetailView | undefined,
+  loaded: EditorPublicationSource | undefined,
+  path: string | undefined,
+  sharedSession?: ReaderContentSession | null,
+) {
   const local = useLocalCatalog()
   return useQuery({
     queryKey: ['content-editor', 'spine-text', local ? `local:${JSON.stringify(local.scope)}:${book?.id}` : book?.id, loaded && editorSourceRevision(loaded), path],
@@ -236,13 +292,25 @@ export function useEditorSpineText(book: ClientLibraryDetailView | undefined, lo
         if (typeof text !== 'string') throw new Error('Spine content is unavailable')
         return text
       }
-      const session = new ReaderContentSession(loaded.manifest, loaded.accountScope, loaded.epoch, loaded.contentUrl, true)
-      const release = session.retain()
+      let session: ReaderContentSession | null = null
+      let release: (() => void) | null = null
+      if (sharedSession) {
+        try {
+          release = sharedSession.retain()
+          session = sharedSession
+        } catch {
+          // Fall back to a dedicated session if the shared one was already closed.
+        }
+      }
+      if (!session) {
+        session = new ReaderContentSession(loaded.manifest, loaded.accountScope, loaded.epoch, loaded.contentUrl, true)
+        release = session.retain()
+      }
       try {
         const text = await session.loadText(path, 'foreground', signal)
         if (text === null) throw new Error('Spine content is unavailable')
         return text
-      } finally { release() }
+      } finally { release?.() }
     },
     enabled: Boolean(book && loaded && path),
   })

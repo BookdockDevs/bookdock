@@ -443,7 +443,7 @@ export default function ContentRechapterModal({
             {/* Chapter tree preview */}
             <div className="flex-1 overflow-y-auto min-h-32 max-h-[45dvh] rounded-xl border border-stone-100 p-2 custom-scrollbar dark:border-stone-800 sm:min-h-0 sm:max-h-none">
               {remote && remotePreview.isPending ? (
-                <p role="status" className="py-8 text-center text-xs text-stone-500">{_('editor.rechapterPreviewLoading')}</p>
+                <p role="status" className="py-8 text-center text-xs text-stone-500 animate-deferred-loading">{_('editor.rechapterPreviewLoading')}</p>
               ) : remote && remotePreview.isError ? (
                 <div role="alert" className="py-8 text-center text-xs text-stone-500">
                   <p>{_('editor.rechapterPreviewFailed')}</p>

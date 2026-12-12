@@ -49,6 +49,7 @@ vi.mock('../hooks/useEditorContent', () => ({
     ...queryState.current,
   }),
   useEditorManifest: () => ({ data: previewState.manifest }),
+  useEditorReaderSession: () => null,
   useEditorSpineText: () => ({ data: previewState.content, isPending: false }),
   useEditorEpubDocument: (_bookId: string, _revisionId: string, href?: string) => {
     if (href) lazy.requested.add(href)

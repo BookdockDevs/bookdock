@@ -4,7 +4,8 @@ import type { ClientLibraryDetailView, EditorEpubDocumentRes, EditorEpubOutlineR
 
 import { apiGet, apiPost } from '@/api/client'
 import { withReveal } from '@/lib/reveal-hidden'
-import { getAuthSessionRevision } from '@/stores/auth.store'
+import { getAuthSessionRevision, useAuthStore } from '@/stores/auth.store'
+import { readCachedRemoteEpubSource, readCachedRemoteTxtSource } from './editor-cache-source'
 
 export interface ManagedEditorTarget {
   libraryId: string
@@ -78,10 +79,15 @@ export function warmEditorEntry(queryClient: QueryClient | undefined, { bookId, 
   const book = queryClient.getQueryData<{ data: ClientLibraryDetailView }>(['books', 'detail', bookId])?.data
   if (!book?.revisionId) return
   const epoch = getAuthSessionRevision()
+  const userId = useAuthStore.getState().user?.id ?? null
   if (book.format === 'txt') {
     void queryClient.prefetchQuery({
       queryKey: remoteEditorTxtSourceKey(bookId, book.revisionId, epoch),
-      queryFn: ({ signal }) => fetchEditorTxtSource(book, signal),
+      queryFn: async ({ signal }) => {
+        const cached = await readCachedRemoteTxtSource(book, userId, epoch, signal)
+        if (cached) return cached
+        return fetchEditorTxtSource(book, signal)
+      },
     })
     return
   }
@@ -89,7 +95,11 @@ export function warmEditorEntry(queryClient: QueryClient | undefined, { bookId, 
     const revisionId = book.revisionId
     void queryClient.prefetchQuery({
       queryKey: remoteEditorEpubSourceKey(bookId, revisionId, target, epoch),
-      queryFn: ({ signal }) => fetchEditorEpubSource(bookId, revisionId, target, signal),
+      queryFn: async ({ signal }) => {
+        const cached = await readCachedRemoteEpubSource(bookId, revisionId, userId, epoch, signal)
+        if (cached) return cached
+        return fetchEditorEpubSource(bookId, revisionId, target, signal)
+      },
     })
   }
 }

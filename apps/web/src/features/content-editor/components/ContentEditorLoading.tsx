@@ -18,6 +18,7 @@ export default function ContentEditorLoading({ bookId, title, format = 'txt', ch
 
   return (
     <main role="status" aria-busy="true" className="flex h-screen flex-col overflow-hidden bg-stone-100/60 text-stone-900 antialiased dark:bg-stone-950 dark:text-stone-100">
+      <div className="flex min-h-0 flex-1 flex-col animate-deferred-loading">
       <header className="flex h-14 shrink-0 items-center justify-between border-b border-stone-200 bg-white/90 px-3 backdrop-blur-md dark:border-stone-800 dark:bg-stone-900/90 sm:px-4">
         <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
           <a
@@ -83,6 +84,7 @@ export default function ContentEditorLoading({ bookId, title, format = 'txt', ch
             ))}
           </div>
         </section>
+      </div>
       </div>
     </main>
   )

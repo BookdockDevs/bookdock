@@ -254,4 +254,40 @@ describe('EPUB editor resource references', () => {
     expect(saved).toContain('../Images/a.png')
     dispose()
   })
+
+  it('retains and releases a shared ReaderContentSession without destroying it on chapter dispose', async () => {
+    const release = vi.fn()
+    const destroy = vi.fn()
+    const sharedSession = {
+      retain: vi.fn(() => release),
+      loadText: vi.fn(),
+      loadBlob: vi.fn(async () => new Blob(['img'], { type: 'image/png' })),
+      destroy,
+    }
+    class Loader {
+      constructor(private options: { loadBlob: (path: string, type: string, signal: AbortSignal) => Promise<Blob | null> }) {}
+      loadHref: (value: string, base: string) => Promise<string | null> = async () => null
+      async loadItem(item: { href: string; mediaType: string }, _parents: unknown[], signal: AbortSignal) {
+        await this.options.loadBlob(item.href, item.mediaType, signal)
+        return `blob:${item.href}`
+      }
+      async replaceCSS(css: string) { return css }
+      destroy() {}
+    }
+    const markup = '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><img src="../Images/a.png"/></body></html>'
+    const frame = new DOMParser().parseFromString('<html><head></head><body><img src="../Images/a.png"></body></html>', 'text/html')
+    const source = {
+      manifest: { entries: [{ path: 'OEBPS/Images/a.png', mediaType: 'image/png', size: 10 }] },
+      accountScope: 'test', epoch: 0, contentUrl: '/file',
+    } as never
+
+    const dispose = prepareEditorResources(frame, markup, 'OEBPS/Text/ch1.xhtml', source, async () => ({ Loader }), undefined, true, sharedSession as never)
+    await waitFor(() => expect(frame.querySelector('img')?.getAttribute('src')).toBe('blob:OEBPS/Images/a.png'))
+    expect(sharedSession.retain).toHaveBeenCalledOnce()
+    expect(sharedSession.loadBlob).toHaveBeenCalledWith('OEBPS/Images/a.png', 'image/png', 'foreground', expect.anything())
+
+    dispose()
+    await waitFor(() => expect(release).toHaveBeenCalledOnce())
+    expect(destroy).not.toHaveBeenCalled()
+  })
 })

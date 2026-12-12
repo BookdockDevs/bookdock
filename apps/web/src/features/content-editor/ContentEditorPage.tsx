@@ -448,9 +448,14 @@ function ContentEditorWorkbench() {
     if (initializedKey.current === key) return
     const meta = book.meta as Record<string, unknown> | undefined
     const custom = Array.isArray(meta?.customTocPatterns) ? (meta.customTocPatterns as TocRulePattern[]) : null
+    const cachedTxt = typeof sourceQuery.data !== 'string' && 'kind' in sourceQuery.data && sourceQuery.data.kind === 'cached-txt'
+      ? sourceQuery.data
+      : null
     const units = typeof sourceQuery.data === 'string'
       ? createTxtEditorUnits(sourceQuery.data, chaptersQuery.data!.data)
-      : sourceQuery.data.units.map((unit) => ({ ...unit, content: '', unloaded: true }))
+      : cachedTxt
+        ? cachedTxt.units
+        : sourceQuery.data.units.map((unit) => ({ ...unit, content: '', unloaded: true }))
     setDraft(
       createEditorDraft(units, {
         ruleId: typeof meta?.tocRuleId === 'string' ? meta.tocRuleId : null,
@@ -532,6 +537,7 @@ function ContentEditorWorkbench() {
     savingRef.current = true
     setSaving(true)
     try {
+      // Keep sparse uploads for server books even when chapter bodies were hydrated from offline cache.
       const response = await saveMutation.mutateAsync(txtEditorSaveInput(draft, draftRevisionId.current, draftUsesRemoteOutline.current))
       const savedIds = new Map(draft.units.map((unit, index) => [unit.id, response.data.chapterIds?.[index] ?? unit.id]))
       const savedDraft = createEditorDraft(draft.units.map((unit) => {
@@ -667,7 +673,7 @@ function ContentEditorWorkbench() {
   if (access === 'pending' || (!localDraft.ready && !localDraft.candidate)) {
     return (
       <main role="status" aria-busy="true" className="flex min-h-screen items-center justify-center bg-stone-50 p-8 text-sm text-stone-500 dark:bg-stone-950 dark:text-stone-400">
-        {access === 'pending' ? _('editor.checkingAccess') : _('editor.loadingContent')}
+        <span className="animate-deferred-loading">{access === 'pending' ? _('editor.checkingAccess') : _('editor.loadingContent')}</span>
       </main>
     )
   }
@@ -711,7 +717,7 @@ function ContentEditorWorkbench() {
         </div>
       )}
       {/* Main Workbench Body */}
-      {preparingBodies && <div role="status" className="px-4 py-2 text-sm text-stone-500">{_('editor.loadingContent')}</div>}
+      {preparingBodies && <div role="status" className="px-4 py-2 text-sm text-stone-500 animate-deferred-loading">{_('editor.loadingContent')}</div>}
       <fieldset disabled={saving || saveMutation.isPending || preparingBodies} className="contents">
         <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,2fr)_minmax(0,3fr)] md:grid-cols-[280px_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] lg:grid-cols-[320px_minmax(0,1fr)]">
           {/* Left: Table of Contents & Structure Navigation */}
@@ -1029,7 +1035,11 @@ function ContentEditorWorkbench() {
                 {/* Textarea Editor */}
                 <div className="relative flex flex-1 flex-col min-h-0">
                   {activeUnit.unloaded ? (
-                    <div className="m-auto text-sm text-stone-500" role={activeBodyQuery.isError ? 'alert' : 'status'}>
+                    <div
+                      key={activeUnit.id}
+                      className={cn('m-auto text-sm text-stone-500', !activeBodyQuery.isError && 'animate-deferred-loading')}
+                      role={activeBodyQuery.isError ? 'alert' : 'status'}
+                    >
                       {activeBodyQuery.isError ? (
                         <button type="button" className="underline" onClick={() => void activeBodyQuery.refetch()}>{_('common.retry')}</button>
                       ) : _('editor.loadingContent')}
@@ -1109,8 +1119,8 @@ function ContentEditorWorkbench() {
           <ContentToolDialog
             mode={contentTool}
             bookId={book.id}
-            initialText={contentTool === 'rechapter' && !draftUsesRemoteOutline.current ? serializeDraft() : ''}
-            remoteDraft={contentTool === 'rechapter' && draftUsesRemoteOutline.current && draftRevisionId.current ? txtEditorSaveInput(draft, draftRevisionId.current) : undefined}
+            initialText={contentTool === 'rechapter' && !draftUsesRemoteOutline.current && !draft.units.some((unit) => unit.unloaded) ? serializeDraft() : ''}
+            remoteDraft={contentTool === 'rechapter' && (draftUsesRemoteOutline.current || draft.units.some((unit) => unit.unloaded)) && draftRevisionId.current ? txtEditorSaveInput(draft, draftRevisionId.current) : undefined}
             rules={tocRulesQuery.data?.data ?? []}
             customPatterns={
               draft.tocRuleSelection.ruleId === 'custom'

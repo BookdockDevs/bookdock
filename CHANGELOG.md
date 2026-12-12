@@ -23,6 +23,8 @@ All notable changes to Bookdock are documented here.
 - Changing the TOC rule for a server-hosted TXT book previews the new chapter layout on the server, including unsaved edits and chapter moves. You can apply the preview to the draft and resume editing after reopening it.
 - Redesigned the Web TXT and EPUB draft diff dialogs with character-level inline highlights, directional incremental context expansion, inline title diffs, level hierarchy badges, consolidated order-change summaries, and unified added/deleted chapter cards. The EPUB diff dialog now mirrors the workbench’s TOC/Files tabs (keeping TOC items in table-of-contents order and Files by archive filename) with an integrated Text/Source diff switch.
 - Switched Web TXT and EPUB typing undo grouping from a 750 ms timeout to position-contiguous coalescing: edits at the same position merge regardless of typing pauses, while cursor jumps, newlines, large pastes/deletions, and structural changes start a new step.
+- Web TXT and EPUB editors now reuse matching-revision offline book caches (hydrating chapter text, EPUB XHTML, and archive resources locally while keeping online edit-access verification, sparse saves, and remote TXT re-chaptering intact) and reuse stored reader manifests plus a shared reader resource session when not cached offline.
+- Deferred transient loading indicators across the Web TXT and EPUB editors (chapter switching, entry checks, diff originals, and re-chapter previews) by 180 ms so fast cached or local loads no longer flash loading text, while error retry actions still appear immediately.
 
 ### Removed
 
@@ -1658,6 +1660,8 @@ All notable changes to Bookdock are documented here.
 - 更换服务端 TXT 书籍的目录规则时，服务端会根据当前草稿生成分章预览，包含尚未保存的正文修改和章节重排。可以将预览应用到草稿，重新打开后继续编辑。
 - 重构 Web TXT 与 EPUB 草稿差异弹窗：正文与源码支持字符级行内高亮、Git 风格按方向渐进展开省略内容、标题行内对比、层级缩进阶梯、顺序调整汇总与统一的新增/删除章节卡片；EPUB 差异弹窗对齐工作台的「目录 / 文件」双视图（目录按真实目录顺序合并展示元信息与正文改动，文件按真实文件名展示）及顶栏「正文 / 源码」切换。
 - 将 Web TXT 与 EPUB 的连续输入撤销合并规则从 750ms 时间窗口改为按位置连续合并：同一位置的连续增删不受停顿时间限制，光标换位、换行、大段粘贴/删除或结构操作会自动切分新一步。
+- Web TXT 与 EPUB 编辑工作台在命中同版本离线整书缓存时，直接从本机复用正文、EPUB 原始文档与书内资源（同时保留在线编辑权限校验、稀疏保存与服务端 TXT 重分章机制）；未离线缓存整本时，EPUB 工作台会复用阅读器已缓存的 Manifest 并跨章节共享资源会话，减少重复网络请求。
+- 为 Web TXT 与 EPUB 编辑工作台的瞬态加载提示（入口检查、切章正文、只读源码、差异原文与重分章预览）增加 180ms 延迟淡入，消除本地或缓存命中时的加载态一闪而过现象，同时错误重试按钮仍立即可见。
 
 #### 移除
 

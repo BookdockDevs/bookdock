@@ -440,7 +440,7 @@ export const ContentEditorDiffModal = memo(function ContentEditorDiffModal({
                         {selectedDiff.contentChanged && (
                           selectedDiff.before.unloaded || selectedDiff.after.unloaded ? (
                             retryOriginal ? <Button variant="secondary" onClick={retryOriginal}>{_('common.retry')}</Button>
-                              : <p role="status" className="text-xs text-stone-500">{_('editor.loadingContent')}</p>
+                              : <p role="status" className="text-xs text-stone-500 animate-deferred-loading">{_('editor.loadingContent')}</p>
                           ) : (
                             <TextDiff
                               before={selectedDiff.before.content}

@@ -24,13 +24,19 @@ export async function openEditorArchive(file: Blob, signal: AbortSignal) {
   } catch (error) { await zip.close(); throw error }
 }
 
+export type OpenedEditorArchive = Awaited<ReturnType<typeof openEditorArchive>>
+
+export async function readEditorArchiveEntry(archive: OpenedEditorArchive, path: string, type: string | undefined, signal: AbortSignal): Promise<string | Blob | null> {
+  const entry = archive.entries.find((entry) => entry.filename === path)
+  if (!entry || !entry.getData) return null
+  const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]), checkSignature: true }
+  return type === undefined ? await entry.getData(new TextWriter(), options) : await entry.getData(new BlobWriter(type), options)
+}
+
 export async function readEditorResource(file: Blob, path: string, type: string | undefined, signal: AbortSignal): Promise<string | Blob | null> {
   const archive = await openEditorArchive(file, signal)
   try {
-    const entry = archive.entries.find((entry) => entry.filename === path)
-    if (!entry || !entry.getData) return null
-    const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]), checkSignature: true }
-    return type === undefined ? await entry.getData(new TextWriter(), options) : await entry.getData(new BlobWriter(type), options)
+    return await readEditorArchiveEntry(archive, path, type, signal)
   } finally { await archive.release() }
 }
 

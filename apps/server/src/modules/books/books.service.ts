@@ -1,9 +1,8 @@
-import { predictTxtContinuationStart } from '@bookdock/shared'
+import { applyTxtRecoveryMeta, predictTxtContinuationStart, recoverTxtNormalizedFromEpub, TxtEpubRecoveryError, type TxtRecoveryMeta } from '@bookdock/shared'
 import type { ReadStatus } from '@bookdock/shared'
 import type { Readable } from 'node:stream'
 
 import { eq, lt, desc, asc, and, or, sql, inArray, isNull, isNotNull, type SQL } from 'drizzle-orm'
-import JSZip from 'jszip'
 import { getDb } from '../../db/client'
 import { blobKeyReferenced, deleteBlobRowIfUnreferenced } from '../../db/blob-refs'
 import {
@@ -2086,25 +2085,8 @@ export async function getOrRecoverTxtNormalized(book: { filePath: string; id: st
   const cacheKey = book.id + ':' + book.updatedAt
   const cached = getCachedNormalized(cacheKey)
   if (cached) return cached
-  let normalized = await recoverTxtNormalized(book)
-  const meta = (book as { meta?: { chapters?: Array<{ title?: string; startOffset?: number; contentStartOffset?: number }>; tocExcludedLeadingText?: string } }).meta
-  const firstChapter = meta?.chapters?.[0]
-  if (firstChapter?.startOffset === 0 && firstChapter.contentStartOffset === 0 && firstChapter.title) {
-    const generatedTitlePrefix = firstChapter.title.trim() + '\n\n'
-    if (normalized.startsWith(generatedTitlePrefix)) normalized = normalized.slice(generatedTitlePrefix.length)
-  }
-  const leadingText = meta?.tocExcludedLeadingText?.trim()
-  const firstTitle = meta?.chapters?.[0]?.title?.trim()
-  if (leadingText && firstTitle) {
-    const titlePrefix = firstTitle + '\n\n'
-    if (normalized.startsWith(titlePrefix)) {
-      const afterTitle = normalized.slice(titlePrefix.length)
-      if (afterTitle.startsWith(leadingText)) {
-        const body = afterTitle.slice(leadingText.length).replace(/^\n+/, '')
-        normalized = leadingText + '\n\n' + firstTitle + (body ? '\n\n' + body : '')
-      }
-    }
-  }
+  const meta = book.meta as TxtRecoveryMeta | undefined
+  const normalized = applyTxtRecoveryMeta(await recoverTxtNormalized(book), meta)
   setCachedNormalized(cacheKey, normalized)
   return normalized
 }
@@ -2112,50 +2094,14 @@ export async function getOrRecoverTxtNormalized(book: { filePath: string; id: st
 export async function recoverTxtNormalized(book: { filePath: string }): Promise<string> {
   const storage = getStorage()
   const buffer = await bufferFromStream(await storage.get(book.filePath))
-
-  const zip = await JSZip.loadAsync(buffer)
-  const opfEntry = zip.file('OEBPS/content.opf')
-  if (!opfEntry) throw new AppError('BOOK_FILE_MISSING', 'Book file is missing its package document')
-  const opf = await opfEntry.async('string')
-  const manifest = new Map<string, string>()
-  for (const m of opf.matchAll(/<item\s+id="([^"]+)"\s+href="([^"]+)"[^>]*>/g)) {
-    manifest.set(m[1]!, m[2]!)
+  try {
+    return await recoverTxtNormalizedFromEpub(buffer)
+  } catch (error) {
+    if (error instanceof TxtEpubRecoveryError) {
+      throw new AppError('BOOK_FILE_MISSING', error.message)
+    }
+    throw error
   }
-  const hrefs: string[] = []
-  for (const m of opf.matchAll(/<itemref\s+idref="([^"]+)"[^>]*\/?>/g)) {
-    const href = manifest.get(m[1]!)
-    if (href) hrefs.push(href)
-  }
-
-  const parts: string[] = []
-  for (const href of hrefs) {
-    const entry = zip.file(`OEBPS/${href}`)
-    if (!entry) continue
-    const xhtml = await entry.async('string')
-    const { title, paragraphs } = extractChapterRuns(xhtml)
-    // Rebuild the normalized paragraph layout the server originally wrote
-    parts.push([title, ...paragraphs].filter((part) => part.length > 0).join('\n\n'))
-  }
-  return parts.join('\n\n')
-}
-
-/** Extract the chapter's h1 title + <p> paragraphs from server-generated XHTML. */
-function extractChapterRuns(xhtml: string): { title: string; paragraphs: string[] } {
-  const titles: string[] = []
-  const paragraphs: string[] = []
-  const re = /<(h1|p)>([^<]*)<\/\1>/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(xhtml))) {
-    const text = unescapeXml(m[2]!)
-    if (m[1] === 'h1') titles.push(text)
-    else paragraphs.push(text)
-  }
-  return { title: titles.join(''), paragraphs }
-}
-
-function unescapeXml(text: string): string {
-  return text.replace(/&(amp|lt|gt|quot|apos);/g, (m, name: string) =>
-    ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" })[name] ?? m)
 }
 
 /**

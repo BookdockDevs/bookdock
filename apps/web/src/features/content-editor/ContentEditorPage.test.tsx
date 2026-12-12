@@ -10,7 +10,7 @@ import { useToastStore } from '@/stores/toast.store'
 
 import ContentEditorPage from './ContentEditorPage'
 
-const mocks = vi.hoisted(() => ({ save: vi.fn(), clear: vi.fn(), bookRevision: 'rev-1', pending: false, multiChapter: false, sourcePending: false, remote: false, requestedBodies: new Set<string>() }))
+const mocks = vi.hoisted(() => ({ save: vi.fn(), clear: vi.fn(), bookRevision: 'rev-1', pending: false, multiChapter: false, sourcePending: false, remote: false, cachedRemote: false, requestedBodies: new Set<string>() }))
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children: ReactNode }) => <a href="/books/book-1">{children}</a>,
@@ -33,6 +33,10 @@ vi.mock('./hooks/useEditorContent', () => ({
   },
   useEditorTxtSource: () => mocks.sourcePending
     ? { data: undefined, isPending: true }
+    : mocks.cachedRemote ? { data: { kind: 'cached-txt', revisionId: mocks.bookRevision, units: [
+      { id: 'chapter-1', title: '第一章', content: '正文一', level: 1 },
+      { id: 'chapter-2', title: '第二章', content: '正文二', level: 1 },
+    ] } }
     : mocks.remote ? { data: { revisionId: mocks.bookRevision, units: [
       { id: 'chapter-1', title: '第一章', level: 1, contentLength: 3, wordCount: 3 },
       { id: 'chapter-2', title: '第二章', level: 1, contentLength: 3, wordCount: 3 },
@@ -83,6 +87,9 @@ describe('ContentEditorPage', () => {
     mocks.pending = false
     mocks.multiChapter = false
     mocks.sourcePending = false
+    mocks.remote = false
+    mocks.cachedRemote = false
+    mocks.requestedBodies.clear()
     mocks.save.mockReset().mockResolvedValue({ data: { revisionId: 'rev-2', changed: true, unlocated: { progress: 0, coverage: 0, highlights: 0, bookmarks: 0, notes: 0, pointReplacements: 0 } } })
     mocks.clear.mockReset().mockResolvedValue(true)
     useToastStore.getState().clearToasts()
@@ -380,5 +387,43 @@ describe('ContentEditorPage', () => {
     expect(screen.getByText(/已暂存 \d+ 项修改/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '撤销' }))
     expect(screen.getByRole('button', { name: /第一章/ })).toBeInTheDocument()
+  })
+
+  it('keeps sparse saves and remote rechaptering when TXT bodies are hydrated from offline cache', async () => {
+    mocks.cachedRemote = true
+    const fetchMock = vi.fn(async () => Response.json({
+      data: {
+        revisionId: 'rev-1',
+        units: [{ id: 'derived-1', title: '第一章', level: 0, contentLength: 3, wordCount: 3 }],
+        patterns: [{ level: 1, regex: '^第.+章', replacement: null, enabled: true }],
+        selection: { ruleId: null, patterns: null, label: null, auto: true },
+        fallback: false,
+      },
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      render(<QueryClientProvider client={new QueryClient()}><ContentEditorPage /></QueryClientProvider>)
+      const body = await screen.findByRole('textbox', { name: '章节正文' })
+      expect(body).toHaveValue('正文一')
+      expect(mocks.requestedBodies.size).toBe(0)
+
+      fireEvent.change(body, { target: { value: '正文一（已改）' } })
+      fireEvent.click(screen.getByRole('button', { name: '更换目录规则' }))
+      await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+      expect(String(fetchMock.mock.calls[0]![0])).toContain('/editor-txt-rechapter-preview')
+      fireEvent.click(screen.getAllByRole('button', { name: '取消' })[0]!)
+
+      fireEvent.click(screen.getByRole('button', { name: '保存' }))
+      await waitFor(() => expect(mocks.save).toHaveBeenCalledWith({
+        baseRevisionId: 'rev-1',
+        chapters: [
+          { id: 'chapter-1', title: '第一章', content: '正文一（已改）', level: 1 },
+          { id: 'chapter-2', title: '第二章', level: 1 },
+        ],
+        tocRuleSelection: { ruleId: null, patterns: null, label: null, auto: false },
+      }))
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
