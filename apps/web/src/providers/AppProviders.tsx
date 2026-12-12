@@ -65,7 +65,7 @@ export default function AppProviders({ children }: { children?: ReactNode }) {
     document.documentElement.classList.toggle('dark', effectiveTheme === 'dark')
     document.documentElement.style.colorScheme = effectiveTheme
     const favicon = document.getElementById('bookdock-favicon') as HTMLLinkElement | null
-    if (favicon) favicon.href = effectiveTheme === 'dark' ? '/favicon-dark.svg?v=3' : '/favicon.svg?v=7'
+    if (favicon) favicon.href = effectiveTheme === 'dark' ? '/favicon-dark.svg?v=4' : '/favicon.svg?v=8'
   }, [effectiveTheme])
 
   // Preload the foliate engine (reader-entry.js + its module graph) at app

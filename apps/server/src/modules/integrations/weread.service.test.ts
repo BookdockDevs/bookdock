@@ -50,12 +50,23 @@ describe('WeRead integration', () => {
     expect(isWeReadCover(new URL('https://cdn.weread.qq.com.evil.example/weread/cover/80/123/a.jpg'))).toBe(false)
   })
 
-  it('rejects gateway errors and upgrade responses instead of treating them as empty results', async () => {
+  it('rejects gateway errors and hard upgrade responses instead of treating them as empty results', async () => {
     vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response(JSON.stringify({ upgrade_info: { message: 'upgrade' } }))))
     const expected = { code: 'VALIDATION_ERROR', message: 'WeRead source returned an error or requires an upgrade' }
     await expect(searchWeRead('secret', 'Book')).rejects.toMatchObject(expected)
     await expect(getWeReadMetadata('secret', '123')).rejects.toMatchObject(expected)
     await expect(wereadGateway('secret', { api_name: '/user/notebooks' })).rejects.toMatchObject(expected)
+  })
+
+  it('allows responses that include a soft upgrade_info notice alongside payload data', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response(JSON.stringify({
+      sid: 'test-sid',
+      upgrade_info: { latest_version: '1.0.7', current_version: '1.0.6', message: 'soft notice' },
+      results: [{ books: [{ bookInfo: { bookId: '123', title: 'Book' } }] }],
+    }))))
+    const results = await searchWeRead('secret', 'Book')
+    expect(results).toHaveLength(1)
+    expect(results[0]?.id).toBe('123')
   })
 
   it('ignores the placeholder date', async () => {

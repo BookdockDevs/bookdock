@@ -1,7 +1,7 @@
 import type { MetadataSourceContext, MetadataSourceModule } from './source-contract'
 import { sourceText } from './source-contract'
 
-const SKILL_VERSION = '1.0.5'
+const SKILL_VERSION = '1.0.6'
 
 /** Gateway call shared with the server's reading-history importer. */
 export async function wereadGateway(context: MetadataSourceContext, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -17,7 +17,10 @@ export async function wereadGateway(context: MetadataSourceContext, payload: Rec
     const value: unknown = JSON.parse(response.body)
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid response')
     const data = value as Record<string, unknown>
-    if (data.upgrade_info || data.errcode || data.error) throw new Error('Gateway error')
+    // WeRead attaches a soft upgrade_info notice to normal responses when a newer
+    // skill_version exists; only treat it as fatal when no payload accompanies it.
+    const hasPayload = Object.keys(data).some((k) => k !== 'upgrade_info' && k !== 'sid')
+    if (data.errcode || data.error || (data.upgrade_info && !hasPayload)) throw new Error('Gateway error')
     return data
   } catch { throw new Error('WeRead source returned an error or requires an upgrade') }
 }

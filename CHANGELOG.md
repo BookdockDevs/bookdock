@@ -2,6 +2,16 @@
 
 All notable changes to Bookdock are documented here.
 
+## [Unreleased]
+
+### Changed
+
+- Refreshed the Bookdock brand logo across Web, browser extension icons, and iOS app/launch icons with a balanced twin-sail open-book mark and adaptive light/dark palette.
+
+### Fixed
+
+- Updated the WeRead gateway `skill_version` to `1.0.6` and allowed non-fatal `upgrade_info` notices that accompany valid response payloads, preventing WeRead metadata lookup and reading-history imports from failing on upstream minor version updates.
+
 ## [0.8.16] - 2026-12-12
 
 ### Highlights
@@ -1646,6 +1656,16 @@ All notable changes to Bookdock are documented here.
 - This release does not include an in-app backup center or online restore.
 
 ## 中文
+
+### [未发布]
+
+#### 优化
+
+- 焕新 Bookdock 品牌 Logo，在 Web 端、浏览器扩展图标与 iOS 应用及启动图标中统一采用新版双帆书脊造型与浅/深色自适应配色。
+
+#### 修复
+
+- 将微信读书网关请求的 `skill_version` 升级至 `1.0.6`，并放行正常业务回包中附带的非致命 `upgrade_info` 提示，避免上游小版本更新导致微信读书书籍信息刮削与阅读记录导入失败。
 
 ### [0.8.16] - 2026-12-12
 
