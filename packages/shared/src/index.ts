@@ -688,7 +688,7 @@ export * from './webdav'
 export * from './storage-connection'
 export * from './storage-backend'
 
-export { localDraftEnvelopeSchema, txtLocalDraftSchema, epubLocalDraftSchema } from './local-editor-draft-schema'
+export { LOCAL_EDITOR_HISTORY_STEP_LIMIT, localDraftEnvelopeSchema, txtLocalDraftSchema, epubLocalDraftSchema } from './local-editor-draft-schema'
 export type { TxtLocalDraft, EpubLocalDraft } from './local-editor-draft-schema'
 export * from './client-reading'
 export * from './client-catalog'

@@ -38,6 +38,7 @@ import {
   getEditorUnitSubtreeEnd,
   getEditorUnitSubtreeIndexes,
   insertEditorUnits,
+  jumpEditorDraftHistory,
   loadTxtEditorBodies,
   mergeEditorUnits,
   moveEditorUnitsTo,
@@ -613,16 +614,26 @@ function ContentEditorWorkbench() {
     draft && JSON.stringify(draft.tocRuleSelection) !== JSON.stringify(draft.baselineTocRuleSelection),
   )
   const hasChanges = differences.length > 0 || ruleSelectionChanged
+  const hasHistory = Boolean(draft && (draft.undoStack.length || draft.redoStack.length))
+  const undoStack = draft?.undoStack
+  const redoStack = draft?.redoStack
+  const activeUnitId = draft?.activeUnitId
+  const localChangeToken = useMemo(() => [undoStack, redoStack, activeUnitId], [undoStack, redoStack, activeUnitId])
   const access = useEditorAccess(id, book?.revisionId, managedTarget, book?.format === 'txt' && !invalidTarget)
   const localDraft = useLocalEditorDraft({
     bookId: id, format: 'txt', target: managedTarget, revisionId: draftRevisionId.current,
     enabled: Boolean(book?.format === 'txt' && access === 'allowed' && draft && !sourceQuery.isError && (!needsChapters || !chaptersQuery.isError)),
-    dirty: hasChanges, saving, schema: txtPayloadSchema, changeToken: draft,
+    dirty: hasChanges || hasHistory, saving, schema: txtPayloadSchema, changeToken: localChangeToken,
     payload: () => serializeTxtDraft(draft!),
-    restore: (payload) => { const recovered = draft && restoreTxtDraft(draft, payload); if (!recovered) return false; setDraft(recovered); return true },
+    restore: (payload) => {
+      const recovered = draft && restoreTxtDraft(draft, payload)
+      if (!recovered) return false
+      setDraft(recovered)
+      return [recovered.undoStack, recovered.redoStack, recovered.activeUnitId]
+    },
   })
   const saveMutation = useSaveEditorTxt(id, managedTarget, localDraft.clear)
-  const navigation = useDraftNavigationGuard(hasChanges, saving || saveMutation.isPending, id)
+  const navigation = useDraftNavigationGuard(hasChanges || (hasHistory && localDraft.status !== 'saved'), saving || saveMutation.isPending, id)
 
   if (bookQuery.isPending) {
     return <ContentEditorPending stage="content" />
@@ -1054,19 +1065,14 @@ function ContentEditorWorkbench() {
         {/* Diff Review Modal */}
         {diffModalOpen && <ContentEditorDiffModal
           open={diffModalOpen}
-          differences={differences}
-          ruleChanged={ruleSelectionChanged}
-          baselineRuleLabel={
-            draft.baselineTocRuleSelection.label
-            ?? tocRulesQuery.data?.data?.find((r) => r.id === draft.baselineTocRuleSelection.ruleId)?.name
-            ?? (draft.baselineTocRuleSelection.ruleId ? '旧目录规则' : null)
-          }
-          currentRuleLabel={
-            draft.tocRuleSelection.label
-            ?? tocRulesQuery.data?.data?.find((r) => r.id === draft.tocRuleSelection.ruleId)?.name
-            ?? draft.tocRuleSelection.ruleId
-          }
+          draft={draft}
+          resolveRuleLabel={(selection, fallback) => (
+            selection.label
+            ?? tocRulesQuery.data?.data?.find((r) => r.id === selection.ruleId)?.name
+            ?? fallback
+          )}
           onSelectDifference={setDiffUnitId}
+          onApplyHistoryIndex={(index) => update((current) => jumpEditorDraftHistory(current, index))}
           retryOriginal={diffBodyQuery.isError ? () => void diffBodyQuery.refetch() : undefined}
           onClose={() => setDiffModalOpen(false)}
           onSave={() => void saveDraft()}

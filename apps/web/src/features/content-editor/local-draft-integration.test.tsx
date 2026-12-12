@@ -42,16 +42,24 @@ describe('local recovery in the workbench', () => {
     await i18n.changeLanguage('zh-CN')
   })
 
-  it('restores a TXT edit after reopening with fresh undo history', async () => {
+  it('restores TXT changes and keeps redo after leaving at the original text', async () => {
     const first = render(<ContentEditorPage />)
     const body = await screen.findByRole('textbox', { name: '章节正文' })
     fireEvent.change(body, { target: { value: 'recovered text' } })
     await waitFor(() => expect(fake.records.size).toBe(1), { timeout: 3000 })
     first.unmount()
-    render(<ContentEditorPage />)
+    const reopened = render(<ContentEditorPage />)
     await waitFor(() => expect(screen.getByRole('textbox', { name: '章节正文' })).toHaveValue('recovered text'))
     expect(screen.queryByText('恢复本地草稿？')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '撤销' })).toBeDisabled()
+    expect(screen.getByText('已暂存 1 项修改')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }))
+    expect(screen.getByRole('textbox', { name: '章节正文' })).toHaveValue('old')
+    await waitFor(() => expect([...fake.records.values()][0]?.payload.history?.redo).toHaveLength(1), { timeout: 3000 })
+    reopened.unmount()
+
+    render(<ContentEditorPage />)
+    fireEvent.click(await screen.findByRole('button', { name: '重做' }))
+    expect(screen.getByRole('textbox', { name: '章节正文' })).toHaveValue('recovered text')
   })
 
   it('restores one EPUB draft after editing and switching views', async () => {
@@ -70,6 +78,10 @@ describe('local recovery in the workbench', () => {
     render(<EpubContentEditor book={book} />)
     await waitFor(() => expect(screen.getByTitle('EPUB 正文编辑区').getAttribute('srcdoc')).toContain('Changed'))
     expect(screen.queryByText('恢复本地草稿？')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '撤销' })).toBeDisabled()
+    expect(screen.getByText('已暂存 1 项修改')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }))
+    await waitFor(() => expect(screen.getByTitle('EPUB 正文编辑区').getAttribute('srcdoc')).toContain('<p>One</p>'))
+    fireEvent.click(screen.getByRole('button', { name: '重做' }))
+    await waitFor(() => expect(screen.getByTitle('EPUB 正文编辑区').getAttribute('srcdoc')).toContain('Changed'))
   })
 })

@@ -367,4 +367,30 @@ describe('editor draft', () => {
     const tooDeep = [{ id: 'deep-chapter', title: 'Deep chapter', content: '', level: 21 }]
     expect(alignImportedEditorUnits(oneBasedBook, tooDeep, 1).map((u) => u.level)).toEqual([20])
   })
+
+  it('coalesces contiguous edits at the same position without a time limit, and splits on location jump, newline, or large paste', () => {
+    let draft = createEditorDraft([{ id: 'c1', title: '第一章', content: '第一句。第二句。', level: 0 }])
+
+    // Contiguous typing and backspace at the same position merge into one step
+    draft = editEditorUnit(draft, 'c1', { content: '第一句A。第二句。' })
+    draft = editEditorUnit(draft, 'c1', { content: '第一句AB。第二句。' })
+    draft = editEditorUnit(draft, 'c1', { content: '第一句A。第二句。' })
+    expect(draft.undoStack).toHaveLength(1)
+
+    // Moving to a different position starts a new step
+    draft = editEditorUnit(draft, 'c1', { content: '第一句A。第二句！' })
+    expect(draft.undoStack).toHaveLength(2)
+
+    // Inserting a newline starts a new step, then typing on the new line merges into it
+    draft = editEditorUnit(draft, 'c1', { content: '第一句A。第二句！\n' })
+    expect(draft.undoStack).toHaveLength(3)
+    draft = editEditorUnit(draft, 'c1', { content: '第一句A。第二句！\n新段落' })
+    expect(draft.undoStack).toHaveLength(3)
+
+    // Large paste (>20 chars) starts its own step and does not absorb the next edit
+    draft = editEditorUnit(draft, 'c1', { content: `第一句A。第二句！\n新段落${'很长的粘贴内容'.repeat(5)}` })
+    expect(draft.undoStack).toHaveLength(4)
+    draft = editEditorUnit(draft, 'c1', { content: `${draft.units[0]!.content}。` })
+    expect(draft.undoStack).toHaveLength(5)
+  })
 })

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -172,6 +172,8 @@ describe('ContentEditorPage', () => {
     expect(body).toHaveValue('保留在草稿里的修改')
     fireEvent.click(screen.getByRole('button', { name: /已暂存/ }))
     expect(screen.getByRole('button', { name: '放弃草稿' })).toBeEnabled()
+    const diff = within(screen.getByRole('dialog', { name: /草稿修改差异/ }))
+    expect(diff.getByRole('button', { name: /第一章/, pressed: true })).toBeInTheDocument()
   })
 
   it('uses a single warning notification when some reading information cannot be matched', async () => {

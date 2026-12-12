@@ -14,6 +14,7 @@ import {
   editEpubTocEntry,
   getEpubTocSubtreeEnd,
   hasEpubEditorChanges,
+  jumpEpubEditorDraftHistory,
   loadEpubEditorOriginal,
   moveEpubTocSelection,
   redoEpubEditorDraft,
@@ -39,7 +40,7 @@ import { cn } from '@/lib/utils'
 import { useUiStore } from '@/stores/ui.store'
 import { useEditorAccess } from '../hooks/useEditorAccess'
 import { useLocalEditorDraft } from '../hooks/useLocalEditorDraft'
-import { epubPayloadSchema, restoreEpubDraft } from '../lib/local-draft-payload'
+import { epubPayloadSchema, restoreEpubDraft, serializeEpubDraft } from '../lib/local-draft-payload'
 import LocalDraftRecovery from './LocalDraftRecovery'
 import LeaveEditorDialog from './LeaveEditorDialog'
 
@@ -244,13 +245,16 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
     return { key: `${activeHref}:${frameGeneration}`, srcDoc: content === undefined ? undefined : epubEditorFrame(content) }
   }, [activeHref, frameGeneration, originalMarkup, previewContent])
   const dirty = Boolean(draft && hasEpubEditorChanges(draft)) || pendingFrameEdit
-  const localChangeToken = useMemo(() => ({ draft, view, activeHref, activeTocIndex, pendingFrameEdit }), [draft, view, activeHref, activeTocIndex, pendingFrameEdit])
+  const hasHistory = Boolean(draft && (draft.undoStack.length || draft.redoStack.length))
+  const undoStack = draft?.undoStack
+  const redoStack = draft?.redoStack
+  const localChangeToken = useMemo(() => [undoStack, redoStack, view, activeHref, activeTocIndex, pendingFrameEdit], [undoStack, redoStack, view, activeHref, activeTocIndex, pendingFrameEdit])
   const access = useEditorAccess(book.id, source?.revisionId, target)
   const localDraft = useLocalEditorDraft({
     bookId: book.id, format: 'epub', target, revisionId: sourceRevision.current,
     enabled: Boolean(access === 'allowed' && source && draft && !sourceQuery.isError),
-    dirty, saving, schema: epubPayloadSchema, changeToken: localChangeToken,
-    payload: () => ({ documents: changedDocuments(draft!), tocEntries: draft!.tocEntries, spineOrder: draft!.spineOrder, view, activeHref, activeTocIndex }),
+    dirty: dirty || hasHistory, saving, schema: epubPayloadSchema, changeToken: localChangeToken,
+    payload: () => serializeEpubDraft(draft!, { view, activeHref, activeTocIndex }),
     restore: (payload) => {
       const recovered = draft && restoreEpubDraft(draft, payload)
       if (!recovered) return false
@@ -261,7 +265,7 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
       const location = index === null ? null : splitTocHref(recovered.tocEntries[index]!.href)
       setActiveFragment(location?.documentHref === href && payload.view === 'toc' ? location.fragment : null)
       setExpandedTocIndices(setOfIndices(parentIndices(buildEpubTocTree(recovered.tocEntries)))); setFrameGeneration((value) => value + 1)
-      return true
+      return [recovered.undoStack, recovered.redoStack, payload.view, href, index, false]
     },
   })
   const saveMutation = useSaveEditorEpub(book.id, target, localDraft.clear)
@@ -284,7 +288,7 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
 
 
   const sourceConflict = Boolean(source && sourceRevision.current && source.revisionId !== sourceRevision.current)
-  const navigation = useDraftNavigationGuard(dirty, saving || saveMutation.isPending, book.id)
+  const navigation = useDraftNavigationGuard(dirty || (hasHistory && localDraft.status !== 'saved'), saving || saveMutation.isPending, book.id)
   const tocSensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }))
 
   useEffect(() => () => {
@@ -717,7 +721,7 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
 
   const syncTitleReason = activeTocIndex === null ? '先选择一个目录项。' : activeHref !== currentDocument?.href ? '先定位到该目录项对应的正文。' : headingSync.reason
 
-  const diffSummary = useMemo(() => draft ? getEpubEditorDiff(draft, false) : null, [draft])
+  const diffSummary = useMemo(() => draft ? getEpubEditorDiff(draft) : null, [draft])
   const totalModifications = (diffSummary?.changeCount ?? 0) + (pendingFrameEdit && !diffSummary?.documents.some((document) => document.href === activeHref) ? 1 : 0)
 
   if (!draft && (sourceQuery.isError || (!source && !sourceQuery.isPending))) {
@@ -756,7 +760,7 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
         onDiscard={() => setDiscardConfirm(true)}
         onOpenDiff={() => {
           const current = flushPendingFrameEdit()
-          setDiffHref(current ? getEpubEditorDiff(current, false).documents[0]?.href : undefined)
+          setDiffHref(current ? getEpubEditorDiff(current).documents[0]?.href : undefined)
           setShowDiff(true)
         }}
         onBack={handleBack}
@@ -1170,7 +1174,11 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
 
         </div>
 
-        {showDiff && <EpubEditorDiffModal draft={draft} saving={saving || saveMutation.isPending} onExpandDocument={setDiffHref}
+        {showDiff && <EpubEditorDiffModal draft={draft} saving={saving || saveMutation.isPending} initialView={view} onExpandDocument={setDiffHref}
+          onApplyHistoryIndex={(index) => {
+            update((current) => jumpEpubEditorDraftHistory(current, index))
+            setFrameGeneration((value) => value + 1)
+          }}
           retryOriginal={diffOriginalQuery.isError ? () => void diffOriginalQuery.refetch() : undefined}
           onClose={() => setShowDiff(false)} onSave={() => { setShowDiff(false); void save() }} onDiscard={() => { setShowDiff(false); setDiscardConfirm(true) }} />}
 
@@ -1178,7 +1186,7 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
         {navigation.blocked && <LeaveEditorDialog saving={saving || saveMutation.isPending}
           preserve={() => {
             const current = flushPendingFrameEdit() ?? draft
-            return localDraft.flush({ documents: changedDocuments(current), tocEntries: current.tocEntries, spineOrder: current.spineOrder, view, activeHref, activeTocIndex })
+            return localDraft.flush(serializeEpubDraft(current, { view, activeHref, activeTocIndex }))
           }}
           discard={() => localDraft.clear()} onLeave={() => navigation.proceed?.()} onClose={() => navigation.reset?.()} />}
 

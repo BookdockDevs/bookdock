@@ -93,7 +93,7 @@ describe('EPUB document adapter', () => {
     expect(updated).toContain('<head><link href="style.css"/></head>')
     expect(updated).toContain('<body class="page"><h1')
     expect(updated).toContain('<a href="next.xhtml">Edited</a>')
-    expect(updated).toContain('<img src="../image.png"')
+    expect(updated).toContain('<img src="../image.png"/>')
     expect(extractEpubVisibleText(updated)).toBe('Title\nEdited')
   })
 

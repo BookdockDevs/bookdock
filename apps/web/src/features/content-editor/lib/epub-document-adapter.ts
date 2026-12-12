@@ -209,6 +209,10 @@ function preserveUnchangedNodes(markup: string, body: Element): void {
   preserve(originalBody, htmlBody, body)
 }
 
+const SPACED_SELF_CLOSING_TAG_RE = /<([a-zA-Z][\w:-]*(?:\s+(?:[^>"']|"[^"]*"|'[^']*')*)?)\s+\/>/
+const SPACED_SELF_CLOSING_TAG_GLOBAL_RE = /<([a-zA-Z][\w:-]*(?:\s+(?:[^>"']|"[^"]*"|'[^']*')*)?)\s+\/>/g
+const COMPACT_SELF_CLOSING_TAG_RE = /<[a-zA-Z][\w:-]*(?:\s+(?:[^>"']|"[^"]*"|'[^']*')*)?(?<!\s)\/>/
+
 export function serializeVisibleBody(markup: string, body: Element): string {
   const bodyMatch = markup.match(/<body\b[^>]*>[\s\S]*?<\/body\s*>/i)
   if (!bodyMatch || bodyMatch.index === undefined) throw new Error('EPUB XHTML body is missing')
@@ -221,7 +225,10 @@ export function serializeVisibleBody(markup: string, body: Element): string {
   preserveUnchangedNodes(markup, cleanBody)
   const serializer = new XMLSerializer()
   const serializedBody = serializer.serializeToString(cleanBody)
-  const content = serializedBody.replace(/^<body\b[^>]*>/i, '').replace(/<\/body\s*>$/i, '')
+  let content = serializedBody.replace(/^<body\b[^>]*>/i, '').replace(/<\/body\s*>$/i, '')
+  if (COMPACT_SELF_CLOSING_TAG_RE.test(sourceContent) && !SPACED_SELF_CLOSING_TAG_RE.test(sourceContent)) {
+    content = content.replace(SPACED_SELF_CLOSING_TAG_GLOBAL_RE, '<$1/>')
+  }
   return markup.slice(0, bodyMatch.index) + openingTag + content + closingTag + markup.slice(bodyMatch.index + bodyMatch[0].length)
 }
 
@@ -235,10 +242,10 @@ export function locateEpubFragment(document: Document, fragment: string): Elemen
   return [...document.querySelectorAll('[id]')].find((element) => element.getAttribute('id') === decoded) ?? null
 }
 
-export function extractEpubVisibleText(markup: string): string {
+export function extractEpubVisibleText(markup: string): string | null {
   const parsed = new DOMParser().parseFromString(markup, 'application/xhtml+xml')
   const body = parsed.getElementsByTagName('body')[0]
-  if (!body || parsed.querySelector('parsererror')) return '无法安全生成可见文字差异。'
+  if (!body || parsed.querySelector('parsererror')) return null
   const blocks = new Set(['address', 'article', 'blockquote', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'ol', 'p', 'pre', 'section', 'ul'])
   let result = ''
   const append = (node: Node) => {

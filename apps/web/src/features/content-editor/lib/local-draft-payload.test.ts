@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { createEditorDraft, editEditorUnit, loadTxtEditorBodies, txtEditorSaveInput } from './editor-draft'
-import { createEpubEditorDraft, editEpubDocument, moveEpubTocEntry } from './epub-editor-draft'
-import { restoreEpubDraft, restoreTxtDraft, serializeTxtDraft, epubPayloadSchema, txtPayloadSchema } from './local-draft-payload'
+import { createEditorDraft, editEditorUnit, loadTxtEditorBodies, redoEditorDraft, txtEditorSaveInput, undoEditorDraft } from './editor-draft'
+import { createEpubEditorDraft, editEpubDocument, moveEpubTocEntry, redoEpubEditorDraft, undoEpubEditorDraft } from './epub-editor-draft'
+import { restoreEpubDraft, restoreTxtDraft, serializeEpubDraft, serializeTxtDraft, epubPayloadSchema, txtPayloadSchema } from './local-draft-payload'
 import { draftKey } from './local-draft-store'
 
 describe('local draft payload', () => {
-  it('restores TXT changes and ordering against the loaded baseline without old history', () => {
+  it('restores TXT from an older local draft without history', () => {
     const baseline = createEditorDraft([{ id: 'a', title: 'A', content: 'original' }, { id: 'b', title: 'B', content: 'unchanged' }])
     const changed = editEditorUnit(baseline, 'a', { content: 'new text' })
-    const data = serializeTxtDraft({ ...changed, units: [...changed.units].reverse(), activeUnitId: 'missing' })
+    const data = serializeTxtDraft({ ...changed, units: [...changed.units].reverse(), activeUnitId: 'missing', undoStack: [] })
     expect(data.units[0]?.content).toBeUndefined()
     expect(txtPayloadSchema.safeParse(data).success).toBe(true)
     const restored = restoreTxtDraft(baseline, data)!
@@ -17,7 +17,20 @@ describe('local draft payload', () => {
     expect(restored.undoStack).toEqual([])
   })
 
-  it('restores EPUB changed documents, directory and spine without persisting baseline or history', () => {
+  it('round-trips both TXT stacks and retains redo at the original text', () => {
+    const base = createEditorDraft([{ id: 'a', title: 'A', content: 'original' }])
+    const changed = editEditorUnit(editEditorUnit(base, 'a', { title: 'B' }), 'a', { content: 'edited' })
+    const undone = undoEditorDraft(changed)
+    const reopen = (draft: typeof base) => restoreTxtDraft(base, txtPayloadSchema.parse(serializeTxtDraft(draft)))!
+    const restored = reopen(undone)
+    expect(restored.units[0]).toMatchObject({ title: 'B', content: 'original' })
+    expect(redoEditorDraft(restored).units[0]?.content).toBe('edited')
+    const atBaseline = reopen(undoEditorDraft(restored))
+    expect(atBaseline.units[0]).toMatchObject({ title: 'A', content: 'original' })
+    expect(redoEditorDraft(atBaseline).units[0]?.title).toBe('B')
+  })
+
+  it('restores EPUB changed documents, directory and spine from an older draft without history', () => {
     const baseline = createEpubEditorDraft({ documents: [{ href: 'a', content: '<p>old</p>' }, { href: 'b', content: '<p>b</p>' }], tocEntries: [{ href: 'a', title: 'A', level: 1 }, { href: 'b', title: 'B', level: 1 }], spineOrder: ['a', 'b'] })
     const changed = moveEpubTocEntry(editEpubDocument(baseline, 'a', '<p>new</p>'), 0, 1)
     const payload = { documents: changed.documents.filter((item) => item.changed), tocEntries: changed.tocEntries, spineOrder: ['b', 'a'], view: 'files' as const, activeHref: 'a', activeTocIndex: 0 }
@@ -28,6 +41,17 @@ describe('local draft payload', () => {
     expect(restored.spineOrder).toEqual(['b', 'a'])
     expect(restored.undoStack).toEqual([])
     expect(restoreEpubDraft(baseline, { ...payload, spineOrder: ['a', 'a'] })).toBeNull()
+  })
+
+  it('round-trips EPUB text and directory history without copying unchanged XHTML', () => {
+    const base = createEpubEditorDraft({ documents: [{ href: 'a', content: '<p>old</p>' }, { href: 'b', content: '<p>unchanged</p>' }], tocEntries: [{ href: 'a', title: 'A', level: 1 }, { href: 'b', title: 'B', level: 1 }], spineOrder: ['a', 'b'] })
+    const changed = moveEpubTocEntry(editEpubDocument(base, 'a', '<p>new</p>'), 0, 1)
+    const payload = serializeEpubDraft(undoEpubEditorDraft(changed), { view: 'toc', activeTocIndex: 0, activeHref: 'a' })
+    expect(JSON.stringify(payload)).not.toContain('<p>unchanged</p>')
+    const restored = restoreEpubDraft(base, epubPayloadSchema.parse(payload))!
+    expect(restored.documents[0]?.content).toBe('<p>new</p>')
+    expect(undoEpubEditorDraft(restored).documents[0]?.content).toBe('<p>old</p>')
+    expect(redoEpubEditorDraft(restored).tocEntries[0]?.title).toBe('B')
   })
 
   it('restores a rechaptered TXT draft with unloaded derived bodies and saves only subsequent overrides', () => {

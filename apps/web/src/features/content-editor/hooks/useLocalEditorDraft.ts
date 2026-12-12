@@ -15,9 +15,13 @@ interface Options<T> {
   dirty: boolean
   saving?: boolean
   payload: () => T
-  changeToken?: unknown
+  changeToken: readonly unknown[]
   schema: { safeParse: (value: unknown) => { success: true; data: T } | { success: false } }
-  restore: (payload: T) => boolean
+  restore: (payload: T) => readonly unknown[] | false
+}
+
+function sameChangeToken(saved: readonly unknown[] | undefined, current: readonly unknown[]) {
+  return saved === current || (saved?.length === current.length && current.every((value, index) => Object.is(value, saved[index])))
 }
 
 export function useLocalEditorDraft<T>(options: Options<T>) {
@@ -41,9 +45,10 @@ export function useLocalEditorDraft<T>(options: Options<T>) {
   const tokenKey = useRef<string | null>(null)
   const generation = useRef(0)
   const queue = useRef<Promise<void>>(Promise.resolve())
+  const pendingWrites = useRef(0)
   const timerRef = useRef<number | null>(null)
   const changeSequence = useRef(0)
-  const savedChangeToken = useRef<unknown>(undefined)
+  const savedChangeToken = useRef<readonly unknown[]>(undefined)
   const [ready, setReady] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   const [status, setStatus] = useState<'idle' | 'pending' | 'saved'>('idle')
@@ -90,7 +95,11 @@ export function useLocalEditorDraft<T>(options: Options<T>) {
         const recovered = { ...parsed.data, payload: payload.data }
         if (parsed.data.revisionId === latest.current.revisionId) {
           try {
-            if (latest.current.restore(payload.data)) { setReady(true); setStatus('saved'); return }
+            const restored = latest.current.restore(payload.data)
+            if (restored) {
+              savedChangeToken.current = restored
+              setReady(true); setStatus('saved'); return
+            }
           } catch { /* Preserve the record for text extraction. */ }
           setFailure('本地草稿与当前来源不匹配，请下载草稿文字。')
         }
@@ -104,6 +113,10 @@ export function useLocalEditorDraft<T>(options: Options<T>) {
 
   useEffect(() => {
     if (!key || !ready || candidate || failure || options.saving || !options.revisionId) return
+    if (options.dirty && pendingWrites.current === 0 && token.current !== null && sameChangeToken(savedChangeToken.current, options.changeToken)) {
+      setStatus('saved')
+      return
+    }
     const current = generation.current
     const sequence = ++changeSequence.current
     const authRevision = getAuthSessionRevision()
@@ -112,6 +125,7 @@ export function useLocalEditorDraft<T>(options: Options<T>) {
     const timer = window.setTimeout(() => {
       timerRef.current = null
       const snapshot = latest.current
+      pendingWrites.current += 1
       queue.current = queue.current.then(async () => {
         if (!valid()) return
         const nextToken = crypto.randomUUID()
@@ -128,6 +142,7 @@ export function useLocalEditorDraft<T>(options: Options<T>) {
         if (record) savedChangeToken.current = snapshot.changeToken
         if (changeSequence.current === sequence) setStatus(record ? 'saved' : 'idle')
       }).catch(() => { if (valid()) setFailure('本地暂存失败，可能是存储不可用或空间不足；当前编辑不会受到本地保护。') })
+        .finally(() => { pendingWrites.current -= 1 })
     }, 1000)
     timerRef.current = timer
     return () => { window.clearTimeout(timer); if (timerRef.current === timer) timerRef.current = null }
@@ -144,8 +159,10 @@ export function useLocalEditorDraft<T>(options: Options<T>) {
 
   function restore() {
     if (!candidate || candidate.revisionId !== latest.current.revisionId) return
-    if (!latest.current.restore(candidate.payload)) { setFailure('本地草稿与当前来源不匹配，请下载草稿文字。'); return }
-    setCandidate(null); setReady(true)
+    const restored = latest.current.restore(candidate.payload)
+    if (!restored) { setFailure('本地草稿与当前来源不匹配，请下载草稿文字。'); return }
+    savedChangeToken.current = restored
+    setCandidate(null); setFailure(null); setReady(true); setStatus('saved')
   }
 
   async function flush(payload?: T): Promise<boolean> {
@@ -157,6 +174,7 @@ export function useLocalEditorDraft<T>(options: Options<T>) {
     const snapshot = latest.current
     const sequence = ++changeSequence.current
     let success = false
+    pendingWrites.current += 1
     queue.current = queue.current.then(async () => {
       if (!valid()) return
       const parsed = snapshot.schema.safeParse(payload ?? snapshot.payload())
@@ -170,6 +188,7 @@ export function useLocalEditorDraft<T>(options: Options<T>) {
       if (changeSequence.current === sequence) setStatus('saved')
       success = true
     }).catch(() => { if (valid()) setFailure('本地暂存失败，可能是存储不可用、空间不足或另一标签页已更新草稿。') })
+      .finally(() => { pendingWrites.current -= 1 })
     await queue.current
     return success
   }
@@ -190,6 +209,6 @@ export function useLocalEditorDraft<T>(options: Options<T>) {
     } catch { if (valid()) setFailure('本地暂存清理失败，请检查浏览器存储。'); return false }
   }
 
-  const currentStatus = status === 'saved' && options.changeToken !== savedChangeToken.current ? 'pending' : status
+  const currentStatus = status === 'saved' && !sameChangeToken(savedChangeToken.current, options.changeToken) ? 'pending' : status
   return { ready, failure, status: currentStatus, candidate, restore, discard, clear, flush }
 }

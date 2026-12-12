@@ -1,17 +1,10 @@
 import { normalizeEpubLineEndings, type EpubEditorDocument, type EpubEditorDraftState, type EpubEditorTocEntry } from './epub-editor-draft'
-import { extractEpubVisibleText } from './epub-document-adapter'
-
-export interface EpubEditorTextChange {
-  before: string
-  after: string
-}
 
 export interface EpubEditorDocumentDiff {
   id: string
   href: string
   before: EpubEditorDocument | null
   after: EpubEditorDocument | null
-  textChange: EpubEditorTextChange | null
 }
 
 export interface EpubEditorTocDiff {
@@ -131,36 +124,7 @@ function changedOrderEntries(before: string[], after: string[]): EpubEditorOrder
   }))
 }
 
-function localTextChange(before: string, after: string): EpubEditorTextChange {
-  let prefix = 0
-  const shortest = Math.min(before.length, after.length)
-  while (prefix < shortest && before[prefix] === after[prefix]) prefix += 1
-
-  let suffix = 0
-  while (suffix < shortest - prefix && before[before.length - suffix - 1] === after[after.length - suffix - 1]) suffix += 1
-
-  const context = 80
-  const excerpt = (text: string, endOfChangedRegion: number) => {
-    const start = Math.max(0, prefix - context)
-    const end = Math.min(text.length, endOfChangedRegion + context)
-    if (end - start <= 400) return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
-    const leftEnd = start + 180
-    const rightStart = end - 180
-    const omitted = rightStart - leftEnd
-    return `${start > 0 ? '…' : ''}${text.slice(start, leftEnd)}…（中间省略 ${omitted} 字）…${text.slice(rightStart, end)}${end < text.length ? '…' : ''}`
-  }
-  return {
-    before: excerpt(before, before.length - suffix),
-    after: excerpt(after, after.length - suffix),
-  }
-}
-
-function visibleText(document: EpubEditorDocument | null): string {
-  if (!document) return ''
-  return extractEpubVisibleText(document.content)
-}
-
-export function getEpubEditorDiff(draft: EpubEditorDraftState, includeText = true): EpubEditorDiff {
+export function getEpubEditorDiff(draft: EpubEditorDraftState): EpubEditorDiff {
   const baselineDocIds = occurrenceIds(draft.baseline.documents, (doc) => doc.href)
   const currentDocIds = occurrenceIds(draft.documents, (doc) => doc.href)
   const baselineDocuments = new Map(baselineDocIds.map((id, index) => [id, draft.baseline.documents[index]!]))
@@ -171,16 +135,12 @@ export function getEpubEditorDiff(draft: EpubEditorDraftState, includeText = tru
     const current = currentDocuments.get(id) ?? null
     const after = current?.unloaded ? before ?? current : current
     if (before && after ? before === after || (!before.unloaded && !after.unloaded && normalizeEpubLineEndings(before.content) === normalizeEpubLineEndings(after.content)) : before === after) return []
-    const hasText = includeText && !before?.unloaded && !after?.unloaded
-    const beforeText = hasText ? visibleText(before) : ''
-    const afterText = hasText ? visibleText(after) : ''
     return [{
       id,
       href: after?.href ?? before!.href,
       before,
       after,
-      textChange: !hasText || beforeText === afterText ? null : localTextChange(beforeText, afterText),
-    }]
+      }]
   })
 
   const { baselineIds: baselineTocIds, currentIds: currentTocIds } = matchTocOccurrences(draft.baseline.tocEntries, draft.tocEntries)

@@ -1,3 +1,7 @@
+import { LOCAL_EDITOR_HISTORY_STEP_LIMIT } from '@bookdock/shared'
+
+import { evaluateTextEditCoalesce, type LastTextEdit } from './edit-coalesce'
+
 export interface EpubEditorDocument {
   href: string
   content: string
@@ -25,14 +29,12 @@ export interface EpubEditorDraftState {
   spineOrder: string[]
   undoStack: EpubEditorHistorySnapshot[]
   redoStack: EpubEditorHistorySnapshot[]
-  lastEdit?: { key: string; at: number }
+  lastEdit?: LastTextEdit
 }
 
 type EpubEditorSnapshot = Pick<EpubEditorDraftState, 'documents' | 'tocEntries' | 'spineOrder'>
 
 const HISTORY_BYTE_BUDGET = 48 * 1024 * 1024
-const HISTORY_STEP_LIMIT = 100
-const TYPING_MERGE_MS = 750
 
 function snapshot(state: EpubEditorSnapshot): EpubEditorSnapshot {
   return {
@@ -42,7 +44,7 @@ function snapshot(state: EpubEditorSnapshot): EpubEditorSnapshot {
   }
 }
 
-function historySnapshot(state: EpubEditorSnapshot, baseline: EpubEditorSnapshot): EpubEditorHistorySnapshot {
+export function historySnapshot(state: EpubEditorSnapshot, baseline: EpubEditorSnapshot): EpubEditorHistorySnapshot {
   const copy = snapshot(state)
   const baselineDocuments = new Map(baseline.documents.map((document) => [document.href, document]))
   const baselineEntries = new Map(baseline.tocEntries.map((entry) => [entry.href, entry]))
@@ -59,7 +61,7 @@ function historySnapshot(state: EpubEditorSnapshot, baseline: EpubEditorSnapshot
 
 function boundHistory(undoStack: EpubEditorHistorySnapshot[], redoStack: EpubEditorHistorySnapshot[]) {
   let total = [...undoStack, ...redoStack].reduce((sum, entry) => sum + entry.weight, 0)
-  while (undoStack.length + redoStack.length > HISTORY_STEP_LIMIT || total > HISTORY_BYTE_BUDGET) {
+  while (undoStack.length + redoStack.length > LOCAL_EDITOR_HISTORY_STEP_LIMIT || total > HISTORY_BYTE_BUDGET) {
     const undo = undoStack[0]
     const redo = redoStack[0]
     if (!undo && !redo) break
@@ -69,19 +71,25 @@ function boundHistory(undoStack: EpubEditorHistorySnapshot[], redoStack: EpubEdi
   return { undoStack, redoStack }
 }
 
-function pushUndo(state: EpubEditorDraftState, next: EpubEditorSnapshot, coalesceKey?: string, knownChanged = false): EpubEditorDraftState {
+function pushUndo(
+  state: EpubEditorDraftState,
+  next: EpubEditorSnapshot,
+  textEdit?: { key: string; before: string; after: string },
+  knownChanged = false,
+): EpubEditorDraftState {
   if (!knownChanged && state.documents.length === next.documents.length && state.tocEntries.length === next.tocEntries.length
     && state.spineOrder.length === next.spineOrder.length
     && state.documents.every((item, index) => item.href === next.documents[index]?.href && item.content === next.documents[index]?.content)
     && state.tocEntries.every((item, index) => item.href === next.tocEntries[index]?.href && item.title === next.tocEntries[index]?.title && item.level === next.tocEntries[index]?.level)
     && state.spineOrder.every((href, index) => href === next.spineOrder[index])) return state
-  const now = Date.now()
-  const coalesce = coalesceKey && state.lastEdit?.key === coalesceKey && now - state.lastEdit.at <= TYPING_MERGE_MS
+  const evaluated = textEdit
+    ? evaluateTextEditCoalesce(state.lastEdit, textEdit.key, textEdit.before, textEdit.after)
+    : { coalesce: false, nextLastEdit: undefined }
   return {
     ...state,
     ...snapshot(next),
-    ...boundHistory(coalesce ? [...state.undoStack] : [...state.undoStack, historySnapshot(state, state.baseline)], []),
-    lastEdit: coalesceKey ? { key: coalesceKey, at: now } : undefined,
+    ...boundHistory(evaluated.coalesce ? [...state.undoStack] : [...state.undoStack, historySnapshot(state, state.baseline)], []),
+    lastEdit: evaluated.nextLastEdit,
   }
 }
 
@@ -123,7 +131,7 @@ export function editEpubDocument(state: EpubEditorDraftState, href: string, cont
   return pushUndo(state, {
     ...state,
     documents: state.documents.map((document) => document.href === href ? { href, content, changed } : document),
-  }, `document:${href}`, true)
+  }, { key: `document:${href}`, before: current.content, after: content }, true)
 }
 
 export function editEpubTocEntry(
@@ -246,6 +254,97 @@ export function redoEpubEditorDraft(state: EpubEditorDraftState): EpubEditorDraf
   if (!next) return state
   const history = boundHistory([...state.undoStack, historySnapshot(state, state.baseline)], state.redoStack.slice(0, -1))
   return { ...state, ...snapshot(next), ...history, lastEdit: undefined }
+}
+
+function restoreLoadedEpubDocuments(
+  documents: readonly EpubEditorDocument[],
+  baselineDocuments: readonly EpubEditorDocument[],
+): EpubEditorDocument[] {
+  const originals = new Map(baselineDocuments.map((doc) => [doc.href, doc]))
+  return documents.map((doc) => {
+    const original = originals.get(doc.href)
+    if (doc.unloaded && original && !original.unloaded) {
+      return { href: doc.href, content: original.content }
+    }
+    return { ...doc }
+  })
+}
+
+export function getEpubEditorHistoryInfo(state: EpubEditorDraftState): { totalSteps: number; currentIndex: number } {
+  const currentIndex = state.undoStack.length
+  return {
+    totalSteps: currentIndex + 1 + state.redoStack.length,
+    currentIndex,
+  }
+}
+
+function getEpubSnapshotAt(state: EpubEditorDraftState, index: number): EpubEditorSnapshot {
+  const currentIndex = state.undoStack.length
+  if (index < currentIndex) {
+    const snap = state.undoStack[Math.max(0, index)]!
+    return {
+      documents: restoreLoadedEpubDocuments(snap.documents, state.baseline.documents),
+      tocEntries: snap.tocEntries.map((entry) => ({ ...entry })),
+      spineOrder: [...snap.spineOrder],
+    }
+  }
+  if (index === currentIndex) {
+    return {
+      documents: restoreLoadedEpubDocuments(state.documents, state.baseline.documents),
+      tocEntries: state.tocEntries,
+      spineOrder: state.spineOrder,
+    }
+  }
+  const redoOffset = index - currentIndex
+  const snap = state.redoStack[Math.max(0, state.redoStack.length - redoOffset)]!
+  return {
+    documents: restoreLoadedEpubDocuments(snap.documents, state.baseline.documents),
+    tocEntries: snap.tocEntries.map((entry) => ({ ...entry })),
+    spineOrder: [...snap.spineOrder],
+  }
+}
+
+export function getEpubEditorDraftForHistoryDiff(
+  state: EpubEditorDraftState,
+  targetIndex: number,
+  compareMode: 'baseline' | 'step',
+): EpubEditorDraftState {
+  const { totalSteps } = getEpubEditorHistoryInfo(state)
+  const clamped = Math.max(0, Math.min(targetIndex, totalSteps - 1))
+  const target = getEpubSnapshotAt(state, clamped)
+  if (compareMode === 'step' && clamped > 0) {
+    const previous = getEpubSnapshotAt(state, clamped - 1)
+    return {
+      ...state,
+      baseline: previous,
+      ...target,
+    }
+  }
+  return {
+    ...state,
+    ...target,
+  }
+}
+
+export function jumpEpubEditorDraftHistory(state: EpubEditorDraftState, targetIndex: number): EpubEditorDraftState {
+  const { totalSteps, currentIndex } = getEpubEditorHistoryInfo(state)
+  const clamped = Math.max(0, Math.min(targetIndex, totalSteps - 1))
+  if (clamped === currentIndex) return state
+  const timeline: EpubEditorHistorySnapshot[] = [
+    ...state.undoStack,
+    historySnapshot(state, state.baseline),
+    ...[...state.redoStack].reverse(),
+  ]
+  const target = timeline[clamped]!
+  return {
+    ...state,
+    documents: restoreLoadedEpubDocuments(target.documents, state.baseline.documents),
+    tocEntries: target.tocEntries.map((entry) => ({ ...entry })),
+    spineOrder: [...target.spineOrder],
+    undoStack: timeline.slice(0, clamped),
+    redoStack: timeline.slice(clamped + 1).reverse(),
+    lastEdit: undefined,
+  }
 }
 
 export function hasEpubEditorChanges(state: EpubEditorDraftState): boolean {

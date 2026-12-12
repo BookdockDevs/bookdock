@@ -6,7 +6,7 @@ import { getEpubEditorDiff } from './epub-editor-diff'
 const xhtml = (text: string) => `<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Private markup</title></head><body><p>${text}</p></body></html>`
 
 describe('getEpubEditorDiff', () => {
-  it('counts a document text edit once and returns only local visible-text context', () => {
+  it('counts a document text edit once and retains both document versions', () => {
     const document = { href: 'chapter.xhtml', content: xhtml(`${'A'.repeat(160)}before${'Z'.repeat(160)}`) }
     const draft = createEpubEditorDraft({ documents: [document], tocEntries: [], spineOrder: [document.href] })
     draft.documents[0]!.content = xhtml(`${'A'.repeat(160)}after${'Z'.repeat(160)}`)
@@ -15,10 +15,8 @@ describe('getEpubEditorDiff', () => {
 
     expect(diff.changeCount).toBe(1)
     expect(diff.documents).toHaveLength(1)
-    expect(diff.documents[0]?.textChange?.before).toContain('before')
-    expect(diff.documents[0]?.textChange?.after).toContain('after')
-    expect(diff.documents[0]?.textChange?.before.length).toBeLessThan(250)
-    expect(diff.documents[0]?.textChange?.before).not.toContain('Private markup')
+    expect(diff.documents[0]?.before?.content).toBe(document.content)
+    expect(diff.documents[0]?.after?.content).toBe(draft.documents[0]?.content)
   })
 
   it('matches duplicate TOC hrefs by occurrence and counts only changed title-level entries', () => {
@@ -84,18 +82,6 @@ describe('getEpubEditorDiff', () => {
     expect(diff.tocReordered).toBe(false)
     expect(diff.spineReordered).toBe(false)
     expect(diff.changeCount).toBe(1)
-  })
-
-  it('bounds text excerpts for large or distant changes', () => {
-    const originalText = `${'A'.repeat(500)}${'C'.repeat(1000)}${'B'.repeat(500)}`
-    const document = { href: 'chapter.xhtml', content: xhtml(originalText) }
-    const draft = createEpubEditorDraft({ documents: [document], tocEntries: [], spineOrder: [] })
-    draft.documents[0]!.content = xhtml(`${'A'.repeat(500)}${'D'.repeat(1000)}${'B'.repeat(500)}`)
-
-    const diff = getEpubEditorDiff(draft)
-
-    expect(diff.documents[0]?.textChange?.before.length).toBeLessThan(450)
-    expect(diff.documents[0]?.textChange?.before).toContain('中间省略')
   })
 
   it('ignores pure CRLF vs LF line-ending differences when comparing documents', () => {

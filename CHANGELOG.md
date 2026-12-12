@@ -10,6 +10,8 @@ All notable changes to Bookdock are documented here.
 - Display completion milestones directly inside the Web reading archive’s Reading Details timeline as dedicated milestone cards, with inline editing via a custom calendar popover and deletion from the same card menu as reading sessions.
 - Choose where to import chapters in the Web TXT editor by moving the insertion marker in the outline or jumping to the end of the current chapter or volume. The preview suggests where to resume based on the selected position, and you can review skipped chapters or choose a different starting chapter.
 - Drag chapters and volumes before, after, or into other entries in the Web TXT editor’s outline. Moving a volume carries its nested chapters with it.
+- Persist bounded undo/redo history (up to 100 steps) inside browser-local recovery drafts for both Web TXT and EPUB editors, preserving redo stacks even after undoing back to the saved baseline.
+- Browse and step through draft undo/redo history directly inside the Web TXT and EPUB diff dialogs, including clickable step-number jumps, a “vs Saved” / “This step” comparison switch, and applying any historical state back to the draft without discarding redo history.
 
 ### Changed
 
@@ -19,6 +21,8 @@ All notable changes to Bookdock are documented here.
 - The Web TXT editor’s changes dialog gives long chapter lists and body text their own scroll areas.
 - When editing server-hosted TXT and EPUB books on the Web, the editor opens with the table of contents and the current chapter. Other chapters load on demand, and saving uploads only changed chapter text or XHTML along with the updated structure.
 - Changing the TOC rule for a server-hosted TXT book previews the new chapter layout on the server, including unsaved edits and chapter moves. You can apply the preview to the draft and resume editing after reopening it.
+- Redesigned the Web TXT and EPUB draft diff dialogs with character-level inline highlights, directional incremental context expansion, inline title diffs, level hierarchy badges, consolidated order-change summaries, and unified added/deleted chapter cards. The EPUB diff dialog now mirrors the workbench’s TOC/Files tabs (keeping TOC items in table-of-contents order and Files by archive filename) with an integrated Text/Source diff switch.
+- Switched Web TXT and EPUB typing undo grouping from a 750 ms timeout to position-contiguous coalescing: edits at the same position merge regardless of typing pauses, while cursor jumps, newlines, large pastes/deletions, and structural changes start a new step.
 
 ### Removed
 
@@ -31,6 +35,7 @@ All notable changes to Bookdock are documented here.
 - Reader context menu items now use the reading theme's hover and text tokens (`--bd-sel-*`) instead of hardcoded light gray hover backgrounds.
 - The Web TXT editor’s TOC rule dialog keeps its size and action buttons steady while loading a new preview.
 - Saving in the Web EPUB editor keeps the current chapter open so you can keep editing in place.
+- Visual edits in the Web EPUB editor now preserve compact self-closing tag formatting (such as `<img/>` and `<br/>`) when the original chapter uses it, avoiding spurious ` />` whitespace diffs in XHTML source.
 
 ## [0.8.15] - 2026-12-06
 
@@ -1640,6 +1645,8 @@ All notable changes to Bookdock are documented here.
 - Web 阅读档案的「阅读明细」时间线直接展示「读完本书」里程碑卡片，与阅读记录统一通过卡片右上角菜单操作，支持通过自定义日历弹层修改读完日期或删除记录。
 - Web TXT 编辑器导入章节时，可以在目录中拖动插入标记，也可以跳到当前章或整卷之后。预览会根据插入位置建议从哪一章开始导入，也可以展开已忽略的章节或手动选择起点。
 - Web TXT 编辑器支持将章节或卷拖到其他目录项之前、之后或内部。移动整卷时，卷内章节会一起移动。
+- Web TXT 与 EPUB 编辑器的浏览器本地暂存草稿支持持久化有限步数（最多 100 步）的撤销/重做历史，撤销回已保存状态后仍可保留重做记录，重新打开工作台自动恢复。
+- Web TXT 与 EPUB 的「草稿修改差异」弹窗支持直接回退/前进浏览历史步、点击步数输入跳转、切换「对比已保存 / 仅看本步」，以及将任意历史状态无损应用回草稿（保留重做栈）。
 
 #### 优化
 
@@ -1649,6 +1656,8 @@ All notable changes to Bookdock are documented here.
 - Web TXT 编辑器的变更对比弹窗支持分别滚动章节列表和长篇正文。
 - 在 Web 工作台编辑服务端 TXT 和 EPUB 书籍时，打开只加载目录和当前章，切换章节时按需读取正文。保存时只上传改动的章节正文或 XHTML，以及更新后的目录结构。
 - 更换服务端 TXT 书籍的目录规则时，服务端会根据当前草稿生成分章预览，包含尚未保存的正文修改和章节重排。可以将预览应用到草稿，重新打开后继续编辑。
+- 重构 Web TXT 与 EPUB 草稿差异弹窗：正文与源码支持字符级行内高亮、Git 风格按方向渐进展开省略内容、标题行内对比、层级缩进阶梯、顺序调整汇总与统一的新增/删除章节卡片；EPUB 差异弹窗对齐工作台的「目录 / 文件」双视图（目录按真实目录顺序合并展示元信息与正文改动，文件按真实文件名展示）及顶栏「正文 / 源码」切换。
+- 将 Web TXT 与 EPUB 的连续输入撤销合并规则从 750ms 时间窗口改为按位置连续合并：同一位置的连续增删不受停顿时间限制，光标换位、换行、大段粘贴/删除或结构操作会自动切分新一步。
 
 #### 移除
 
@@ -1661,6 +1670,7 @@ All notable changes to Bookdock are documented here.
 - 修复阅读器右键菜单项悬停高亮仍硬编码浅灰白背景的问题，改为使用阅读主题派生变量（`--bd-sel-*`）以贴合当前主题配色。
 - 修复 Web TXT 编辑器切换目录规则时弹窗短暂缩小、底部按钮随之跳动的问题。
 - Web EPUB 编辑器保存后保留当前章节，可以在原位继续编辑。
+- 修复 Web EPUB 编辑器在可视化模式修改正文时，`XMLSerializer` 给原文紧凑自闭合标签（如 `<img/>`、`<br/>`）自动补空格导致源码差异和保存结果出现多余 ` />` 改动的问题。
 
 ### [0.8.15] - 2026-12-06
 

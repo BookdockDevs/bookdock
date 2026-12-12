@@ -1,235 +1,136 @@
-# Project Rules
+# Bookdock Project Rules
 
-## Scope
-- Self-hosted web e-book library. pnpm monorepo, single Docker container deployment, data volume persistence.
+## Scope and entry points
+
+- Bookdock supports self-hosted libraries and device-local reading. The server and Web app deploy in one Docker container with a persistent data volume.
 - Four workspace packages: `@bookdock/shared` (contracts/types/zod), `@bookdock/server` (Hono), `@bookdock/web` (React), and `@bookdock/extension` (MV3 browser extension, independently versioned, built and released).
-
-## Architecture
+- For the native iOS app and share extension, also follow [iOS project rules](apps/ios/AGENTS.md). Swift code is outside the pnpm workspace.
 
 Authoritative architecture document: `docs/architecture.md`. For changes to architecture, domain semantics, data models, or interface boundaries, update the relevant documentation before implementation. Small fixes that preserve the existing design do not require architecture edits.
 
 Use the [developer entry points](docs/README.md#developer-entry-points) to find the relevant source and architecture. Record durable constraints in the architecture or beside the code they protect. Check historical plans against current architecture and code. Follow the [documentation maintenance rules](docs/README.md#documentation-maintenance) when updating guidance.
 
+## Workflow and authorization
+
+- For plans and reviews, deliver the requested analysis without implementing changes unless authorized.
+- Read files, edit task-related files, and run local checks with disposable data autonomously. Use the user's existing authorization for subsequent steps; ask only when a consequential decision remains unresolved, such as expanding scope, modifying real persistent data, or deploying.
+- Preserve unrelated working-tree changes. Do not commit, push, open PRs, or deploy unless explicitly authorized; authorization for one action does not imply the others.
+- For implementation tasks, continue through relevant checks, inspect results, and fix failures caused by the change. Report existing or blocked failures separately.
+- Do not create report or summary files unless explicitly requested.
+
+## Fix strategy and implementation scope
+
+- Confirm the actual cause and required behavior before making the smallest useful fix. Trace the failure to the layer that owns the behavior and check other entry points that share the cause.
+- Choose the smallest change that fully resolves the cause across affected paths. A shared fix can be preferable to several smaller patches at call sites. Verify the original failure and relevant related paths.
+- For dependency issues, check the installed version and supported APIs. Prefer a documented, compatible fix. Upgrade only when the change addresses a demonstrated need and verify affected consumers.
+- Validate at trust boundaries. Avoid fallbacks that hide invalid internal state or turn failed writes into apparent success.
+- Keep straightforward logic inline. Extract helpers for meaningful reuse, complexity, or an independently testable boundary. Avoid arbitrary line or repetition thresholds.
+- Add abstractions, dependencies, configuration, or compatibility layers only for demonstrated needs. Explain non-obvious restructuring.
+- Remove superseded code and unused imports in the affected scope. Preserve paths required by supported clients, migrations, or recovery. Avoid unrelated cleanup.
+
+## Architecture and data ownership
+
+### Server
+
 - Server organized by domain modules, with thin routes and service orchestration. Avoid adding cross-module service dependencies; use established permission helpers and interfaces. Existing cross-module imports are not a reason for unrelated refactoring.
 - Key interfaces first: `StorageDriver` (storage/), `FormatRegistry` (formats/). New storage/format = implement interface + register, no service changes.
 - Don't extract `@bookdock/db` or `@bookdock/storage` yet. Cohesive modules + interfaces suffice. Extract when a second consumer (CLI/Tauri) appears.
-- Multi-user is live: user-private data must include a `userId` FK and queries must enforce user ownership. Shared content is authorized through library relationships, visibility, and existing permission helpers in `apps/server/src/modules/libraries/library-access.ts`; reading does not require personal ownership or collection. Distinguish read access, personal-data writes, and shared-content mutation.
+- Server-side user-private records require a `userId` FK and ownership checks in queries. Distinguish read access, personal-data writes, and shared-content changes.
+- Authorize shared content through library relationships, visibility, and the helpers in `apps/server/src/modules/libraries/library-access.ts`. Reading does not require personal ownership or collection.
 - Every new table must have an explicit ownership and authorization model. Shared content tables (such as `book_versions`, `content_revisions`, and `blobs`), relationship tables, and instance-level tables do not automatically require `userId`; follow the documented domain model (see ADR-12 for `instance_settings`). Shared content-hash blobs must be reference-checked before physical deletion.
 
-## Workflow and completion
+### Device data and offline behavior
 
-- For bugs, confirm the actual cause and required behavior before making the smallest useful fix. For plans or reviews, deliver the requested analysis without implementing changes unless authorized.
-- For implementation tasks, continue through implementation, relevant checks, result inspection, and fixes for failures caused by the change. Report existing or blocked failures separately. Do not claim runtime or browser validation from static review or unit tests.
-- Use existing UI patterns and notifications. For interaction changes, verify the actual page behavior when the environment supports it; otherwise report the unverified behavior.
-- For permission changes, check relevant roles and rejected paths. For schema/migration changes, verify fresh databases and upgrades from representative existing structures using disposable data.
-- Read files, edit task-related files, and run local checks with disposable data autonomously. Use the user's existing authorization for subsequent steps; ask only when a consequential decision remains unresolved, such as expanding scope, modifying real persistent data, or deploying.
-- Preserve unrelated working-tree changes. Do not commit, push, open PRs, or deploy unless explicitly authorized; authorization for one action does not imply the others.
+- Identify the source and owner of each operation. Keep device-local import and reading available without sign-in or connectivity. Never invent server IDs for local books.
+- Cached server books retain their instance, account, book version, and revision. Scope pending writes, retries, and late responses to their original context.
+- Preserve unsynced user data across failures and account changes. Upload local content or reading records only through an explicit user action or configured sync flow.
 
-## Setup commands
+### Cross-client compatibility
 
-### Install dependencies
-```bash
-pnpm install
-```
+- When changing a domain rule or contract, trace affected consumers across Web, the browser extension, iOS, Kindle, and external integrations. Check only the paths involved.
+- Preserve compatibility with independently released clients unless a breaking change is explicitly intended. Inspect Swift encoding and decoding when relevant. TypeScript checks do not cover native clients.
 
-### Server dev
-```bash
-pnpm --filter @bookdock/server dev
-```
-`tsx watch src/index.ts`, defaults to http://localhost:18423.
+## Coding conventions
 
-### Web dev
-```bash
-pnpm --filter @bookdock/web dev
-```
-Vite dev, defaults to http://localhost:5173, `/api` proxy to :18423.
-
-### Both
-```bash
-pnpm dev
-```
-
-## Full validation commands
-
-```bash
-pnpm lint      # Root OxLint check
-pnpm typecheck # Type checks across workspace packages
-pnpm test      # Server and Web Vitest suites
-```
-
-## Dev environment tips
-
-1. Use `rg` and `rg --files` to locate relevant code. This repository uses pnpm workspace scripts, not Turbo.
-2. Install dependencies only when needed; reuse the existing installation for ordinary review and editing tasks.
-3. Confirm package names and available commands in the relevant `package.json`; place pnpm package filters before the script name.
-4. All API routes must use `/api/v1/...` prefix.
-5. Apply the ownership and authorization rules above to new tables and queries.
-6. When backend routes, request/response schemas change, update `@bookdock/shared` contract types and schemas.
-7. After modifying shared types, run `pnpm --filter @bookdock/shared --filter @bookdock/server --filter @bookdock/web run typecheck` to verify the contract and both consumers compile.
-8. **Language**: code, comments, log messages, commit messages, and PR titles/descriptions must all be in English (project targets internationalization). UI strings default to Chinese; English translations live in `apps/web/src/i18n/locales/`. Add new strings to the i18n catalogues rather than hardcoded literals.
-9. **Do not create report/summary files** (e.g. `CHANGES_SUMMARY.md`, `TASK_REPORT.md`) unless explicitly requested by the user.
-10. Consider cross-platform compatibility: code runs in a Linux Docker container in production, but development happens on Windows. Avoid platform-specific assumptions; use `node:path` and Drizzle/SQLite abstractions, not shell fragments in code.
-
-### KISS & First Principles
-
-Follow first principles: identify the real problem, required behavior, and smallest useful change before writing code. Do not pile on features, configuration switches, abstractions, dependencies, or compatibility layers unless they directly solve the current problem with clear evidence of need.
-
-**Inline first**: Keep straightforward linear logic together. Extract helpers when meaningful reuse, complexity, or an independently testable boundary justifies it; do not use repetition counts or line counts as mandatory thresholds.
-
-**No fragmentation**: Do not split continuous linear logic (single API call, simple form validation, one-time data formatting) into tiny functions. Handle edge cases, error catching, and logging directly in the main function.
-
-**Refactoring constraint**: Default to local edits. Structural changes must directly support the task's correctness, readability, or testing; explain non-obvious restructuring and avoid unrelated cleanup.
-
-## Coding Conventions
+Follow the affected module's conventions for style choices. Keep changes local and preserve documented invariants.
 
 ### General
-- Keep edits minimal and aligned with existing repository style.
-- Do not modify unrelated files.
-- Shared types/validation must come from `@bookdock/shared`. Never duplicate domain types in `/web` or `/server`.
-- Primary keys: nanoid strings (`apps/server/src/lib/id.ts`), never auto-increment integers.
-- Timestamps: INTEGER unix ms.
-- Unstable/rarely-queried fields go into JSON columns (e.g. `books.meta`). Stable, frequently-queried fields get dedicated columns.
+
+- Write code, comments, logs, commit messages, and PR titles and descriptions in English. Save source and configuration as UTF-8 without BOM, including when using PowerShell.
+- Support Windows development and Linux Docker deployments. Use `node:path` and Drizzle/SQLite abstractions instead of platform-specific shell fragments.
+- Use kebab-case for new TypeScript directories and module filenames, with role suffixes such as `books.routes.ts`. Use PascalCase for components, types, and interfaces, and camelCase for functions and variables.
+- Group imports with blank lines in this order — standard library, third-party, workspace packages, internal paths. Sort alphabetically within groups.
+- Comment on non-obvious reasons and trade-offs. Include an issue number or owner with every TODO.
+
+### Server and API
+
+- Use nanoid strings from `apps/server/src/lib/id.ts` for new entity IDs. Use composite keys where the relationship defines identity. Avoid auto-increment IDs.
+- Store timestamps as INTEGER Unix milliseconds. Give stable, frequently queried fields dedicated columns and keep rarely queried, evolving metadata in JSON.
 - Auth: Follow the [session, setup, and identity rules](docs/architecture.md#5-api-design). Use the existing auth guard and owner middleware for account and instance authorization. Guest access is anonymous and limited to allowed reads.
-- Security: sensitive config (JWT_SECRET etc.) from env only, never committed. Server config validated via zod. Upload size limits enforced.
+- Validate server configuration with Zod and enforce upload size limits. Never commit secrets. Use the existing environment configuration and preserve the generated `JWT_SECRET` fallback under `DATA_DIR`.
+- Use `/api/v1/...` for API routes. Define shared domain types and validation in `@bookdock/shared`. Update contracts and schemas with route or payload changes.
+- Ordinary JSON responses use `{ data: T }` on success and `{ error: { code: string, message: string, details?: unknown } }` on failure. Preserve documented response metadata, file downloads, and streaming protocols.
+- Keep error codes and HTTP status mappings in `packages/shared/src/errors.ts`. Services throw `AppError(code, message?, details?)`. Routes and centralized error middleware produce HTTP responses. Catch locally only for recovery or translation.
 
-### API response shapes (authoritative)
+### Web
 
-Success: `{ data: T }`
-Error: `{ error: { code: string, message: string, details?: unknown } }`
-
-Error codes and HTTP status mapping live in `packages/shared/src/errors.ts`, never scattered across routes.
-
-```ts
-// packages/shared/src/errors.ts
-export const ErrorCode = {
-  BOOK_NOT_FOUND: 'BOOK_NOT_FOUND',
-  UNAUTHORIZED: 'UNAUTHORIZED',
-  UPLOAD_TOO_LARGE: 'UPLOAD_TOO_LARGE',
-  // ...
-} as const
-export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode]
-
-// success response
-return c.json({ data: book }, 200)
-// error response (usually produced by error middleware, not in routes)
-return c.json({ error: { code: 'BOOK_NOT_FOUND', message: 'book not found' } }, 404)
-```
-
-### File & naming
-- Files/directories: kebab-case (`books.routes.ts`, `auth.store.ts`).
-- React components: PascalCase (`BookCard.tsx`, `UploadDialog.tsx`).
-- Non-component modules: camelCase (`api/client.ts`, `lib/utils.ts`).
-- Types/interfaces: PascalCase (`Book`, `ApiResponse<T>`).
-- Functions/variables: camelCase.
-
-### Component conventions
-- One component per file, filename matches component name (`BookCard.tsx` → `export default function BookCard`).
-- Page-level components in `pages/`, feature components in `features/<name>/components/`, shared UI in `components/ui/`.
-- Component props: `interface` at file top, named `{ComponentName}Props`.
-- Never use `useEffect` for data fetching — use TanStack Query hooks.
-- Do not duplicate derived data in state. Compute simple values directly; use `useMemo` for expensive calculations or when stable references are needed.
-
-Example component skeleton:
-```tsx
-interface BookCardProps {
-  book: Book
-  onOpen?: (id: string) => void
-}
-
-export default function BookCard({ book, onOpen }: BookCardProps) {
-  return (
-    <article className="flex h-full flex-col gap-2 rounded-lg border border-slate-200 p-4 hover:shadow-md">
-      {/* ... */}
-    </article>
-  )
-}
-```
-
-### State management
-- **Server state** (API data): TanStack Query hooks in `api/hooks/`.
-- **Client state** (theme, UI preferences): Zustand stores in `stores/`. Authentication uses the HttpOnly cookie; do not store its token in client state.
-- **URL state** (search params, pagination, filters): TanStack Router searchParams schema.
-- Never store API data in Zustand — Query cache is the single source of truth.
-
-### Import order
-Grouped with blank lines between groups, alphabetically within each group:
-1. Standard library (`node:*`)
-2. Third-party (`react`, `hono`, `@tanstack/*`)
-3. Workspace packages (`@bookdock/*`)
-4. Internal relative paths (`@/`, `../`, `./`)
-
-```ts
-import { promises as fs } from 'node:fs'
-
-import { Hono } from 'hono'
-
-import type { Book } from '@bookdock/shared'
-
-import { booksService } from './books.service'
-```
-
-### Comments
-- Do not write comments explaining "what" the code does (code should be self-documenting).
-- Only write comments for "why" something is non-obvious (e.g., performance rationale, edge case trade-offs).
-- Never write `// TODO` without an issue number or owner.
-
-### Styling
-- Use Tailwind CSS 4 utility classes exclusively. No custom CSS unless Tailwind cannot express it.
+- Keep pages in `pages/`, feature components in `features/<name>/components/`, and shared UI in `components/ui/`. Name files after their primary component. Small private components may stay alongside it.
+- Prefer a `ComponentNameProps` interface near the top of the file. Use type aliases when they express the shape more clearly, such as a discriminated union.
+- Fetch server state through TanStack Query hooks in `api/hooks/`. Reserve effects for lifecycle and external integrations. Handle errors through mutation callbacks or global QueryClient defaults.
+- Keep the Query cache authoritative for server state. Use Zustand in `stores/` for client preferences and UI state. Give editable drafts and snapshots an explicit lifecycle. Keep authentication tokens out of client state and use the HttpOnly cookie.
+- Use TanStack Router search parameter schemas for URL state. Compute derived values directly and memoize expensive calculations or references that need stability.
+- Default UI text to Chinese. Add Chinese and English strings to `apps/web/src/i18n/locales/`. Reuse existing UI and notification patterns.
+- Use Tailwind CSS 4 utilities and semantic palette colors for app UI. Use custom CSS only when utilities cannot express the behavior. Follow existing rendering and theme mechanisms for publication content.
 - Class order: layout → sizing → spacing → background/border → typography → interaction (hover/focus/active).
-- Use Tailwind semantic color palette (`slate-*`, `blue-*`), never hardcoded color values.
 - Avoid unnecessary secondary labels and descriptions. Prefer clear labels, layout, and interaction; keep help text only for non-obvious constraints or consequences, and preserve accessible names.
 
-### Error handling
-- Server: services throw `AppError(code, message?, details?)`; errors propagate to the centralized `error.ts` middleware, which produces the authoritative error response. Catch locally only when recovery or translation is required.
-- Frontend: TanStack Query `onError` or global `QueryClient` defaultOptions for toast/notifications.
-- Never call `c.json()` in service layer — that's the routes' responsibility.
+## Testing and verification
 
-### Testing
-- Server: unit tests for service layer (mock db/storage), integration tests for routes (hono/testing).
-- Web: component tests with `@testing-library/react`, hook tests with `renderHook`.
-- Mock data constructed from `@bookdock/shared` domain types, never redefine types.
+### Coverage
 
-## Testing instructions
-
-- CI plan in `.github/workflows`.
 - Start with checks relevant to the changed behavior. Before adding a test, identify the concrete regression it would catch and check whether an existing case can cover it. Prioritize authorization, data integrity, migrations, format compatibility, important error paths, and core workflows. Routine styling changes, native prop forwarding, and duplicate coverage do not need new tests. Documentation-only edits do not require application tests.
-- Run a package suite with `pnpm --filter @bookdock/server test` or `pnpm --filter @bookdock/web test`.
-- Focus a test from its package directory with `pnpm exec vitest run <test-file> -t "<test name>"` so package aliases and configuration resolve correctly.
-- Run package type checks with `pnpm --filter <package-name> typecheck`. After moving files or changing imports, run affected type checks and the root `pnpm lint`.
-- Root `pnpm lint` runs OxLint; package `lint` scripts currently run TypeScript checks. Tests, type checks, and lint are separate checks.
-- During development and before local commits, run relevant tests and affected type checks; run lint as appropriate. Broaden checks when the impact is unclear.
-- Before pushing or merging, run `pnpm lint`, `pnpm typecheck`, and `pnpm test`. Reuse passing results for the same revision if the relevant environment is unchanged. Documentation-only changes do not require application checks.
-- If a check is blocked, report what ran, what did not, and why. Never present an unrun check as passed.
+- Test server services and routes with Vitest and Hono testing utilities. Use Testing Library for Web components and hooks. Build fixtures from shared domain types.
 - Prefer observable behavior and accessible state in component tests. When an intentional change makes a test fail, check whether the old assertion protects a requirement worth keeping. Remove checks for obsolete or incidental details. Use semantic assertions for the behavior worth retaining and use browser checks for layout.
 - During implementation or test cleanup, remove confirmed obsolete or redundant tests within the current scope and run the affected checks in the same change. Before removing duplicate coverage, identify the retained test that guards the meaningful behavior.
 
-## Git & PR instructions
+### Behavior checks
 
-### Branching strategy (GitHub Flow)
+- Verify interaction changes on the actual page when supported. Report any behavior left unverified.
+- For permission changes, check relevant roles and rejected paths. For schema/migration changes, verify fresh databases and upgrades from representative existing structures using disposable data.
 
-| Branch | Purpose | Merge method |
-|--------|---------|:------------:|
-| `main` | Production-ready, always deployable | — |
-| `feature/<epic-name>` | New feature (e.g. `feature/read-status`) | Squash merge |
-| `fix/<brief-description>` | Bug fix (e.g. `fix/download-button`) | Squash merge |
-| `chore/<brief-description>` | Refactor / tooling / config (e.g. `chore/update-deps`) | Squash merge |
+### Check selection
 
-- All branches merge into `main` via PR.
-- Squash merge keeps `main` history clean — one commit per feature/fix.
-- Branch names: kebab-case, all lowercase.
+- During development and before local commits, run relevant tests and affected type checks; run lint as appropriate. Broaden checks when the impact is unclear.
+- After moving files or changing imports, run affected type checks and root `pnpm lint`. After shared type changes, run root `pnpm typecheck` across all workspace packages.
+- For extension changes and shared inputs covered by [extension CI](.github/workflows/extension.yml), include `pnpm build:extension` when verifying packaging.
+- Before pushing or merging, run `pnpm lint`, `pnpm typecheck`, and `pnpm test`. Reuse passing results for the same revision if the relevant environment is unchanged. Documentation-only changes do not require application checks.
+- If a check is blocked, report what ran, what did not, and why. Never present an unrun check as passed.
 
-### Commits & PRs
+## Development commands
 
+- Use `rg` and `rg --files` to locate code. Reuse installed dependencies. Run `pnpm install` only when needed.
+- Confirm scripts in the relevant `package.json`. Put pnpm filters before the script name.
+
+| Task | Command |
+| --- | --- |
+| Server on port 18423 | `pnpm --filter @bookdock/server dev` |
+| Web on port 5173 with API proxy | `pnpm --filter @bookdock/web dev` |
+| Server and Web | `pnpm dev` |
+| Package suite or type check | `pnpm --filter <package-name> test` or `pnpm --filter <package-name> typecheck` |
+| Focused test from the package directory | `pnpm exec vitest run <test-file> -t "<test name>"` |
+| Repository OxLint | `pnpm lint` |
+| Workspace type checks | `pnpm typecheck` |
+| Shared, Server, Web, and Extension Vitest suites | `pnpm test` |
+
+Root lint, type checks, and tests are separate [CI checks](.github/workflows/ci.yml). Server and Web package `lint` scripts run TypeScript checks.
+
+## Git and PRs
+
+- Keep `main` deployable. Use lowercase kebab-case branch names under `feature/`, `fix/`, or `chore/`. Squash merge through PRs into `main`.
 - **Commit messages**: conventional commits — `feat:`, `fix:`, `refactor:`, `docs:`, `chore:`, `test:`, `perf:`. Example: `feat(server): add book upload endpoint`.
 - **PR title format**: `[<project_name>] <Title>` (e.g. `[server] support book upload`).
-- Do not commit, push, or open PRs unless explicitly asked.
 
 ## Communication
 
 - Report findings/risks first, then change summary.
 - Keep the handoff concise: what changed, what was checked, and any remaining limitation. Distinguish static review, automated checks, and runtime/browser evidence; state whether work remains local, was committed, or was pushed.
-
-## Encoding
-
-- Source/config text files: UTF-8 without BOM.
-- Do not write BOM into TS/JSON files. Watch encoding when using Windows PowerShell.

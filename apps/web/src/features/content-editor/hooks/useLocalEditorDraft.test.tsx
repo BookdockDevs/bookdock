@@ -1,4 +1,5 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
+import { useState } from 'react'
 import LocalCatalogProvider from '@/features/local-library/LocalCatalogProvider'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -23,8 +24,9 @@ import { useLocalEditorDraft } from './useLocalEditorDraft'
 import { draftKey } from '../lib/local-draft-store'
 
 const schema = { safeParse: (value: unknown): { success: true; data: { text: string } } | { success: false } => typeof value === 'object' && value !== null && 'text' in value && typeof value.text === 'string' ? { success: true, data: { text: value.text } } : { success: false } }
+const initialToken = ['edited']
 function options(overrides: Partial<Parameters<typeof useLocalEditorDraft<{ text: string }>>[0]> = {}) {
-  return { bookId: 'book', format: 'txt' as const, revisionId: 'rev-1', enabled: true, dirty: true, payload: () => ({ text: 'edited' }), schema, restore: vi.fn(() => true), ...overrides }
+  return { bookId: 'book', format: 'txt' as const, revisionId: 'rev-1', enabled: true, dirty: true, changeToken: initialToken, payload: () => ({ text: 'edited' }), schema, restore: vi.fn(() => initialToken), ...overrides }
 }
 
 describe('local editor recovery', () => {
@@ -47,15 +49,28 @@ describe('local editor recovery', () => {
     expect(state.records.get(key).payload).toEqual({ text: 'Still local' })
   })
 
-  it('automatically restores a same-revision draft after loading', async () => {
+  it('restores a same-revision draft as saved without rewriting it, then stores new edits', async () => {
+    vi.useFakeTimers()
     const key = draftKey('user-a', 'book', 'txt')
-    state.records.set(key, { version: 1, key, revisionId: 'rev-1', token: 'old', savedAt: Date.now(), payload: { text: 'old draft' } })
-    const config = options()
-    const { result } = renderHook(() => useLocalEditorDraft(config))
-    await waitFor(() => expect(result.current.ready).toBe(true))
-    expect(config.restore).toHaveBeenCalledWith({ text: 'old draft' })
-    expect(result.current.candidate).toBeNull()
-    expect(state.records.get(key).token).toBe('old')
+    const stored = { version: 1, key, revisionId: 'rev-1', token: 'old', savedAt: Date.now(), payload: { text: 'old draft' } }
+    state.records.set(key, stored)
+    const { result } = renderHook(() => {
+      const [text, setText] = useState('')
+      const recovery = useLocalEditorDraft(options({
+        changeToken: [text], payload: () => ({ text }),
+        restore: ({ text }) => { setText(text); return [text] },
+      }))
+      return { ...recovery, text, setText }
+    })
+    await act(async () => {})
+    expect(result.current).toMatchObject({ ready: true, status: 'saved', candidate: null, text: 'old draft' })
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    expect(state.records.get(key)).toBe(stored)
+    act(() => result.current.setText('new edit'))
+    expect(result.current.status).toBe('pending')
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    expect(result.current.status).toBe('saved')
+    expect(state.records.get(key).payload).toEqual({ text: 'new edit' })
   })
 
   it('retains revision conflicts and discards only after explicit choice', async () => {
@@ -128,7 +143,7 @@ describe('local editor recovery', () => {
   })
 
   it('does not report new edits as locally stored until their write completes', async () => {
-    const { result, rerender } = renderHook(({ value }) => useLocalEditorDraft(options({ changeToken: value, payload: () => ({ text: value }) })), { initialProps: { value: 'first' } })
+    const { result, rerender } = renderHook(({ value }) => useLocalEditorDraft(options({ changeToken: [value], payload: () => ({ text: value }) })), { initialProps: { value: 'first' } })
     await waitFor(() => expect(result.current.status).toBe('saved'), { timeout: 3000 })
     rerender({ value: 'second' })
     expect(result.current.status).toBe('pending')

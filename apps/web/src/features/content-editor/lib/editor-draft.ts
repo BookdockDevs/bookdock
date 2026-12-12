@@ -1,4 +1,6 @@
-import type { EditorTxtRechapterStep, EditorTxtSparseSaveReq, TocRulePattern } from '@bookdock/shared'
+import { LOCAL_EDITOR_HISTORY_STEP_LIMIT, type EditorTxtRechapterStep, type EditorTxtSparseSaveReq, type TocRulePattern } from '@bookdock/shared'
+
+import { evaluateTextEditCoalesce, type LastTextEdit } from './edit-coalesce'
 
 export interface EditorUnit {
   id: string
@@ -29,8 +31,6 @@ interface EditorSnapshot {
 }
 
 const HISTORY_BYTE_BUDGET = 48 * 1024 * 1024
-const HISTORY_STEP_LIMIT = 100
-const TYPING_MERGE_MS = 750
 
 export interface EditorDraft {
   readonly baseline: readonly EditorUnit[]
@@ -40,7 +40,7 @@ export interface EditorDraft {
   readonly activeUnitId: string | null
   readonly undoStack: readonly EditorSnapshot[]
   readonly redoStack: readonly EditorSnapshot[]
-  readonly lastEdit?: { key: string; at: number }
+  readonly lastEdit?: LastTextEdit
   readonly rechapterSteps?: EditorTxtRechapterStep[]
 }
 
@@ -95,7 +95,7 @@ function snapshotWeight(units: readonly EditorUnit[], baseline: readonly EditorU
   }, 64)
 }
 
-function snapshotDraft(draft: Pick<EditorDraft, 'units' | 'baseline' | 'tocRuleSelection' | 'rechapterSteps'>): EditorSnapshot {
+export function snapshotDraft(draft: Pick<EditorDraft, 'units' | 'baseline' | 'tocRuleSelection' | 'rechapterSteps'>): EditorSnapshot {
   return { units: draft.units as EditorUnit[], tocRuleSelection: selectionSnapshot(draft.tocRuleSelection), weight: snapshotWeight(draft.units, draft.baseline), rechapterSteps: draft.rechapterSteps }
 }
 
@@ -103,7 +103,7 @@ function trimHistory(undoStack: EditorSnapshot[], redoStack: EditorSnapshot[]): 
   const undo = [...undoStack]
   const redo = [...redoStack]
   let total = [...undo, ...redo].reduce((sum, item) => sum + item.weight, 0)
-  while (undo.length + redo.length > HISTORY_STEP_LIMIT || total > HISTORY_BYTE_BUDGET) {
+  while (undo.length + redo.length > LOCAL_EDITOR_HISTORY_STEP_LIMIT || total > HISTORY_BYTE_BUDGET) {
     const oldestUndo = undo[0]
     const oldestRedo = redo[0]
     if (!oldestUndo && !oldestRedo) break
@@ -114,10 +114,16 @@ function trimHistory(undoStack: EditorSnapshot[], redoStack: EditorSnapshot[]): 
   return { undoStack: undo, redoStack: redo }
 }
 
-function pushUndo(draft: EditorDraft, units: readonly EditorUnit[], tocRuleSelection = draft.tocRuleSelection, coalesceKey?: string): EditorDraft {
-  const now = Date.now()
-  const coalesce = coalesceKey && draft.lastEdit?.key === coalesceKey && now - draft.lastEdit.at <= TYPING_MERGE_MS
-  const undoStack = coalesce ? [...draft.undoStack] : [...draft.undoStack, snapshotDraft(draft)]
+function pushUndo(
+  draft: EditorDraft,
+  units: readonly EditorUnit[],
+  tocRuleSelection = draft.tocRuleSelection,
+  textEdit?: { key: string; before: string; after: string },
+): EditorDraft {
+  const evaluated = textEdit
+    ? evaluateTextEditCoalesce(draft.lastEdit, textEdit.key, textEdit.before, textEdit.after)
+    : { coalesce: false, nextLastEdit: undefined }
+  const undoStack = evaluated.coalesce ? [...draft.undoStack] : [...draft.undoStack, snapshotDraft(draft)]
   const bounded = trimHistory(undoStack, [])
   return {
     ...draft,
@@ -125,7 +131,7 @@ function pushUndo(draft: EditorDraft, units: readonly EditorUnit[], tocRuleSelec
     tocRuleSelection: selectionSnapshot(tocRuleSelection),
     ...bounded,
     redoStack: [],
-    lastEdit: coalesceKey ? { key: coalesceKey, at: now } : undefined,
+    lastEdit: evaluated.nextLastEdit,
   }
 }
 
@@ -212,7 +218,9 @@ export function editEditorUnit(
     }
     : unit)
   const field = change.content !== undefined ? 'content' : 'title'
-  return pushUndo(draft, units, draft.tocRuleSelection, `unit:${id}:${field}`)
+  const before = field === 'content' ? current.content : current.title
+  const after = field === 'content' ? change.content! : change.title!
+  return pushUndo(draft, units, draft.tocRuleSelection, { key: `unit:${id}:${field}`, before, after })
 }
 
 export function applyEditorBatch(draft: EditorDraft, units: readonly EditorUnit[], selection?: EditorTocRuleSelection): EditorDraft {
@@ -448,6 +456,97 @@ export function redoEditorDraft(draft: EditorDraft): EditorDraft {
       : next.units[0]?.id ?? null,
     undoStack: [...draft.undoStack, snapshotDraft(draft)],
     redoStack: draft.redoStack.slice(0, -1),
+    lastEdit: undefined,
+  }
+}
+
+export function getEditorDraftHistoryInfo(draft: EditorDraft): { totalSteps: number; currentIndex: number } {
+  const currentIndex = draft.undoStack.length
+  return {
+    totalSteps: currentIndex + 1 + draft.redoStack.length,
+    currentIndex,
+  }
+}
+
+function getEditorSnapshotAt(draft: EditorDraft, index: number): Pick<EditorDraft, 'units' | 'tocRuleSelection' | 'rechapterSteps'> {
+  const currentIndex = draft.undoStack.length
+  if (index < currentIndex) {
+    const snap = draft.undoStack[Math.max(0, index)]!
+    return {
+      units: restoreLoadedBodies(snap.units, draft.baseline),
+      tocRuleSelection: selectionSnapshot(snap.tocRuleSelection),
+      rechapterSteps: snap.rechapterSteps,
+    }
+  }
+  if (index === currentIndex) {
+    return {
+      units: draft.units,
+      tocRuleSelection: draft.tocRuleSelection,
+      rechapterSteps: draft.rechapterSteps,
+    }
+  }
+  const redoOffset = index - currentIndex
+  const snap = draft.redoStack[Math.max(0, draft.redoStack.length - redoOffset)]!
+  return {
+    units: restoreLoadedBodies(snap.units, draft.baseline),
+    tocRuleSelection: selectionSnapshot(snap.tocRuleSelection),
+    rechapterSteps: snap.rechapterSteps,
+  }
+}
+
+export function getEditorDraftForHistoryDiff(
+  draft: EditorDraft,
+  targetIndex: number,
+  compareMode: 'baseline' | 'step',
+): EditorDraft {
+  const { totalSteps } = getEditorDraftHistoryInfo(draft)
+  const clamped = Math.max(0, Math.min(targetIndex, totalSteps - 1))
+  const target = getEditorSnapshotAt(draft, clamped)
+  if (compareMode === 'step' && clamped > 0) {
+    const previous = getEditorSnapshotAt(draft, clamped - 1)
+    // Strip baseline-relative cached flags so getEditorDraftDiff compares step k-1 against step k directly.
+    const stripBaselineFlags = (units: readonly EditorUnit[]) =>
+      units.map((unit) => (unit.titleChanged !== undefined || unit.contentChanged !== undefined
+        ? { ...unit, titleChanged: undefined, contentChanged: undefined }
+        : unit))
+    return {
+      ...draft,
+      baseline: stripBaselineFlags(previous.units),
+      baselineTocRuleSelection: previous.tocRuleSelection,
+      units: stripBaselineFlags(target.units),
+      tocRuleSelection: target.tocRuleSelection,
+      rechapterSteps: target.rechapterSteps,
+    }
+  }
+  return {
+    ...draft,
+    units: target.units,
+    tocRuleSelection: target.tocRuleSelection,
+    rechapterSteps: target.rechapterSteps,
+  }
+}
+
+export function jumpEditorDraftHistory(draft: EditorDraft, targetIndex: number): EditorDraft {
+  const { totalSteps, currentIndex } = getEditorDraftHistoryInfo(draft)
+  const clamped = Math.max(0, Math.min(targetIndex, totalSteps - 1))
+  if (clamped === currentIndex) return draft
+  const timeline: EditorSnapshot[] = [
+    ...draft.undoStack,
+    snapshotDraft(draft),
+    ...[...draft.redoStack].reverse(),
+  ]
+  const target = timeline[clamped]!
+  const nextUnits = restoreLoadedBodies(target.units, draft.baseline)
+  return {
+    ...draft,
+    units: nextUnits,
+    tocRuleSelection: selectionSnapshot(target.tocRuleSelection),
+    rechapterSteps: target.rechapterSteps,
+    activeUnitId: nextUnits.some((unit) => unit.id === draft.activeUnitId)
+      ? draft.activeUnitId
+      : nextUnits[0]?.id ?? null,
+    undoStack: timeline.slice(0, clamped),
+    redoStack: timeline.slice(clamped + 1).reverse(),
     lastEdit: undefined,
   }
 }
