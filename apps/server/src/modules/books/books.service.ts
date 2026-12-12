@@ -77,13 +77,6 @@ function setBookTagValues(tx: Pick<ReturnType<typeof getDb>, 'delete' | 'insert'
   }
 }
 
-/**
- * The effective TOC preset for a book: the pinned rule id in books.meta
- * (user-chosen or auto-scored) when it still exists, otherwise nothing.
- * Returns `{ patterns, tocRuleId, tocRuleAuto }`; `patterns` is null when no
- * preset applies (the built-in patterns take over) and `tocRuleId` is
- * null then too.
- */
 interface CachedNormalizedText {
   normalized: string
   cachedAt: number
@@ -117,7 +110,7 @@ function invalidateCachedNormalized(bookId: string) {
 }
 
 /**
- * The effective TOC preset for a book: the pinned rule id in books.meta
+ * The effective TOC preset for a book: the pinned `tocRuleId` in book metadata
  * (user-chosen or auto-scored) when it still exists, otherwise nothing.
  * Returns `{ patterns, tocRuleId, tocRuleAuto, ruleName }`; `patterns` is null when no
  * preset applies (the built-in patterns take over) and `tocRuleId` is
@@ -1244,8 +1237,9 @@ export function assertReadableBookSync(userId: string, bookId: string): void {
  * The shared-library read verdict for a version nobody collected, or null when
  * no library the caller may read publishes it. The verdict is the single
  * shared-library read decision, so a non-member only reaches a published version
- * of a public library, and a member only their own libraries' versions. Guests
- * are rejected by the routes before this runs (Phase 6 owns anonymous access).
+ * of a public library, a member only their own libraries' versions, and an
+ * anonymous guest (`userId === null`) must satisfy the guest triple gate
+ * (`allowGuestAccess`, public library, and `guestReadable`).
  */
 async function resolveLibraryReadGrant(userId: string | null, bookId: string) {
   const db = getDb()

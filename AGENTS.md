@@ -6,7 +6,7 @@
 - Four workspace packages: `@bookdock/shared` (contracts/types/zod), `@bookdock/server` (Hono), `@bookdock/web` (React), and `@bookdock/extension` (MV3 browser extension, independently versioned, built and released).
 - For the native iOS app and share extension, also follow [iOS project rules](apps/ios/AGENTS.md). Swift code is outside the pnpm workspace.
 
-Authoritative architecture document: `docs/architecture.md`. For changes to architecture, domain semantics, data models, or interface boundaries, update the relevant documentation before implementation. Small fixes that preserve the existing design do not require architecture edits.
+Start with the [architecture overview](docs/architecture.md) and [product vocabulary](CONTEXT.md). For changes to architecture, domain semantics, data models, or interface boundaries, update the owning architecture chapter before implementation. Small fixes that preserve the existing design do not require architecture edits.
 
 Use the [developer entry points](docs/README.md#developer-entry-points) to find the relevant source and architecture. Record durable constraints in the architecture or beside the code they protect. Check historical plans against current architecture and code. Follow the [documentation maintenance rules](docs/README.md#documentation-maintenance) when updating guidance.
 
@@ -37,7 +37,7 @@ Use the [developer entry points](docs/README.md#developer-entry-points) to find 
 - Don't extract `@bookdock/db` or `@bookdock/storage` yet. Cohesive modules + interfaces suffice. Extract when a second consumer (CLI/Tauri) appears.
 - Server-side user-private records require a `userId` FK and ownership checks in queries. Distinguish read access, personal-data writes, and shared-content changes.
 - Authorize shared content through library relationships, visibility, and the helpers in `apps/server/src/modules/libraries/library-access.ts`. Reading does not require personal ownership or collection.
-- Every new table must have an explicit ownership and authorization model. Shared content tables (such as `book_versions`, `content_revisions`, and `blobs`), relationship tables, and instance-level tables do not automatically require `userId`; follow the documented domain model (see ADR-12 for `instance_settings`). Shared content-hash blobs must be reference-checked before physical deletion.
+- Every new table must have an explicit ownership and authorization model. Shared content tables (such as `book_versions`, `content_revisions`, and `blobs`), relationship tables, and instance-level tables do not automatically require `userId`; follow the documented domain model (see [ADR-12](docs/architecture/decisions.md) for instance ownership and its successor). Shared content-hash blobs must be reference-checked before physical deletion.
 
 ### Device data and offline behavior
 
@@ -60,13 +60,13 @@ Follow the affected module's conventions for style choices. Keep changes local a
 - Support Windows development and Linux Docker deployments. Use `node:path` and Drizzle/SQLite abstractions instead of platform-specific shell fragments.
 - Use kebab-case for new TypeScript directories and module filenames, with role suffixes such as `books.routes.ts`. Use PascalCase for components, types, and interfaces, and camelCase for functions and variables.
 - Group imports with blank lines in this order — standard library, third-party, workspace packages, internal paths. Sort alphabetically within groups.
-- Comment on non-obvious reasons and trade-offs. Include an issue number or owner with every TODO.
+- Comment on non-obvious reasons, invariants, and trade-offs in present tense; avoid historical phase/plan numbers, mockup references, or competitor name-drops (keep external product names only for actual integrations or format compatibility). Include an issue number or owner with every TODO.
 
 ### Server and API
 
 - Use nanoid strings from `apps/server/src/lib/id.ts` for new entity IDs. Use composite keys where the relationship defines identity. Avoid auto-increment IDs.
 - Store timestamps as INTEGER Unix milliseconds. Give stable, frequently queried fields dedicated columns and keep rarely queried, evolving metadata in JSON.
-- Auth: Follow the [session, setup, and identity rules](docs/architecture.md#5-api-design). Use the existing auth guard and owner middleware for account and instance authorization. Guest access is anonymous and limited to allowed reads.
+- Auth: Follow the [session, setup, and identity rules](docs/architecture/identity.md). Use the existing auth guard and owner middleware for account and instance authorization. Guest access is anonymous and limited to allowed reads.
 - Validate server configuration with Zod and enforce upload size limits. Never commit secrets. Use the existing environment configuration and preserve the generated `JWT_SECRET` fallback under `DATA_DIR`.
 - Use `/api/v1/...` for API routes. Define shared domain types and validation in `@bookdock/shared`. Update contracts and schemas with route or payload changes.
 - Ordinary JSON responses use `{ data: T }` on success and `{ error: { code: string, message: string, details?: unknown } }` on failure. Preserve documented response metadata, file downloads, and streaming protocols.

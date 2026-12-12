@@ -202,9 +202,7 @@ export default function ImportLocatorDialog({
   const body = (
     <div className="flex flex-1 min-h-0 flex-col overflow-hidden text-left">
       {target === null ? (
-        /* 第一步：选择目标书籍 */
         <div className="flex flex-1 min-h-0 flex-col gap-3">
-          {/* 搜索框 */}
           <div className="relative flex items-center shrink-0">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="absolute left-3 text-stone-400">
               <circle cx="11" cy="11" r="8" />
@@ -277,9 +275,7 @@ export default function ImportLocatorDialog({
           )}
         </div>
       ) : (
-        /* 第二步：匹配检查与确认关联 */
         <div className="flex flex-1 min-h-0 flex-col gap-3 overflow-hidden">
-          {/* 目标书条目卡片 */}
           <div className="flex shrink-0 items-center justify-between gap-3 rounded-xl border border-stone-200/80 bg-stone-50/60 p-2.5 dark:border-stone-800 dark:bg-stone-800/40">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="shrink-0">
@@ -326,7 +322,6 @@ export default function ImportLocatorDialog({
             </p>
           ) : report ? (
             <>
-              {/* 五项数值筛选卡片：直接点击数值进行筛选，默认选中全部 */}
               <div className="grid grid-cols-5 gap-1.5 sm:gap-2 shrink-0">
                 {filterCards.map(({ key, label, count }) => {
                   const isSelected = activeFilter === key
@@ -355,7 +350,6 @@ export default function ImportLocatorDialog({
                 })}
               </div>
 
-              {/* 笔记匹配详情列表 */}
               {filteredItems.length === 0 ? (
                 <p className="flex-1 py-10 text-center text-xs text-stone-400 dark:text-stone-500">
                   {_('readingImport.locatorEmpty', { defaultValue: '没有符合筛选的条目' })}

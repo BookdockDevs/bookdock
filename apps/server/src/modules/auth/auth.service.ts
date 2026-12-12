@@ -105,10 +105,10 @@ export function isInstanceOwner(userId: string): boolean {
 }
 
 /**
- * Operator-run city gates: ordinary members lose the action while the switch
- * is off; the instance owner always bypasses. Shared-library managers keep
- * their curation path — catalog uploads already require a manager seat, so
- * only private uploads, TXT appends and library creation check here.
+ * Instance-level upload and library-creation gates: ordinary members lose the
+ * action while the switch is off; the instance owner always bypasses. Shared-
+ * library catalog uploads are gated separately by `assertCanContribute`, so
+ * only private uploads, TXT appends, and library creation check here.
  */
 export function assertUserUploadAllowed(userId: string): void {
   if (!getInstanceSettings().allowUserUpload && !isInstanceOwner(userId)) {

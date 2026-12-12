@@ -269,7 +269,7 @@ export default function IdeaCard({
             </div>
           </div>
         ) : (
-          /* WeChat Read style action row: 2 equal blocks, centered icons */
+          /* Two-column action row with centered icons */
           <div className="mt-3.5 grid grid-cols-2 border-t border-stone-200/40 dark:border-stone-800/40 pt-2 text-xs text-[var(--bd-read-sub)]">
             <button
               type="button"

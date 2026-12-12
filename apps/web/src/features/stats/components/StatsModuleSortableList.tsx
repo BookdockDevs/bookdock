@@ -69,7 +69,6 @@ function SortableModuleRow({
         isDragging && 'relative z-20 rounded-xl shadow-lg ring-2 ring-stone-400/40 bg-white dark:bg-stone-800 opacity-95',
       )}
     >
-      {/* 左侧：纯净模块名称，整齐左对齐 */}
       <span
         className={cn(
           'text-sm transition-colors select-none truncate min-w-0',
@@ -81,7 +80,6 @@ function SortableModuleRow({
         {label}
       </span>
 
-      {/* 右侧操作区：显隐切换 + 拖拽把手紧凑组合 */}
       <div className="flex items-center gap-1 shrink-0">
         <button
           type="button"
@@ -96,13 +94,11 @@ function SortableModuleRow({
           )}
         >
           {isVisible ? (
-            /* Eye (可见) */
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
               <circle cx="12" cy="12" r="3" />
             </svg>
           ) : (
-            /* Eye-Off (隐藏) */
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
               <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
@@ -112,7 +108,6 @@ function SortableModuleRow({
           )}
         </button>
 
-        {/* 拖拽排序把手 */}
         <button
           type="button"
           ref={setActivatorNodeRef}
@@ -200,7 +195,6 @@ export default function StatsModuleSortableList() {
         )}
       </div>
 
-      {/* 一体化分组圆角列表 (Inset Grouped Card) */}
       <div className="overflow-hidden rounded-2xl border border-stone-200/80 bg-white shadow-2xs dark:border-stone-800 dark:bg-stone-900/60 divide-y divide-stone-100 dark:divide-stone-800/80">
         <DndContext
           sensors={sensors}

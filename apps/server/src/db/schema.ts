@@ -225,9 +225,10 @@ export const aiGenerationRuns = sqliteTable('ai_generation_runs', {
 
 
 
-// Text replacements (P1): regex/filter rules and point patches share one table,
-// discriminated by matchType. Pattern rules are user-global (bookId always null);
-// `enabled` is the global default, overridable per book via text_replacement_overrides.
+// Text replacements: regex/filter rules and point patches share one table,
+// discriminated by matchType. Pattern rules can be user-global (`bookId` null,
+// with `enabled` as the global default overridable per book via
+// text_replacement_overrides) or book-scoped (`bookId` non-null).
 // Point patches are inherently single-book (bookId required) and never overridden.
 export const textReplacements = sqliteTable('text_replacements', {
   id: text('id').primaryKey(),
@@ -329,11 +330,11 @@ export const instanceThemeItems = sqliteTable('instance_theme_items', {
   kindItemUnique: uniqueIndex('instance_theme_items_kind_item_unique').on(table.kind, table.itemId),
 }))
 
-// TOC rules (目录规则): named presets of regex patterns that split TXT books
+// TOC rules: named presets of regex patterns that split TXT books
 // into chapters. patterns is a JSON array of TocRulePattern (level/regex/
 // replacement/name/enabled). sortOrder drives both the picker order and the
 // auto-scoring priority (lower wins ties). A book pins one rule via
-// books.meta.tocRuleId stores the selected rule for a book.
+// `meta.tocRuleId` on its revision/library metadata.
 export const tocRules = sqliteTable('toc_rules', {
   id: text('id').primaryKey(),
   userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
@@ -620,7 +621,7 @@ export const libraryBooks = sqliteTable('library_books', {
   coverKey: text('cover_key'),
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
-  // Soft delete carried over from books.deletedAt; trash behavior cuts over in Phase 3.
+  // Soft-delete timestamp for trash retention.
   deletedAt: integer('deleted_at'),
   // Work-level hide (see Hidden boundary in architecture.md): excluded from
   // reads unless the viewer may see hidden rows, never deleted.
@@ -634,9 +635,9 @@ export const libraryBooks = sqliteTable('library_books', {
   // tables. The database-level FOREIGN KEY in migration 0027 still clears
   // this to NULL when the referenced version row goes.
   defaultVersionLinkId: text('default_version_link_id'),
-  // Work-level publication metadata overrides (publisher, language, ISBN,
-  // subjects, series): rarely-queried fields live in JSON, mirroring
-  // books.meta; effective.bookmeta merges these over the parsed revision meta.
+  // Rarely-queried JSON metadata for the library entry (legacy work-level
+  // publication overrides were dropped; shared-library effective.bookmeta
+  // merges only version-level overrides over parsed revision metadata).
   meta: text('meta', { mode: 'json' }).$type<Record<string, unknown>>().notNull().default({}),
 }, (table) => ({
   libraryIdx: index('library_books_library_idx').on(table.libraryId, table.updatedAt),
@@ -723,9 +724,8 @@ export const libraryBookVersions = sqliteTable('library_book_versions', {
   description: text('description'),
   coverKey: text('cover_key'),
   // Version-level publication metadata overrides (publisher, language, ISBN,
-  // subjects, series): {} = inherit the work default, mirroring the
-  // title/author/description override rule; effective.bookmeta merges these
-  // over the work-level overrides and the parsed revision meta.
+  // subjects, series): {} = inherit the parsed revision metadata;
+  // effective.bookmeta merges these over the parsed revision metadata.
   meta: text('meta', { mode: 'json' }).$type<Record<string, unknown>>().notNull().default({}),
   sourceLibraryId: text('source_library_id'),
   sourceLibraryBookVersionId: text('source_library_book_version_id'),
@@ -755,8 +755,8 @@ export const libraryBookVersions = sqliteTable('library_book_versions', {
   // One B per BookVersion per private library; enforced in service code against
   // (libraryId, bookVersionId, kind) because A/C duplicates are legitimate.
   libraryVersionIdx: index('library_book_versions_library_version_idx').on(table.libraryId, table.bookVersionId),
-  // "Which city listings were published from this private book?", read on
-  // every private-book detail to build the publish dialog's targets.
+  // "Which shared-library listings were published from this private book?",
+  // read on every private-book detail to build the publish dialog's targets.
   sourceBaseIdx: index('library_book_versions_source_base_idx').on(table.sourceBaseVersionId),
   // The database backstop for that rule: only shared (B) rows are constrained,
   // so legitimate A/C duplicates in the same library keep working.
@@ -773,8 +773,7 @@ export const contentRevisions = sqliteTable('content_revisions', {
   wordCount: integer('word_count'),
   chapterCount: integer('chapter_count').notNull().default(0),
   // Full content metadata shape (chapters, embedded metadata, TOC pins):
-  // the revision that produced the content owns its derived data. Readers
-  // prefer this over the frozen legacy books.meta fallback.
+  // the revision that produced the content owns its derived data.
   meta: text('meta', { mode: 'json' }).$type<Record<string, unknown>>().notNull().default({}),
   createdAt: integer('created_at').notNull(),
 }, (table) => ({
@@ -874,8 +873,8 @@ export const libraryMetadataValueState = sqliteTable('library_metadata_value_sta
   librarySortIdx: index('library_metadata_value_state_sort_idx').on(table.libraryId, table.kind, table.sortOrder),
 }))
 
-// Single-row deployment record. Replaces instance_settings once migrated;
-// null uploadMaxBytes falls back to the UPLOAD_MAX_BYTES env default.
+// Single-row deployment record; null uploadMaxBytes falls back to the
+// UPLOAD_MAX_BYTES env default.
 export const instance = sqliteTable('instance', {
   id: text('id').primaryKey(),
   ownerUserId: text('owner_user_id').notNull().references(() => users.id),
@@ -883,8 +882,8 @@ export const instance = sqliteTable('instance', {
   allowRegistration: integer('allow_registration', { mode: 'boolean' }).notNull().default(false),
   allowGuestAccess: integer('allow_guest_access', { mode: 'boolean' }).notNull().default(false),
   uploadMaxBytes: integer('upload_max_bytes'),
-  // Operator-run city switches; both default open. The instance owner always
-  // bypasses them (see isInstanceOwner + the upload/create gates).
+  // Instance-level member switches; all three default open. The instance owner
+  // always bypasses them (see isInstanceOwner + the upload/create gates).
   allowUserCreateLibrary: integer('allow_user_create_library', { mode: 'boolean' }).notNull().default(true),
   allowUserUpload: integer('allow_user_upload', { mode: 'boolean' }).notNull().default(true),
   allowUserResourceUpload: integer('allow_user_resource_upload', { mode: 'boolean' }).notNull().default(true),

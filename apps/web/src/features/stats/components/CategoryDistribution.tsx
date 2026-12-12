@@ -97,7 +97,7 @@ export default function CategoryDistribution({
           )}
         </h2>
 
-        {/* 图表展示方式切换菜单 (通过 relative/absolute 紧贴触发按钮，滚动时绝不脱节) */}
+        {/* Anchored with relative/absolute so the menu stays aligned with the trigger while scrolling */}
         <div className="relative" ref={menuRef}>
           <button
             type="button"

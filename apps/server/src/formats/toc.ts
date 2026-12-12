@@ -7,7 +7,7 @@ import { pickTxtTocRule } from '@bookdock/shared'
  * Auto-scoring answers "which of my presets splits this book best". Each
  * preset's patterns are scored on a 512KB sample; a preset wins when its
  * chapter count is clearly above both the misjudge floor and the current best.
- * The user can pin a preset per book (books.meta.tocRuleId); auto-scoring only
+ * The user can pin a preset per book (`meta.tocRuleId`); auto-scoring only
  * runs when no pin exists.
  */
 

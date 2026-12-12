@@ -21,12 +21,10 @@
 
 ## Checklist
 
-- [ ] `pnpm lint` passes
-- [ ] `pnpm typecheck` passes
-- [ ] `pnpm test` passes (new/changed tests included)
+- [ ] Code changes: run `pnpm lint`, `pnpm typecheck` and `pnpm test`; describe relevant client checks and any gaps
+- [ ] Documentation changes: verify links and instructions from a clean checkout
 - [ ] Shared types updated in `@bookdock/shared` if API changed
-- [ ] Architecture doc (`docs/architecture.md`) updated if design changed
-- [ ] Plan doc (`docs/plan.md`) updated if scope changed
+- [ ] Update affected [architecture](../docs/architecture.md), deployment or user guidance when behavior changes
 
 ## Related issues
 

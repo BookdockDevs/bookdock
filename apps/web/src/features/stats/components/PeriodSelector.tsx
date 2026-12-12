@@ -227,7 +227,6 @@ export default function PeriodSelector({
 
   return (
     <div className={cn('flex flex-wrap items-center gap-2 sm:gap-3', className)}>
-      {/* 1. 日期前后翻页与周期标签 */}
       {period === 'all' ? (
         <div className="flex items-center px-1">
           <span className="text-xs font-semibold tabular-nums text-stone-700 sm:text-sm dark:text-stone-200">
@@ -298,7 +297,6 @@ export default function PeriodSelector({
           {period === 'week' && (
             <div className="flex flex-col gap-1.5">
               <span className="sr-only">{_('stats.selectDate')}</span>
-              {/* 月份切换头部 */}
               <div className="flex items-center justify-between px-1 pb-1 border-b border-stone-100 dark:border-stone-800">
                 <button
                   type="button"
@@ -327,14 +325,13 @@ export default function PeriodSelector({
                 </button>
               </div>
 
-              {/* 星期表头 */}
               <div className="grid grid-cols-7 px-1 text-center text-[11px] font-medium text-stone-400 dark:text-stone-500">
                 {(isZh ? WEEKDAYS_ZH : WEEKDAYS_EN).map((d, i) => (
                   <span key={i}>{d}</span>
                 ))}
               </div>
 
-              {/* 周列表（整周作为一个可交互行） */}
+              {/* Each row selects an entire week */}
               <div className="space-y-0.5">
                 {calendarWeeks.map((week) => {
                   const label = formatDisplayPeriodLabel('week', week, { lang: i18n.language })
@@ -453,7 +450,7 @@ export default function PeriodSelector({
             </div>
           )}
 
-          {/* Year Picker (紧凑精炼，宽度 120px) */}
+          {/* Year Picker */}
           {period === 'year' && (
             <div className="flex flex-col gap-1">
               <div className="px-1.5 py-1 text-[11px] font-semibold text-stone-400 dark:text-stone-500">
@@ -490,7 +487,6 @@ export default function PeriodSelector({
         </SmartMenu>
       )}
 
-      {/* 2. 周期切换器（位于右侧，更靠近设置按钮） */}
       <div className="flex rounded-lg bg-stone-200/60 p-0.5 dark:bg-stone-800/80">
         {PERIODS.map((p) => (
           <button

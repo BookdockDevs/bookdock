@@ -62,7 +62,7 @@ export default function ArchiveFilterMenu({ params, onChange }: ArchiveFilterMen
   const hasTypeFilter = selectedTypes.length > 0
   const hasStatusFilter = Boolean(params.readStatus)
   const hasTagFilter = Boolean(params.tag)
-  // 筛选计数仅统计实际的数据过滤条件（记录类型、阅读状态、标签），排序属于常驻视图排布，不计入筛选数
+  // Exclude sort order from the active filter count; only data filters count.
   const activeFilterCount = (hasTypeFilter ? selectedTypes.length : 0) + (hasStatusFilter ? 1 : 0) + (hasTagFilter ? 1 : 0)
   const isFilterActive = activeFilterCount > 0
 
@@ -79,7 +79,7 @@ export default function ArchiveFilterMenu({ params, onChange }: ArchiveFilterMen
     setMenu({ kind: 'element', el: anchor, placement: 'side', align: 'end' })
   }
 
-  // 重置筛选：对齐首页逻辑，仅清空过滤条件，绝不重置用户的排序方式
+  // Clear active filters without resetting the user's sort preference.
   function handleReset() {
     onChange({
       type: 'all',
@@ -117,7 +117,6 @@ export default function ArchiveFilterMenu({ params, onChange }: ArchiveFilterMen
     }
   }
 
-  // 阅读状态对齐首页：单选互斥模式（全部 / 想读 / 在读 / 读完 / 闲置 / 弃读）
   function handleStatusClick(statusKey: ReadStatus | '') {
     onChange({ readStatus: statusKey === '' ? undefined : statusKey })
   }
@@ -169,7 +168,6 @@ export default function ArchiveFilterMenu({ params, onChange }: ArchiveFilterMen
           className="rounded-2xl border border-stone-200/80 bg-white/95 p-3 shadow-2xl shadow-stone-900/10 backdrop-blur-md dark:border-stone-800 dark:bg-stone-900/95"
         >
           <div role="menu" aria-label={_('library.tabSortFilter', { defaultValue: '筛选' })} className="flex flex-col gap-3">
-            {/* 顶栏：标题与重置筛选按钮（仅在存在激活筛选时出现，且仅重置筛选，不改变排序） */}
             <div className="flex items-center justify-between pb-0.5">
               <span className="px-1 text-xs font-semibold text-stone-900 dark:text-stone-100">
                 {_('library.tabSortFilter', { defaultValue: '筛选' })}
@@ -191,7 +189,6 @@ export default function ArchiveFilterMenu({ params, onChange }: ArchiveFilterMen
               )}
             </div>
 
-            {/* 1. 排序 (2x2 网格，带方向翻转箭头) */}
             <div>
               <div className="mb-1.5 px-1 text-[11px] font-medium text-stone-400 dark:text-stone-500">
                 {_('library.sort', { defaultValue: '排序' })}
@@ -226,7 +223,6 @@ export default function ArchiveFilterMenu({ params, onChange }: ArchiveFilterMen
               </div>
             </div>
 
-            {/* 2. 记录类型 (方案 A 多选，全部为互斥主控) */}
             <div>
               <div className="mb-1.5 px-1 text-[11px] font-medium text-stone-400 dark:text-stone-500">
                 {_('archive.recordType', { defaultValue: '记录类型' })}
@@ -269,7 +265,6 @@ export default function ArchiveFilterMenu({ params, onChange }: ArchiveFilterMen
               </div>
             </div>
 
-            {/* 3. 阅读状态 (3x2 网格，单选互斥，对齐首页) */}
             <div>
               <div className="mb-1.5 px-1 text-[11px] font-medium text-stone-400 dark:text-stone-500">
                 {_('library.readStatusLabel', { defaultValue: '阅读状态' })}
@@ -298,7 +293,6 @@ export default function ArchiveFilterMenu({ params, onChange }: ArchiveFilterMen
               </div>
             </div>
 
-            {/* 4. 如果当前有选中的标签，提供显示和一键清除 */}
             {params.tag && (
               <div className="flex items-center justify-between rounded-lg bg-stone-100 px-2.5 py-1.5 text-xs text-stone-700 dark:bg-stone-800 dark:text-stone-300">
                 <span className="truncate">标签: {params.tag}</span>

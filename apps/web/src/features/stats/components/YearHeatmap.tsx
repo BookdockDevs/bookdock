@@ -15,7 +15,7 @@ interface YearHeatmapProps {
   onSelectDate: (date: string) => void
 }
 
-// 书香暖珀色系 (温润人文感，告别冷峻绿格子)
+// Warm amber intensity scale for heatmap cells.
 function levelClass(seconds: number, max: number): string {
   if (seconds <= 0 || max <= 0) return 'bg-stone-100 hover:bg-stone-200 dark:bg-stone-800/60 dark:hover:bg-stone-700'
   const ratio = seconds / max
@@ -53,7 +53,7 @@ export default function YearHeatmap({ year = new Date().getFullYear(), selectedD
     return labels
   }, [weeks, year])
 
-  // 小屏或窄容器下产生较大幅度横向溢出时，当前年份默认定位到最右侧（最新月份与记录）
+  // When horizontally overflowing on narrow viewports, scroll the current year to the latest months.
   useEffect(() => {
     const el = scrollRef.current
     if (!el) return
@@ -89,7 +89,7 @@ export default function YearHeatmap({ year = new Date().getFullYear(), selectedD
 
       <div ref={scrollRef} className="overflow-x-auto pb-1">
         <div className="flex flex-col w-fit mx-auto">
-          {/* Month labels: 左侧 sticky 占位，与下方网格起点严格 1:1 对齐 */}
+          {/* Month labels: sticky left spacer aligns 1:1 with the weekday grid below */}
           <div className="mb-1.5 flex gap-1.5 h-4 text-[10px] text-stone-400 select-none dark:text-stone-500">
             <div className="sticky left-0 z-10 w-4 shrink-0 bg-white dark:bg-stone-900" />
             <div className="relative flex-1">
@@ -106,7 +106,7 @@ export default function YearHeatmap({ year = new Date().getFullYear(), selectedD
           </div>
 
           <div className="flex gap-1.5">
-            {/* Weekday labels: sticky 钉在左侧，发生横向滚动时坐标也永不消失 */}
+            {/* Weekday labels: keep sticky on the left during horizontal scroll */}
             <div className="sticky left-0 z-10 grid w-4 shrink-0 grid-rows-7 gap-[2px] py-[0.5px] text-right text-[9px] text-stone-400 select-none bg-white dark:bg-stone-900">
               <span className="h-[10px] leading-[10px]">{_('stats.weekdayMon')}</span>
               <span className="h-[10px]" />
@@ -117,7 +117,7 @@ export default function YearHeatmap({ year = new Date().getFullYear(), selectedD
               <span className="h-[10px]" />
             </div>
 
-            {/* Heatmap cells: 10px 标准紧凑格子 + 2px 间隙，53 周总宽 ~634px，正常电脑桌面窗口从容通览 1~12 月整年无需滚动 */}
+            {/* Heatmap cells: 10px cells with 2px gaps fit 53 weeks (~634px) on desktop without scrolling */}
             <div className={cn('grid grid-flow-col grid-rows-7 gap-[2px]', isHeatmapLoading && 'animate-pulse')}>
               {weeks.flat().map((date, i) =>
                 date === null ? (
@@ -140,7 +140,7 @@ export default function YearHeatmap({ year = new Date().getFullYear(), selectedD
             </div>
           </div>
 
-          {/* Legend: 紧贴热力图块右下角，精准对齐第 53 周最后一列 */}
+          {/* Legend aligned to the bottom-right corner of the heatmap grid */}
           <div className="mt-3 flex items-center justify-end gap-1.5 text-[11px] text-stone-400 select-none dark:text-stone-500">
             <span>{_('stats.heatmapLess')}</span>
             <div className="flex items-center gap-[2px]">

@@ -131,14 +131,12 @@ export default function ReadingDataManagerButton({
   const [importBackAction, setImportBackAction] = useState<(() => void) | null>(null)
   const [importSubpageActions, setImportSubpageActions] = useState<React.ReactNode | null>(null)
 
-  // 导出相关状态
   const [exportScope, setExportScope] = useState<ReadingImportScope>(() => readSavedChoice(EXPORT_SCOPE_STORAGE_KEY, READING_SCOPES, 'all'))
   const [rawExportFormat, setRawExportFormat] = useState<ArchiveExportFormat>(() => readSavedChoice(EXPORT_FORMAT_STORAGE_KEY, EXPORT_FORMATS, 'json'))
   const exportFormat = narrowArchiveExportFormat(exportScope, rawExportFormat)
   const [exportBusy, setExportBusy] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
 
-  // 管理相关状态
   const [isLocatorSubpage, setIsLocatorSubpage] = useState(false)
   const [locatorSubpageTitle, setLocatorSubpageTitle] = useState<string | null>(null)
   const [locatorBackAction, setLocatorBackAction] = useState<(() => void) | null>(null)
@@ -325,7 +323,7 @@ export default function ReadingDataManagerButton({
           contentClassName={isSubpage ? 'flex flex-col flex-1 min-h-0 !overflow-hidden' : undefined}
         >
           <div className={cn('flex flex-col gap-4', isSubpage && 'flex-1 min-h-0')}>
-            {/* 顶层 Segmented Tabs（选书或结果子页时隐藏，留出完整高度） */}
+            {/* Hide top-level tabs on subpages to preserve full vertical space. */}
             {!device && !isSubpage && (
               <div
                 role="tablist"
@@ -380,7 +378,6 @@ export default function ReadingDataManagerButton({
               </div>
             )}
 
-            {/* TAB 1: 导入数据 */}
             {!device && activeTab === 'import' && (
               <ReadingImportDialog
                 embedded
@@ -394,11 +391,9 @@ export default function ReadingDataManagerButton({
               />
             )}
 
-            {/* TAB 2: 导出数据（方案 B：左右表单行布局） */}
             {!device && activeTab === 'export' && (
               <div className="flex flex-col gap-4 text-left py-1">
                 <div className="flex flex-col gap-3 rounded-xl border border-stone-200/80 bg-stone-50/40 p-3.5 dark:border-stone-800 dark:bg-stone-900/40">
-                  {/* 导出范围行 */}
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-xs font-semibold text-stone-900 dark:text-stone-100">
                       {_('readingData.exportScopeTitle', { defaultValue: '导出范围' })}
@@ -434,7 +429,6 @@ export default function ReadingDataManagerButton({
 
                   <div className="h-px w-full bg-stone-200/60 dark:bg-stone-800" />
 
-                  {/* 导出格式行 */}
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-xs font-semibold text-stone-900 dark:text-stone-100">
                       {_('readingData.exportFormatLabel', { defaultValue: '导出格式' })}
@@ -469,7 +463,6 @@ export default function ReadingDataManagerButton({
                   <p role="alert" className="text-xs font-medium text-red-600 dark:text-red-400">{exportError}</p>
                 )}
 
-                {/* 底部通栏大操作按钮 */}
                 <Button
                   size="lg"
                   variant="primary"
@@ -487,7 +480,6 @@ export default function ReadingDataManagerButton({
               </div>
             )}
 
-            {/* TAB 3: 管理数据（定位检查与删除档案） */}
             {activeTab === 'manage' && bookId && (
               !device && isLocatorSubpage ? (
                 <ImportLocatorDialog
@@ -507,7 +499,6 @@ export default function ReadingDataManagerButton({
                 />
               ) : (
                 <div className="flex flex-col gap-3.5 text-left">
-                  {/* 1. 关联书籍卡片 */}
                   {!device && <div className="flex items-center justify-between gap-3 rounded-xl border border-stone-200/90 bg-stone-50/40 p-3.5 dark:border-stone-800 dark:bg-stone-900/40">
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-stone-800 dark:text-stone-200">
@@ -529,7 +520,6 @@ export default function ReadingDataManagerButton({
 
                   {device && clearPreview.isError && <QueryErrorState isRetrying={clearPreview.isFetching} onRetry={() => void clearPreview.refetch()} />}
 
-                  {/* 2. 危险操作卡片（对齐导出的 全部 / 时长 / 笔记 三种范围） */}
                   <div className="flex flex-col gap-3 rounded-xl border border-red-200/60 bg-red-50/20 p-3.5 dark:border-red-950/40 dark:bg-red-950/10">
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-xs font-semibold text-red-600 dark:text-red-400">
@@ -599,7 +589,6 @@ export default function ReadingDataManagerButton({
         </Modal>
       )}
 
-      {/* 删除确认弹窗 */}
       {deleteConfirmOpen && (
         <ConfirmDialog
           title={deleteTitle}

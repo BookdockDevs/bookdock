@@ -109,7 +109,7 @@ export default function AiConnectionEditor({ connection, initialProvider, provid
       size={connection ? 'wide' : 'default'}
       onClose={saving ? () => undefined : onClose}
       footer={showForm ? (
-        // Sticky bar: the form saves as a whole, while model changes save instantly.
+        // Sticky bar: commits connection fields and buffered model exposure toggles together.
         <div className="ml-auto flex justify-end gap-2">
           <Button type="button" variant="secondary" size="sm" onClick={onClose} disabled={saving}>{_('library.cancel')}</Button>
           <Button type="submit" size="sm" form="ai-connection-form" disabled={saving || !name.trim()}>{_(saving ? 'passwordInput.saving' : 'library.save')}</Button>

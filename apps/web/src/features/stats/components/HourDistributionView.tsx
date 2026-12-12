@@ -137,19 +137,18 @@ export default function HourDistributionView({
     >
       {errorNode}
 
-      {/* 标题 */}
       <div className="flex items-center justify-between">
         <h2 className="text-base font-semibold text-stone-900 dark:text-stone-100">
           {title ?? _('stats.hourDistribution')}
         </h2>
       </div>
 
-      {/* 图表主区域：items-start 确保 Y 轴与方块矩阵严格顶部对齐，修复纵坐标错位 */}
+      {/* Use items-start so the Y-axis labels stay top-aligned with the cell matrix */}
       <div
         onMouseLeave={handleChartMouseLeave}
         className="relative mt-3 flex items-start gap-2.5 sm:mt-4"
       >
-        {/* Y 轴刻度（均分三段，四个刻度：3/3, 2/3, 1/3, 0h） */}
+        {/* Y-axis ticks (three equal segments: 3/3, 2/3, 1/3, 0h) */}
         <div className="relative h-[142px] w-7 shrink-0 select-none text-right text-[11px] font-medium tabular-nums text-stone-400 dark:text-stone-500">
           {scale.ticks.map((tick) => (
             <span key={tick.label} className={cn('absolute right-0', tick.positionClass)}>
@@ -158,11 +157,8 @@ export default function HourDistributionView({
           ))}
         </div>
 
-        {/* 24 列矩阵与 X 轴容器 */}
         <div className="relative min-w-0 flex-1">
-          {/* 矩阵容器：高度严格为 142px */}
           <div className="relative h-[142px] cursor-pointer">
-            {/* 固定高度气泡浮层：位于方块矩阵正上方，严格水平居中跟随 */}
             {activeBar && (
               <div
                 className="pointer-events-none absolute bottom-[calc(100%+6px)] z-30 flex flex-col items-center rounded-2xl border border-stone-200/90 bg-white/95 px-3 py-1.5 shadow-lg backdrop-blur-xs transition-all dark:border-stone-700/80 dark:bg-stone-900/95"
@@ -210,7 +206,6 @@ export default function HourDistributionView({
                         if (isActive) {
                           cellColor = 'bg-blue-600 shadow-2xs dark:bg-blue-400'
                         } else {
-                          // 参考规范：越往下越浅，越往上越深
                           const depthRatio = 0.2 + 0.8 * (row / TOTAL_ROWS)
                           cellStyle = { opacity: depthRatio }
                           cellColor = 'bg-[#2f73f6] hover:opacity-100 dark:bg-[#38bdf8]'
@@ -253,7 +248,6 @@ export default function HourDistributionView({
         </div>
       </div>
 
-      {/* 底部洞察卡片：仅在有阅读记录时显示当前周期/书籍最常阅读时段，无记录时不展示 */}
       {peak && maxSeconds > 0 ? (
         <div className="mt-3.5 rounded-xl bg-stone-50/80 px-3.5 py-2 text-xs leading-relaxed text-stone-600 transition-all sm:px-4 sm:py-2.5 sm:text-[13px] dark:bg-stone-800/40 dark:text-stone-300">
           <p>

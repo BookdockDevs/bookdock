@@ -10,7 +10,6 @@ export interface ModeOption {
   icon: ReactNode
 }
 
-// 严格参考图一绘制的 5 个图标
 const CHART_MODE_OPTIONS: ModeOption[] = [
   {
     key: 'bar',
@@ -146,7 +145,6 @@ export default function ChartModeMenuList({
                 : 'text-stone-600 hover:bg-stone-50 dark:text-stone-400 dark:hover:bg-stone-800/50',
             )}
           >
-            {/* 图标在文字左侧 */}
             <span className="flex items-center gap-2.5">
               <span
                 className={cn(
@@ -161,7 +159,6 @@ export default function ChartModeMenuList({
               <span>{opt.label}</span>
             </span>
 
-            {/* 表示选中的勾放在右侧 */}
             {isSelected ? (
               <svg
                 width="15"

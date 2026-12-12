@@ -15,8 +15,8 @@ export interface BookReadingTrendChartProps {
 }
 
 /**
- * 使用 Fritsch-Carlson 单调三次样条插值（Monotone Cubic Spline，类似 d3.curveMonotoneX）
- * 消除普通 Catmull-Rom 或三次样条在水平段/局部极值处的龙格现象，彻底杜绝向下凹出底部基准线（bottomY）或向上超出天花板。
+ * Fritsch-Carlson monotone cubic spline (like d3.curveMonotoneX) prevents
+ * overshoot on flat segments and local extrema so curves stay within [topY, bottomY].
  */
 function getSmoothSplinePath(
   coords: Array<{ x: number; y: number }>,
@@ -30,7 +30,7 @@ function getSmoothSplinePath(
     return `M ${coords[0].x},${coords[0].y} L ${coords[1].x},${coords[1].y}`
   }
 
-  // 1. 计算相邻两点间的割线斜率
+
   const deltas: number[] = []
   for (let i = 0; i < n - 1; i++) {
     const dx = coords[i + 1].x - coords[i].x
@@ -38,7 +38,7 @@ function getSmoothSplinePath(
     deltas.push(dx !== 0 ? dy / dx : 0)
   }
 
-  // 2. 初始化各节点切线斜率（局部极值处强制置零以消除波折）
+  // Zero tangents at local extrema to prevent oscillation.
   const m: number[] = new Array(n).fill(0)
   m[0] = deltas[0]
   m[n - 1] = deltas[n - 2]
@@ -52,7 +52,7 @@ function getSmoothSplinePath(
     }
   }
 
-  // 3. Fritsch-Carlson 单调性约束修正
+  // Clamp tangents with Fritsch-Carlson monotonicity constraints.
   for (let i = 0; i < n - 1; i++) {
     const delta = deltas[i]
     if (delta === 0) {
@@ -73,7 +73,7 @@ function getSmoothSplinePath(
     }
   }
 
-  // 4. 构造三次贝塞尔控制点并进行绝对边界防护
+  // Convert slopes to cubic Bezier control points, clamped to chart bounds.
   let d = `M ${coords[0].x},${coords[0].y}`
   for (let i = 0; i < n - 1; i++) {
     const p1 = coords[i]
@@ -209,7 +209,7 @@ export default function BookReadingTrendChart({
   const [scrollStart, setScrollStart] = useState(0)
   const [dragMoved, setDragMoved] = useState(false)
 
-  // 动态测量容器可用宽度，确保 100% 撑满卡片右侧全部空间
+  // Measure container width so the chart fills the remaining space beside the Y axis.
   useEffect(() => {
     if (!scrollRef.current) return
     const el = scrollRef.current
@@ -228,7 +228,7 @@ export default function BookReadingTrendChart({
     return () => observer.disconnect()
   }, [])
 
-  // 寻找历史上读得最多的一天
+
   const peakDay = useMemo(() => {
     if (!points.length) return null
     return points.reduce((prev, cur) => (cur.seconds > prev.seconds ? cur : prev))
@@ -250,7 +250,7 @@ export default function BookReadingTrendChart({
     [points, mode],
   )
 
-  // 计算数值与坐标轴刻度
+
   const maxVal = useMemo(() => {
     if (!chartPoints.length) return 1
     if (mode === 'time') {
@@ -263,25 +263,25 @@ export default function BookReadingTrendChart({
     return mode === 'time' ? getTimeScale(maxVal) : getProgressScale(maxVal)
   }, [maxVal, mode])
 
-  // 图表几何尺寸（高度紧凑匀称，彻底消除上方大段空隙）
+
   const plotHeight = 190
   const paddingTop = 36
   const bottomY = paddingTop + plotHeight
-  const svgHeight = bottomY + 54 // 留出下方 -45 度旋转的日期空间
+  const svgHeight = bottomY + 54 // Leave room below bottomY for -45deg rotated date labels.
   const pointSpacing = 68
-  const chartMargin = 36 // 紧凑边距，不浪费任何横向空间
+  const chartMargin = 36
   const neededWidth = chartPoints.length > 1 ? (chartPoints.length - 1) * pointSpacing + chartMargin * 2 : containerWidth
   const contentWidth = Math.max(containerWidth, neededWidth)
   const canScroll = neededWidth > containerWidth
 
-  // 自动在挂载或数据更新后滚到最右侧（最新日期）
+  // Scroll to the latest date on mount or data change.
   useEffect(() => {
     if (scrollRef.current && canScroll) {
       scrollRef.current.scrollLeft = scrollRef.current.scrollWidth
     }
   }, [chartPoints.length, mode, canScroll])
 
-  // 鼠标拖拽横向滚动
+
   const handleMouseDown = (e: React.MouseEvent) => {
     if (!scrollRef.current || !canScroll) return
     setIsDragging(true)
@@ -302,7 +302,7 @@ export default function BookReadingTrendChart({
       return
     }
 
-    // 根据鼠标横坐标 X 实时吸附到距离最近的节点
+    // Snap tooltip focus to the nearest point along X.
     if (coords.length > 0) {
       const rect = scrollRef.current.getBoundingClientRect()
       const mouseX = e.clientX - rect.left + scrollRef.current.scrollLeft
@@ -345,7 +345,7 @@ export default function BookReadingTrendChart({
         className,
       )}
     >
-      {/* 头部：标题与切换胶囊 */}
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="text-base font-semibold text-stone-900 dark:text-stone-100">
           阅读趋势图
@@ -384,7 +384,7 @@ export default function BookReadingTrendChart({
         </div>
       </div>
 
-      {/* 副标题：高亮历史上读得最多的一天 */}
+
       <div className="mt-1 text-xs sm:text-sm text-stone-500 dark:text-stone-400">
         {peakSubtitle ? (
           <p>
@@ -399,14 +399,14 @@ export default function BookReadingTrendChart({
         )}
       </div>
 
-      {/* 图表主区域：无内层多余轮廓线与纵轴线，左侧固定 Y 轴刻度，右侧横向拖拽平滑滚动 */}
+
       <div className="relative mt-5 flex">
-        {/* 左侧固定 Y 轴：无纵向边框线 */}
+
         <div
           className="relative z-10 w-11 shrink-0 select-none bg-transparent"
           style={{ height: svgHeight }}
         >
-          {/* Y 轴单位标签：时间 / 进度 */}
+
           <span
             className="absolute left-1 text-[11px] font-medium text-stone-400 dark:text-stone-500"
             style={{ top: '8px' }}
@@ -414,7 +414,7 @@ export default function BookReadingTrendChart({
             {mode === 'time' ? '时间' : '进度'}
           </span>
 
-          {/* 各刻度数值：与 SVG 水平线使用完全相同的 y 坐标并 -translate-y-1/2 垂直居中对齐 */}
+          {/* Align tick labels to the exact SVG gridline y coordinates. */}
           {scale.ticks.map((tick) => {
             const y = bottomY - (tick / scale.yMax) * plotHeight
             return (
@@ -429,7 +429,7 @@ export default function BookReadingTrendChart({
           })}
         </div>
 
-        {/* 右侧折线图容器 */}
+
         <div
           ref={scrollRef}
           onMouseDown={handleMouseDown}
@@ -445,7 +445,7 @@ export default function BookReadingTrendChart({
             canScroll && isDragging ? 'cursor-grabbing' : 'cursor-default',
           )}
         >
-          {/* 悬停详细气泡：严格 100% 居中对齐节点，未溢出滚动时无裁剪，文字全量可见 */}
+
           {activePoint && (
             <div
               className="pointer-events-none absolute z-30 flex flex-col items-center rounded-2xl border border-stone-200/90 bg-white/95 px-3.5 py-1.5 shadow-lg backdrop-blur-xs transition-transform duration-75 ease-out dark:border-stone-700/80 dark:bg-stone-900/95"
@@ -481,7 +481,7 @@ export default function BookReadingTrendChart({
                 </linearGradient>
               </defs>
 
-              {/* 水平刻度参考线：与左侧 Y 轴完全贯通对齐 */}
+
               {scale.ticks.map((tick) => {
                 const y = bottomY - (tick / scale.yMax) * plotHeight
                 return (
@@ -497,7 +497,7 @@ export default function BookReadingTrendChart({
                 )
               })}
 
-              {/* 面积渐变填充 */}
+
               {coords.length >= 2 && (
                 <path
                   d={getAreaPath(coords, bottomY, paddingTop)}
@@ -505,7 +505,7 @@ export default function BookReadingTrendChart({
                 />
               )}
 
-              {/* 平滑贝塞尔折线（单调三次样条，绝对杜绝凹出底部） */}
+
               {coords.length >= 2 && (
                 <path
                   d={getSmoothSplinePath(coords, bottomY, paddingTop)}
@@ -517,7 +517,7 @@ export default function BookReadingTrendChart({
                 />
               )}
 
-              {/* 悬停时的垂直指引线：从节点向下延伸到底部基准线，不超出节点 */}
+
               {activePoint && (
                 <line
                   x1={activePoint.x}
@@ -529,14 +529,14 @@ export default function BookReadingTrendChart({
                 />
               )}
 
-              {/* 每个打卡节点的同心圆与数值 */}
+
               {coords.map((c, i) => {
                 const isSelected = activeIdx === i
                 const prevDate = i > 0 ? coords[i - 1].point.date : null
                 const label = formatXAxisDate(c.point.date, prevDate)
                 return (
                   <g key={c.point.date}>
-                    {/* 数值标签 */}
+
                     <text
                       x={c.x}
                       y={c.y - 10}
@@ -546,7 +546,7 @@ export default function BookReadingTrendChart({
                       {mode === 'time' ? c.val : Number(c.val.toFixed(1))}
                     </text>
 
-                    {/* 节点外圆与内圆 */}
+
                     <circle
                       cx={c.x}
                       cy={c.y}
@@ -561,7 +561,7 @@ export default function BookReadingTrendChart({
                       className="fill-blue-500 transition-all pointer-events-none"
                     />
 
-                    {/* X 轴日期倾斜标签 */}
+
                     <g transform={`translate(${c.x}, ${bottomY + 12}) rotate(-45)`}>
                       <text
                         x="0"
@@ -576,7 +576,7 @@ export default function BookReadingTrendChart({
                 )
               })}
 
-              {/* 全高垂直悬停热区矩形：平滑捕获横向鼠标移动，无缝切换节点 */}
+              {/* Full-height hit bands for smooth horizontal hover switching. */}
               {coords.map((c, i) => {
                 const prevX = i > 0 ? (coords[i - 1].x + c.x) / 2 : 0
                 const nextX = i < coords.length - 1 ? (c.x + coords[i + 1].x) / 2 : contentWidth

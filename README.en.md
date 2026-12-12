@@ -61,7 +61,7 @@ Organize EPUB and TXT books, read them online, and keep your highlights, notes, 
 | Feature | Description |
 | :--- | :--- |
 | **Library management** | Upload EPUB and TXT books, organize them with shelves, categories, and tags, filter by source, search your collection, and manage books in batches. |
-| **Device books** | Save and read EPUB and TXT books locally in your browser without uploading to the server, with offline/signed-out support, device storage overview, and a one-click **Upload** migration into your private server library. |
+| **Device books** | Save and read EPUB and TXT books locally in your browser without uploading to the server, while signed in or when guest access is enabled. Once the offline shell is installed, read offline. Inspect device storage or choose **Upload** to migrate a book to your private server library. |
 | **Offline full-book cache** | Cache a readable server book in the browser to keep reading and recording progress, annotations and reading time offline; queued writes sync on reconnect, with explicit cache update and clear actions. |
 | **Browser extension** | Deliver EPUB and TXT files from any ordinary web page or upload tab via standalone Chrome/Edge and Firefox release packages. |
 | **Book metadata** | Search built-in or personally installed sources to update book information and covers. Configure source settings in Settings, or build your own with the [metadata source template](https://github.com/BookdockDevs/metadata-source-template). |
@@ -128,8 +128,8 @@ Open [http://localhost:18423](http://localhost:18423) and follow the setup scree
 ### Updating & Backup
 
 - **Updating**: Update from within the app, or run `docker compose pull && docker compose up -d` in the directory containing `docker-compose.yml`.
-- **Backups**: Books, database files, and instance data live under `./data`. Back up this directory before upgrading or migrating.
-- **Configuration**: See [docker-compose.yml](./docker-compose.yml) and [the architecture guide](./docs/architecture.md) for optional environment variables.
+- **Backups**: For the default deployment, stop the container and copy all of `./data`, including hidden files. Include any external databases, externally supplied secrets and remote WebDAV/S3 files in the backup. Server backups exclude device books and unsynced records.
+- **Deployment and recovery**: See the [deployment guide](./docs/deployment.md) for environment variables, proxy settings, backup scope and rollback.
 
 ## Ecosystem
 
@@ -141,7 +141,7 @@ Open [http://localhost:18423](http://localhost:18423) and follow the setup scree
 
 - [Docs index](./docs/README.md) · [Architecture](./docs/architecture.md) · [Changelog](./CHANGELOG.md)
 
-Local development requires Node.js 22+ and pnpm:
+Use the Node.js and pnpm versions specified in [package.json](./package.json):
 
 ```bash
 pnpm install

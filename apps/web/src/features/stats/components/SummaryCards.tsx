@@ -130,7 +130,6 @@ export default function SummaryCards({
   }
 
   const cards: CardItem[] = [
-    // 1. 阅读时长
     {
       key: 'totalTime',
       label: _('stats.totalTime'),
@@ -148,7 +147,6 @@ export default function SummaryCards({
       ),
       iconBgClass: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400',
     },
-    // 2. 平均阅读时间
     {
       key: 'avgTime',
       label: _('stats.avgReadingTime'),
@@ -167,7 +165,6 @@ export default function SummaryCards({
       ),
       iconBgClass: 'bg-teal-50 text-teal-600 dark:bg-teal-950/60 dark:text-teal-400',
     },
-    // 3. 阅读天数
     {
       key: 'totalDays',
       label: _('stats.totalDays'),
@@ -183,7 +180,6 @@ export default function SummaryCards({
       ),
       iconBgClass: 'bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400',
     },
-    // 4. 连续阅读
     {
       key: 'streak',
       label: _(isAll ? 'stats.streakCurrent' : 'stats.streakLongest'),
@@ -196,7 +192,6 @@ export default function SummaryCards({
       ),
       iconBgClass: 'bg-amber-50 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400',
     },
-    // 5. 阅读字数
     {
       key: 'totalWords',
       label: _('stats.totalWords'),
@@ -212,7 +207,6 @@ export default function SummaryCards({
       ),
       iconBgClass: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400',
     },
-    // 6. 读过的书
     {
       key: 'totalBooks',
       label: _('stats.totalBooks'),
@@ -226,7 +220,6 @@ export default function SummaryCards({
       ),
       iconBgClass: 'bg-purple-50 text-purple-600 dark:bg-purple-950/60 dark:text-purple-400',
     },
-    // 7. 读完的书
     {
       key: 'finishedBooks',
       label: _('stats.finishedBooks'),
@@ -240,7 +233,6 @@ export default function SummaryCards({
       ),
       iconBgClass: 'bg-rose-50 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400',
     },
-    // 8. 笔记 (汇总划线、书签、想法与书评)
     {
       key: 'totalNotes',
       label: _('stats.totalNotes'),

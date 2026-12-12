@@ -230,8 +230,8 @@ readingImportsRoutes.post('/archives/:id/mount', async (c) => {
   return c.json({ data: await mountArchive(userId, c.req.param('id') ?? '', target) })
 })
 
-/** Web channel session (第 7 步). A cookie is a whole-account login, so it is
- * stored on its own and never merged with the read-only key settings. */
+/** Web channel session: a cookie is a whole-account login, so it is stored on
+ * its own and never merged with the read-only key settings. */
 readingImportsRoutes.post('/weread/web-login', async (c) => {
   return c.json({ data: await startWereadQrLogin(c.get('user')!.id) })
 })

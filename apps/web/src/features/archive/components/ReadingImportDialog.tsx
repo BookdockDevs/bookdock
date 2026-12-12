@@ -101,7 +101,7 @@ function LegadoIcon({ className = 'h-5 w-5' }: { className?: string }) {
 
 function resolveCoverUrl(url: string | null): string | null {
   if (!url) return null
-  // 微信读书封面常含防盗链或特殊响应头，统一走代理剥离安全返回
+  // Proxy WeRead covers to strip hotlink restrictions and custom headers.
   if (
     url.includes('_parsecover') ||
     url.includes('qq.com') ||
@@ -128,7 +128,7 @@ function ImportBookCover({
       className="relative flex h-11 w-8 shrink-0 items-center justify-center overflow-hidden rounded border border-stone-200/80 bg-stone-100 text-stone-400 shadow-2xs dark:border-stone-700/80 dark:bg-stone-800 dark:text-stone-500"
       title={title}
     >
-      {/* 占位图：在图片加载完成前始终显示书籍图标，防止浏览器在未完成加载时将 alt 挤压在 32px 容器内 */}
+      {/* Show placeholder icon until loaded so alt text isn't squashed inside 32px. */}
       <svg
         width="13"
         height="13"
@@ -618,10 +618,8 @@ export default function ReadingImportDialog({
 
   const body = (
     <div className={cn('flex flex-col gap-4 text-left', isPreviewPage && 'flex-1 min-h-0')}>
-      {/* 页面 1：数据配置（未进入选书预览时展示） */}
       {!isPreviewPage && (
         <>
-          {/* 1. 数据来源 */}
           <div className="flex flex-col gap-2">
             <label className="text-xs font-semibold text-stone-900 dark:text-stone-100">
               {_('readingImport.sourceTitle', { defaultValue: '数据来源' })}
@@ -631,7 +629,6 @@ export default function ReadingImportDialog({
           aria-label={_('readingImport.sourceLabel', { defaultValue: '数据来源' })}
           className="grid grid-cols-2 gap-2.5"
         >
-          {/* 微信读书卡片 */}
           <button
             type="button"
             role="tab"
@@ -665,7 +662,6 @@ export default function ReadingImportDialog({
             )}
           </button>
 
-          {/* Legado 备份卡片 */}
           <button
             type="button"
             role="tab"
@@ -693,7 +689,6 @@ export default function ReadingImportDialog({
         </div>
       </div>
 
-      {/* 2. 微信读书：获取方式（放同一行，参考用户需求） */}
       {source === 'weread' && (
         <div className="flex flex-col gap-2">
           <label className="text-xs font-medium text-stone-700 dark:text-stone-300">
@@ -704,7 +699,6 @@ export default function ReadingImportDialog({
             aria-label={_('readingImport.wereadChannelLabel', { defaultValue: '微信读书导入方式' })}
             className="grid grid-cols-2 gap-2.5"
           >
-            {/* API 同步 (Skill) */}
             <button
               type="button"
               role="tab"
@@ -741,7 +735,6 @@ export default function ReadingImportDialog({
               </p>
             </button>
 
-            {/* 网页导入 */}
             <button
               type="button"
               role="tab"
@@ -772,7 +765,6 @@ export default function ReadingImportDialog({
             </button>
           </div>
 
-          {/* 网页模式下嵌入登录控制 */}
           {wereadChannel === 'web' && (
             <div className="pt-1">
               <WereadWebLoginControls />
@@ -781,7 +773,6 @@ export default function ReadingImportDialog({
         </div>
       )}
 
-      {/* 3. Legado：上传区域 */}
       {source === 'legado' && (
         <div className="flex flex-col">
           <input
@@ -853,12 +844,9 @@ export default function ReadingImportDialog({
       </>
       )}
 
-      {/* 页面 2：选书与预览新页（独立全幅空间展示） */}
       {isPreviewPage && (
         <div className="flex flex-col gap-3 flex-1 min-h-0 overflow-hidden">
-          {/* 书单选择列表容器 */}
           <div className="flex flex-col rounded-xl border border-stone-200/90 dark:border-stone-800 flex-1 min-h-0 overflow-hidden">
-            {/* 列表头部过滤与搜索栏（单行排布在同一行） */}
             <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-200/90 px-3 py-2 dark:border-stone-800">
               <div className="inline-flex shrink-0 rounded-lg bg-stone-100 p-0.5 dark:bg-stone-800/80">
                 {FILTERS.map(({ value, labelKey, fallback }) => {
@@ -886,7 +874,6 @@ export default function ReadingImportDialog({
                 })}
               </div>
 
-              {/* 右上角搜索图标按钮 */}
               <button
                 type="button"
                 onClick={() => {
@@ -914,7 +901,6 @@ export default function ReadingImportDialog({
               </button>
             </div>
 
-            {/* 展开式搜索框 */}
             {searchOpen && (
               <div className="shrink-0 border-b border-stone-200/90 bg-stone-50/50 px-3 py-2 dark:border-stone-800 dark:bg-stone-900/40">
                 <div className="relative flex items-center">
@@ -945,7 +931,6 @@ export default function ReadingImportDialog({
               </div>
             )}
 
-            {/* 列表二级操作栏：全选与排序控件 */}
             <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-200/90 bg-stone-50/60 px-3 py-1.5 dark:border-stone-800 dark:bg-stone-900/30">
               <div className="flex items-center gap-2">
                 <Checkbox
@@ -957,7 +942,6 @@ export default function ReadingImportDialog({
                 />
               </div>
 
-              {/* 右侧：排序组合控件（解法 1：分离维度与升降序） */}
               <div className="inline-flex items-center rounded-lg border border-stone-200/90 bg-white p-0.5 shadow-2xs dark:border-stone-700/80 dark:bg-stone-800/90">
                 <SortMenu
                   value={sortPreference.field}
@@ -1006,7 +990,7 @@ export default function ReadingImportDialog({
               </div>
             </div>
 
-            {/* 书籍列表（严格内部滚动，不撑开弹窗外层） */}
+            {/* Scroll internally without expanding the dialog height. */}
             <ul className="flex-1 min-h-0 overflow-y-auto divide-y divide-stone-100 dark:divide-stone-800/60 [scrollbar-gutter:stable] custom-scrollbar">
               {visible.length === 0 && (
                 <li className="px-3 py-10 text-center text-xs text-stone-400 dark:text-stone-500">
@@ -1040,7 +1024,6 @@ export default function ReadingImportDialog({
                         : 'bg-transparent',
                     )}
                   >
-                    {/* 书籍封面缩略图（选中时带有显眼徽标） */}
                     <div className="relative shrink-0">
                       <ImportBookCover
                         key={`${item.coverUrl}:${sortPreference.field}:${sortPreference.direction}`}
@@ -1056,7 +1039,7 @@ export default function ReadingImportDialog({
                       )}
                     </div>
 
-                    {/* 书名与作者规范布局：顶部基线对齐，固定两行几何高度，书名固定第一行 */}
+                    {/* Fixed two-line height keeps title and author baselines aligned across rows. */}
                     <div className="flex h-11 min-w-0 flex-1 flex-col justify-center py-0.5 text-left">
                       <p className="truncate text-xs font-medium text-stone-900 dark:text-stone-100 leading-snug">
                         {item.title}
@@ -1066,7 +1049,6 @@ export default function ReadingImportDialog({
                       </p>
                     </div>
 
-                    {/* 右侧操作按钮：统一风格样式，仅文案不同 */}
                     <button
                       type="button"
                       disabled={busy || !item.selectable}
@@ -1088,7 +1070,6 @@ export default function ReadingImportDialog({
               })}
             </ul>
 
-            {/* 底部已选汇总（仅当有选中项且有非零数据时展示） */}
             {selectedSummary && (
               <div className="shrink-0 flex items-center justify-between border-t border-stone-200/90 px-3 py-2 text-[11px] text-stone-500 dark:border-stone-800 dark:text-stone-400">
                 <span>{selectedSummary}</span>
@@ -1098,17 +1079,14 @@ export default function ReadingImportDialog({
         </div>
       )}
 
-      {/* 错误提示 */}
       {(error ?? (listError ? getUserErrorMessage(listError, _, 'readingImport.importFailed') : null)) && (
         <p className="shrink-0 rounded-lg bg-red-50/80 px-3 py-2 text-xs font-medium text-red-600 dark:bg-red-950/40 dark:text-red-400" role="alert">
           {error ?? getUserErrorMessage(listError, _, 'readingImport.importFailed')}
         </p>
       )}
 
-      {/* 底部通栏主操作按钮 */}
       <div className="shrink-0 pt-1">
         {!isPreviewPage ? (
-          /* 配置页底部：点击获取书单/预览 */
           <Button
             size="lg"
             variant="primary"
@@ -1132,7 +1110,6 @@ export default function ReadingImportDialog({
             )}
           </Button>
         ) : (
-          /* 选书/预览页底部：直接开始导入 */
           <Button
             size="lg"
             variant="primary"

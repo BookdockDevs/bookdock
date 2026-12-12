@@ -49,7 +49,7 @@ export default function CategorySelectPopover({
 
   return (
     <div ref={containerRef} className="relative inline-block text-left">
-      {/* Notion/Linear-style Attribute Pill Trigger */}
+      {/* Attribute pill trigger */}
       <button
         ref={triggerRef}
         type="button"

@@ -177,7 +177,6 @@ export default function ArchiveOverviewDashboard({
 
   return (
     <div className="flex w-full flex-col gap-6">
-      {/* 仅在移动端需要返回时展示轻量返回条 */}
       {showBack && onBack && (
         <div className="flex items-center gap-3 border-b border-stone-200/70 pb-3 lg:hidden dark:border-stone-800/70">
           <button

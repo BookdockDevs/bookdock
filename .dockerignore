@@ -13,5 +13,16 @@ data
 
 # Local-only docs and scratch
 docs/local
+.codex
+.workbuddy
+.zcode
+.tmp
+.agent
+.kilocode
+.worktrees
+.pnpm-store
+demo
+**/.env
+**/.env.*
 artifacts
 *.log

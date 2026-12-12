@@ -341,9 +341,10 @@ interface SearchableBook {
   loadSectionText?: (href: string, signal?: AbortSignal) => Promise<string | null>
 }
 
-// Chapter text cache keyed by (book, section index). Stored on a WeakMap so
-// it shares the book object's lifetime — which is the module-level parse
-// cache's lifetime in FoliateReader (evicting the book drops this too).
+// Chapter text cache keyed by (book, section index, chineseConversion,
+// replacements). Stored on a WeakMap so it shares the book object's lifetime —
+// which is the module-level parse cache's lifetime in FoliateReader (evicting
+// the book drops this too).
 interface ChapterTextCacheEntry {
   promise: Promise<ChapterText | null>
   controller: AbortController

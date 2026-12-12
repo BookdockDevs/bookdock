@@ -608,8 +608,7 @@ export default function SelectionBar({ selectedKeys, onClear, onComplete = onCle
 
 function BatchClassifyDialog({ ids, items, libraryId, taxonomyLibraryId, onClose, onDone }: { ids: string[]; items: ClientBatchSelectionItem[]; libraryId?: string; taxonomyLibraryId?: string; onClose: () => void; onDone: () => void }) {
   const _ = useTranslation()
-  // A source context (the /local view) supplies its own vault operations;
-  // the unified shelf has no context and binds the device vault directly.
+  // Use the local catalog context when present; otherwise bind the device vault directly.
   const local = useLocalCatalog()
   const vault = useVaultOperations()
   const queryClient = useQueryClient()
@@ -770,8 +769,7 @@ function BatchDeleteDialog({ ids, items, libraryId, trashEnabled, onRetainSelect
   onDone: () => void
 }) {
   const _ = useTranslation()
-  // A source context (the /local view) supplies its own vault operations;
-  // the unified shelf has no context and binds the device vault directly.
+  // Use the local catalog context when present; otherwise bind the device vault directly.
   const local = useLocalCatalog()
   const vault = useVaultOperations()
   const queryClient = useQueryClient()
@@ -912,8 +910,7 @@ function BatchDeleteDialog({ ids, items, libraryId, trashEnabled, onRetainSelect
 
 function BatchPermanentDeleteDialog({ ids, keys, items, libraryId, onRetainSelection, onClose, onDone }: { ids: string[]; keys: string[]; items: ClientBatchSelectionItem[]; libraryId?: string; onRetainSelection?: (ids: string[]) => void; onClose: () => void; onDone: () => void }) {
   const _ = useTranslation()
-  // A source context (the /local view) supplies its own vault operations;
-  // the unified shelf has no context and binds the device vault directly.
+  // Use the local catalog context when present; otherwise bind the device vault directly.
   const local = useLocalCatalog()
   const vault = useVaultOperations()
   const queryClient = useQueryClient()

@@ -80,9 +80,7 @@ export default function StatsSettingsButton({ bookId: _bookId, onBookDeleted: _o
       {open && (
         <Modal title={titleText} onClose={() => setOpen(false)} size="default" contentClassName="!pt-1 pb-4">
           <div className="flex flex-col gap-4">
-            {/* 计时设置 */}
             <div className="divide-y divide-stone-100 dark:divide-stone-800">
-              {/* 1. 自动记录阅读时长 */}
               <div className="flex items-center justify-between gap-4 py-3">
                 <div className="min-w-0 pr-4">
                   <p className="text-sm font-medium text-stone-800 dark:text-stone-200">
@@ -99,7 +97,6 @@ export default function StatsSettingsButton({ bookId: _bookId, onBookDeleted: _o
                 />
               </div>
 
-              {/* 2. 显示手动计时按钮 */}
               <div className="py-3">
                 <div className="flex items-center justify-between gap-4">
                   <div className="min-w-0 pr-4">
@@ -118,7 +115,6 @@ export default function StatsSettingsButton({ bookId: _bookId, onBookDeleted: _o
                 </div>
               </div>
 
-              {/* 3. 共享暂停宽限 */}
               {(isAuto || isManual) && (
                 <div className="pt-2.5 pb-1">
                   <div className="flex flex-col gap-2 rounded-xl bg-stone-50/80 p-3 sm:flex-row sm:items-center sm:justify-between dark:bg-stone-800/60">
@@ -157,7 +153,7 @@ export default function StatsSettingsButton({ bookId: _bookId, onBookDeleted: _o
               )}
             </div>
 
-            {/* 模块显示与排序 (仅在总览页生效，放置在计时设置下方作为独立设置项) */}
+            {/* Overview-only settings */}
             {!_bookId && (
               <div className="divide-y divide-stone-100 border-t border-stone-100 dark:divide-stone-800 dark:border-stone-800">
                 <div className="flex items-center justify-between gap-4 py-3">

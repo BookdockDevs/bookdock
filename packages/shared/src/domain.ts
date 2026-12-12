@@ -84,11 +84,10 @@ export interface ReadingRecord {
 }
 
 /**
- * Per-book reading-setting overrides (F1 layering). Stored in the user-scoped
- * reader-book settings namespace; only the first-batch core typography keys are
- * supported so far. Dual-backing keys (pageWidth/horizontalPadding/
- * verticalPadding) carry both the flat value and the mode-specific backing,
- * mirroring the global ui.store model.
+ * Legacy per-book reading-setting overrides, superseded by the four-group
+ * reader-book settings model (`font`, `layout`, `display`, `theme`) and
+ * migrated on read. Dual-backing keys (`pageWidth`/`horizontalPadding`/
+ * `verticalPadding`) carry both the flat value and the mode-specific backing.
  */
 export interface ViewSettings {
   cleanReading?: boolean

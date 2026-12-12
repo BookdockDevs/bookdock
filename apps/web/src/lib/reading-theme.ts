@@ -14,9 +14,9 @@ export interface BaseThemeColors {
   fg: string
   primary: string
   /**
-   * Phase-1 rolling dual colors (书页/页外), only honored in scrolled mode.
-   * Absent (preset themes, older custom themes) keeps the legacy single-canvas
-   * rendering path untouched.
+   * Optional dual colors (page surface vs. outer backdrop): `pageBg` applies
+   * to the page canvas across paginated and scrolled modes, while `outsideBg`
+   * styles the surrounding backdrop. Absent keeps the single-canvas path.
    */
   pageBg?: string
   outsideBg?: string
@@ -176,10 +176,10 @@ export function resolveReadingTheme(id: string, customThemes: CustomReadingTheme
 }
 
 /**
- * Effective theme for the reader and its chrome: a session override (仅本书
- * selection or the editor's trial draft) shadows the resolved global chain.
- * The override resolves against presets + custom themes so a saved id keeps
- * following later edits of that theme.
+ * Effective theme for the reader and its chrome: an already-resolved session
+ * override ("仅本书" selection or the editor's trial draft, resolved upstream
+ * in `ui.store.ts`) shadows the global `themeId` lookup against presets and
+ * custom themes.
  */
 export function resolveEffectiveReadingTheme(
   override: CustomReadingTheme | null,

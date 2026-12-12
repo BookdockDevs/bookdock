@@ -20,29 +20,25 @@ interface TaxonomyChartsProps {
   emptyText?: string
 }
 
-// 鲜亮明快、参考图 2、图 4 原型的柔和调色板
 const VIBRANT_PALETTE = [
-  '#FF6B6B', // 珊瑚红 (历史 7)
-  '#FF9F68', // 暖橙 (唐朝 5)
-  '#FDC841', // 暖黄 (同人 4)
-  '#48B2FE', // 天蓝 (架空 3)
-  '#4ED59E', // 薄荷绿 (都市 2)
-  '#9B98E8', // 薰衣草紫 (玄幻 2)
-  '#60A5FA', // 湖蓝 (兵王 2)
-  '#B7E646', // 嫩绿 (两晋 1)
-  '#F472B6', // 樱花粉
-  '#2DD4BF', // 碧青
-  '#A78BFA', // 浅紫
-  '#FB7185', // 玫瑰红
+  '#FF6B6B',
+  '#FF9F68',
+  '#FDC841',
+  '#48B2FE',
+  '#4ED59E',
+  '#9B98E8',
+  '#60A5FA',
+  '#B7E646',
+  '#F472B6',
+  '#2DD4BF',
+  '#A78BFA',
+  '#FB7185',
 ]
 
 function getColor(index: number): string {
   return VIBRANT_PALETTE[index % VIBRANT_PALETTE.length]!
 }
 
-/* =========================================================================
-   1. 柱状图 (Bar Chart)
-   ========================================================================= */
 function BarChartView({
   items,
   maxCount,
@@ -101,9 +97,6 @@ function BarChartView({
   )
 }
 
-/* =========================================================================
-   2. 环形图 (Donut Chart - 双向动态外扩联动 + 绝对几何居中 + 优雅无丑陋系统原生标题)
-   ========================================================================= */
 function DonutChartView({
   items,
   totalCount,
@@ -123,7 +116,6 @@ function DonutChartView({
   const baseOuterR = 86
   const baseInnerR = 54
 
-  // 计算扇区几何区间
   const slicesData = useMemo(() => {
     let currentAngle = -Math.PI / 2
     return items.map((item, i) => {
@@ -143,7 +135,7 @@ function DonutChartView({
     })
   }, [items, totalCount])
 
-  // 根据当前 hover 状态动态生成 SVG 路径（悬停项半径向外扩张浮起，其余微缩淡化）
+  // Expand hovered slice radii and slightly contract the rest.
   const slices = useMemo(() => {
     return slicesData.map((s, i) => {
       const isHovered = hoveredIndex === i
@@ -152,7 +144,7 @@ function DonutChartView({
       const outerR = isHovered ? baseOuterR + 7 : isAnyHovered ? baseOuterR - 2 : baseOuterR
       const innerR = isHovered ? baseInnerR - 2 : isAnyHovered ? baseInnerR + 1 : baseInnerR
 
-      // 当只有一个分类或占比达 100% 时，采用同心复合子路径绘制，无内部连线与白色切口
+      // For a 100% slice, draw concentric subpaths with M to avoid a seam line.
       if (s.a1 - s.a0 >= 2 * Math.PI - 0.001) {
         const midA = s.a0 + Math.PI
 
@@ -166,7 +158,7 @@ function DonutChartView({
         const ixMid = cx + innerR * Math.cos(midA)
         const iyMid = cy + innerR * Math.sin(midA)
 
-        // 外圆顺时针，内圆逆时针，使用 M 断开子路径，彻底杜绝 L 连线产生的白色缝隙
+        // Outer arc clockwise, inner arc counter-clockwise so the ring fills cleanly.
         const pathData = `M ${ox1} ${oy1} A ${outerR} ${outerR} 0 1 1 ${oxMid} ${oyMid} A ${outerR} ${outerR} 0 1 1 ${ox1} ${oy1} M ${ix1} ${iy1} A ${innerR} ${innerR} 0 1 0 ${ixMid} ${iyMid} A ${innerR} ${innerR} 0 1 0 ${ix1} ${iy1} Z`
         return {
           ...s,
@@ -199,7 +191,6 @@ function DonutChartView({
 
   return (
     <div className="flex flex-col items-center py-2 select-none">
-      {/* 居中大圆环容器 */}
       <div className="relative flex items-center justify-center" style={{ width: size, height: size }}>
         <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="overflow-visible">
           {slices.map((slice, i) => {
@@ -231,7 +222,6 @@ function DonutChartView({
           })}
         </svg>
 
-        {/* 正中心数值：采用原生 HTML Flex 盒，完美绝对几何垂直+水平居中 */}
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center select-none px-4">
           {activeSlice ? (
             <div className="flex flex-col items-center animate-in fade-in zoom-in-95 duration-150">
@@ -268,7 +258,6 @@ function DonutChartView({
         </div>
       </div>
 
-      {/* 底部紧凑图例区：小圆角色块 + 标签名 + 数量（双向联动高亮） */}
       <div className="mt-4 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4 max-w-lg w-full px-2">
         {items.map((item, i) => {
           const isSelected = selectedName === item.name
@@ -305,9 +294,6 @@ function DonutChartView({
   )
 }
 
-/* =========================================================================
-   3. 词云 (Word Cloud - 多尺度极坐标径向放缩星云算法，彻底告别死板水平排)
-   ========================================================================= */
 interface CloudToken {
   id: string
   name: string
@@ -360,18 +346,16 @@ function WordCloudView({
   const [hoveredName, setHoveredName] = useState<string | null>(null)
   const totalCount = useMemo(() => items.reduce((s, it) => s + (it.count || 1), 0), [items])
 
-  // 严密 AABB 包围盒碰撞检测 + 黄金角阿基米德螺线星云算法 (100% 不穿模，中心绝对扎实)
+  // Place words along a golden-angle spiral with AABB collision checks.
   const tokens = useMemo(() => {
     if (!items.length) return []
     const sorted = [...items].sort((a, b) => (b.count || 0) - (a.count || 0))
 
-    // 逻辑画布尺寸 (中心 280, 125)
     const W = 560
     const H = 250
     const cx = W / 2
     const cy = H / 2
 
-    // 1. 生成候选变体列表（按视觉字阶从大到小排列）
     interface Candidate {
       id: string
       name: string
@@ -388,7 +372,7 @@ function WordCloudView({
     const rawCandidates: Candidate[] = []
     let keyIdx = 0
 
-    // (1) 核心主星 (Top 1 稳居正中心，Top 2~3 紧密环绕)
+    // Primary tokens (largest centered, next two closely clustered)
     sorted.forEach((it, i) => {
       let fontSize = 16
       let fontWeight = 'font-semibold'
@@ -421,7 +405,7 @@ function WordCloudView({
       })
     })
 
-    // (2) 次级中星变体
+    // Secondary medium tokens
     sorted.forEach((it, i) => {
       const fontSize = 14
       const { w, h } = measureTokenBox(it.name, fontSize)
@@ -438,7 +422,7 @@ function WordCloudView({
       })
     })
 
-    // (3) 外围漫射微星尘变体 (向四周扩散充数)
+    // Small filler tokens for outer gaps
     sorted.forEach((it, i) => {
       const dustCount = sorted.length <= 4 ? 2 : 1
       for (let s = 0; s < dustCount; s++) {
@@ -458,15 +442,14 @@ function WordCloudView({
       }
     })
 
-    // 按字号由大到小排序，确保先排中心大星，再把小星塞入间隙
+    // Place larger tokens first so smaller ones fill remaining gaps.
     rawCandidates.sort((a, b) => b.fontSize - a.fontSize)
 
-    // 2. 空间螺旋探测与碰撞排斥
     const placedBoxes: BBox[] = []
     const placedTokens: CloudToken[] = []
 
     rawCandidates.forEach((cand, k) => {
-      // Top 1 绝对精准居中，永不空心
+      // Pin the top item at the center.
       if (cand.isCenter) {
         const x = cx - cand.w / 2
         const y = cy - cand.h / 2
@@ -486,7 +469,7 @@ function WordCloudView({
         return
       }
 
-      // 其余词沿黄金角螺旋线由内向外寻找无重叠空隙
+      // Search outward along a golden-angle spiral for a non-overlapping slot.
       const startAngle = (k * 137.5) % 360
       let placed = false
 
@@ -494,11 +477,10 @@ function WordCloudView({
         const r = 16 + step * 2.6
         const deg = startAngle + step * 18
         const rad = (deg * Math.PI) / 180
-        // X 轴按 1.45 展宽，形成符合视觉美感的横向椭圆星云
+        // Stretch X by 1.45 to form a horizontal elliptical cloud.
         const x = cx + r * Math.cos(rad) * 1.45 - cand.w / 2
         const y = cy + r * Math.sin(rad) * 0.82 - cand.h / 2
 
-        // 画布边界检查
         if (x < 8 || x + cand.w > W - 8 || y < 10 || y + cand.h > H - 10) {
           continue
         }
@@ -510,7 +492,6 @@ function WordCloudView({
           bottom: y + cand.h,
         }
 
-        // 碰撞检测：与所有已放置的词盒检查是否重叠
         const hasCollision = placedBoxes.some((b) => boxesIntersect(candidateBox, b, 6))
         if (!hasCollision) {
           placedBoxes.push(candidateBox)
@@ -530,9 +511,8 @@ function WordCloudView({
         }
       }
 
-      // 若外圈微小尘埃未能找到无碰撞空位，则优雅丢弃该微尘，100% 坚守不穿模底线
+      // Drop minor filler tokens if no collision-free slot exists; keep important ones with a fallback.
       if (!placed && cand.fontSize >= 15) {
-        // 关键大词若未放入，尝试直接在边缘安全位置兜底
         const x = Math.max(12, Math.min(W - cand.w - 12, cx + (k % 2 === 0 ? 120 : -120)))
         const y = Math.max(12, Math.min(H - cand.h - 12, cy + (k % 3 - 1) * 60))
         placedTokens.push({
@@ -557,7 +537,6 @@ function WordCloudView({
 
   return (
     <div className="flex flex-col items-center py-2 select-none">
-      {/* 顶部桌面端轻量聚焦指示器 (仅在 Hover 时平滑展示) */}
       <div className="h-6 flex items-center justify-center">
         {activeItem && (
           <div className="inline-flex items-center gap-2 rounded-full bg-stone-900/90 px-3 py-0.5 text-xs text-white shadow-sm backdrop-blur-sm dark:bg-stone-100 dark:text-stone-900 animate-in fade-in duration-150">
@@ -570,7 +549,6 @@ function WordCloudView({
         )}
       </div>
 
-      {/* 极坐标多尺度星云画布：错落聚散，无机械水平横排 */}
       <div className="relative h-[250px] w-full max-w-[580px] overflow-hidden">
         {tokens.map((token) => {
           const isMatch = activeName === token.name
@@ -607,9 +585,6 @@ function WordCloudView({
   )
 }
 
-/* =========================================================================
-   4. 矩形树图 (Treemap - 基于 HTML/CSS 百分比盒模型，字形不失真 + 悬停 Tooltip 气泡)
-   ========================================================================= */
 interface TreemapNodePct {
   item: TaxonomyItem
   xPct: number
@@ -671,13 +646,13 @@ function computeTreemapPct(
     const ratio = firstWeight / subTotal
 
     if (w >= h) {
-      // 水平划分左右
+      // Split horizontally
       const w1 = w * ratio
       const w2 = w - w1
       partition(firstGroup, x, y, w1, h, offsetIndex)
       partition(secondGroup, x + w1, y, w2, h, offsetIndex + firstGroup.length)
     } else {
-      // 垂直划分上下
+      // Split vertically
       const h1 = h * ratio
       const h2 = h - h1
       partition(firstGroup, x, y, w, h1, offsetIndex)
@@ -708,13 +683,13 @@ function TreemapView({
 
   return (
     <div className="w-full py-1">
-      {/* 采用纯 HTML/CSS 绝对定位盒，文字字形绝对不失真/拉扁 */}
+      {/* Use HTML/CSS boxes instead of SVG so text does not distort */}
       <div className="relative h-[250px] sm:h-[280px] w-full overflow-hidden rounded-xl bg-stone-100 p-0.5 dark:bg-stone-800 shadow-2xs">
         {nodes.map((node) => {
           const isSelected = selectedName === node.item.name
           const isHovered = hoveredNode?.item.id === node.item.id
 
-          // 面积保护：小方块自适应调整字体大小与间距
+          // Shrink typography inside compact tiles
           const isCompact = node.wPct < 18 || node.hPct < 28
 
           return (
@@ -748,7 +723,6 @@ function TreemapView({
                   {node.item.name}
                 </span>
 
-                {/* 悬停气泡 Tooltip */}
                 {isHovered && (
                   <div className="pointer-events-none absolute inset-x-1 bottom-1 flex justify-center">
                     <span className="rounded-md bg-stone-900/90 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs backdrop-blur-xs">
@@ -765,9 +739,6 @@ function TreemapView({
   )
 }
 
-/* =========================================================================
-   5. 雷达图 (Radar Chart - 顶点脉冲高亮 + 悬停 Tooltip 气泡 + 标签名称数量永不丢失)
-   ========================================================================= */
 function RadarChartView({
   items,
   maxCount,
@@ -787,12 +758,11 @@ function RadarChartView({
   const height = 300
   const cx = width / 2
   const cy = height / 2
-  const maxR = 80 // 留出充足外周空间给标签
+  const maxR = 80 // Leave outer margin for vertex labels
   const count = items.length
 
   const rings = [0.25, 0.5, 0.75, 1]
 
-  // 计算顶点位置
   const vertices = useMemo(() => {
     return items.map((item, i) => {
       const angle = (i * 2 * Math.PI) / count - Math.PI / 2
@@ -804,7 +774,6 @@ function RadarChartView({
       const axisX = cx + maxR * Math.cos(angle)
       const axisY = cy + maxR * Math.sin(angle)
 
-      // 外部文字位置（向外留出 32px）
       const labelR = maxR + 32
       const lx = cx + labelR * Math.cos(angle)
       const ly = cy + labelR * Math.sin(angle)
@@ -824,7 +793,6 @@ function RadarChartView({
     })
   }, [items, maxCount, count, cx, cy, maxR, totalCount])
 
-  // 多边形路径
   const polygonPoints = vertices.map((v) => `${v.x},${v.y}`).join(' ')
   const activeVertex = hoveredPoint !== null ? vertices[hoveredPoint] : null
 
@@ -832,7 +800,6 @@ function RadarChartView({
     <div className="flex flex-col items-center py-2 select-none">
       <div className="relative">
         <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} className="overflow-visible">
-          {/* 1. 同心圆底网格 */}
           {rings.map((ring, idx) => (
             <circle
               key={ring}
@@ -847,7 +814,6 @@ function RadarChartView({
             />
           ))}
 
-          {/* 2. 轴射线 (保持纯净一致的底层网格，悬停时不额外突出突兀的线束) */}
           {vertices.map((v, i) => (
             <line
               key={i}
@@ -861,7 +827,6 @@ function RadarChartView({
             />
           ))}
 
-          {/* 3. 数据覆盖多边形：采用书香暖珀琥珀面，告别科技蓝 */}
           <polygon
             points={polygonPoints}
             fill="#F59E0B"
@@ -871,14 +836,12 @@ function RadarChartView({
             className="transition-all duration-300 dark:stroke-amber-400"
           />
 
-          {/* 4. 数据顶点圆球 (水墨同心圆质感：白芯内环 + 柔和光晕，无刺眼脉冲) */}
           {vertices.map((v, i) => {
             const isSelected = selectedName === v.item.name
             const isHovered = hoveredPoint === i
 
             return (
               <g key={i} className="cursor-pointer" onClick={() => onSelectName?.(isSelected ? '' : v.item.name)}>
-                {/* 悬停柔和发光光晕 */}
                 {isHovered && (
                   <circle
                     cx={v.x}
@@ -889,7 +852,6 @@ function RadarChartView({
                     className="transition-all duration-200"
                   />
                 )}
-                {/* 外层琥珀圈 */}
                 <circle
                   cx={v.x}
                   cy={v.y}
@@ -901,7 +863,6 @@ function RadarChartView({
                   onMouseEnter={() => setHoveredPoint(i)}
                   onMouseLeave={() => setHoveredPoint(null)}
                 />
-                {/* 悬停白芯内环 (White-core Ring) */}
                 {isHovered && (
                   <circle
                     cx={v.x}
@@ -914,7 +875,6 @@ function RadarChartView({
             )
           })}
 
-          {/* 5. 外部标签：水墨景深聚焦 (当前悬停项加深聚焦，非悬停项优雅淡化褪后) */}
           {vertices.map((v, i) => {
             const isSelected = selectedName === v.item.name
             const isHovered = hoveredPoint === i
@@ -967,7 +927,6 @@ function RadarChartView({
           })}
         </svg>
 
-        {/* 6. 顶点悬停浮动气泡 Tooltip */}
         {activeVertex && (
           <div
             style={{
@@ -989,9 +948,6 @@ function RadarChartView({
   )
 }
 
-/* =========================================================================
-   总导出组件
-   ========================================================================= */
 export default function TaxonomyCharts({
   items,
   mode,

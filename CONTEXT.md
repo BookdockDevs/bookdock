@@ -9,7 +9,7 @@ The authority that stores and reads a library's books and personal records: the 
 _Avoid_: library mode, local mode, remote mode, treating a connection as the identity of a book.
 
 **Device library**:
-The books, metadata and personal reading records held in this browser's vault. It can use network services and configured services; it does not imply offline availability, a reduced feature set, or a separate interface.
+The books, metadata and personal reading records held in a browser vault or the native app’s device store. A device book can still use connected services.
 _Avoid_: offline mode, simplified reader, local mode.
 
 **Server library**:
@@ -21,11 +21,11 @@ The single bookshelf that lists device books and server books together. A source
 _Avoid_: merged library, source switch, automatic association, treating a migration or a cache as a third source.
 
 **Book upload migration**:
-An explicit per-book action that moves a device book into the signed-in user's private server library. The server creates a new book from the device copy in one bounded transaction, then the device copy is removed. It is not a merge, a two-way sync, or a background association; active or unsettled reading timers block the action.
+An explicit per-book action that moves a device book into the signed-in user's private server library. The server creates a new book from the device copy in one bounded transaction. Remove the device copy only after confirmed migration of the unchanged source. A duplicate file alone is not proof of migration. It is not a merge, a two-way sync, or a background association; active or unsettled reading timers block the action.
 _Avoid_: synchronization, mirroring, automatic upload.
 
 **Full-book cache**:
-An explicit, removable browser-local copy of a readable server book's content, cover, structure and baseline personal records. Its purpose is fast local rendering and offline reading/writing. The server book remains the only authoritative record; a cache never becomes a second book in the unified library.
+A removable device-resident copy of a readable server book's content, cover, structure and baseline personal records. Its purpose is fast local rendering and offline reading/writing. The server book remains the only authoritative record; a cache never becomes a second book in the unified library.
 _Avoid_: device book, local copy as a new library record, offline mode.
 
 **Offline write queue**:
@@ -41,7 +41,7 @@ A configured network capability used by the client independently of its active l
 _Avoid_: assuming all network services belong to the server library.
 
 **Offline availability**:
-The ability to use a particular capability without a network connection. It is distinct from where library data is stored: a device book is readable offline by default, while a server book becomes readable offline only after the reader explicitly caches the whole book.
+The ability to use a particular capability without a network connection. It is distinct from where library data is stored: offline reading requires local publication bytes and an available reader. [Web startup](docs/architecture/device.md#offline-startup) also depends on the installed shell and access state. A [native cache](docs/architecture/native.md#native-offline-reading-and-write-receipts) remains scoped to its original account and permissions.
 _Avoid_: reading the device library as a promise of offline availability, or assuming every server book is offline-ready.
 
 ## Reading History
@@ -173,6 +173,12 @@ _Avoid_: assuming every book has a prologue.
 
 ## Library Concepts
 
+**Work and book version**:
+A shared work groups editions under one catalog entry. A book version identifies a particular edition; a content revision identifies a state of that version, not another edition.
+
+**Category, tag and shelf**:
+A category is a path of up to two names. Tags are independent labels. Both belong to the private entry or shared work. A shelf is a separate, private grouping that can exist while empty. See [classification rules](docs/architecture/catalog.md#book-classification-and-shelves).
+
 **Private A entry**:
 A book entry in the user's private library whose content is owned and editable by that user. It is the only private-library entry that may be published to a shared library in the current capability.
 _Avoid_: treating every private-library card as an A entry; a collected B and a localized C have different ownership semantics.
@@ -189,6 +195,9 @@ _Avoid_: calling a shared library's own content a B entry.
 The stable key used to derive an automatic placeholder-cover color. It begins as the immutable book-version identity and is carried into a published snapshot so the same coverless book keeps its default color across the private and shared cards. It is separate from a user-pinned `coverPaletteId`.
 
 ## Reader Concepts
+
+**Note**:
+Use 笔记 in Chinese reader-facing text. Keep existing technical names such as `annotation` in API contracts and storage.
 
 **Collected B entry**:
 A private-library reference bound to exactly one shared-library listing and content version. Collecting the same version elsewhere does not replace its source.

@@ -1905,7 +1905,7 @@ export interface ReadingRecordSummaryRes {
   /** This calendar month (1st–today) vs the previous full month, client-local days */
   monthSeconds: number
   prevMonthSeconds: number
-  /** Sum over books of readFraction × wordCount, rounded */
+  /** Total words read from reading ledger projections (falls back to readFraction × wordCount when no archives exist) */
   totalWordsRead: number
   /** Same-period comparison: month-to-date vs previous month to the same day-of-month */
   monthlyComparison?: ReadingRecordMonthlyComparison

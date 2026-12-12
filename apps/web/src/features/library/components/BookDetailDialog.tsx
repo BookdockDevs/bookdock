@@ -51,9 +51,8 @@ import { isDeviceBook } from '@/features/reading-data/book-source'
 interface BookDetailDialogProps {
   book: ClientLibraryBookView | null
   /**
-   * A work in a shared library, shown in this same dialog. The design puts a
-   * library's versions in its detail (library-design-v1.md §6), so the detail is
-   * where a reader picks one to read - not a panel folded into the list row.
+   * A work in a shared library, shown in this same dialog. Shared-library
+   * versions are picked here rather than folded into the list row.
    * Only one of `book` and `work` is ever set.
    */
   work?: { work: CatalogBook; library: Library; canManage: boolean; canCollect: boolean; canContribute?: boolean } | null
@@ -68,7 +67,7 @@ export default function BookDetailDialog({ book, work: workContext = null, readO
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const user = useAuthStore((state) => state.user)
-  // The opened book decides the source; the context only covers the /local view.
+  // Resolve device vault operations directly based on the opened book's source.
   const vault = useMemo(() => deviceCatalogOperations(), [])
   const isLocalBook = isDeviceBook(book?.ref)
   const workQuery = useCatalogBookDetail(workContext?.library.id ?? null, workContext?.work.id ?? null, {

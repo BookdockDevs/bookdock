@@ -98,7 +98,6 @@ export default function ArchiveSidebar({
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = booksQuery
   const hasLoadedMore = (booksQuery.data?.pages.length ?? 0) > 1
 
-  // 触底自动无限加载
   useEffect(() => {
     const el = loadMoreRef.current
     if (!el || !hasNextPage || isFetchingNextPage) return
@@ -145,7 +144,6 @@ export default function ArchiveSidebar({
 
   return (
     <aside aria-label={_('archive.allRecords')} className="flex flex-col gap-3 pb-6">
-      {/* 顶部置顶核心项：【全景档案总览】 */}
       <Link
         to={archivePath}
         search={{ ...baseSearch, bookId: undefined }}
@@ -208,7 +206,6 @@ export default function ArchiveSidebar({
         )}
       </Link>
 
-      {/* 搜索框与筛选排序合流 */}
       <div className="flex items-center gap-2">
         <div className="relative min-w-0 flex-1">
           <input
@@ -241,7 +238,6 @@ export default function ArchiveSidebar({
         />
       </div>
 
-      {/* 激活的筛选条件标签胶囊 */}
       {hasAnyFilter && (
         <div className="flex flex-wrap items-center gap-1.5 px-0.5">
           {params.tag && (
@@ -295,7 +291,6 @@ export default function ArchiveSidebar({
         </div>
       )}
 
-      {/* 书籍列表流（无限滚动） */}
       <div className="flex flex-col gap-1">
         {booksQuery.isPending ? (
           <div role="status" aria-busy="true" className="flex flex-col gap-2">
@@ -344,7 +339,6 @@ export default function ArchiveSidebar({
           </div>
         )}
 
-        {/* 无限滚动触底哨兵 */}
         <div ref={loadMoreRef} className="py-2 text-center text-xs text-stone-400">
           {isFetchingNextPage ? (
             <span className="inline-flex items-center gap-1.5 animate-pulse">

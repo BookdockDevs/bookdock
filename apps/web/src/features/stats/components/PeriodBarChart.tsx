@@ -38,7 +38,6 @@ const arrowClass =
 
 const WEEKDAY_NAMES = ['日', '一', '二', '三', '四', '五', '六']
 
-/** 格式化为直观易读的阅读时长：如 “4 小时 51 分钟”、“37 分钟” */
 function formatTrendDuration(seconds: number): string {
   if (seconds <= 0) return ''
   const totalMinutes = Math.floor(seconds / 60)
@@ -51,7 +50,6 @@ function formatTrendDuration(seconds: number): string {
   return `${m} 分钟`
 }
 
-/** 格式化悬浮卡片的日期显示，如 “2026年10月16日” */
 function formatTooltipDate(bar: Bar, period: StatsPeriod, range: DayRange): string {
   if (period === 'all') return `${bar.key}年`
   if (period === 'year') return `${range.from.getFullYear()}年${bar.tick}月`
@@ -62,7 +60,7 @@ function formatTooltipDate(bar: Bar, period: StatsPeriod, range: DayRange): stri
   return bar.tooltipTitle
 }
 
-/** 计算月周期的 Y 轴刻度，对齐参考 App（如 5时、2时 30分） */
+/** Computes Y-axis ceiling and midpoint scale labels for the month view. */
 function computeYScale(maxSeconds: number): {
   ceilSeconds: number
   midSeconds: number
@@ -180,7 +178,7 @@ export default function PeriodBarChart({
   const yScale = computeYScale(max)
   const showValueAbove = period !== 'month'
 
-  // 周期见解文案：100% 对齐成熟参考 App 文案规范
+  // Period reading insight summary
   let insightText: string | null = null
   const activeItems = items.filter((i) => i.durationSeconds > 0)
   if (activeItems.length > 0) {

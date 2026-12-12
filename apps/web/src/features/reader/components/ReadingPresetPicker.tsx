@@ -17,12 +17,11 @@ import {
 } from '../lib/reading-profiles'
 import { flattenGroupFields } from '../lib/view-settings'
 
-// Reading-setting presets (grill 定案 2026-08-12, activation rework
-// 2026-08-13): icon-ish chips colored by the preset's own reading theme +
-// its name. The highlighted chip is the EFFECTIVE preset (book binding wins
-// over the device active). Click semantics: on an unbound book it toggles
-// the device active; on a bound book it re-binds (also adopting the preset
-// as device active), or unbinds when the effective chip is clicked again.
+// Reading-setting presets: chips styled with the current reader theme vars.
+// The highlighted chip is the EFFECTIVE preset (book binding wins over the
+// device active). Click semantics: on an unbound book it toggles the device
+// active; on a bound book it re-binds (also adopting the preset as device
+// active), or unbinds when the effective chip is clicked again.
 // Create/rename/delete/bind affordances: a right-click context menu on
 // pointer devices, inline ghost icon buttons on touch; the only text input
 // is the name field.

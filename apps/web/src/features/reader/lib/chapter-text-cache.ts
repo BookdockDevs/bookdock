@@ -1,11 +1,12 @@
 import { idbChapterTextStore, READER_CONTENT_BUDGET_BYTES, type ChapterTextStore } from './idb-chapter-store'
 
-// EPUB chapter XHTML text is stable per content version, but the in-memory
-// text memo and the parse cache die with the page — reopening a book re-pays
-// one Range fetch per chapter. This persists raw chapter text in IndexedDB so
-// re-opens read from disk. App-level on purpose: the browser HTTP cache is
-// unusable here because Chrome stalls 300-400ms reading back multi-MB cached
-// Range entries. TXT books (offset-sliced files) are out of scope.
+// Persists chapter XHTML text in IndexedDB for FoliateReader's Range fallback
+// path (the primary reader path uses manifest/entry loading via
+// ReaderContentSession). Because in-memory memos die with the page and Chrome
+// stalls 300-400ms reading multi-MB cached HTTP Range entries, this app-level
+// cache avoids re-fetching entries on reopen. Imported server TXT artifacts
+// share the same EPUB loading pipeline; only offset-sliced raw TXT files are
+// out of scope.
 
 export const CHAPTER_TEXT_BUDGET_BYTES = READER_CONTENT_BUDGET_BYTES
 

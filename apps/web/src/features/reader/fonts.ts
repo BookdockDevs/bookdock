@@ -379,11 +379,9 @@ export async function waitForCardFont(font: ResolvedFont, text: string, weights 
 
 const injectedUploadedIds = new Set<string>()
 
-/** CJK name signals, ported from readest `CJK_FONTS_PATTENS` /
- *  `CJK_EXCLUDE_PATTENS` (services/constants.ts) + `isCJKStr` (utils/lang.ts):
- *  readest classifies custom fonts by family name, never by binary coverage.
- *  Kept verbatim including its known-loose ends (`Min` also matches Minion,
- *  `Yan` matches Yanone) — `canRenderCjk` corrects those after the face loads. */
+/** Heuristic CJK font-family name matchers used before binary glyph probing.
+ *  Known false positives (e.g. `Min` matching Minion, `Yan` matching Yanone)
+ *  are corrected by `canRenderCjk` once the face loads. */
 const CJK_NAME_EXCLUDE_PATTERN = /AlBayan|STIX|Kailasa|ITCTT|Luminari|Myanmar/i
 const CJK_NAME_PATTERN = /CJK|TC$|SC$|HK|JP|TW|Sim|Kai|Hei|Yan|Min|Khai|Yuan|Song|Ming|FZ|Huiwen|KingHwa|FangZheng|WenQuanYi|PingFang|Hiragino|Meiryo|Source\s?Han|Yu\s?Gothic|Yu\s?Mincho|Mincho|Nanum|Malgun|Gulim|Dotum|Batang|Gungsuh|OPPO sans|MiSans|Fallback/i
 const CJK_CHAR_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u

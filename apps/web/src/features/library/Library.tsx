@@ -207,9 +207,9 @@ export default function Library() {
   const format = search.format ?? projection.format ?? null
   const readStatus = search.status ?? projection.status ?? null
 
-  // Shared-library context (4.7): the selection lives in the URL so refresh
-  // and bookmarks reproduce it; the server stays authoritative on access.
-  // Guests keep the private view until Phase 6 wires anonymous browsing.
+  // Shared-library context: the selection lives in the URL so refresh and
+  // bookmarks reproduce it; the server stays authoritative on access. Guests
+  // stay on the private view.
   const libraryContextUnresolved = !!requestedLibraryId && !activeLibrary
   const libraryContextPending = libraryContextUnresolved && !librariesData && !librariesQuery.isError
   const libraryContextError = libraryContextUnresolved && !librariesData && librariesQuery.isError
@@ -615,9 +615,8 @@ export default function Library() {
     return () => window.removeEventListener('pointermove', onPointerMove)
   }, [dragKind])
 
-  // The unified shelf takes over the personal list when the view is not bound
-  // to a source context: mixed rows, client-side ordering, and a source
-  // filter. The legacy query stays for the /local view and shared libraries.
+  // Unified shelf query params for personal/device books (shared libraries use
+  // `useLibraryCatalog` instead).
   const shelfListParams = {
     page: currentPage,
     pageSize,

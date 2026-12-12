@@ -1,6 +1,6 @@
 # BookDock iOS Development
 
-See the [iOS development rules](AGENTS.md) and [native reader architecture](../../docs/architecture.md#native-publication-reader-boundary) for product and implementation boundaries.
+See the [iOS development rules](AGENTS.md) and [native reader architecture](../../docs/architecture/native.md) for product and implementation boundaries.
 
 ## Build and run
 

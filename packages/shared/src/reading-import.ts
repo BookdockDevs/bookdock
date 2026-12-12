@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { NotesExportBook, NotesExportReview } from './reader-profile'
 import type { ReadingCoverageInterval, ReadingSource, ReadingTimeFragment } from './reading-ledger'
 
-/** Reading history import (阅读历史导入): WeRead and legado history converted
+/** Reading history import: WeRead and legado history converted
  * into the importing user's own unified archive. Sources are read
  * credentials, not user-managed accounts; imported data uses the same archive
  * surfaces as native data. */
@@ -11,7 +11,7 @@ import type { ReadingCoverageInterval, ReadingSource, ReadingTimeFragment } from
 export type ReadingImportSource = 'weread' | 'legado'
 export const readingImportSourceSchema = z.enum(['weread', 'legado'])
 
-/** 全部/仅时长/仅笔记: import and export both gate on it, and preview/result
+/** Import/export scope (all, time only, or notes only): preview and result
  * counts only ever cover the selected scope. */
 export type ReadingImportScope = 'all' | 'time' | 'notes'
 export const readingImportScopeSchema = z.enum(['all', 'time', 'notes'])

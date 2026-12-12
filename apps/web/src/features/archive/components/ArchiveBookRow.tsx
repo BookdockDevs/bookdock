@@ -17,7 +17,6 @@ function getArchiveMetricsParts(
 ): React.ReactNode[] {
   const parts: React.ReactNode[] = []
 
-  // 1. 阅读时长或天数
   if (book.durationSeconds != null && book.durationSeconds > 0) {
     const formatted = formatDuration(book.durationSeconds, t)
     parts.push(
@@ -33,7 +32,6 @@ function getArchiveMetricsParts(
     )
   }
 
-  // 2. 阅读进度
   if (book.progress != null && book.progress > 0) {
     parts.push(
       <span key="progress" className="tabular-nums font-mono">
@@ -42,7 +40,6 @@ function getArchiveMetricsParts(
     )
   }
 
-  // 3. 笔记统计 (按当前筛选的分类或总计)
   const selectedTypes = parseArchiveRecordTypes(activeType)
   if (selectedTypes.length === 1) {
     const singleType = selectedTypes[0]!
@@ -89,7 +86,7 @@ function getArchiveMetricsParts(
     )
   }
 
-  // 4. 若上述指标皆为空（如刚添加未读的书），回退显示阅读状态
+  // Fall back to read status when no reading or note metrics exist.
   if (parts.length === 0) {
     parts.push(
       <span key="status">
@@ -153,17 +150,14 @@ export default function ArchiveBookRow({
         />
       </div>
       <div className="min-w-0 flex-1 flex flex-col justify-center gap-1">
-        {/* Row 1: 书名 */}
         <h3 className="truncate text-sm font-semibold tracking-tight text-stone-900 dark:text-stone-100">
           {book.title ?? _('review.sourceGoneTitle')}
         </h3>
 
-        {/* Row 2: 作者 */}
         <p className="truncate text-xs text-stone-500 dark:text-stone-400">
           {book.author || _('common.unknownAuthor')}
         </p>
 
-        {/* Row 3: 核心阅读数据流 (如: 阅读 4 分钟 · 47% · 笔记 3) */}
         <div className="flex items-center gap-1.5 truncate text-xs text-stone-400 dark:text-stone-500">
           {metricsParts.map((part, i) => (
             <span key={i} className="flex items-center gap-1.5 truncate">

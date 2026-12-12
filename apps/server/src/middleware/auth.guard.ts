@@ -33,8 +33,8 @@ declare module 'hono' {
     legadoToken?: string
     /**
      * Permissions carried by the access token authenticating this request.
-     * Absent for cookie/JWT sessions and anonymous requests, which are
-     * never permission-checked.
+     * Absent for cookie sessions and anonymous requests, which are never
+     * token-permission-checked.
      */
     tokenPermissions?: AccessTokenPermission[]
   }

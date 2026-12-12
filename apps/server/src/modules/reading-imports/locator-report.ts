@@ -502,7 +502,7 @@ function loadSourceNotes(userId: string, archiveId: string): LocatorNote[] {
     })),
   ]
 
-  // 按阅读进度排序（先按来源章节序号，同章节内按正文偏移量，无偏移或相同时按记录创建时间）
+  // Sort by reading progress: source chapter ordinal first, then text offset within the chapter, then creation time.
   allNotes.sort((a, b) => {
     if (a.importChapterIndex != null && b.importChapterIndex != null && a.importChapterIndex !== b.importChapterIndex) {
       return a.importChapterIndex - b.importChapterIndex

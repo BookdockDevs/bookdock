@@ -5,8 +5,8 @@ export const googlebooksSource: MetadataSourceModule = {
   async search(query, context) {
     const key = context.variables.key
     if (!key) throw new Error('Google Books API key is not configured')
-    // Full-text search matches words anywhere in the book (e.g. 温床 hits
-    // Japanese gardening books); restrict to titles like readest does.
+    // Full-text search matches words anywhere in the book (causing noisy hits);
+    // restrict queries to titles.
     const params = new URLSearchParams({ q: `intitle:${query}`, maxResults: '20', key })
     const response = await context.fetch(`https://www.googleapis.com/books/v1/volumes?${params}`)
     if (response.status !== 200) throw new Error(`Metadata source returned HTTP ${response.status}`)

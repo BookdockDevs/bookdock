@@ -1,7 +1,9 @@
 import type { ChapterTextEntry } from './chapter-text-cache'
 
-// Minimal hand-rolled IndexedDB access for the chapter-text cache (see
-// chapter-text-cache.ts). All failures degrade to "no cache": open errors,
+// Hand-rolled IndexedDB persistence for reader content caches (`text`, `blob`,
+// and `reader-meta` stores sharing a 256 MiB LRU budget), backing both
+// ReaderContentSession (manifest/entry loading) and the Range fallback
+// chapter-text cache. All failures degrade to "no cache": open errors,
 // missing indexedDB (SSR/jsdom), and quota refusals resolve as misses.
 
 export interface ChapterTextStore {

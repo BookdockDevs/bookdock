@@ -147,12 +147,12 @@ form.addEventListener('submit', (event) => {
   void withTimeout((async () => {
     await connect(baseInput.value, tokenInput.value, { enabled: enabled.checked, autoOpen: autoOpen.checked })
     if (saving) {
-      // 用户初次连接或修改了配置：保存成功后切入已连接主卡片
+      // Initial connection or config change: return to the connected summary card.
       editing = false
       void extension.runtime.sendMessage({ type: 'bookdock:refresh' }).catch(() => {})
       await render()
     } else {
-      // 纯测试连接：保持在编辑模式，在表单内显示“连接正常”
+      // Connection test only: stay in edit mode and show success inline.
       connection = await getConnection()
       renderSave()
       showStatus(t('popup.connectOk'), 'success')

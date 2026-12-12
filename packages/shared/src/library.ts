@@ -253,8 +253,9 @@ export interface CatalogVersion {
   coverKey: string | null
   /**
    * Raw version-level publication metadata overrides (what the manager wrote,
-   * not the merged view). Empty = inherit the work default. Editors must
-   * round-trip unknown keys through this object; consumers display `effective`.
+   * not the merged view). Empty = inherit the parsed revision metadata. Editors
+   * must round-trip unknown keys through this object; consumers display
+   * `effective`.
    */
   meta: Record<string, unknown>
   /** Values revealed when version overrides are removed. */
@@ -304,9 +305,8 @@ export interface CatalogVersion {
 }
 
 /**
- * Why a work is effectively hidden. `direct` is the work's own flag;
- * `category`/`tag` come from hidden taxonomy. Priority is direct over
- * category over tag, so one reason always wins for display.
+ * Why a work is effectively hidden: `direct` is the work's own flag, while
+ * `shelf`, `category`, and `tag` come from hidden organization/taxonomy layers.
  */
 export type HiddenReason = 'direct' | 'category' | 'tag' | 'shelf'
 
@@ -329,22 +329,21 @@ export interface CatalogBook {
   description: string
   coverKey: string | null
   /**
-   * Raw work-level publication metadata overrides (what the manager wrote,
-   * not the merged view). Empty = nothing overridden. Editors must
-   * round-trip unknown keys through this object; consumers display `effective`.
+   * Raw publication metadata overrides of the default display version (not the
+   * merged view). Empty = nothing overridden. Editors must round-trip unknown
+   * keys through this object; consumers display `effective`.
    */
   meta: Record<string, unknown>
   /** Work-level hide; managers see hidden works badged, members never see them. */
   hidden: boolean
   /**
-   * Effective hide: direct hide or hidden through a hidden category/tag.
+   * Effective hide: direct hide or hidden through a hidden shelf/category/tag.
    * Badge on this, never on `hidden` alone. Members never receive such rows.
    */
   effectiveHidden: boolean
   /**
-   * Which layer hides the work; null when visible. Priority is direct over
-   * category over tag so menus and details name one cause. Members never
-   * receive hidden rows, so this only ever reaches managers and vault owners.
+   * Which layer hides the work; null when visible. Members never receive hidden
+   * rows, so this only ever reaches managers and vault owners.
    */
   hiddenReason: HiddenReason | null
   /** Human-readable cause for `hiddenReason`; absent for direct hides. */

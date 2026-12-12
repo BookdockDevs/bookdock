@@ -30,8 +30,8 @@ interface UseReaderRendererOptions {
   mountGeneration?: number
   bookId?: string
   format?: BookFormat
-  /** Known file size from the book-detail response; lets the renderer pick
-   *  the zip load strategy without a HEAD probe. */
+  /** Known file size from the book-detail response; lets the zip fallback
+   *  path pick its load strategy without a HEAD probe. */
   bookSize?: number
   initialCfi?: string
   /** Fallback start position (0-1): used when no CFI was saved (stale after

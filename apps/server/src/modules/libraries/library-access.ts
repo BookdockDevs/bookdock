@@ -32,11 +32,9 @@ export function sharedLibraryManagerCondition(userId: string): SQL {
 }
 
 /**
- * Phase 1 domain permission base (1.8): identity, library membership and
- * version/source readability expressed in one place so Phase 4+ routes and
- * services share the same verdicts. Visibility policy (public/password/
- * private) and write rules land in Phase 4; this file only computes the
- * relation and the two read verdicts every caller needs.
+ * Centralized library permission helpers: identity, library membership,
+ * visibility policy (public/password/private), read verdicts, and write/
+ * contribution gates live here so routes and services share the same rules.
  *
  * `userId: null` is an anonymous reader with no persisted account identity.
  */

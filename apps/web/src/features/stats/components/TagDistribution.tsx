@@ -80,7 +80,6 @@ export default function TagDistribution({ date, period, range, selectedTag, onSe
 
   return (
     <section className="rounded-2xl border border-stone-200/80 bg-white p-4 shadow-xs sm:p-6 dark:border-stone-800 dark:bg-stone-900">
-      {/* 头部：标题与视图模式切换 */}
       <div className="mb-4 flex items-center justify-between">
         <h2 className="flex items-center gap-2 text-base font-semibold text-stone-900 dark:text-stone-100">
           <span>{_('stats.tagDistribution')}</span>
@@ -91,7 +90,7 @@ export default function TagDistribution({ date, period, range, selectedTag, onSe
           )}
         </h2>
 
-        {/* 图表展示方式切换菜单 (通过 relative/absolute 紧贴触发按钮，滚动时绝不脱节) */}
+        {/* Anchored with relative/absolute so the menu stays aligned with the trigger while scrolling */}
         <div className="relative" ref={menuRef}>
           <button
             type="button"

@@ -278,11 +278,11 @@ export function ttsViewportAction(
 // Module-level parse cache: fetch + unzip + EPUB.init is the dominant cost of
 // entering the reader, and the parsed book is independent of the foliate view,
 // so it can be reused across view mounts (StrictMode double-mount, leaving and
-// re-entering the same book). Keyed by content URL. Rejected promises are
-// evicted so a transient failure is retried, and the map is capped because an
-// entry may retain the whole book blob via loader closures (fallback path).
-// Sized for typical home libraries (5+ books) so session-wide book hopping
-// never re-pays the open cost.
+// re-entering the same book). Keyed by content URL + cleanReading mode.
+// Rejected promises are evicted so a transient failure is retried, and the map
+// is capped because an entry may retain the whole book blob via loader closures
+// (fallback path). Sized for typical home libraries (5+ books) so session-wide
+// book hopping never re-pays the open cost.
 const PARSE_CACHE_MAX = 6
 interface ParseCacheEntry {
   promise: Promise<any>
@@ -299,12 +299,11 @@ const parseCache = new Map<string, ParseCacheEntry>()
 // before the reader becomes visible.
 const APP_STYLE_MARKER = '--bd-app-style'
 
-// Books at or below this size are downloaded whole up front: foliate's
-// paginator unloads a section on every chapter switch in non-continuous mode,
-// so the Range path would pay one network RTT (100-300ms on slow networks)
-// per chapter switch — N chapters read = N RTTs, worse than one full
-// download. Above the threshold, Range loading keeps the first open fast and
-// the per-chapter cost is amortized by the text memo below.
+// Threshold for the zip compatibility fallback path (used only when manifest/
+// entry loading via ReaderContentSession is unavailable). Books at or below
+// this size download whole up front instead of paying per-chapter HTTP Range
+// RTTs; above the threshold, Range loading keeps the first open fast and the
+// per-chapter cost is amortized by the text memo below.
 export const FULL_DOWNLOAD_MAX_BYTES = 4 * 1024 * 1024
 
 // zip.js defaults to 64 KiB. EPUB chapter entries are commonly much larger,
@@ -867,10 +866,10 @@ export function normalizeEpubDocumentImages(doc: Document, options?: NormalizeEp
   }
 }
 
-// Search results per (book, query, mode): re-searching the same term in a
-// session skips the per-chapter matching pass. Keyed by content URL so it
-// survives leaving and re-entering the book (parseCache lifecycle), capped by
-// LRU — stale entries for evicted books only waste a slot.
+// Local/offline search results per (book, query, mode, conversion, replacements):
+// re-searching the same term in a session skips the per-chapter matching pass
+// (online server books use `searchOnline` before consulting this cache). Survives
+// leaving and re-entering the book (parseCache lifecycle), capped by LRU.
 const SEARCH_CACHE_MAX = 20
 const SEARCH_CHAPTER_CONCURRENCY = 4
 interface SearchCacheEntry {
@@ -898,11 +897,11 @@ async function probeFileSize(url: string): Promise<number | null> {
   }
 }
 
-// Opens the epub zip through HTTP range requests: zip.js probes the server,
-// reads the central directory from the file tail, and later pulls only the
-// bytes of each entry as foliate's loader lazily asks for sections. Small
-// books skip Range entirely and download whole; the whole-file path is also
-// the fallback when the server does not speak Range.
+// Compatibility fallback when manifest/entry loading is unavailable: opens the
+// epub zip through HTTP range requests (reading the central directory from the
+// file tail and pulling entry bytes lazily). Small books skip Range and
+// download whole; the whole-file path is also the fallback when the server does
+// not speak Range.
 async function openZipEntryMap(url: string, foliate: any, bookSize?: number) {
   // Book.size already rides on the book-detail response, so the HEAD probe is
   // only paid when it is missing — one less serial RTT before first paint
@@ -960,7 +959,7 @@ export async function openZipFromWholeFile(url: string, foliate: any) {
 // Chapter text memo: the paginator clears the Loader's object-URL cache when
 // it unloads a section (paginator.js), so loadText is re-invoked for chapters
 // the user already read. Caching the resolved text per href makes revisits
-// local — no network on the Range path, no re-inflate on the whole-file path.
+// local across both the manifest/entry path and the zip/Range fallback paths.
 // The memo stores raw (unconverted) text; Chinese conversion happens
 // downstream on the Loader's data event. Promises are stored to dedupe
 // concurrent loads, and the memo lives inside the book's loader closures, so
@@ -1467,10 +1466,10 @@ async function applyTocConversion(book: object & { toc?: unknown }, mode: Chines
 }
 
 // The transform listener outlives any single FoliateReader (the parse cache
-// keeps the book alive after destroy), so the current mode is module-level;
-// chineseConversion is a global UI setting.
+// keeps the book alive after destroy), so the current mode is module-level and
+// updated per book from merged display settings.
 let conversionMode: ChineseConversion = 'off'
-// Active text-replacement rules (文本替换 P1), module-level for the same reason
+// Active text-replacement rules, module-level for the same reason
 // as conversionMode. Rules are per-book/per-user data, not a global setting,
 // so Reader clears them on unmount/book switch to avoid leaking across books.
 let activeReplacements: TextReplacementRule[] = []

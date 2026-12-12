@@ -90,7 +90,6 @@ export default function HighlightFilterMenu({
           className="p-3"
         >
           <div className="space-y-3" role="dialog" aria-label={_('annotation.filterStyle')}>
-            {/* 划线类型 */}
             <div>
               <div className="mb-1.5 text-[11px] font-semibold tracking-wide text-stone-500 dark:text-stone-400">
                 {_('annotation.filterStyle')}
@@ -118,7 +117,6 @@ export default function HighlightFilterMenu({
               </div>
             </div>
 
-            {/* 划线颜色 */}
             <div>
               <div className="mb-1.5 text-[11px] font-semibold tracking-wide text-stone-500 dark:text-stone-400">
                 {_('annotation.filterColor')}
@@ -155,7 +153,6 @@ export default function HighlightFilterMenu({
               </div>
             </div>
 
-            {/* 底部重置操作栏 */}
             <div className="flex items-center justify-between border-t border-stone-200/60 pt-2.5 dark:border-stone-800/60">
               <div className="flex items-center gap-1.5 text-[11px]">
                 {isFiltered && (

@@ -183,9 +183,9 @@ export function formatPublishedDate(value: string): string {
 }
 
 /**
- * Detail-view word count: exact below the compact threshold, 万 above it in
- * Chinese (起点/微信读书 style) and k words in English. Both detail views
- * share it so the same book reads identically everywhere.
+ * Detail-view word count: exact below the compact threshold, compact 万 above
+ * it in Chinese and k words in English. Both detail views share it so the same
+ * book reads identically everywhere.
  */
 export function formatWordCount(
   count: number,
