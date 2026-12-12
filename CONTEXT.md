@@ -33,7 +33,7 @@ Personal reading progress, annotation edits and timed captures recorded while a 
 _Avoid_: claiming offline writes are immediately durable on the server.
 
 **Archive deletion scope**:
-The `all`, `time`, or `notes` extent of a user's personal archive cleanup for one book. `time` clears sessions, rounds, statistics and coverage; `notes` clears highlights, bookmarks, ideas and reviews; `all` clears both. Book files, reading position and read status are never touched.
+The `all`, `time`, or `notes` extent of a user's personal archive cleanup for one book. `time` clears sessions, completions, statistics and coverage; `notes` clears highlights, bookmarks, ideas and reviews; `all` clears both. Book files, reading position and read status are never touched.
 _Avoid_: deleting the book, treating a scope as a filter for export only.
 
 **Connected service**:
@@ -56,16 +56,16 @@ A distinct book version with reading time or a live note in the archive time sco
 A user's durable history for a particular book version, independent of whether the original book remains available.
 _Avoid_: treating a source file as the owner of personal history.
 
-**Reading round**:
-One explicitly started reading of a version, ending when the reader declares it finished or abandoned. A reread starts another round; ending a timer does not.
-_Avoid_: session when referring to an entire reading of a book.
+**Completion milestone**:
+A dated record (`reading_completions`) marking when the reader finished a book version, decoupled from reading sessions and `read_status`. Marking a book as finished logs a completion date (deduplicated per day); switching status away from finished or removing the source book preserves historical completions.
+_Avoid_: reading round (retired in v0.8.16), tying completion history to a single session or current status.
 
 **Reading session**:
-One automatic, manually timed or retroactively declared reading entry within a round. Its elapsed clock span can include pauses, while its effective reading time excludes them.
-_Avoid_: round when referring to a timed activity.
+One automatic, manually timed or retroactively declared reading entry for a book version. Its elapsed clock span can include pauses, while its effective reading time excludes them.
+_Avoid_: completion milestone when referring to a timed activity.
 
 **Read coverage**:
-The union of content ranges actually recorded as read in a round, independent of the current restore position and repeat reading volume.
+The union of content ranges actually recorded as read for a book version, independent of the current restore position and repeat reading volume.
 _Avoid_: current progress when referring to coverage.
 
 **Source unavailable**:
@@ -79,7 +79,7 @@ _Avoid_: deleting the book, or clearing another reader's data.
 **Reading fact**:
 
 A user-owned session, recorded time fragment, recorded local-date attribution,
-round membership, historical word/revision basis, or retained date-only legacy
+completion milestone, historical word/revision basis, or retained date-only legacy
 entry. Facts are never replaced by a statistic; edits remove the old fact's
 derived contribution before applying the new fact.
 

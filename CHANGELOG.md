@@ -2,42 +2,50 @@
 
 All notable changes to Bookdock are documented here.
 
-## [Unreleased]
+## [0.8.16] - 2026-12-12
+
+### Highlights
+
+- Redesigned the Web TXT and EPUB editors with on-demand chapter loading, offline cache reuse, persistent undo/redo history, and upgraded draft diff dialogs with history time-travel.
+- Replaced reading rounds with independent book completion milestones, displayed as dedicated cards in the Web reading archive timeline.
+- Improved Web TXT chapter importing and outline organization with an insertion marker, resume suggestions, and drag-and-drop nesting.
 
 ### Added
 
-- Track book completion milestones independently of reading sessions across both server and local device libraries. Marking a book as Finished (from status toggles, the end-of-book screen, or retroactive record entry) automatically logs a completion date (deduplicated per day), and retroactive entry now supports saving a completion date on its own without entering reading duration or progress.
-- Display completion milestones directly inside the Web reading archive’s Reading Details timeline as dedicated milestone cards, with inline editing via a custom calendar popover and deletion from the same card menu as reading sessions.
-- Choose where to import chapters in the Web TXT editor by moving the insertion marker in the outline or jumping to the end of the current chapter or volume. The preview suggests where to resume based on the selected position, and you can review skipped chapters or choose a different starting chapter.
-- Drag chapters and volumes before, after, or into other entries in the Web TXT editor’s outline. Moving a volume carries its nested chapters with it.
-- Persist bounded undo/redo history (up to 100 steps) inside browser-local recovery drafts for both Web TXT and EPUB editors, preserving redo stacks even after undoing back to the saved baseline.
-- Browse and step through draft undo/redo history directly inside the Web TXT and EPUB diff dialogs, including clickable step-number jumps, a “vs Saved” / “This step” comparison switch, and applying any historical state back to the draft without discarding redo history.
+- Track book completion milestones independently of reading sessions across server and device libraries. Marking a book as Finished automatically records a completion date (once per day), and retroactive record entry now supports saving a completion date on its own without entering duration or progress.
+- View, edit, and delete completion milestones directly inside the Web reading archive’s Reading Details timeline, with inline date editing via a calendar popover.
+- Choose where to import chapters in the Web TXT editor by placing the insertion marker in the outline or jumping after the current chapter or volume. The preview suggests where to resume based on that position, and lets you inspect skipped chapters or pick a different starting chapter.
+- Drag chapters and volumes before, after, or into other entries in the Web TXT editor’s outline. Moving a volume moves its nested chapters with it.
+- Persist undo/redo history (up to 100 steps) in browser-local recovery drafts for both Web TXT and EPUB editors, keeping redo history intact even after undoing back to the saved state.
+- Browse and step through draft undo/redo history directly inside the Web TXT and EPUB diff dialogs, including clickable step jumps, a “vs Saved” / “This step” view switch, and restoring any historical state to the draft without discarding redo history.
 
 ### Changed
 
-- Simplified reading tracking by decoupling reading sessions, reading status, and completion milestones. Reopening a finished book no longer automatically changes its reading status, switching away from Finished preserves historical completion dates, and existing finished rounds are automatically migrated into completion records on upgrade.
-- Unified Web reader chapter remaining-time estimates with the book's reading-ledger speed (using recorded sessions with a 50–5000 words/min sanity range and an 800 words/min fallback when unavailable), keeping chapter estimates consistent with reading archive statistics and resilient to tab switching.
-- The Web TXT editor decodes imported files in the browser first. Imported chapters use the same heading levels shown in the preview and keep the book’s current table of contents rule.
-- The Web TXT editor’s changes dialog gives long chapter lists and body text their own scroll areas.
-- When editing server-hosted TXT and EPUB books on the Web, the editor opens with the table of contents and the current chapter. Other chapters load on demand, and saving uploads only changed chapter text or XHTML along with the updated structure.
-- Changing the TOC rule for a server-hosted TXT book previews the new chapter layout on the server, including unsaved edits and chapter moves. You can apply the preview to the draft and resume editing after reopening it.
-- Redesigned the Web TXT and EPUB draft diff dialogs with character-level inline highlights, directional incremental context expansion, inline title diffs, level hierarchy badges, consolidated order-change summaries, and unified added/deleted chapter cards. The EPUB diff dialog now mirrors the workbench’s TOC/Files tabs (keeping TOC items in table-of-contents order and Files by archive filename) with an integrated Text/Source diff switch.
-- Switched Web TXT and EPUB typing undo grouping from a 750 ms timeout to position-contiguous coalescing: edits at the same position merge regardless of typing pauses, while cursor jumps, newlines, large pastes/deletions, and structural changes start a new step.
-- Web TXT and EPUB editors now reuse matching-revision offline book caches (hydrating chapter text, EPUB XHTML, and archive resources locally while keeping online edit-access verification, sparse saves, and remote TXT re-chaptering intact) and reuse stored reader manifests plus a shared reader resource session when not cached offline.
-- Deferred transient loading indicators across the Web TXT and EPUB editors (chapter switching, entry checks, diff originals, and re-chapter previews) by 180 ms so fast cached or local loads no longer flash loading text, while error retry actions still appear immediately.
+- Simplified reading tracking by decoupling reading sessions, reading status, and completion milestones. Reopening a finished book no longer changes its reading status automatically, and switching away from Finished keeps historical completion dates intact.
+- Unified Web reader chapter remaining-time estimates with each book’s reading-ledger speed, keeping estimates consistent with reading archive statistics and unaffected by tab switching.
+- Web TXT and EPUB editors now open server books with the table of contents and current chapter, load other chapters on demand, and upload only changed chapter content and structure when saving.
+- Web TXT and EPUB editors reuse matching offline book caches locally when available, and reuse cached reader manifests and resource sessions otherwise, reducing network requests and suppressing brief loading flashes on fast loads.
+- Changing the TOC rule for a server TXT book previews the new chapter layout on the server against the current draft (including unsaved edits and chapter moves), and can be applied to the draft and resumed after reopening.
+- Web TXT chapter import now decodes files in the browser first, keeping imported heading levels aligned with the preview and preserving the book’s current TOC rule.
+- Redesigned the Web TXT and EPUB draft diff dialogs with character-level inline highlights, directional context expansion, inline title diffs, heading-level badges, consolidated reorder summaries, and unified added/deleted chapter cards. The EPUB diff dialog mirrors the workbench’s TOC and Files tabs with an integrated Text/Source switch.
+- Typing undo grouping in the Web TXT and EPUB editors now merges contiguous edits at the same position regardless of typing pauses, starting a new step on cursor moves, newlines, large pastes or deletions, and structural edits.
 
 ### Removed
 
-- Retired reading rounds (`reading_rounds`), round-switching actions (such as restarting a round), and per-round summary metrics (`finishedRounds`) from the server API, database schema, and Web reading archive.
-- Retired the separate per-progress reading-speed sample window (`rateSamples`) from progress updates and reader state.
+- Retired reading rounds, round-switching actions, and per-round summary metrics from the server API, database schema, and Web reading archive.
+- Retired the separate per-progress reading-speed sample window from progress updates and reader state.
 
 ### Fixed
 
-- In Web reader scroll mode with separate page and outside background colors, header and footer slot pills now automatically match the underlying page column or outside surface color based on their position.
-- Reader context menu items now use the reading theme's hover and text tokens (`--bd-sel-*`) instead of hardcoded light gray hover backgrounds.
+- In Web reader scroll mode with separate page and outside background colors, header and footer pills now match the underlying page column or outside surface color based on their position.
+- Reader context menu items now follow the active reading theme’s hover and text colors instead of using hardcoded light gray backgrounds.
 - The Web TXT editor’s TOC rule dialog keeps its size and action buttons steady while loading a new preview.
-- Saving in the Web EPUB editor keeps the current chapter open so you can keep editing in place.
-- Visual edits in the Web EPUB editor now preserve compact self-closing tag formatting (such as `<img/>` and `<br/>`) when the original chapter uses it, avoiding spurious ` />` whitespace diffs in XHTML source.
+- Saving in the Web EPUB editor keeps the current chapter open so you can continue editing in place.
+- Visual edits in the Web EPUB editor preserve compact self-closing tag syntax (such as `<img/>` and `<br/>`) when the original chapter uses it, avoiding unnecessary whitespace diffs in XHTML source.
+
+### Upgrade notes
+
+- The server applies migration `0074` on startup, replacing `reading_rounds` and `reading_round_stats` with `reading_completions`. Existing finished rounds and finished book states are automatically migrated into completion records, and existing reading sessions are preserved.
 
 ## [0.8.15] - 2026-12-06
 
@@ -1639,42 +1647,50 @@ All notable changes to Bookdock are documented here.
 
 ## 中文
 
-### [Unreleased]
+### [0.8.16] - 2026-12-12
+
+#### 亮点
+
+- 升级 Web TXT 与 EPUB 编辑工作台：支持服务端书籍按需加载章节、复用离线缓存、本地草稿持久化撤销/重做历史，以及全新重构的草稿差异对比与历史步回溯。
+- 以独立的「读完里程碑」取代「阅读轮次」，并在 Web 阅读档案的阅读明细时间线中以里程碑卡片展示。
+- 增强 Web TXT 章节导入与目录整理，支持目录插入标记、智能续接建议以及拖拽调整章节与卷的层级顺序。
 
 #### 新增
 
-- 服务端书库与本机书库支持独立记录书籍的读完日期（里程碑）。通过切换状态为「已读完」、阅读末尾便捷标记或补录记录均可自动记入读完日期（同日去重）；补录阅读记录现也支持仅勾选「已读完」并选择日期保存，无需填写时长或进度。
-- Web 阅读档案的「阅读明细」时间线直接展示「读完本书」里程碑卡片，与阅读记录统一通过卡片右上角菜单操作，支持通过自定义日历弹层修改读完日期或删除记录。
-- Web TXT 编辑器导入章节时，可以在目录中拖动插入标记，也可以跳到当前章或整卷之后。预览会根据插入位置建议从哪一章开始导入，也可以展开已忽略的章节或手动选择起点。
-- Web TXT 编辑器支持将章节或卷拖到其他目录项之前、之后或内部。移动整卷时，卷内章节会一起移动。
-- Web TXT 与 EPUB 编辑器的浏览器本地暂存草稿支持持久化有限步数（最多 100 步）的撤销/重做历史，撤销回已保存状态后仍可保留重做记录，重新打开工作台自动恢复。
-- Web TXT 与 EPUB 的「草稿修改差异」弹窗支持直接回退/前进浏览历史步、点击步数输入跳转、切换「对比已保存 / 仅看本步」，以及将任意历史状态无损应用回草稿（保留重做栈）。
+- 服务端与本机书库均支持独立记录书籍的读完里程碑。通过切换状态为「已读完」、阅读末尾标记或补录记录均可自动记入读完日期（同日去重）；补录记录现支持仅保存读完日期，无需填写时长或进度。
+- Web 阅读档案的「阅读明细」时间线直接展示「读完本书」里程碑卡片，支持通过日历弹层行内修改读完日期或通过卡片菜单删除。
+- Web TXT 编辑器导入章节时，可在目录中拖动插入标记，或跳到当前章、整卷之后。预览会根据插入位置建议续接起点，并可查看已忽略的章节或手动选择起始章。
+- Web TXT 编辑器支持将章节或卷拖到其他目录项之前、之后或内部；移动整卷时，卷内章节随同移动。
+- Web TXT 与 EPUB 编辑器的浏览器本地草稿持久化保存撤销/重做历史（最多 100 步），撤销回已保存状态后仍保留重做记录，重新打开工作台时自动恢复。
+- Web TXT 与 EPUB 的草稿差异弹窗内置历史步回溯：支持前后切换步骤、点击步数跳转、切换「对比已保存 / 仅看本步」，以及将任意历史状态应用回草稿且不丢失重做历史。
 
 #### 优化
 
-- 简化阅读记录模型，将阅读会话、阅读状态与读完里程碑解耦：重新打开已读完的书籍不再自动改回在读状态，切走「已读完」状态时保留历史读完日期；升级时自动将原有已读完的轮次迁移为读完记录。
-- 将 Web 阅读器「章余时」所用的阅读速度与该书阅读记录账本统一（复用已有阅读记录算出的单书速度，并设置 50–5000 字/词每分钟的合理区间保护，无记录或越界时回退默认 800），与阅读档案统计保持同源，避免切换标签页拉低估算速度。
-- Web TXT 编辑器优先在浏览器中解码导入文件。导入章节的层级与预览一致，并沿用本书现有的目录规则。
-- Web TXT 编辑器的变更对比弹窗支持分别滚动章节列表和长篇正文。
-- 在 Web 工作台编辑服务端 TXT 和 EPUB 书籍时，打开只加载目录和当前章，切换章节时按需读取正文。保存时只上传改动的章节正文或 XHTML，以及更新后的目录结构。
-- 更换服务端 TXT 书籍的目录规则时，服务端会根据当前草稿生成分章预览，包含尚未保存的正文修改和章节重排。可以将预览应用到草稿，重新打开后继续编辑。
-- 重构 Web TXT 与 EPUB 草稿差异弹窗：正文与源码支持字符级行内高亮、Git 风格按方向渐进展开省略内容、标题行内对比、层级缩进阶梯、顺序调整汇总与统一的新增/删除章节卡片；EPUB 差异弹窗对齐工作台的「目录 / 文件」双视图（目录按真实目录顺序合并展示元信息与正文改动，文件按真实文件名展示）及顶栏「正文 / 源码」切换。
-- 将 Web TXT 与 EPUB 的连续输入撤销合并规则从 750ms 时间窗口改为按位置连续合并：同一位置的连续增删不受停顿时间限制，光标换位、换行、大段粘贴/删除或结构操作会自动切分新一步。
-- Web TXT 与 EPUB 编辑工作台在命中同版本离线整书缓存时，直接从本机复用正文、EPUB 原始文档与书内资源（同时保留在线编辑权限校验、稀疏保存与服务端 TXT 重分章机制）；未离线缓存整本时，EPUB 工作台会复用阅读器已缓存的 Manifest 并跨章节共享资源会话，减少重复网络请求。
-- 为 Web TXT 与 EPUB 编辑工作台的瞬态加载提示（入口检查、切章正文、只读源码、差异原文与重分章预览）增加 180ms 延迟淡入，消除本地或缓存命中时的加载态一闪而过现象，同时错误重试按钮仍立即可见。
+- 简化阅读记录模型，将阅读会话、阅读状态与读完里程碑解耦：重新打开已读完的书籍不再自动改回在读状态，切换离「已读完」状态时保留历史读完日期。
+- 将 Web 阅读器「章余时」的估算速度与该书阅读记录账本统一，与阅读档案统计同源，不受切换标签页影响。
+- Web TXT 与 EPUB 编辑器打开服务端书籍时仅加载目录和当前章，切换章节按需读取正文，保存时仅上传改动的正文与目录结构。
+- Web TXT 与 EPUB 编辑器命中同版本离线整书缓存时直接复用本机内容，未离线缓存时复用阅读器已缓存的目录清单与资源会话，同时延迟显示瞬态加载提示，减少快速加载时的闪烁与重复请求。
+- 更换服务端 TXT 书籍目录规则时，服务端结合当前草稿（含未保存的正文修改与章节移动）生成分章预览，应用到草稿后重新打开可继续编辑。
+- Web TXT 章节导入优先在浏览器中解码文件，导入后的章节层级与预览一致，并沿用当前目录规则。
+- 重构 Web TXT 与 EPUB 草稿差异弹窗：支持字符级行内高亮、按方向渐进展开上下文、标题行内对比、层级徽章、顺序调整汇总及统一的新增/删除章节卡片；EPUB 差异弹窗与工作台的「目录 / 文件」双视图保持一致，并内置「正文 / 源码」切换。
+- Web TXT 与 EPUB 编辑器的输入撤销合并改为按位置连续合并：同一位置的连续增删不受停顿时间限制，光标移位、换行、大段粘贴或删除以及结构调整会自动切分新一步。
 
 #### 移除
 
-- 移除了服务端接口、数据库结构与 Web 阅读档案中的「阅读轮次」概念、轮次切换操作（如重新开始一轮）以及按轮次统计的指标。
-- 移除了阅读进度接口与阅读器状态中独立的轻量测速采样窗口（`rateSamples`）。
+- 移除了服务端接口、数据库结构与 Web 阅读档案中的「阅读轮次」、轮次切换操作及按轮次统计的指标。
+- 移除了阅读进度接口与阅读器状态中独立的测速采样窗口。
 
 #### 修复
 
-- 修复 Web 阅读器滚动模式下区分「正文背景」与「环境底色」时，页眉和页脚各槽位胶囊底色未与下方实际区域匹配的问题，改为根据槽位位置自动匹配正文背景或环境底色。
-- 修复阅读器右键菜单项悬停高亮仍硬编码浅灰白背景的问题，改为使用阅读主题派生变量（`--bd-sel-*`）以贴合当前主题配色。
-- 修复 Web TXT 编辑器切换目录规则时弹窗短暂缩小、底部按钮随之跳动的问题。
-- Web EPUB 编辑器保存后保留当前章节，可以在原位继续编辑。
-- 修复 Web EPUB 编辑器在可视化模式修改正文时，`XMLSerializer` 给原文紧凑自闭合标签（如 `<img/>`、`<br/>`）自动补空格导致源码差异和保存结果出现多余 ` />` 改动的问题。
+- 修复 Web 阅读器滚动模式下区分正文背景与环境底色时，页眉和页脚槽位胶囊底色未按位置匹配下方实际区域的问题。
+- 修复阅读器右键菜单项悬停高亮使用硬编码浅灰背景的问题，现跟随当前阅读主题配色。
+- 修复 Web TXT 编辑器切换目录规则加载预览时，弹窗尺寸变化导致底部按钮跳动的问题。
+- Web EPUB 编辑器保存后保留当前章节，可在原位继续编辑。
+- 修复 Web EPUB 编辑器在可视化模式编辑时将原文紧凑自闭合标签（如 `<img/>`、`<br/>`）改写为带空格形式，避免 XHTML 源码出现多余空白差异。
+
+#### 升级说明
+
+- 服务端启动时自动执行 `0074` 迁移，用 `reading_completions` 替换 `reading_rounds` 和 `reading_round_stats`。原有已读完轮次及已读完书籍状态会自动迁移为读完记录，已有阅读会话完整保留。
 
 ### [0.8.15] - 2026-12-06
 
