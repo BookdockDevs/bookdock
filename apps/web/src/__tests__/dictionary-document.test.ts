@@ -43,3 +43,17 @@ describe('dictionary definition isolation', () => {
     expect(dictionaryResourceUrl('dict-test', 'file:///etc/passwd')).toBeNull()
   })
 })
+
+it('resolves native CSS, images and sound only through the dictionary resource scheme', async () => {
+  const css = vi.fn(async () => 'p { background: url(../paper.png) }')
+  const markup = await dictionaryDocument(
+    '<link rel="stylesheet" href="styles/a.css"><img src="local.png"><a href="sound://word.mp3">Play</a>',
+    'native', new AbortController().signal, theme, css,
+  )
+  expect(css).toHaveBeenCalledWith('styles/a.css')
+  for (const resource of ['paper.png', 'local.png', 'word.mp3']) {
+    expect(markup).toContain('dict-resource://local/file?key=' + resource)
+  }
+  expect(markup).not.toContain('/api/v1')
+  expect(markup).toContain('media-src dict-resource:')
+})

@@ -122,6 +122,16 @@ struct DeviceCatalogStore {
         try call("sortBookIDs", rows, direction.rawValue)
     }
 
+    struct SeedTocRule: Decodable {
+        let seedKey: String
+        let name: String
+        let patterns: [DeviceTocPattern]
+    }
+
+    func tocRulePresets() throws -> [SeedTocRule] {
+        try call("tocRulePresets")
+    }
+
     func normalizeRuleTransfer(_ resource: BookDockServer.RuleResource, _ value: ServiceJSON) throws -> ServiceJSON {
         try call("normalizeRuleTransfer", resource.rawValue, value)
     }

@@ -116,7 +116,7 @@ struct ReadingScreen: View {
         let selection: ReaderAnchor
     }
 
-    private struct TranslationDraft: Identifiable {
+    private struct SelectionDraft: Identifiable {
         let id = UUID()
         let selection: ReaderAnchor
     }
@@ -127,7 +127,8 @@ struct ReadingScreen: View {
     }
 
     @State private var selectionReplacementDraft: SelectionReplacementDraft?
-    @State private var translationDraft: TranslationDraft?
+    @State private var dictionaryDraft: SelectionDraft?
+    @State private var translationDraft: SelectionDraft?
     @State private var shareDraft: ShareDraft?
     @State private var queuedShareDraft: ShareDraft?
     @State private var deletingIdeaConfirmation: ReaderMark?
@@ -322,8 +323,9 @@ struct ReadingScreen: View {
                         search(selectedSearchText)
                         openContents(.search)
                     } : nil,
+                    onDictionary: { dictionaryDraft = SelectionDraft(selection: selection) },
                     onTranslate: {
-                        translationDraft = TranslationDraft(selection: selection)
+                        translationDraft = SelectionDraft(selection: selection)
                     },
                     onAskAI: {
                         aiSelection = selection
@@ -544,7 +546,7 @@ struct ReadingScreen: View {
         }
     }
 
-    private var readerLifecycle: some View {
+    private var publicationLifecycle: some View {
         readerActivityLifecycle
         .onChange(of: controls.ready) { _, ready in
             guard ready else { return }
@@ -609,6 +611,10 @@ struct ReadingScreen: View {
                 }
             }
         }
+    }
+
+    private var readerLifecycle: some View {
+        publicationLifecycle
         .onChange(of: controls.selectedMarkID) { _, markID in
             guard let markID,
                   let mark = records.marks.first(where: { $0.id == markID }),
@@ -772,6 +778,12 @@ struct ReadingScreen: View {
                 }
             )
         }
+        .sheet(item: $dictionaryDraft) { item in
+            ReaderDictionarySheet(selection: item.selection.text ?? "", server: server)
+                .id(item.id)
+        }
+        .onChange(of: publication.id) { dictionaryDraft = nil }
+        .onChange(of: server.map(ObjectIdentifier.init)) { dictionaryDraft = nil }
         .sheet(item: $translationDraft) { item in
             ReaderTranslationSheet(
                 selection: item.selection,

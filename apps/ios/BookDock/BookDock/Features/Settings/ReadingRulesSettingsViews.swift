@@ -139,13 +139,11 @@ struct TocRulesSettingsView: View {
                         Label(bookDockText("导出规则"), systemImage: "square.and.arrow.up")
                     }
                     .disabled(rules.isEmpty)
-                    if model.server != nil {
-                        Divider()
-                        Button {
-                            seedBuiltInRules()
-                        } label: {
-                            Label(bookDockText("恢复内置规则"), systemImage: "arrow.counterclockwise")
-                        }
+                    Divider()
+                    Button {
+                        seedBuiltInRules()
+                    } label: {
+                        Label(bookDockText("恢复内置规则"), systemImage: "arrow.counterclockwise")
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -237,22 +235,23 @@ struct TocRulesSettingsView: View {
         do {
             let server = model.server
             let account = server?.account
-            let device = try ReadingRules.deviceRules()
-            let local = device.toc.map {
-                DisplayRule(id: $0.id, name: $0.name, enabled: $0.enabled, patterns: $0.patterns, isMine: true, account: nil)
-            }
-            var remote: [DisplayRule] = []
+            let device = try ReadingRules.seededDeviceRules()
+            var remoteRules: [InstanceTocRule] = []
             do {
                 if let server {
-                    remote = try await server.tocRules().map {
-                        DisplayRule(id: $0.id, name: $0.name, enabled: $0.enabled, patterns: $0.patterns, isMine: $0.mine, account: account)
-                    }
+                    remoteRules = try await server.tocRules()
                 }
             } catch {
                 guard !Task.isCancelled, model.server === server, server?.account == account else { return }
                 errorMessage = error.localizedDescription
             }
             guard !Task.isCancelled, model.server === server, server?.account == account else { return }
+            let local = ReadingRules.deduplicatedLocalToc(device.toc, remote: remoteRules).map {
+                DisplayRule(id: $0.id, name: $0.name, enabled: $0.enabled, patterns: $0.patterns, isMine: true, account: nil)
+            }
+            let remote = remoteRules.map {
+                DisplayRule(id: $0.id, name: $0.name, enabled: $0.enabled, patterns: $0.patterns, isMine: $0.mine, account: account)
+            }
             let merged = ReadingRules.mergedRules(device: local, accountRules: remote, uploads: device.uploadedToc,
                                                   account: account, id: \.id)
             rules = ReadingRules.orderedRules(merged, resource: .toc, account: account, id: \.id)
@@ -305,6 +304,7 @@ struct TocRulesSettingsView: View {
                 if let id, let idx = device.toc.firstIndex(where: { $0.id == id }) {
                     device.toc[idx].name = name
                     device.toc[idx].patterns = patterns
+                    device.toc[idx].seedKey = nil
                 } else {
                     device.toc.append(DeviceTocRule(name: name, enabled: true, patterns: patterns))
                 }
@@ -344,8 +344,11 @@ struct TocRulesSettingsView: View {
 
     private func seedBuiltInRules() {
         runBusy {
-            guard let server = model.server else { return }
-            _ = try await server.seedTocRules()
+            if let server = model.server {
+                _ = try await server.seedTocRules()
+            } else {
+                _ = try ReadingRules.restoreBuiltInDeviceTocRules()
+            }
             await loadRules()
         }
     }

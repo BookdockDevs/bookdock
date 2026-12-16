@@ -1316,7 +1316,6 @@ struct ArchiveStatsDetailView: View {
 
             VStack(spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                    let percent = Int((Double(row.seconds) / Double(totalRowSeconds) * 100).rounded())
                     let isSelected = selectedTaxonomyID == row.id
                     Button {
                         withAnimation(.easeInOut(duration: 0.16)) {

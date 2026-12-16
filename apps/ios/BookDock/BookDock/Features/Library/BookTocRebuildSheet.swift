@@ -280,13 +280,14 @@ struct BookTocRebuildSheet: View {
         loadingRules = true
         defer { loadingRules = false }
         if book.isDevice {
-            let device = (try? ReadingRules.deviceRules()) ?? ReadingRules.DeviceRules()
+            let device = (try? ReadingRules.seededDeviceRules()) ?? ReadingRules.DeviceRules()
             let server = model.server
             let account = server?.account
             let remote = (try? await server?.tocRules()) ?? []
             guard !Task.isCancelled, model.server === server, server?.account == account else { return }
+            let local = ReadingRules.deduplicatedLocalToc(device.toc, remote: remote)
             let merged = ReadingRules.mergedRules(
-                device: device.toc.filter { $0.enabled || device.uploadedToc?[$0.id] != nil }
+                device: local.filter { $0.enabled || device.uploadedToc?[$0.id] != nil }
                     .map { RuleOption(id: $0.id, name: $0.name, patterns: $0.patterns) },
                 accountRules: remote.filter(\.enabled).map { RuleOption(id: $0.id, name: $0.name, patterns: $0.patterns) },
                 uploads: device.uploadedToc, account: account, id: \.id

@@ -2070,15 +2070,26 @@ final class AppModel {
     }
 
     func login(address: String, username: String, password: String) async {
+        var activated: BookDockServer?
         await runBusy {
             let connection = try BookDockServer(address: address)
             try await connection.login(username: username, password: password)
             try self.activate(connection)
+            activated = connection
+        }
+        guard let connection = activated, self.server === connection else { return }
+        showToast(.success, bookDockText("已连接到 BookDock"))
+        Task { [weak self] in
+            guard let self, self.server === connection else { return }
             do {
                 try await self.refreshAll()
-                self.showToast(.success, bookDockText("已连接到 BookDock"))
             } catch where BookDockServer.isTransportFailure(error) {
+                guard self.server === connection else { return }
                 self.showToast(.warning, bookDockText("已登录，但暂时无法拉取书库"))
+            } catch is CancellationError {
+            } catch {
+                guard self.server === connection else { return }
+                self.alertMessage = error.localizedDescription
             }
         }
     }
@@ -2214,14 +2225,17 @@ final class AppModel {
                 serverBooks = home.books.data.filter(\.readable)
                 serverBookListing = .paginated(defaultFilter)
             }
-            async let stats = try? server.readingSummary(today: Self.today)
-            async let appVersion = try? server.versionInfo()
+            Task { [weak self] in
+                guard let self else { return }
+                async let stats = try? server.readingSummary(today: Self.today)
+                async let appVersion = try? server.versionInfo()
+                let background = await (stats, appVersion)
+                guard self.server === server, !Task.isCancelled else { return }
+                self.serverReadingSummary = background.0 ?? self.serverReadingSummary
+                self.instanceVersion = background.1?.version ?? self.instanceVersion
+                try? self.refreshReadingSummary()
+            }
             try await reloadActiveContext(using: server, includeDirectory: false)
-            let background = await (stats, appVersion)
-            guard self.server === server, !Task.isCancelled else { return }
-            serverReadingSummary = background.0 ?? serverReadingSummary
-            instanceVersion = background.1?.version ?? instanceVersion
-            try refreshReadingSummary()
             return
         }
         try Task.checkCancellation()

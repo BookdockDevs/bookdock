@@ -174,6 +174,7 @@ final class BookDockServer {
     struct Instance: Decodable {
         let uploadMaxBytes: Int?
         let allowUserUpload: Bool?
+        let allowUserResourceUpload: Bool?
     }
 
     struct CatalogHome: Decodable {

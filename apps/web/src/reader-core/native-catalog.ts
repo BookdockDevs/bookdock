@@ -4,6 +4,7 @@ import { createDeviceShelf, deviceCatalogVisibility, matchesCatalogCategory, pro
 import type { ClientCatalogAttributes, ClientOrganization } from '../../../../packages/shared/src/client-reading'
 import { compareBookSortValues, type SortDir } from '../../../../packages/shared/src/library-sort'
 import { replacementTransferFileSchema, tocTransferFileSchema } from '../../../../packages/shared/src/rule-transfer'
+import { SEED_TOC_RULES } from '../../../../packages/shared/src/toc-presets'
 import { archiveExportExtension, buildArchiveExportFile, narrowArchiveExportFormat, type ArchiveExportFormat } from '../features/archive/lib/data-export-file'
 export { mergeNativeArchiveStats, mergeNativeReadingSummary } from './native-reading-stats'
 export { mergeDaily } from '../features/reading-data/reading-merge'
@@ -11,6 +12,10 @@ import { readThemeLibrary, serializeThemeLibrary } from '../features/reading-the
 import type { ArchiveDataExport } from '@bookdock/shared'
 import english from '../i18n/locales/en.json'
 import chinese from '../i18n/locales/zh-CN.json'
+
+export function tocRulePresets() {
+  return SEED_TOC_RULES
+}
 
 export function normalizeRuleTransfer(kind: string, value: unknown) {
   return kind === 'toc-rules' ? tocTransferFileSchema.parse(value) : replacementTransferFileSchema.parse(value)

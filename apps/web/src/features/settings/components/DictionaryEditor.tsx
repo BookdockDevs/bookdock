@@ -297,7 +297,6 @@ export default function DictionaryEditor({
     } catch { /* syntax error is already highlighted by CodeEditor */ }
   }
 
-  const showReEnableHint = !isCreate && item.kind === 'online' && item.enabled && ruleChanged
   const showKindControl = isRuleEditable && isCreate
   const showQueryModeControl = isRuleEditable && canUseServerPreview && kind === 'online'
   const showScopeControl = canEditScope
@@ -317,11 +316,7 @@ export default function DictionaryEditor({
       size={isRuleEditable && kind === 'online' ? 'wide' : 'default'}
       onClose={onClose}
       footer={
-        <div className="flex w-full items-center justify-between gap-3">
-          <div className="min-w-0 text-xs text-amber-600 dark:text-amber-400">
-            {showReEnableHint && <span>{_('dictionary.ruleEditDisables')}</span>}
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
+        <div className="flex w-full items-center justify-end gap-2">
             <Button type="button" variant="secondary" size="sm" onClick={onClose} disabled={saving}>
               {_('library.cancel')}
             </Button>
@@ -333,7 +328,6 @@ export default function DictionaryEditor({
             >
               {_('library.save')}
             </Button>
-          </div>
         </div>
       }
     >

@@ -328,9 +328,6 @@ struct ArchiveView: View {
 
             if previewEntries.isEmpty {
                 VStack(spacing: 8) {
-                    Image(systemName: "text.book.closed")
-                        .font(.title2)
-                        .foregroundStyle(.tertiary)
                     Text(bookDockText("暂无阅读记录"))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)

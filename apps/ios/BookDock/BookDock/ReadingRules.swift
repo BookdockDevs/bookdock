@@ -1,6 +1,6 @@
 import Foundation
 
-struct DeviceTocPattern: Codable {
+struct DeviceTocPattern: Codable, Equatable {
     let level: Int
     let regex: String
     let replacement: String?
@@ -18,6 +18,7 @@ struct DeviceTocRule: Codable, Identifiable {
     var name: String
     var enabled = true
     var patterns: [DeviceTocPattern]
+    var seedKey: String? = nil
 }
 
 struct InstanceTocRule: Codable, Identifiable {
@@ -65,6 +66,7 @@ struct DeviceTxtChapter: Decodable {
 enum ReadingRules {
     struct DeviceRules: Codable {
         var toc: [DeviceTocRule] = []
+        var tocSeeded: Bool? = nil
         var replacements: [ReaderReplacementRule] = []
         var overrides: [String: [String: Bool]] = [:]
         var uploadedToc: [String: AccountReadingResource]? = nil
@@ -79,6 +81,43 @@ enum ReadingRules {
     static func deviceRules() throws -> DeviceRules {
         do { return try JSONDecoder().decode(DeviceRules.self, from: Data(contentsOf: file)) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return DeviceRules() }
+    }
+
+    static func seededDeviceRules() throws -> DeviceRules {
+        var rules = try deviceRules()
+        guard rules.tocSeeded != true else { return rules }
+        let presets = try DeviceCatalogStore().tocRulePresets()
+        for preset in presets where !rules.toc.contains(where: {
+            $0.seedKey == preset.seedKey || ($0.name == preset.name && $0.patterns == preset.patterns)
+        }) {
+            rules.toc.append(DeviceTocRule(name: preset.name, enabled: true, patterns: preset.patterns, seedKey: preset.seedKey))
+        }
+        rules.tocSeeded = true
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(rules).write(to: file, options: .atomic)
+        return rules
+    }
+
+    @discardableResult
+    static func restoreBuiltInDeviceTocRules() throws -> Int {
+        let presets = try DeviceCatalogStore().tocRulePresets()
+        var added = 0
+        try editDeviceRules { rules in
+            for preset in presets where !rules.toc.contains(where: { $0.seedKey == preset.seedKey }) {
+                rules.toc.append(DeviceTocRule(name: preset.name, enabled: true, patterns: preset.patterns, seedKey: preset.seedKey))
+                added += 1
+            }
+            rules.tocSeeded = true
+        }
+        return added
+    }
+
+    static func deduplicatedLocalToc(_ local: [DeviceTocRule], remote: [InstanceTocRule]) -> [DeviceTocRule] {
+        guard !remote.isEmpty else { return local }
+        // Unedited device built-in presets serve as the offline fallback; once an account catalog
+        // is loaded, the server's own built-in rules (even if customized or from an older release)
+        // take over without duplicating them.
+        return local.filter { $0.seedKey == nil }
     }
 
     static func editDeviceRules(_ change: (inout DeviceRules) throws -> Void) throws {

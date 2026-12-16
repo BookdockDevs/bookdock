@@ -392,6 +392,7 @@ struct ReaderSelectionBubble: View {
     let onNote: () -> Void
     let onCopy: () -> Void
     let onSearch: (() -> Void)?
+    let onDictionary: (() -> Void)?
     let onTranslate: (() -> Void)?
     let onAskAI: (() -> Void)?
     let onSpeak: (() -> Void)?
@@ -424,6 +425,7 @@ struct ReaderSelectionBubble: View {
         onNote: @escaping () -> Void,
         onCopy: @escaping () -> Void,
         onSearch: (() -> Void)? = nil,
+        onDictionary: (() -> Void)? = nil,
         onTranslate: (() -> Void)? = nil,
         onAskAI: (() -> Void)? = nil,
         onSpeak: (() -> Void)? = nil,
@@ -439,6 +441,7 @@ struct ReaderSelectionBubble: View {
         self.onNote = onNote
         self.onCopy = onCopy
         self.onSearch = onSearch
+        self.onDictionary = onDictionary
         self.onTranslate = onTranslate
         self.onAskAI = onAskAI
         self.onSpeak = onSpeak
@@ -489,16 +492,114 @@ struct ReaderSelectionBubble: View {
         }
     }
 
+    private struct BubbleAction: Identifiable {
+        let id: String
+        let systemImage: String
+        let label: String.LocalizationValue
+        var tint: Color = .primary
+        var active: Bool = false
+        var role: ButtonRole? = nil
+        let perform: () -> Void
+    }
+
+    private var availableActions: [BubbleAction] {
+        var items: [BubbleAction] = []
+        if existingMark != nil, let onDelete {
+            items.append(BubbleAction(
+                id: "delete",
+                systemImage: "trash",
+                label: "删除划线",
+                tint: .red,
+                role: .destructive,
+                perform: onDelete
+            ))
+        } else {
+            items.append(BubbleAction(
+                id: "highlight",
+                systemImage: "highlighter",
+                label: "划线",
+                tint: showsStyleBar ? Color.accentColor : .primary,
+                active: showsStyleBar
+            ) {
+                showStyleBar = true
+                commitHighlight(style: selectedStyle, color: selectedColor)
+            })
+        }
+
+        items.append(BubbleAction(id: "note", systemImage: "lightbulb", label: "想法", perform: onNote))
+        items.append(BubbleAction(id: "copy", systemImage: "doc.on.doc", label: "复制", perform: onCopy))
+
+        if let onDictionary {
+            items.append(BubbleAction(id: "dictionary", systemImage: "book.closed", label: "词典", perform: onDictionary))
+        }
+        if let onTranslate {
+            items.append(BubbleAction(id: "translate", systemImage: "character.bubble", label: "翻译", perform: onTranslate))
+        }
+        if let onSearch {
+            items.append(BubbleAction(id: "search", systemImage: "magnifyingglass", label: "搜索", perform: onSearch))
+        }
+        if let onAskAI {
+            items.append(BubbleAction(id: "ai", systemImage: "sparkles", label: "AI", perform: onAskAI))
+        }
+        if let onSpeak {
+            items.append(BubbleAction(id: "speak", systemImage: "speaker.wave.2", label: "朗读", perform: onSpeak))
+        }
+        if let onShare {
+            items.append(BubbleAction(id: "share", systemImage: "square.and.arrow.up", label: "分享", perform: onShare))
+        }
+        if let onReplace {
+            items.append(BubbleAction(id: "replace", systemImage: "arrow.left.arrow.right", label: "替换", perform: onReplace))
+        }
+        return items
+    }
+
+    private func partitionedActions(maxWidth: CGFloat) -> (visible: [BubbleAction], overflow: [BubbleAction]) {
+        let actions = availableActions
+        let buttonWidth: CGFloat = 34
+        let spacing: CGFloat = 2
+        let horizontalPadding: CGFloat = 12
+        let maxButtons = max(1, Int(floor((maxWidth - horizontalPadding + spacing) / (buttonWidth + spacing))))
+        if actions.count <= maxButtons {
+            return (actions, [])
+        }
+        let visibleCount = max(1, maxButtons - 1)
+        return (Array(actions.prefix(visibleCount)), Array(actions.dropFirst(visibleCount)))
+    }
+
     @ViewBuilder
     private func fittedBubbleContent(maxWidth: CGFloat) -> some View {
-        ViewThatFits(in: .horizontal) {
-            bubbleButtonsRow
-            ScrollView(.horizontal, showsIndicators: false) {
-                bubbleButtonsRow
+        let split = partitionedActions(maxWidth: maxWidth)
+        HStack(spacing: 2) {
+            ForEach(split.visible) { item in
+                bubbleIconButton(
+                    systemImage: item.systemImage,
+                    label: item.label,
+                    tint: item.tint,
+                    active: item.active,
+                    role: item.role,
+                    action: item.perform
+                )
             }
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            .frame(maxWidth: maxWidth)
+            if !split.overflow.isEmpty {
+                Menu {
+                    ForEach(split.overflow) { item in
+                        Button(role: item.role, action: item.perform) {
+                            Label(bookDockText(item.label), systemImage: item.systemImage)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .frame(width: 34, height: 34)
+                        .contentShape(Circle())
+                }
+                .disabled(busy)
+                .accessibilityLabel(bookDockText("更多操作"))
+            }
         }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
         .readerGlass(in: Capsule())
     }
 
@@ -534,48 +635,6 @@ struct ReaderSelectionBubble: View {
         .buttonStyle(.plain)
         .disabled(busy)
         .accessibilityLabel(bookDockText(label))
-    }
-
-    private var bubbleButtonsRow: some View {
-        HStack(spacing: 2) {
-            if existingMark != nil, let onDelete {
-                bubbleIconButton(systemImage: "trash", label: "删除划线", tint: .red, role: .destructive, action: onDelete)
-            } else {
-                bubbleIconButton(
-                    systemImage: "highlighter",
-                    label: "划线",
-                    tint: showsStyleBar ? Color.accentColor : .primary,
-                    active: showsStyleBar
-                ) {
-                    showStyleBar = true
-                    commitHighlight(style: selectedStyle, color: selectedColor)
-                }
-            }
-
-            bubbleIconButton(systemImage: "lightbulb", label: "想法", action: onNote)
-            bubbleIconButton(systemImage: "doc.on.doc", label: "复制", action: onCopy)
-
-            if let onSearch {
-                bubbleIconButton(systemImage: "magnifyingglass", label: "搜索", action: onSearch)
-            }
-            if let onTranslate {
-                bubbleIconButton(systemImage: "character.bubble", label: "翻译", action: onTranslate)
-            }
-            if let onAskAI {
-                bubbleIconButton(systemImage: "sparkles", label: "AI", action: onAskAI)
-            }
-            if let onSpeak {
-                bubbleIconButton(systemImage: "speaker.wave.2", label: "朗读", action: onSpeak)
-            }
-            if let onShare {
-                bubbleIconButton(systemImage: "square.and.arrow.up", label: "分享", action: onShare)
-            }
-            if let onReplace {
-                bubbleIconButton(systemImage: "arrow.left.arrow.right", label: "替换", action: onReplace)
-            }
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
     }
 
     private var styleBarRow: some View {
@@ -652,7 +711,10 @@ struct ReaderSelectionBubble: View {
         safeAreaInsets: EdgeInsets,
         maxWidth: CGFloat
     ) -> (origin: CGPoint, placedBelow: Bool) {
-        let bubbleWidth = min(maxWidth, bubbleSize.width > 0 ? bubbleSize.width : min(maxWidth, 334))
+        let split = partitionedActions(maxWidth: maxWidth)
+        let slotCount = split.visible.count + (split.overflow.isEmpty ? 0 : 1)
+        let estimatedWidth = min(maxWidth, CGFloat(slotCount) * 34 + CGFloat(max(0, slotCount - 1)) * 2 + 12)
+        let bubbleWidth = min(maxWidth, bubbleSize.width > 0 ? bubbleSize.width : estimatedWidth)
         let bubbleHeight = bubbleSize.height > 0 ? bubbleSize.height : (showsStyleBar ? 92 : 42)
         let horizontalMargin: CGFloat = 12
         let minX = horizontalMargin
@@ -669,7 +731,7 @@ struct ReaderSelectionBubble: View {
         let localMinY = rect.minY - safeAreaInsets.top
         let localMaxY = rect.maxY - safeAreaInsets.top
         let x = max(minX, min(maxX, rect.midX - safeAreaInsets.leading - bubbleWidth / 2))
-        let gap: CGFloat = 10
+        let gap: CGFloat = 16
         let aboveTop = localMinY - gap - bubbleHeight
         if aboveTop >= safeTop {
             return (CGPoint(x: x, y: aboveTop), false)
@@ -771,6 +833,7 @@ private struct SquigglyLineShape: Shape {
             onNote: {},
             onCopy: {},
             onSearch: {},
+            onDictionary: {},
             onTranslate: {},
             onAskAI: {},
             onReplace: {},

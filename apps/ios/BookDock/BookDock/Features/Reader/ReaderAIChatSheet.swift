@@ -136,6 +136,7 @@ struct ReaderAIChatSheet: View {
                         } else {
                             Button(bookDockText("配置 AI 模型"), action: openSettings)
                                 .buttonStyle(.borderedProminent)
+                                .tint(.blue)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

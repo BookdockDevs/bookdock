@@ -539,6 +539,7 @@ struct LibraryView: View {
                         model.clearAllFilters()
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(.blue)
                 }
                 .frame(maxHeight: .infinity)
             }
@@ -552,6 +553,7 @@ struct LibraryView: View {
                         model.switchLibrary(nil)
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(.blue)
             }
         } else {
             ContentUnavailableView {
@@ -564,6 +566,7 @@ struct LibraryView: View {
                     importing = true
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(.blue)
                 .disabled(model.libraryImportDestination == .server && !model.allowsServerUpload)
             }
         }

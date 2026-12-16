@@ -30,6 +30,7 @@ struct SettingsView: View {
             }
             .listStyle(.insetGrouped)
             .navigationTitle(bookDockText("设置"))
+            .navigationBarTitleDisplayMode(.large)
             .task {
                 try? await model.refreshSettingsData()
             }
@@ -254,6 +255,13 @@ struct SettingsView: View {
                 ReplacementsSettingsView(model: model)
             } label: {
                 Text(bookDockText("文本替换"))
+            }
+
+            NavigationLink {
+                DictionariesSettingsView(server: model.server)
+                    .id(model.server.map(ObjectIdentifier.init))
+            } label: {
+                Text(bookDockText("词典"))
             }
 
             NavigationLink {

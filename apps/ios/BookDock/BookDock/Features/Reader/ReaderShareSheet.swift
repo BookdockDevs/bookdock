@@ -266,6 +266,7 @@ struct ReaderShareSheet: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
+            .tint(.blue)
             .controlSize(.large)
         }
         .padding(.horizontal, 16)

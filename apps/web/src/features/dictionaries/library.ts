@@ -137,7 +137,7 @@ export function changeStandaloneRules(command: RuleCommand): Promise<DictionaryL
         if (library.lastUsedId === id) library.lastUsedId = null
       } else {
         const patch = dictionaryUpdateSchema.parse(command.patch)
-        if (patch.scope === 'instance' || (patch.rule && (patch.enabled || patch.rule.kind !== detail.rule.kind))) {
+        if (patch.scope === 'instance' || (patch.rule && patch.rule.kind !== detail.rule.kind)) {
           throw new ApiError('VALIDATION_ERROR', 'Invalid device dictionary update')
         }
         if ((patch.rule || (patch.enabled && item.kind === 'online')) && patch.revision !== detail.revision) {
@@ -149,7 +149,7 @@ export function changeStandaloneRules(command: RuleCommand): Promise<DictionaryL
           detail.revision = localRecordId()
         }
         const presetId = 'presetId' in item ? item.presetId : undefined
-        items[index] = summary(id, detail, item.createdAt, patch.rule ? false : patch.enabled ?? item.enabled, presetId)
+        items[index] = summary(id, detail, item.createdAt, patch.enabled ?? item.enabled, presetId)
       }
     }
     store.put(library, 'device')

@@ -14,7 +14,12 @@ const template = z.string().min(1).max(2048).refine((value) =>
   !/[{}]/.test(value.replaceAll(token, '')) && value.split(token).length <= 5,
 )
 const url = template.refine((value) => {
-  if (!/^https:\/\/[a-z\d.-]+(?:[/?]|$)/i.test(value) || /[\\#\s]/.test(value)) return false
+  const match = /^https:\/\/([a-z\d.-]+)(?:[/?]|$)/i.exec(value)
+  if (!match || /[\\#\s]/.test(value)) return false
+  if (typeof URL !== 'function') {
+    const host = match[1]!.toLowerCase()
+    return /\.[a-z][a-z\d-]+$/i.test(host) && !host.endsWith('.localhost') && !host.startsWith('.') && !host.includes('..')
+  }
   try {
     const target = new URL(value.replaceAll(token, 'sample'))
     return /\.[a-z][a-z\d-]+$/i.test(target.hostname) && !target.hostname.endsWith('.localhost')
@@ -119,4 +124,23 @@ export function prepareDictionaryRequest(rule: DictionaryRule, word: string) {
     body: request.method === 'POST' ? expand(request.body) : undefined,
     externalUrl: rule.externalUrl ? expand(rule.externalUrl) : request.method === 'GET' ? target.href : undefined,
   }
+}
+
+export function dictionaryCandidates(value: string) {
+  const word = value.trim().replace(/\s+/g, ' ').replace(/^[\s.,!?;:"“”‘’()[\]{}，。！？；：「」『』《》]+|[\s.,!?;:"“”‘’()[\]{}，。！？；：「」『』《》]+$/g, '')
+  const candidates = [word, word.toLowerCase(), word.charAt(0).toUpperCase() + word.slice(1).toLowerCase(), word.toUpperCase()]
+  if (/^[a-z]+(?:'s)?$/i.test(word)) {
+    const lower = word.toLowerCase().replace(/'s$/, '')
+    const irregular: Record<string, string> = { went: 'go', gone: 'go', was: 'be', were: 'be', been: 'be', children: 'child', men: 'man', women: 'woman', feet: 'foot', teeth: 'tooth', mice: 'mouse', better: 'good', best: 'good', worse: 'bad', worst: 'bad', did: 'do', done: 'do', had: 'have', saw: 'see', seen: 'see', took: 'take', taken: 'take', bought: 'buy', thought: 'think', brought: 'bring', wrote: 'write', written: 'write' }
+    candidates.push(lower, irregular[lower] ?? '')
+    if (lower.endsWith('ies')) candidates.push(lower.slice(0, -3) + 'y')
+    if (lower.endsWith('s')) candidates.push(lower.slice(0, -1), lower.slice(0, -2))
+    for (const suffix of ['ing', 'ed', 'er', 'est']) if (lower.endsWith(suffix) && lower.length > suffix.length + 2) {
+      const base = lower.slice(0, -suffix.length)
+      candidates.push(base, base + 'e')
+      if (/(.)\1$/.test(base)) candidates.push(base.slice(0, -1))
+      if (base.endsWith('i')) candidates.push(base.slice(0, -1) + 'y')
+    }
+  }
+  return [...new Set(candidates.filter(Boolean))].slice(0, 24)
 }

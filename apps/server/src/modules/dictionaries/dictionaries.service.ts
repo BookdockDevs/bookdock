@@ -8,6 +8,7 @@ import { decodeHTML } from 'entities'
 import {
   DICTIONARY_MAX_FILES,
   DICTIONARY_MAX_UPLOAD_BYTES,
+  dictionaryCandidates,
   dictionaryRulePresets,
   type DictionaryItem,
   type DictionaryLibrary,
@@ -352,10 +353,8 @@ export function updateDictionary(
       if (!personal.rule || (input.rule && input.rule.kind !== personal.rule.kind)) throw new AppError('VALIDATION_ERROR')
       if (input.revision !== personal.revision) throw new AppError('DICTIONARY_CHANGED')
       if (input.rule) {
-        if (input.enabled) throw new AppError('VALIDATION_ERROR', 'Enable the saved revision separately')
         personal.rule = input.rule
         personal.revision = createId()
-        personal.enabled = false
       }
     }
     if (input.scope !== undefined && input.scope !== personal.scope) {
@@ -465,25 +464,6 @@ export async function deleteDictionary(
   const directory = dictionaryDirectory(instanceEntry.ownerUserId, id)
   await releaseDictionaryReader(directory)
   await fs.rm(directory, { recursive: true, force: true })
-}
-
-export function dictionaryCandidates(value: string) {
-  const word = value.trim().replace(/\s+/g, ' ').replace(/^[\s.,!?;:"“”‘’()[\]{}，。！？；：「」『』《》]+|[\s.,!?;:"“”‘’()[\]{}，。！？；：「」『』《》]+$/g, '')
-  const candidates = [word, word.toLowerCase(), word.charAt(0).toUpperCase() + word.slice(1).toLowerCase(), word.toUpperCase()]
-  if (/^[a-z]+(?:'s)?$/i.test(word)) {
-    const lower = word.toLowerCase().replace(/'s$/, '')
-    const irregular: Record<string, string> = { went: 'go', gone: 'go', was: 'be', were: 'be', been: 'be', children: 'child', men: 'man', women: 'woman', feet: 'foot', teeth: 'tooth', mice: 'mouse', better: 'good', best: 'good', worse: 'bad', worst: 'bad', did: 'do', done: 'do', had: 'have', saw: 'see', seen: 'see', took: 'take', taken: 'take', bought: 'buy', thought: 'think', brought: 'bring', wrote: 'write', written: 'write' }
-    candidates.push(lower, irregular[lower] ?? '')
-    if (lower.endsWith('ies')) candidates.push(lower.slice(0, -3) + 'y')
-    if (lower.endsWith('s')) candidates.push(lower.slice(0, -1), lower.slice(0, -2))
-    for (const suffix of ['ing', 'ed', 'er', 'est']) if (lower.endsWith(suffix) && lower.length > suffix.length + 2) {
-      const base = lower.slice(0, -suffix.length)
-      candidates.push(base, base + 'e')
-      if (/(.)\1$/.test(base)) candidates.push(base.slice(0, -1))
-      if (base.endsWith('i')) candidates.push(base.slice(0, -1) + 'y')
-    }
-  }
-  return [...new Set(candidates.filter(Boolean))].slice(0, 24)
 }
 
 export async function lookupDictionary(userId: string | null, id: string, word: string): Promise<DictionaryLookupResult> {

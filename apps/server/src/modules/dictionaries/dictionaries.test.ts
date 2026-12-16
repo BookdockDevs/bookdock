@@ -8,7 +8,7 @@ import { Hono } from 'hono'
 import JSZip from 'jszip'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { dictionaryLookupSchema, dictionaryRulePresets, type DictionaryRulePreset } from '@bookdock/shared'
+import { dictionaryCandidates, dictionaryLookupSchema, dictionaryRulePresets, type DictionaryRulePreset } from '@bookdock/shared'
 
 const state = vi.hoisted(() => ({ directory: '' }))
 vi.mock('../../config', () => ({ config: { get dataDir() { return state.directory } } }))
@@ -18,7 +18,7 @@ import { errorHandler } from '../../middleware/error'
 import { releaseDictionaryReader } from '../../lib/mdict-reader'
 import { resetInstanceCache } from '../auth/auth.service'
 import routes from './dictionaries.routes'
-import { deleteDictionary, dictionaryCandidates, dictionaryResource, importDictionary, listDictionaries, lookupDictionary, reorderDictionaries, restoreDictionaryPresets, updateDictionary } from './dictionaries.service'
+import { deleteDictionary, dictionaryResource, importDictionary, listDictionaries, lookupDictionary, reorderDictionaries, restoreDictionaryPresets, updateDictionary } from './dictionaries.service'
 import * as transport from './dictionary-request'
 import { dictionaryFixture } from './dictionary-fixture'
 

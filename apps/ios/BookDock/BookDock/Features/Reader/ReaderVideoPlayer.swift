@@ -25,6 +25,7 @@ struct ReaderVideoPlayer: View {
                         } actions: {
                             Button(bookDockText("重试"), action: retry)
                                 .buttonStyle(.borderedProminent)
+                                .tint(.blue)
                         }
                     } else {
                         ProgressView(bookDockText("正在加载视频…"))

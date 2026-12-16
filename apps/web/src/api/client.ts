@@ -2,9 +2,10 @@ import type { AiChatJobCreateReq, AiChatJobRes, AiChatReq, AiCitation, AiContext
 
 import { DEFAULT_UNDO_QUERY_KEYS, publishUndoOpportunity } from '@/lib/undo'
 import { getAuthSessionRevision, useAuthStore } from '@/stores/auth.store'
+import { BASE_URL } from './base-url'
 import { requestScheduler, type RequestPriority } from './request-scheduler'
 
-export const BASE_URL = '/api/v1'
+export { BASE_URL }
 
 export async function streamTranslation(input: import('@bookdock/shared').TranslationRequest | import('@bookdock/shared').SelectedTextTranslationRequest, signal: AbortSignal, onText: (text: string) => void) {
   const revision = getAuthSessionRevision()

@@ -80,7 +80,7 @@ describe('device dictionary ownership', () => {
     const enable = () => changeStandaloneRules({ kind: 'update', id, patch: { revision, enabled: true } })
     await enable()
     const edited = await changeStandaloneRules({ kind: 'update', id, patch: { revision, rule: preset('wikipedia-zh').rule } })
-    expect(edited.items.find((i) => i.id === id)?.enabled).toBe(false)
+    expect(edited.items.find((i) => i.id === id)?.enabled).toBe(true)
     await expect(enable()).rejects.toMatchObject({ code: 'DICTIONARY_CHANGED' })
     await expect(changeStandaloneRules({ kind: 'import', files: [wiki, { ...google, name: '' }] })).rejects.toThrow()
     expect(await standaloneLibrary()).toEqual(edited)

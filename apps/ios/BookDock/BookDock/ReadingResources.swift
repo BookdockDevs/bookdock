@@ -105,7 +105,7 @@ struct BuiltinReadingFont: Decodable, Identifiable {
 
     func download(onProgress: (@MainActor @Sendable (Double) -> Void)? = nil) async throws {
         if isDownloaded {
-            await onProgress?(1)
+            onProgress?(1)
             return
         }
         let fallbackExpectedBytes = Double(max(1, approximatelyMB) * 1024 * 1024)
@@ -128,7 +128,7 @@ struct BuiltinReadingFont: Decodable, Identifiable {
         values.isExcludedFromBackup = true
         try folder.setResourceValues(values)
         try data.write(to: file, options: .atomic)
-        await onProgress?(1)
+        onProgress?(1)
     }
 
     func resource(cacheOnly: Bool) async throws -> ReaderThemeResource {
@@ -167,21 +167,29 @@ private final class BuiltinFontDownloader: NSObject, URLSessionDownloadDelegate,
         config.timeoutIntervalForResource = 300
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         let task = session.downloadTask(with: url)
-        delegate.lock.lock()
-        delegate.session = session
-        delegate.task = task
-        delegate.lock.unlock()
+        delegate.configure(session: session, task: task)
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                delegate.lock.lock()
-                delegate.continuation = continuation
-                delegate.lock.unlock()
-                task.resume()
+                delegate.start(continuation: continuation, task: task)
             }
         } onCancel: {
             delegate.cancel()
         }
+    }
+
+    private func configure(session: URLSession, task: URLSessionDownloadTask) {
+        lock.withLock {
+            self.session = session
+            self.task = task
+        }
+    }
+
+    private func start(continuation: CheckedContinuation<URL, Error>, task: URLSessionDownloadTask) {
+        lock.withLock {
+            self.continuation = continuation
+        }
+        task.resume()
     }
 
     private func cancel() {

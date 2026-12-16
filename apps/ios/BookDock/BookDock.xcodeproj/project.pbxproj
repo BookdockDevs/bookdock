@@ -199,8 +199,8 @@
 /* Begin PBXShellScriptBuildPhase section */
 		D44287FC29644853B8861552 /* Bundle Reader Core */ = {
 			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
+			dependencyFile = "$(DERIVED_FILE_DIR)/bundle-reader-core.d";
 			files = (
 			);
 			inputPaths = (
@@ -214,11 +214,12 @@
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/builtin-font-downloads.json",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/native-catalog.js",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/native-theme-package.js",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/native-dictionary.js",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/BookDock-LICENSE.txt",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"\nnode \"$SRCROOT/../../web/scripts/build-native-reader.mjs\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
+			shellScript = "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"\nnode \"$SRCROOT/../../web/scripts/build-native-reader.mjs\" \"$SCRIPT_OUTPUT_FILE_0\" \"$DERIVED_FILE_DIR/bundle-reader-core.d\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -373,11 +374,13 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				BOOKDOCK_APP_GROUP = group.local.bookdock.BookDock;
-				CODE_SIGN_ENTITLEMENTS = "BookDock-AppGroup.entitlements";
+				BOOKDOCK_APP_GROUP = "";
+				BOOKDOCK_DISPLAY_NAME = "BookDock Dev";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = TG3J9892Z5;
 				ENABLE_PREVIEWS = YES;
+				EXCLUDED_SOURCE_FILE_NAMES = InfoPlist.strings;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "BookDock-Info.plist";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -390,7 +393,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = local.bookdock.BookDock;
+				PRODUCT_BUNDLE_IDENTIFIER = local.bookdock.BookDock.dev;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = NO;
@@ -408,9 +411,11 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				BOOKDOCK_APP_GROUP = group.local.bookdock.BookDock;
+				BOOKDOCK_DISPLAY_NAME = BookDock;
 				CODE_SIGN_ENTITLEMENTS = "BookDock-AppGroup.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = TG3J9892Z5;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "BookDock-Info.plist";
@@ -440,15 +445,16 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				BOOKDOCK_APP_GROUP = group.local.bookdock.BookDock;
-				CODE_SIGN_ENTITLEMENTS = "BookDock-AppGroup.entitlements";
+				BOOKDOCK_APP_GROUP = "";
+				BOOKDOCK_DISPLAY_NAME = "BookDock Dev";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = TG3J9892Z5;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "BookDockShare-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = local.bookdock.BookDock.Share;
+				PRODUCT_BUNDLE_IDENTIFIER = local.bookdock.BookDock.dev.Share;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
@@ -461,9 +467,11 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				BOOKDOCK_APP_GROUP = group.local.bookdock.BookDock;
+				BOOKDOCK_DISPLAY_NAME = BookDock;
 				CODE_SIGN_ENTITLEMENTS = "BookDock-AppGroup.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = TG3J9892Z5;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "BookDockShare-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;

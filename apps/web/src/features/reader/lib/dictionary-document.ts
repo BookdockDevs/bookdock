@@ -1,8 +1,8 @@
 import DOMPurify from 'dompurify'
 
-import { BASE_URL } from '@/api/client'
+import { BASE_URL } from '@/api/base-url'
 
-export function dictionaryResourceUrl(id: string, raw: string, base = '') {
+export function dictionaryResourceUrl(id: string, raw: string, base = '', native = false) {
   if (!id) return null
   const value = raw.trim().replaceAll('\\', '/')
   if (!value || value.startsWith('//') || /^[a-z][a-z\d+.-]*:/i.test(value) || [...value].some((char) => char.charCodeAt(0) < 32)) return null
@@ -10,11 +10,12 @@ export function dictionaryResourceUrl(id: string, raw: string, base = '') {
     const url = new URL(value, `https://dictionary.invalid/${base}`)
     if (url.origin !== 'https://dictionary.invalid') return null
     const key = decodeURIComponent(url.pathname).replace(/^\/+/, '')
+    if (native) return 'dict-resource://local/file?key=' + encodeURIComponent(key)
     return `${BASE_URL}/dictionaries/${encodeURIComponent(id)}/resource?key=${encodeURIComponent(key)}`
   } catch { return null }
 }
 
-export async function dictionaryDocument(html: string, id: string, signal: AbortSignal, theme: { bg: string; fg: string; accent: string; sub?: string }) {
+export async function dictionaryDocument(html: string, id: string, signal: AbortSignal, theme: { bg: string; fg: string; accent: string; sub?: string }, nativeCSS?: (key: string) => Promise<string>) {
   const document = new DOMParser().parseFromString(DOMPurify.sanitize(html, {
     WHOLE_DOCUMENT: true,
     ADD_TAGS: ['style', 'link', 'audio'], ADD_ATTR: ['controls', 'preload'],
@@ -22,17 +23,20 @@ export async function dictionaryDocument(html: string, id: string, signal: Abort
     FORBID_ATTR: ['srcset', 'ping', 'autofocus'],
     ALLOWED_URI_REGEXP: /^(?:(?:entry|bword|sound):\/\/|#|(?!(?:[a-z][a-z\d+.-]*:|\/\/|\\\\))[^<>]+$)/i,
   }), 'text/html')
+  const resourceUrl = (path: string, base = '') => dictionaryResourceUrl(id, path, base, !!nativeCSS)
   const css = (value: string, base = '') => value.replace(/@import\s+[^;]+;?/gi, '').replace(/url\(\s*(["']?)(.*?)\1\s*\)/gi, (_match, _quote, target: string) => {
-    const resource = dictionaryResourceUrl(id, target, base)
+    const resource = resourceUrl(target, base)
     return resource ? `url("${resource}")` : 'url("")'
   })
   for (const style of document.querySelectorAll('style')) style.textContent = css(style.textContent ?? '')
   for (const link of document.querySelectorAll('link')) {
     const href = link.getAttribute('href') ?? ''
-    const url = dictionaryResourceUrl(id, href)
+    const url = resourceUrl(href)
     if (link.getAttribute('rel') === 'stylesheet' && url) {
       try {
-        const response = await fetch(url, { signal, credentials: 'same-origin' })
+        const response = nativeCSS
+          ? new Response(await nativeCSS(new URL(url).searchParams.get('key')!))
+          : await fetch(url, { signal, credentials: 'same-origin' })
         if (response.ok) {
           const style = document.createElement('style')
           style.textContent = css(await response.text(), href.replaceAll('\\', '/').replace(/[^/]*$/, ''))
@@ -45,7 +49,7 @@ export async function dictionaryDocument(html: string, id: string, signal: Abort
   }
   for (const element of document.querySelectorAll('[style]')) element.setAttribute('style', css(element.getAttribute('style') ?? ''))
   for (const element of document.querySelectorAll('[src]')) {
-    const url = dictionaryResourceUrl(id, element.getAttribute('src') ?? '')
+    const url = resourceUrl(element.getAttribute('src') ?? '')
     if (url && ['IMG', 'AUDIO', 'SOURCE'].includes(element.tagName)) element.setAttribute('src', url)
     else element.removeAttribute('src')
   }
@@ -55,7 +59,7 @@ export async function dictionaryDocument(html: string, id: string, signal: Abort
       try { anchor.dataset.dictionaryEntry = decodeURIComponent(href.replace(/^(entry|bword):\/\//i, '')).slice(0, 100) } catch { /* Invalid encoded entry links are inert. */ }
       anchor.setAttribute('href', '#')
     } else if (/^sound:\/\//i.test(href)) {
-      const url = dictionaryResourceUrl(id, href.replace(/^sound:\/\//i, ''))
+      const url = resourceUrl(href.replace(/^sound:\/\//i, ''))
       if (url) {
         anchor.dataset.soundSrc = url
         anchor.setAttribute('href', '#')
@@ -70,8 +74,8 @@ export async function dictionaryDocument(html: string, id: string, signal: Abort
     anchor.removeAttribute('target')
   }
   for (const audio of document.querySelectorAll('audio')) { audio.controls = true; audio.preload = 'none'; audio.removeAttribute('autoplay') }
-  const resourcePrefix = id ? `${location.origin}${BASE_URL}/dictionaries/${encodeURIComponent(id)}/resource` : null
-  const csp = resourcePrefix
+  const resourcePrefix = nativeCSS ? 'dict-resource:' : `${location.origin}${BASE_URL}/dictionaries/${encodeURIComponent(id)}/resource`
+  const csp = id
     ? `default-src 'none'; img-src ${resourcePrefix}; media-src ${resourcePrefix}; font-src ${resourcePrefix}; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'`
     : `default-src 'none'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'`
   const meta = document.createElement('meta')
