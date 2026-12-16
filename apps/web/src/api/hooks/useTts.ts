@@ -68,13 +68,36 @@ export function useCreateTtsService() {
 export function useUpdateTtsService() {
   const queryClient = useQueryClient()
   const accountId = useAuthStore((state) => state.user?.id ?? null)
+  const listKey = ttsServicesKey(accountId)
+  const mutationKey = [...listKey, 'update'] as const
   return useMutation({
-    mutationKey: [...ttsServicesKey(accountId), 'update'],
+    mutationKey,
+    onMutate: async ({ id, body }: { id: string; body: TtsServiceUpdateReq }) => {
+      if (body.enabled === undefined || !accountId || useAuthStore.getState().user?.id !== accountId) return undefined
+      const previousEnabled = queryClient.getQueryData<{ data: TtsServiceRes[] }>(listKey)?.data.find((service) => service.id === id)?.enabled
+      if (previousEnabled === undefined) return undefined
+      const apply = () => queryClient.setQueryData<{ data: TtsServiceRes[] }>(listKey, (prev) =>
+        prev ? { data: prev.data.map((service) => service.id === id ? { ...service, enabled: body.enabled! } : service) } : prev,
+      )
+      apply()
+      await queryClient.cancelQueries({ queryKey: listKey })
+      apply()
+      return { accountId, id, previousEnabled }
+    },
     mutationFn: ({ id, body }: { id: string; body: TtsServiceUpdateReq }) => requestForTtsAccount(accountId, () => apiPut<{ data: TtsServiceRes }>(`/tts/services/${id}`, body)),
-    onSuccess: () => {
+    onError: (_error, _vars, context) => {
+      if (!context || useAuthStore.getState().user?.id !== context.accountId) return
+      const key = ttsServicesKey(context.accountId)
+      queryClient.setQueryData<{ data: TtsServiceRes[] }>(key, (prev) =>
+        prev ? { data: prev.data.map((service) => service.id === context.id ? { ...service, enabled: context.previousEnabled } : service) } : prev,
+      )
+    },
+    onSettled: () => {
       if (useAuthStore.getState().user?.id !== accountId) return
-      void queryClient.invalidateQueries({ queryKey: ttsServicesKey(accountId) })
-      void queryClient.invalidateQueries({ queryKey: ['tts', 'voices', 'account', accountId] })
+      if (queryClient.isMutating({ mutationKey }) <= 1) {
+        void queryClient.invalidateQueries({ queryKey: listKey })
+        void queryClient.invalidateQueries({ queryKey: ['tts', 'voices', 'account', accountId] })
+      }
     },
   })
 }

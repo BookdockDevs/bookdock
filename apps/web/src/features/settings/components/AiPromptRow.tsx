@@ -14,6 +14,7 @@ import { DragHandleIcon, EditIcon, TrashIcon } from './row-icons'
 interface AiPromptRowProps {
   prompt: AiPromptTemplate
   disabled: boolean
+  toggling?: boolean
   sorting: boolean
   selectable?: boolean
   selected?: boolean
@@ -26,6 +27,7 @@ interface AiPromptRowProps {
 export default function AiPromptRow({
   prompt,
   disabled,
+  toggling = false,
   sorting,
   selectable = false,
   selected = false,
@@ -89,7 +91,14 @@ export default function AiPromptRow({
             {prompt.builtIn ? _('settings.aiPromptBuiltIn') : _('settings.aiPromptCustom')}
           </Badge>
           <div className="flex shrink-0 items-center gap-1">
-            <Toggle checked={prompt.enabled} onChange={onToggle} disabled={disabled} ariaLabel={prompt.name} />
+            <Toggle
+              checked={prompt.enabled}
+              onChange={onToggle}
+              disabled={disabled || toggling}
+              busy={toggling}
+              dimOnDisabled={disabled}
+              ariaLabel={prompt.name}
+            />
           </div>
         </>
       )}

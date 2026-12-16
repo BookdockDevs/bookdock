@@ -97,6 +97,7 @@ export default function TtsSettingsSection({ id }: { id?: string }) {
   const providers = providersData?.data ?? FALLBACK_PROVIDERS
   const create = useCreateTtsService()
   const update = useUpdateTtsService()
+  const toggleUpdate = useUpdateTtsService()
   const remove = useDeleteTtsService()
   const reorder = useReorderTtsServices()
   const test = useTestTtsService()
@@ -105,6 +106,7 @@ export default function TtsSettingsSection({ id }: { id?: string }) {
   const { open: menuOpen, anchor: menuAnchor, menuRef, btnRef: menuBtnRef, close: closeMenu, toggleFromButton } = useMenuAnchor()
   const [editing, setEditing] = useState(false)
   const [draftIds, setDraftIds] = useState<string[] | null>(null)
+  const [pendingToggleIds, setPendingToggleIds] = useState<string[]>([])
   const [pendingDelete, setPendingDelete] = useState<TtsServiceRes | null>(null)
   const [stateAccountId, setStateAccountId] = useState(user?.id ?? null)
   const ownsState = stateAccountId === (user?.id ?? null)
@@ -115,6 +117,7 @@ export default function TtsSettingsSection({ id }: { id?: string }) {
     setPendingDelete(null)
     setEditing(false)
     setDraftIds(null)
+    setPendingToggleIds([])
     setStateAccountId(user?.id ?? null)
   }, [ownsState, user?.id])
   const savedServices = useMemo(() => servicesData?.data ?? [], [servicesData])
@@ -141,8 +144,15 @@ export default function TtsSettingsSection({ id }: { id?: string }) {
   }
 
   function toggleEnabled(service: TtsServiceRes, enabled: boolean) {
-    if (!ownsSession()) return
-    update.mutate({ id: service.id, body: { enabled } }, { onError: showError })
+    if (!ownsSession() || busy || pendingToggleIds.includes(service.id)) return
+    setPendingToggleIds((prev) => (prev.includes(service.id) ? prev : [...prev, service.id]))
+    toggleUpdate.mutate(
+      { id: service.id, body: { enabled } },
+      {
+        onError: showError,
+        onSettled: () => setPendingToggleIds((prev) => prev.filter((id) => id !== service.id)),
+      },
+    )
   }
 
   function save() {
@@ -331,6 +341,7 @@ export default function TtsSettingsSection({ id }: { id?: string }) {
                     service={service}
                     editing={editing}
                     disabled={busy}
+                    toggling={pendingToggleIds.includes(service.id)}
                     onToggle={(enabled) => toggleEnabled(service, enabled)}
                     canEdit={service.mine}
                     onEdit={() => openEdit(service)}

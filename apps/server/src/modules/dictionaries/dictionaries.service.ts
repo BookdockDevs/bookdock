@@ -8,9 +8,13 @@ import { decodeHTML } from 'entities'
 import {
   DICTIONARY_MAX_FILES,
   DICTIONARY_MAX_UPLOAD_BYTES,
+  dictionaryRulePresets,
   type DictionaryItem,
+  type DictionaryLibrary,
   type DictionaryList,
   type DictionaryLookupResult,
+  type DictionaryRule,
+  type DictionaryRuleFile,
   type DictionaryScope,
   type DictionaryUpdateReq,
 } from '@bookdock/shared'
@@ -20,22 +24,36 @@ import { settings } from '../../db/schema'
 import { createId } from '../../lib/id'
 import { dictionaryDirectory, readDictionary, releaseDictionaryReader } from '../../lib/mdict-reader'
 import { AppError } from '../../middleware/error'
+import { executeRule } from './dictionary-rule'
 
-interface StoredDictionary {
+interface StoredBase {
   id: string
   name: string
-  fileNames: string[]
-  size: number
   enabled: boolean
   createdAt: number
   scope: DictionaryScope
+}
+
+interface StoredMdx extends StoredBase {
+  rule?: never
+  fileNames: string[]
+  size: number
   hash: string
   mdx: string
   mdds: string[]
   cssFiles?: string[]
 }
 
+interface StoredRule extends StoredBase {
+  rule: DictionaryRule
+  revision: string
+  presetId?: string
+}
+
+type StoredDictionary = StoredMdx | StoredRule
+
 interface UserDictionaryOverride {
+  revision?: string
   enabled?: boolean
   name?: string
 }
@@ -45,6 +63,7 @@ interface Manifest {
   lastUsedId: string | null
   overrides?: Record<string, UserDictionaryOverride>
   order?: string[]
+  presetsSeeded?: boolean
 }
 
 function manifest(userId: string): Manifest {
@@ -55,6 +74,37 @@ function manifest(userId: string): Manifest {
 function save(userId: string, value: Manifest) {
   getDb().insert(settings).values({ id: createId('setting'), userId, key: 'dictionaries', value })
     .onConflictDoUpdate({ target: [settings.userId, settings.key], set: { value } }).run()
+}
+
+function makePresetRule(preset: (typeof dictionaryRulePresets)[number], createdAt: number): StoredRule {
+  return {
+    id: createId('dict'),
+    name: preset.file.name,
+    rule: preset.file.rule,
+    revision: createId(),
+    presetId: preset.id,
+    enabled: false,
+    scope: 'user',
+    createdAt,
+  }
+}
+
+function ensurePresetsSeeded(userId: string): Manifest {
+  const current = manifest(userId)
+  if (current.presetsSeeded) return current
+  const existingPresetIds = new Set(current.items.flatMap((entry) => (entry.rule && entry.presetId ? [entry.presetId] : [])))
+  const now = Date.now()
+  const seeded = dictionaryRulePresets
+    .filter((preset) => !existingPresetIds.has(preset.id))
+    .map((preset, index) => makePresetRule(preset, now + index))
+  const next: Manifest = { ...current, items: [...current.items, ...seeded], presetsSeeded: true }
+  save(userId, next)
+  return next
+}
+
+function hasMissingPresets(items: StoredDictionary[]): boolean {
+  const present = new Set(items.flatMap((entry) => (entry.rule && entry.presetId ? [entry.presetId] : [])))
+  return dictionaryRulePresets.some((preset) => !present.has(preset.id))
 }
 
 function allInstanceDictionaries(): { item: StoredDictionary; ownerUserId: string }[] {
@@ -71,17 +121,18 @@ function allInstanceDictionaries(): { item: StoredDictionary; ownerUserId: strin
   return result
 }
 
+function effectiveEnabled(item: StoredDictionary, override?: UserDictionaryOverride) {
+  if (item.rule && item.rule.kind === 'online') return override?.enabled === true && override.revision === item.revision
+  return override?.enabled ?? item.enabled
+}
+
 function toView(item: StoredDictionary, mine: boolean, name = item.name, enabled = item.enabled): DictionaryItem {
-  return {
-    id: item.id,
-    name,
-    fileNames: item.fileNames,
-    size: item.size,
-    enabled,
-    createdAt: item.createdAt,
-    scope: item.scope ?? 'user',
-    mine,
-  }
+  const base = { id: item.id, name, enabled, createdAt: item.createdAt, scope: item.scope ?? 'user', mine }
+  if (!item.rule) return { ...base, kind: 'mdx', fileNames: item.fileNames, size: item.size }
+  const summary = { ...base, fileNames: [], size: 0, revision: item.revision, ...(item.presetId ? { presetId: item.presetId } : {}) }
+  return item.rule.kind === 'online'
+    ? { ...summary, kind: 'online', domain: new URL(item.rule.request.url).hostname, extractMode: item.rule.extract.mode }
+    : { ...summary, kind: 'external', domain: new URL(item.rule.url).hostname, linkTemplate: !mine && enabled ? item.rule.url : undefined }
 }
 
 function resolveDictionary(userId: string | null, id: string, enabledOnly = false): { item: StoredDictionary; directoryUserId: string } {
@@ -97,15 +148,8 @@ function resolveDictionary(userId: string | null, id: string, enabledOnly = fals
   const instances = allInstanceDictionaries()
   const instanceEntry = instances.find((entry) => entry.item.id === id)
   if (instanceEntry) {
-    if (enabledOnly) {
-      let isEnabled = instanceEntry.item.enabled
-      if (userId) {
-        const userManifest = manifest(userId)
-        if (userManifest.overrides?.[id]?.enabled !== undefined) {
-          isEnabled = userManifest.overrides[id].enabled!
-        }
-      }
-      if (!isEnabled) throw new AppError('DICTIONARY_NOT_FOUND', 'Dictionary not found')
+    if (enabledOnly && !effectiveEnabled(instanceEntry.item, userId ? manifest(userId).overrides?.[id] : undefined)) {
+      throw new AppError('DICTIONARY_NOT_FOUND')
     }
     return { item: instanceEntry.item, directoryUserId: instanceEntry.ownerUserId }
   }
@@ -113,7 +157,7 @@ function resolveDictionary(userId: string | null, id: string, enabledOnly = fals
   throw new AppError('DICTIONARY_NOT_FOUND', 'Dictionary not found')
 }
 
-function jobPaths(directoryUserId: string, item: StoredDictionary) {
+function jobPaths(directoryUserId: string, item: StoredMdx) {
   const directory = dictionaryDirectory(directoryUserId, item.id)
   return { mdx: path.join(directory, item.mdx), mdds: item.mdds.map((file) => path.join(directory, file)) }
 }
@@ -127,7 +171,7 @@ export function listDictionaries(userId: string | null): DictionaryList {
     }
   }
 
-  const userManifest = manifest(userId)
+  const userManifest = ensurePresetsSeeded(userId)
   const itemsMap = new Map<string, DictionaryItem>()
 
   for (const item of userManifest.items) {
@@ -140,8 +184,8 @@ export function listDictionaries(userId: string | null): DictionaryList {
     const isMine = entry.ownerUserId === userId
     const override = userManifest.overrides?.[entry.item.id]
     const effectiveName = override?.name?.trim() || entry.item.name
-    const effectiveEnabled = override?.enabled !== undefined ? override.enabled : entry.item.enabled
-    itemsMap.set(entry.item.id, toView(entry.item, isMine, effectiveName, effectiveEnabled))
+    const enabled = isMine ? entry.item.enabled : effectiveEnabled(entry.item, override)
+    itemsMap.set(entry.item.id, toView(entry.item, isMine, effectiveName, enabled))
   }
 
   let items = Array.from(itemsMap.values())
@@ -154,7 +198,7 @@ export function listDictionaries(userId: string | null): DictionaryList {
     })
   }
 
-  return { items, lastUsedId: userManifest.lastUsedId }
+  return { items, lastUsedId: userManifest.lastUsedId, restoreAvailable: hasMissingPresets(userManifest.items) }
 }
 
 export async function importDictionary(userId: string, files: File[]): Promise<DictionaryItem> {
@@ -199,7 +243,7 @@ export async function importDictionary(userId: string, files: File[]): Promise<D
       }
       await fs.writeFile(path.join(directory, filename), bytes)
     }
-    const item: StoredDictionary = {
+    const item: StoredMdx = {
       id,
       name: name.slice(0, 200),
       size,
@@ -212,14 +256,14 @@ export async function importDictionary(userId: string, files: File[]): Promise<D
       mdds: mdds.map((_file, index) => `${index + 1}.mdd`),
       cssFiles: cssFiles.map((file) => path.basename(file.name)),
     }
-    const duplicate = manifest(userId).items.find((entry) => entry.hash === item.hash)
+    const duplicate = manifest(userId).items.find((entry) => !entry.rule && entry.hash === item.hash)
     if (duplicate) {
       await fs.rm(directory, { recursive: true, force: true })
       return toView(duplicate, true)
     }
     await readDictionary({ ...jobPaths(userId, item), kind: 'validate' })
     const current = manifest(userId)
-    const existing = current.items.find((entry) => entry.hash === item.hash)
+    const existing = current.items.find((entry) => !entry.rule && entry.hash === item.hash)
     if (existing) {
       await releaseDictionaryReader(directory)
       await fs.rm(directory, { recursive: true, force: true })
@@ -232,6 +276,61 @@ export async function importDictionary(userId: string, files: File[]): Promise<D
     await fs.rm(directory, { recursive: true, force: true })
     throw error
   }
+}
+
+export function importRules(userId: string, files: DictionaryRuleFile[]) {
+  const current = manifest(userId)
+  const items = files.map(({ name, rule }): StoredRule => ({
+    id: createId('dict'), name, rule, revision: createId(), enabled: false, scope: 'user', createdAt: Date.now(),
+  }))
+  save(userId, { ...current, items: [...current.items, ...items] })
+  return items.map((item) => toView(item, true))
+}
+
+function ruleFile(item: StoredRule): DictionaryRuleFile {
+  return { version: 1, name: item.name, rule: item.rule }
+}
+
+export function restoreDictionaryPresets(userId: string): DictionaryList {
+  const current = ensurePresetsSeeded(userId)
+  const present = new Set(current.items.flatMap((entry) => (entry.rule && entry.presetId ? [entry.presetId] : [])))
+  const now = Date.now()
+  const missing = dictionaryRulePresets
+    .filter((preset) => !present.has(preset.id))
+    .map((preset, index) => makePresetRule(preset, now + index))
+  if (missing.length > 0) {
+    save(userId, { ...current, items: [...current.items, ...missing], presetsSeeded: true })
+  }
+  return listDictionaries(userId)
+}
+
+export function dictionaryLibrary(userId: string): DictionaryLibrary {
+  const list = listDictionaries(userId)
+  const rules: DictionaryLibrary['rules'] = {}
+  for (const item of manifest(userId).items) {
+    if (item.rule) rules[item.id] = { ...ruleFile(item), revision: item.revision }
+  }
+  return { ...list, rules }
+}
+
+export function getRule(userId: string, id: string) {
+  const item = manifest(userId).items.find((entry) => entry.id === id)
+  if (!item?.rule) throw new AppError('DICTIONARY_NOT_FOUND')
+  return { ...ruleFile(item), revision: item.revision }
+}
+
+export async function lookupRule(userId: string, id: string, revision: string, word: string, signal?: AbortSignal) {
+  function currentRule() {
+    const { item } = resolveDictionary(userId, id, true)
+    if (!item.rule) throw new AppError('DICTIONARY_NOT_FOUND')
+    if (item.revision !== revision) throw new AppError('DICTIONARY_CHANGED')
+    return item.rule
+  }
+  const result = await executeRule(userId, currentRule(), word, signal)
+  // Recheck access after network I/O before changing the reader's preference.
+  currentRule()
+  if (!signal?.aborted) save(userId, { ...manifest(userId), lastUsedId: id })
+  return result
 }
 
 export function updateDictionary(
@@ -249,6 +348,16 @@ export function updateDictionary(
   const personal = userManifest.items.find((item) => item.id === id)
 
   if (personal) {
+    if (input.rule || (input.enabled && personal.rule?.kind === 'online')) {
+      if (!personal.rule || (input.rule && input.rule.kind !== personal.rule.kind)) throw new AppError('VALIDATION_ERROR')
+      if (input.revision !== personal.revision) throw new AppError('DICTIONARY_CHANGED')
+      if (input.rule) {
+        if (input.enabled) throw new AppError('VALIDATION_ERROR', 'Enable the saved revision separately')
+        personal.rule = input.rule
+        personal.revision = createId()
+        personal.enabled = false
+      }
+    }
     if (input.scope !== undefined && input.scope !== personal.scope) {
       if (userRole !== 'owner') throw new AppError('FORBIDDEN', 'Owner only')
       personal.scope = input.scope
@@ -269,6 +378,10 @@ export function updateDictionary(
   const instanceEntry = instances.find((entry) => entry.item.id === id)
   if (!instanceEntry) throw new AppError('DICTIONARY_NOT_FOUND', 'Dictionary not found')
 
+  if (input.rule) throw new AppError('FORBIDDEN')
+  if (input.enabled && instanceEntry.item.rule && instanceEntry.item.rule.kind === 'online' && input.revision !== instanceEntry.item.revision) {
+    throw new AppError('DICTIONARY_CHANGED')
+  }
   if (input.scope !== undefined && input.scope !== instanceEntry.item.scope) {
     if (userRole !== 'owner') throw new AppError('FORBIDDEN', 'Owner only')
     const ownerManifest = manifest(instanceEntry.ownerUserId)
@@ -279,17 +392,7 @@ export function updateDictionary(
     }
   }
 
-  if (instanceEntry.ownerUserId === userId && input.name !== undefined) {
-    const trimmed = input.name.trim().slice(0, 100)
-    if (!trimmed) throw new AppError('VALIDATION_ERROR', 'Name cannot be empty')
-    instanceEntry.item.name = trimmed
-    const ownerManifest = manifest(userId)
-    const ownerItem = ownerManifest.items.find((item) => item.id === id)
-    if (ownerItem) {
-      ownerItem.name = trimmed
-      save(userId, ownerManifest)
-    }
-  } else if (input.name !== undefined || input.enabled !== undefined) {
+  if (input.name !== undefined || input.enabled !== undefined) {
     const prev = userManifest.overrides?.[id] ?? {}
     const updated: UserDictionaryOverride = { ...prev }
     if (input.name !== undefined) {
@@ -299,6 +402,7 @@ export function updateDictionary(
     }
     if (input.enabled !== undefined) {
       updated.enabled = input.enabled
+      if (instanceEntry.item.rule) updated.revision = instanceEntry.item.revision
     }
     userManifest.overrides = { ...userManifest.overrides, [id]: updated }
     save(userId, userManifest)
@@ -337,6 +441,7 @@ export async function deleteDictionary(
     userManifest.items = userManifest.items.filter((item) => item.id !== id)
     if (userManifest.lastUsedId === id) userManifest.lastUsedId = null
     save(userId, userManifest)
+    if (personal.rule) return
     const directory = dictionaryDirectory(userId, id)
     await releaseDictionaryReader(directory)
     await fs.rm(directory, { recursive: true, force: true })
@@ -356,6 +461,7 @@ export async function deleteDictionary(
   if (ownerManifest.lastUsedId === id) ownerManifest.lastUsedId = null
   save(instanceEntry.ownerUserId, ownerManifest)
 
+  if (instanceEntry.item.rule) return
   const directory = dictionaryDirectory(instanceEntry.ownerUserId, id)
   await releaseDictionaryReader(directory)
   await fs.rm(directory, { recursive: true, force: true })
@@ -382,6 +488,7 @@ export function dictionaryCandidates(value: string) {
 
 export async function lookupDictionary(userId: string | null, id: string, word: string): Promise<DictionaryLookupResult> {
   const { item, directoryUserId } = resolveDictionary(userId, id, true)
+  if (item.rule) throw new AppError('DICTIONARY_NOT_FOUND')
   const result = await readDictionary({ ...jobPaths(directoryUserId, item), kind: 'lookup', candidates: dictionaryCandidates(word) })
   if (userId) {
     const current = manifest(userId)
@@ -400,6 +507,7 @@ export async function lookupDictionary(userId: string | null, id: string, word: 
 
 export async function dictionaryResource(userId: string | null, id: string, key: string) {
   const { item, directoryUserId } = resolveDictionary(userId, id, true)
+  if (item.rule) throw new AppError('DICTIONARY_NOT_FOUND')
   if (!key || key.length > 1024 || [...key].some((char) => char.charCodeAt(0) < 32) || /(^|[\\/])\.\.([\\/]|$)/.test(key) || /^[a-z][a-z\d+.-]*:/i.test(key)) throw new AppError('DICTIONARY_NOT_FOUND')
   const types: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.css': 'text/css', '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf' }
   const type = types[path.extname(key).toLowerCase()]
@@ -422,11 +530,12 @@ export async function dictionaryResource(userId: string | null, id: string, key:
   throw new AppError('DICTIONARY_NOT_FOUND')
 }
 
-export function getDictionaryExportFiles(userId: string, id: string): {
-  name: string
-  files: { fileName: string; filePath: string }[]
-} {
+export function getDictionaryExportFiles(userId: string, id: string) {
   const { item, directoryUserId } = resolveDictionary(userId, id, false)
+  if (item.rule) {
+    if (directoryUserId !== userId) throw new AppError('FORBIDDEN')
+    return { name: item.name, json: JSON.stringify(ruleFile(item), null, 2) }
+  }
   const directory = dictionaryDirectory(directoryUserId, item.id)
   const diskEntries: { diskName: string; exportName: string }[] = [
     { diskName: item.mdx, exportName: path.basename(item.fileNames[0] ?? item.mdx) },

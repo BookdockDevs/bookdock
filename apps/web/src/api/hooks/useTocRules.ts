@@ -1,94 +1,116 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 
-import type { RuleBatchDeleteReq, BookDetailRes, CatalogBook, ReTocReq, TocPreviewReq, TocPreviewRes, TocRuleCreateReq, TocRuleImportReq, TocRuleListRes, TocRuleRes, TocRuleUpdateReq } from '@bookdock/shared'
+import type { RuleBatchDeleteReq, BookDetailRes, CatalogBook, ReTocReq, TocPreviewReq, TocPreviewRes, TocRuleCreateReq, TocRuleImportReq, TocRuleRes, TocRuleUpdateReq } from '@bookdock/shared'
 
-import { getAuthSessionRevision } from '@/stores/auth.store'
-import { apiGet, apiPost, apiPut } from '../client'
+import { DEVICE_VAULT_SCOPE } from '@/features/local-library/catalog'
+import { deviceTocChanges, restorePresets } from '@/features/local-library/device-rules'
+import { localLibraryRepository as repository } from '@/features/local-library/repository'
+import { useLocalCatalog } from '@/features/reading-data/catalog-source-context'
+import { accountRules, ruleSession, type RuleList } from '@/features/reading-data/rule-library'
+import { useAuthStore } from '@/stores/auth.store'
+import { apiPost, apiPut } from '../client'
 
-const TOC_RULES_KEY = ['toc-rules'] as const
-
-type TocRulesCache = TocRuleListRes
-
-function snapshotTocRules(queryClient: QueryClient) {
-  return queryClient.getQueryData<TocRulesCache>(TOC_RULES_KEY)
+function useTocSource() {
+  const account = useAuthStore((s) => s.user?.id)
+  const vault = useLocalCatalog()?.scope.vaultId ?? DEVICE_VAULT_SCOPE.vaultId
+  return { account, vault, key: ['toc-rules', account ?? null, account ? null : vault] }
 }
 
 export function useTocRules(enabled = true) {
-  const epoch = getAuthSessionRevision()
-  return useQuery({
-    queryKey: TOC_RULES_KEY,
-    enabled,
-    queryFn: async () => {
-      if (getAuthSessionRevision() !== epoch) throw new DOMException('TOC rule account changed', 'AbortError')
-      const result = await apiGet<TocRuleListRes>('/toc-rules')
-      if (getAuthSessionRevision() !== epoch) throw new DOMException('TOC rule account changed', 'AbortError')
+  const { account, vault, key } = useTocSource()
+  return useQuery<RuleList<'toc-rules'>>({
+    queryKey: key, enabled, networkMode: 'always', retry: false, refetchOnReconnect: 'always',
+    queryFn: ({ signal }) => account ? accountRules('toc-rules', account, signal) : repository.readTocRules(vault),
+  })
+}
+
+function useRuleChange<T, R>(device: (vault: string, input: T) => Promise<R>, remote: (input: T) => Promise<R>) {
+  const queryClient = useQueryClient()
+  const { account, vault, key } = useTocSource()
+  const session = ruleSession()
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: async (input: T) => {
+      session.check()
+      if (!account) return device(vault, input)
+      if (queryClient.getQueryData<RuleList<'toc-rules'>>(key)?.readOnly) throw new Error('Offline rules are read-only')
+      const result = await remote(input)
+      session.check()
+      await repository.ruleSnapshot(account, 'toc-rules', null).catch(() => {})
       return result
     },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: key }),
   })
 }
 
 export function useCreateTocRule() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (body: TocRuleCreateReq) => apiPost<{ data: TocRuleRes }>('/toc-rules', body),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: TOC_RULES_KEY })
-    },
-  })
+  return useRuleChange((vault, body: TocRuleCreateReq) => repository.changeTocRules(vault, deviceTocChanges.create(body)),
+    (body) => apiPost<{ data: TocRuleRes }>('/toc-rules', body))
 }
 
 export function useUpdateTocRule() {
   const queryClient = useQueryClient()
+  const { account, vault, key } = useTocSource()
+  const session = ruleSession()
+  const mutationKey = ['toc-rules-update', ...key] as const
   return useMutation({
-    mutationFn: ({ id, body }: { id: string; body: TocRuleUpdateReq }) =>
-      apiPut<{ data: TocRuleRes }>(`/toc-rules/${id}`, body),
-    onMutate: async ({ id, body }) => {
-      const previous = snapshotTocRules(queryClient)
-      const applyOptimisticPatch = () => queryClient.setQueryData<TocRulesCache>(TOC_RULES_KEY, (old) =>
-        old ? { ...old, data: old.data.map((rule) => rule.id === id ? { ...rule, ...body } : rule) } : old,
+    mutationKey,
+    networkMode: 'always',
+    onMutate: async ({ id, body }: { id: string; body: TocRuleUpdateReq }) => {
+      if (body.enabled === undefined) return undefined
+      const current = queryClient.getQueryData<RuleList<'toc-rules'>>(key)
+      if (!current || current.readOnly) return undefined
+      const previousEnabled = current.data.find((rule) => rule.id === id)?.enabled
+      if (previousEnabled === undefined) return undefined
+      const apply = () => queryClient.setQueryData<RuleList<'toc-rules'>>(key, (prev) =>
+        prev ? { ...prev, data: prev.data.map((rule) => rule.id === id ? { ...rule, enabled: body.enabled! } : rule) } : prev,
       )
-      applyOptimisticPatch()
-      await queryClient.cancelQueries({ queryKey: TOC_RULES_KEY })
-      applyOptimisticPatch()
-      return { previous }
+      apply()
+      await queryClient.cancelQueries({ queryKey: key })
+      apply()
+      return { id, previousEnabled }
     },
-    onError: (_error, _variables, context) => {
-      if (context?.previous) queryClient.setQueryData(TOC_RULES_KEY, context.previous)
+    mutationFn: async ({ id, body }: { id: string; body: TocRuleUpdateReq }) => {
+      session.check()
+      if (!account) return repository.changeTocRules(vault, deviceTocChanges.update(id, body))
+      if (queryClient.getQueryData<RuleList<'toc-rules'>>(key)?.readOnly) throw new Error('Offline rules are read-only')
+      const result = await apiPut<{ data: TocRuleRes }>('/toc-rules/' + id, body)
+      session.check()
+      await repository.ruleSnapshot(account, 'toc-rules', null).catch(() => {})
+      return result
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: TOC_RULES_KEY })
+    onError: (_error, _vars, context) => {
+      if (!context) return
+      queryClient.setQueryData<RuleList<'toc-rules'>>(key, (prev) =>
+        prev ? { ...prev, data: prev.data.map((rule) => rule.id === context.id ? { ...rule, enabled: context.previousEnabled } : rule) } : prev,
+      )
+    },
+    onSettled: () => {
+      if (queryClient.isMutating({ mutationKey }) <= 1) {
+        void queryClient.invalidateQueries({ queryKey: key })
+      }
     },
   })
 }
 
 export function useReorderTocRules() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (tocRuleIds: string[]) => apiPut<{ data: TocRuleRes[] }>('/toc-rules/reorder', { tocRuleIds }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: TOC_RULES_KEY })
-    },
-  })
+  return useRuleChange((vault, ids: string[]) => repository.changeTocRules(vault, deviceTocChanges.reorder(ids)),
+    (tocRuleIds) => apiPut<{ data: TocRuleRes[] }>('/toc-rules/reorder', { tocRuleIds }))
 }
 
 export function useSeedTocRules() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: () => apiPost<{ data: TocRuleRes[] }>('/toc-rules/seed'),
-    onSuccess: () => {
-      return queryClient.invalidateQueries({ queryKey: TOC_RULES_KEY })
-    },
-  })
+  return useRuleChange((vault, _input: void) => repository.changeTocRules(vault, restorePresets),
+    () => apiPost<{ data: TocRuleRes[] }>('/toc-rules/seed'))
 }
 
 export function useImportTocRules() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (body: TocRuleImportReq) => apiPost<{ data: TocRuleRes[] }>('/toc-rules/import', body),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: TOC_RULES_KEY })
-    },
-  })
+  return useRuleChange((vault, body: TocRuleImportReq) => repository.changeTocRules(vault, deviceTocChanges.import(body)),
+    (body) => apiPost<{ data: TocRuleRes[] }>('/toc-rules/import', body))
+}
+
+export function useDeleteTocRules() {
+  return useRuleChange((vault, body: RuleBatchDeleteReq) => repository.changeTocRules(vault, deviceTocChanges.delete(body.ruleIds)),
+    (body) => apiPost<{ data: null }>('/toc-rules/batch-delete', body))
 }
 
 /** Content target for TOC/append operations: a private book, or a city version. */
@@ -165,15 +187,5 @@ export function useTocPreview(
     },
     enabled: options?.enabled !== false && Boolean(target),
     staleTime: 60 * 1000,
-  })
-}
-
-export function useDeleteTocRules() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (body: RuleBatchDeleteReq) => apiPost<{ data: null }>('/toc-rules/batch-delete', body),
-    onSuccess: () => {
-      return queryClient.invalidateQueries({ queryKey: TOC_RULES_KEY })
-    },
   })
 }

@@ -35,7 +35,9 @@ export default function TocRulesSettingsSection() {
   const serverRules = data?.data ?? EMPTY_RULES
   // The restore button only appears when a built-in preset is actually missing.
   const restoreAvailable = data?.restoreAvailable ?? false
-  const [sorting, setSorting] = useState(false)
+  const readOnly = data?.readOnly === true
+  const [editRequested, setSorting] = useState(false)
+  const sorting = editRequested && !readOnly
   const [draftIds, setDraftIds] = useState<string[] | null>(null)
   const rulesById = new Map(serverRules.map((rule) => [rule.id, rule]))
   const draftIdSet = new Set(draftIds)
@@ -44,6 +46,7 @@ export default function TocRulesSettingsSection() {
       ...serverRules.filter((rule) => !draftIdSet.has(rule.id))]
     : serverRules
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [pendingToggleIds, setPendingToggleIds] = useState<string[]>([])
   const [pendingExport, setPendingExport] = useState<TocRuleRes[] | null>(null)
   const selectedRules = rules.filter((rule) => selectedIds.includes(rule.id))
   // Published rules from another account run here (and can be switched off or
@@ -58,12 +61,20 @@ export default function TocRulesSettingsSection() {
   const [editor, setEditor] = useState<{ open: boolean; initial: TocRuleRes | null }>({ open: false, initial: null })
   const [pendingDelete, setPendingDelete] = useState<TocRuleRes[] | null>(null)
   const [importOpen, setImportOpen] = useState(false)
-  const busy = updateRule.isPending || deleteRule.isPending || reorderRules.isPending || seedRules.isPending
+  const busy = readOnly || deleteRule.isPending || reorderRules.isPending || seedRules.isPending
   const showError = (error: unknown) => notify.error(getUserErrorNotification(error, 'settings.tocRuleOperationFailed'))
   const listReady = !rulesQuery.isError && (!rulesQuery.isPending || data)
 
   function onToggle(rule: TocRuleRes) {
-    updateRule.mutate({ id: rule.id, body: { enabled: !rule.enabled } }, { onError: showError })
+    if (busy || !listReady || pendingToggleIds.includes(rule.id)) return
+    setPendingToggleIds((prev) => (prev.includes(rule.id) ? prev : [...prev, rule.id]))
+    updateRule.mutate(
+      { id: rule.id, body: { enabled: !rule.enabled } },
+      {
+        onError: showError,
+        onSettled: () => setPendingToggleIds((prev) => prev.filter((id) => id !== rule.id)),
+      },
+    )
   }
 
   function confirmDelete() {
@@ -166,7 +177,7 @@ export default function TocRulesSettingsSection() {
               </button>
               <button
                 type="button"
-                disabled={busy || !listReady || serverRules.length === 0}
+                disabled={(!readOnly && busy) || !listReady || serverRules.length === 0}
                 onClick={() => requestExportRules(serverRules)}
                 className="flex h-8 w-8 items-center justify-center rounded-lg text-stone-400 transition-colors hover:bg-stone-100 hover:text-stone-700 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-stone-800 dark:hover:text-stone-200"
                 aria-label={_('settings.tocExportAll')}
@@ -210,6 +221,11 @@ export default function TocRulesSettingsSection() {
           </div>
         }
       >
+      {readOnly && (
+        <p role="status" className="mt-3 mb-1 rounded-xl bg-stone-100/80 px-3 py-2 text-xs text-stone-500 dark:bg-stone-800/80 dark:text-stone-400">
+          {_('settings.rulesOffline')}
+        </p>
+      )}
       {sorting && (
         <RuleSelectAllBar
           disabled={busy || !listReady || ownRules.length === 0}
@@ -244,6 +260,7 @@ export default function TocRulesSettingsSection() {
                   key={rule.id}
                   rule={rule}
                   disabled={busy || !listReady}
+                  toggling={pendingToggleIds.includes(rule.id)}
                   sorting={sorting}
                   onToggle={() => onToggle(rule)}
                   onEdit={() => setEditor({ open: true, initial: rule })}
@@ -260,7 +277,7 @@ export default function TocRulesSettingsSection() {
       )}
       </SettingsCard>
 
-      {pendingDelete && (
+      {!readOnly && pendingDelete && (
         <ConfirmDialog
           title={_('settings.confirmDeleteTitle')}
           message={<>
@@ -287,9 +304,9 @@ export default function TocRulesSettingsSection() {
         />
       )}
 
-      {editor.open && <TocRuleEditor initial={editor.initial} onClose={() => setEditor({ open: false, initial: null })} />}
+      {!readOnly && editor.open && <TocRuleEditor initial={editor.initial} onClose={() => setEditor({ open: false, initial: null })} />}
 
-      {importOpen && (
+      {!readOnly && importOpen && (
         <TocRuleImportDialog
           // Only our own names can conflict: a published rule keeps its name
           // with the publisher, and the server compares against the caller.

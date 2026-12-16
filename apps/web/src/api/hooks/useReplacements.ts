@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tansta
 
 import type { ClientBookRef, ClientDataScope, RuleBatchDeleteReq, TextReplacementRes, ReplacementCreateReq, ReplacementImportReq, ReplacementOverrideReq, ReplacementUpdateReq } from '@bookdock/shared'
 
+import { accountRules, deviceBookReplacements, type RuleList } from '@/features/reading-data/rule-library'
 import { useLocalReader } from '@/features/reading-data/reader-source-context'
 import { useLocalCatalog } from '@/features/reading-data/catalog-source-context'
 import { deviceScope, isDeviceBook } from '@/features/reading-data/book-source'
@@ -17,14 +18,14 @@ import { apiDelete, apiGet, apiPost, apiPut } from '../client'
 
 const REPLACEMENTS_KEY = ['replacements'] as const
 
-type ReplacementsCache = { data: TextReplacementRes[] }
+type ReplacementsCache = RuleList<'replacements'>
 
 // Optimistic row patch shared by the toggle mutations: both the plain list and
 // the per-book queries live under ['replacements'], so a prefix setQueriesData
 // keeps every open view in sync until the refetch lands.
 function patchReplacementRows(queryClient: QueryClient, id: string, patch: (row: TextReplacementRes) => TextReplacementRes) {
   queryClient.setQueriesData<ReplacementsCache>({ queryKey: REPLACEMENTS_KEY }, (old) =>
-    old ? { data: old.data.map((r) => (r.id === id ? patch(r) : r)) } : old,
+    old ? { ...old, data: old.data.map((r) => (r.id === id ? patch(r) : r)) } : old,
   )
 }
 
@@ -59,11 +60,8 @@ function useReplacementSource() {
   const signedIn = Boolean(user)
 
   const bookScope = reader && isDeviceBook(reader.ref) ? reader.ref.scope : null
-  const globalDevice: RuleScope | null = contextLocal?.scope ?? (signedIn ? null : DEVICE_VAULT_SCOPE)
-  // Whether a write from this surface can land in the vault; it drives the
-  // offline networkMode only. Which store answers for a *book* is a property of
-  // that book and is decided by `deviceFor`.
-  const surfaceDevice: RuleScope | null = reader ? bookScope : globalDevice
+  const globalDevice: RuleScope | null = signedIn ? null : contextLocal?.scope ?? DEVICE_VAULT_SCOPE
+  const surfaceDevice = reader ? bookScope : globalDevice
 
   const deviceFor = (bookId: string | null | undefined, ref?: ClientBookRef | null): RuleScope | null => {
     // A global rule is one set and follows the global owner.
@@ -79,18 +77,35 @@ function useReplacementSource() {
   const local = surfaceDevice ? { scope: surfaceDevice } : null
   const globalLocal = globalDevice ? { scope: globalDevice } : null
 
-  const findRule = (id: string) => [...queryClient.getQueriesData<ReplacementsCache>({ queryKey: REPLACEMENTS_KEY }), ...queryClient.getQueriesData<ReplacementsCache>({ queryKey: ['client-replacements'] })]
+  const activeLists = () => [
+    ...queryClient.getQueriesData<ReplacementsCache>({ queryKey: REPLACEMENTS_KEY }),
+    ...queryClient.getQueriesData<ReplacementsCache>({ queryKey: ['client-replacements'] }),
+  ].filter(([key]) => key[0] === 'client-replacements' && key.length === 2
+    ? key[1] === globalDevice?.vaultId
+    : key.at(-1) === (user?.id ?? null))
+  const findRule = (id: string) => activeLists()
     .flatMap(([, data]) => data?.data ?? [])
     .find((row) => row.id === id)
 
-  return { local, globalLocal, reader, signedIn, deviceFor, findRule,
+  return { local, globalLocal, reader, account: user?.id, deviceFor, findRule,
     assertCurrent() { if (getAuthSessionRevision() !== epoch) throw new DOMException('Replacement account changed', 'AbortError') },
+    async writeAccount<T>(global: boolean, write: () => Promise<T>) {
+      if (!user || getAuthSessionRevision() !== epoch) throw new DOMException('Replacement account changed', 'AbortError')
+      if (global && queryClient.getQueryData<ReplacementsCache>([...REPLACEMENTS_KEY, user.id])?.readOnly) {
+        throw new Error('Offline rules are read-only')
+      }
+      const result = await write()
+      if (getAuthSessionRevision() !== epoch) throw new DOMException('Replacement account changed', 'AbortError')
+      if (global) await repository.ruleSnapshot(user.id, 'replacements', null).catch(() => {})
+      return result
+    },
     version(id: string) {
       const row = findRule(id)
       if (row?.clientVersion === undefined) throw new Error('Replacement version is unavailable')
       return row.clientVersion
     },
     async saved() {
+      if (getAuthSessionRevision() !== epoch) return
       // A device book also reads the account's global rules, so both prefixes
       // have to be refreshed for the merged view to stay honest.
       await Promise.all([
@@ -107,13 +122,10 @@ export function useReplacements() {
   // This list is the global rule set, so it follows the global owner even when
   // it is opened beside a device book.
   const local = source.globalLocal
-  return useQuery({
-    queryKey: local ? ['client-replacements', local.scope.vaultId] : REPLACEMENTS_KEY,
-    networkMode: local ? 'always' : 'online',
-    queryFn: async () => {
-      if (local) return repository.readReplacements(local.scope.vaultId)
-      source.assertCurrent(); const result = await apiGet<ReplacementsCache>('/replacements'); source.assertCurrent(); return result
-    },
+  return useQuery<ReplacementsCache>({
+    queryKey: local ? ['client-replacements', local.scope.vaultId] : [...REPLACEMENTS_KEY, source.account],
+    networkMode: 'always', retry: false, refetchOnReconnect: 'always',
+    queryFn: ({ signal }) => local ? repository.readReplacements(local.scope.vaultId) : accountRules('replacements', source.account!, signal),
   })
 }
 
@@ -131,7 +143,7 @@ export function useBookReplacements(bookId: string | undefined, ref?: ClientBook
   const isCachedRemote = !local && Boolean(cache.data)
   const key = scope ? ['client-replacements', scope.vaultId] : REPLACEMENTS_KEY
   return useQuery({
-    queryKey: [...key, 'book', bookId], networkMode: local || isCachedRemote || getOpeningReplacements ? 'always' : 'online',
+    queryKey: [...key, 'book', bookId, userId], refetchOnReconnect: 'always', networkMode: local || isCachedRemote || getOpeningReplacements ? 'always' : 'online',
     queryFn: async ({ signal }) => {
       if (!local) {
         source.assertCurrent()
@@ -146,34 +158,18 @@ export function useBookReplacements(bookId: string | undefined, ref?: ClientBook
           return result
         } catch (error) {
           signal.throwIfAborted()
+          source.assertCurrent()
+          if (error instanceof Error && 'status' in error && error.status) throw error
           if (!isOfflineOrNetworkError(error) || !bookId) throw error
           const cached = await remoteBookCache.getBookRecord(remoteCacheScopeKey(userId), bookId).catch(() => null)
+          source.assertCurrent()
           if (!cached) throw error
           return { data: cached.replacements }
         }
       }
       if (!bookId) return { data: [] }
-      // This book's own rules live with the book; the global set is the one the
-      // account owns. Reading both keeps a signed-in reader of a device book on
-      // exactly the rules the settings page manages.
-      const vaultRows = await repository.readReplacements(local.scope.vaultId, bookId)
-      if (!source.signedIn) return vaultRows
       source.assertCurrent()
-      // Offline is a normal state for a device book: when the account cannot be
-      // reached, this device's own copy is still the right answer.
-      const account = await apiGet<ReplacementsCache>('/replacements').catch((error: unknown) => {
-        if (signal.aborted) throw error
-        return null
-      })
-      if (!account) return vaultRows
-      source.assertCurrent()
-      const overrides = await repository.readReplacementOverrides(local.scope.vaultId, bookId)
-      const globals = account.data
-        .filter((row) => row.bookId === null)
-        .map((row) => (overrides[row.id] === undefined
-          ? { ...row, hasOverride: false, effectiveEnabled: row.enabled }
-          : { ...row, hasOverride: true, effectiveEnabled: overrides[row.id] }))
-      return { data: [...globals, ...vaultRows.data.filter((row) => row.bookId !== null)] }
+      return deviceBookReplacements(repository, local.scope.vaultId, bookId, signal)
     },
     enabled: !!bookId && (!!local || !!getOpeningReplacements || !cache.isLoading),
   })
@@ -182,14 +178,15 @@ export function useBookReplacements(bookId: string | undefined, ref?: ClientBook
 export function useCreateReplacement() {
   const source = useReplacementSource()
   return useMutation({
-    networkMode: source.local ? 'always' : 'online',
+    networkMode: 'always',
     mutationFn: async (body: ReplacementCreateReq) => {
+      source.assertCurrent()
       const scope = source.deviceFor(body.bookId)
       if (scope) { const id = localRecordId(); await repository.mutateReplacement(scope.vaultId, id, { create: body, expectedContentId: source.reader?.content?.contentId }); return { data: (await repository.readReplacements(scope.vaultId, body.bookId ?? undefined)).data.find((row) => row.id === id)! } }
-      source.assertCurrent(); const result = await apiPost<{ data: TextReplacementRes }>('/replacements', body); source.assertCurrent(); return result
+      return source.writeAccount(body.bookId == null, () => apiPost<{ data: TextReplacementRes }>('/replacements', body))
     },
     onSuccess: () => {
-      void source.saved()
+      return source.saved()
     },
   })
 }
@@ -205,11 +202,12 @@ export function useUpdateReplacement() {
     return row ? source.deviceFor(row.bookId) : source.local?.scope ?? null
   }
   return useMutation({
-    networkMode: source.local ? 'always' : 'online',
+    networkMode: 'always',
     mutationFn: async ({ id, body, expectedVersion }: { id: string; body: ReplacementUpdateReq; expectedVersion?: number }) => {
+      source.assertCurrent()
       const scope = scopeOf(id, body)
       if (scope) { await repository.mutateReplacement(scope.vaultId, id, { update: body, expectedVersion: expectedVersion ?? source.version(id) }); return }
-      source.assertCurrent(); const result = await apiPut<{ data: TextReplacementRes }>(`/replacements/${id}`, body); source.assertCurrent(); return result
+      return source.writeAccount(source.findRule(id)?.bookId == null || body.bookId === null, () => apiPut<{ data: TextReplacementRes }>(`/replacements/${id}`, body))
     },
     onMutate: async ({ id, body }) => {
       // Only the enabled flip is optimistic; edits go through the refetch
@@ -236,7 +234,7 @@ export function useUpdateReplacement() {
       if (ctx?.previous) rollbackReplacements(queryClient, ctx.previous)
     },
     onSuccess: () => {
-      void source.saved()
+      return source.saved()
     },
   })
 }
@@ -244,16 +242,17 @@ export function useUpdateReplacement() {
 export function useDeleteReplacement() {
   const source = useReplacementSource()
   return useMutation({
-    networkMode: source.local ? 'always' : 'online',
+    networkMode: 'always',
     mutationFn: async (target: string | { id: string; expectedVersion?: number }) => {
+      source.assertCurrent()
       const id = typeof target === 'string' ? target : target.id
       const row = source.findRule(id)
       const scope = row ? source.deviceFor(row.bookId) : source.local?.scope ?? null
       if (scope) return repository.mutateReplacement(scope.vaultId, id, { delete: true, expectedVersion: typeof target === 'string' ? source.version(id) : target.expectedVersion ?? source.version(id) })
-      source.assertCurrent(); const result = await apiDelete(`/replacements/${id}`); source.assertCurrent(); return result
+      return source.writeAccount(row?.bookId == null, () => apiDelete(`/replacements/${id}`))
     },
     onSuccess: () => {
-      void source.saved()
+      return source.saved()
     },
   })
 }
@@ -261,14 +260,19 @@ export function useDeleteReplacement() {
 export function useImportReplacements() {
   const source = useReplacementSource()
   return useMutation({
-    mutationFn: (body: ReplacementImportReq) => { if (source.deviceFor(null)) throw new Error('Rule transfer is not part of local library delivery'); source.assertCurrent(); return apiPost<{ data: TextReplacementRes[] }>('/replacements/import', body) },
+    networkMode: 'always',
+    mutationFn: async (body: ReplacementImportReq) => {
+      source.assertCurrent()
+      const scope = source.deviceFor(null)
+      if (scope) return repository.importReplacements(scope.vaultId, body)
+      return source.writeAccount(true, () => apiPost<{ data: TextReplacementRes[] }>('/replacements/import', body))
+    },
     onSuccess: () => {
-      void source.saved()
+      return source.saved()
     },
   })
 }
 
-/** Per-book override for a pattern rule: boolean sets it, null restores global inheritance */
 /**
  * Personal execution order of the global rule list. It never rewrites a
  * definition: the server keeps the order in the account's settings document,
@@ -277,31 +281,34 @@ export function useImportReplacements() {
 export function useReorderReplacements() {
   const source = useReplacementSource()
   return useMutation({
-    networkMode: source.local ? 'always' : 'online',
+    networkMode: 'always',
     mutationFn: async (replacementIds: string[]) => {
+      source.assertCurrent()
       const scope = source.deviceFor(null)
       if (scope) return repository.reorderReplacements(scope.vaultId, replacementIds)
-      source.assertCurrent()
-      const result = await apiPut<{ data: TextReplacementRes[] }>('/replacements/reorder', { replacementIds })
-      source.assertCurrent()
-      return result
+      return source.writeAccount(true, () => apiPut<{ data: TextReplacementRes[] }>('/replacements/reorder', { replacementIds }))
     },
     onSuccess: () => {
-      void source.saved()
+      return source.saved()
     },
   })
 }
 
+/** Null restores inheritance from the global rule. */
 export function useSetReplacementOverride() {
   const source = useReplacementSource()
   const queryClient = useQueryClient()
   return useMutation({
-    networkMode: source.local ? 'always' : 'online',
+    networkMode: 'always',
     mutationFn: async ({ replacementId, body }: { replacementId: string; body: ReplacementOverrideReq }) => {
+      source.assertCurrent()
       // An override is per-book state, so it lives with the book.
       const scope = source.deviceFor(body.bookId)
+      if (scope && source.account && source.findRule(replacementId)?.bookId === null) {
+        return repository.accountOverrides(scope.vaultId, body.bookId, source.account, { id: replacementId, enabled: body.enabled })
+      }
       if (scope) return repository.overrideReplacement(scope.vaultId, replacementId, body.bookId, body.enabled, source.version(replacementId))
-      source.assertCurrent(); const result = await apiPut<{ data: TextReplacementRes }>(`/replacements/${replacementId}/override`, body); source.assertCurrent(); return result
+      return source.writeAccount(false, () => apiPut<{ data: TextReplacementRes }>(`/replacements/${replacementId}/override`, body))
     },
     onMutate: async ({ replacementId, body }) => {
       if (source.deviceFor(body.bookId)) return undefined
@@ -320,7 +327,7 @@ export function useSetReplacementOverride() {
       if (ctx?.previous) rollbackReplacements(queryClient, ctx.previous)
     },
     onSuccess: () => {
-      void source.saved()
+      return source.saved()
     },
   })
 }
@@ -328,12 +335,13 @@ export function useSetReplacementOverride() {
 export function useDeleteGlobalReplacements() {
   const source = useReplacementSource()
   return useMutation({
-    networkMode: source.local ? 'always' : 'online',
+    networkMode: 'always',
     mutationFn: async (body: RuleBatchDeleteReq & { expectedVersions?: Record<string, number> }) => {
+      source.assertCurrent()
       // Batch delete is offered for the global set, so it follows the global owner.
       const scope = source.deviceFor(null)
       if (scope) { await repository.deleteReplacements(scope.vaultId, body.ruleIds.map((id) => ({ id, version: body.expectedVersions?.[id] ?? source.version(id) }))); return { data: null } }
-      source.assertCurrent(); const result = await apiPost<{ data: null }>('/replacements/batch-delete', { ruleIds: body.ruleIds }); source.assertCurrent(); return result
+      return source.writeAccount(true, () => apiPost<{ data: null }>('/replacements/batch-delete', { ruleIds: body.ruleIds }))
     },
     onSuccess: () => {
       return source.saved()

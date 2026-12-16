@@ -29,6 +29,7 @@ type RuleEditorState =
 interface ContentRechapterModalProps {
   initialText: string
   remoteDraft?: { bookId: string; draft: EditorTxtSparseSaveReq }
+  rulesReadOnly?: boolean
   rules: TocRuleRes[]
   customPatterns?: TocRulePattern[]
   initialRuleId?: string | null
@@ -40,6 +41,7 @@ interface ContentRechapterModalProps {
 export default function ContentRechapterModal({
   initialText,
   remoteDraft,
+  rulesReadOnly,
   rules,
   customPatterns,
   initialRuleId,
@@ -80,7 +82,7 @@ export default function ContentRechapterModal({
   // Auto-scored rule detection with safe rule filtering
   const validRules = useMemo(() => mergedRules.filter((r) => Array.isArray(r?.patterns)), [mergedRules])
   const normalizedText = useMemo(() => normalizeTxtText(initialText), [initialText])
-  const autoRule = useMemo(() => (validRules.length > 0 ? pickTxtTocRule(validRules, normalizedText) : undefined), [normalizedText, validRules])
+  const autoRule = useMemo(() => (validRules.length > 0 ? pickTxtTocRule(validRules.filter((rule) => rule.enabled !== false), normalizedText) : undefined), [normalizedText, validRules])
   const autoRuleObj = useMemo(() => mergedRules.find((r) => r.id === autoRule?.id), [autoRule, mergedRules])
   const namedRule = mergedRules.find((rule) => rule.id === selectedTarget)
   const singleTitle = _('editor.singleChapterTitle') || '全书正文'
@@ -231,7 +233,7 @@ export default function ContentRechapterModal({
     onClose()
   }
 
-  const headerActions = (
+  const headerActions = rulesReadOnly ? null : (
     <button
       type="button"
       onClick={() => setRuleEditor({ mode: 'create' })}
@@ -383,7 +385,7 @@ export default function ContentRechapterModal({
                         </span>
                       )}
                     </button>
-                    {rule.mine !== false && (
+                    {!rulesReadOnly && rule.mine !== false && (
                       <button
                         type="button"
                         onClick={(e) => {
@@ -492,7 +494,7 @@ export default function ContentRechapterModal({
       </Modal>
 
       {/* Global / Book-Specific TOC Rule Editor Sub-modal */}
-      {ruleEditor !== null && (
+      {ruleEditor !== null && (!rulesReadOnly || ruleEditor.mode === 'edit-custom') && (
         <TocRuleFormModal
           mode={ruleEditor.mode}
           rules={mergedRules}

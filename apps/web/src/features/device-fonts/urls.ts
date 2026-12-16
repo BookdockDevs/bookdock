@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { create } from 'zustand'
 
@@ -67,38 +67,114 @@ export function peekDeviceFontUrl(id: string): string | null {
   return useDeviceFontUrlStore.getState().urls[id] ?? null
 }
 
+export interface UseDeviceFontUrlsOptions {
+  /** Number of recently used device font URLs to keep alive across selection
+   *  changes within this component's lifetime (0 releases immediately). */
+  retainRecent?: number
+  /** Known existing device font ids; retained inactive entries outside this
+   *  set are released immediately (e.g. after the user deletes a font). */
+  availableIds?: ReadonlySet<string>
+}
+
 /** Hold one pooled URL per listed device font for the lifetime of the calling
- *  component. `missing` lists ids whose record or file no longer resolves. */
-export function useDeviceFontUrls(ids: string[]): { urls: Record<string, string>; missing: string[] } {
+ *  component, optionally retaining a bounded LRU of recently used URLs so
+ *  switching back reuses the browser's decoded font cache. `missing` lists
+ *  currently requested ids whose record or file no longer resolves. */
+export function useDeviceFontUrls(
+  ids: string[],
+  options?: UseDeviceFontUrlsOptions,
+): { urls: Record<string, string>; missing: string[] } {
   const urls = useDeviceFontUrlStore((s) => s.urls)
   const key = ids.join('\u0000')
+  const retainRecent = Math.max(0, options?.retainRecent ?? 0)
+  const availableIds = options?.availableIds
   const [missing, setMissing] = useState<string[]>([])
+  const heldRef = useRef<Set<string>>(new Set())
+  const inFlightRef = useRef<Set<string>>(new Set())
+  const lruRef = useRef<string[]>([])
+  const activeIdsRef = useRef<Set<string>>(new Set())
+  const retainLimitRef = useRef(retainRecent)
+  const availableIdsRef = useRef(availableIds)
+  const unmountedRef = useRef(false)
+
   useEffect(() => {
-    if (!key) {
+    unmountedRef.current = false
+    const held = heldRef.current
+    return () => {
+      unmountedRef.current = true
+      for (const id of held) releaseDeviceFontUrl(id)
+      held.clear()
+      lruRef.current = []
+    }
+  }, [])
+
+  useEffect(() => {
+    const activeIds = key ? key.split('\u0000') : []
+    const activeSet = new Set(activeIds)
+    activeIdsRef.current = activeSet
+    retainLimitRef.current = retainRecent
+    availableIdsRef.current = availableIds
+
+    const evictOverflow = () => {
+      const lru = lruRef.current
+      const allowed = availableIdsRef.current
+      if (allowed) {
+        for (let i = lru.length - 1; i >= 0; i--) {
+          const id = lru[i]!
+          if (!activeIdsRef.current.has(id) && !allowed.has(id)) {
+            lru.splice(i, 1)
+            if (heldRef.current.delete(id)) releaseDeviceFontUrl(id)
+          }
+        }
+      }
+      const cap = Math.max(activeIdsRef.current.size, retainLimitRef.current)
+      while (lru.length > cap) {
+        const index = lru.findIndex((id) => !activeIdsRef.current.has(id))
+        if (index === -1) break
+        const [evicted] = lru.splice(index, 1)
+        if (evicted && heldRef.current.delete(evicted)) releaseDeviceFontUrl(evicted)
+      }
+    }
+
+    for (const id of activeIds) {
+      const existingIndex = lruRef.current.indexOf(id)
+      if (existingIndex !== -1) lruRef.current.splice(existingIndex, 1)
+      lruRef.current.push(id)
+    }
+    evictOverflow()
+
+    if (activeIds.length === 0) {
       setMissing([])
       return
     }
-    let released = false
-    const acquired: string[] = []
-    const failed: string[] = []
-    void Promise.all(key.split('\u0000').map(async (id) => {
-      // Storage read failures land in `missing` too, so consumers notify and
-      // fall back instead of silently rendering with no font applied
-      const url = await acquireDeviceFontUrl(id).catch(() => null)
-      if (!url) {
-        failed.push(id)
-        return
-      }
-      // Unmounted before the acquire resolved: give the reference straight back
-      if (released) releaseDeviceFontUrl(id)
-      else acquired.push(id)
-    })).then(() => {
-      if (!released) setMissing(failed)
-    }).catch(() => {})
-    return () => {
-      released = true
-      acquired.forEach(releaseDeviceFontUrl)
+
+    setMissing((prev) => {
+      const next = prev.filter((id) => activeSet.has(id))
+      return next.length === prev.length ? prev : next
+    })
+
+    for (const id of activeIds) {
+      if (heldRef.current.has(id) || inFlightRef.current.has(id)) continue
+      inFlightRef.current.add(id)
+      void acquireDeviceFontUrl(id).catch(() => null).then((url) => {
+        inFlightRef.current.delete(id)
+        if (!url) {
+          const index = lruRef.current.indexOf(id)
+          if (index !== -1) lruRef.current.splice(index, 1)
+          if (!unmountedRef.current && activeIdsRef.current.has(id)) {
+            setMissing((prev) => (prev.includes(id) ? prev : [...prev, id]))
+          }
+          return
+        }
+        if (unmountedRef.current || !lruRef.current.includes(id)) {
+          releaseDeviceFontUrl(id)
+          return
+        }
+        heldRef.current.add(id)
+        evictOverflow()
+      })
     }
-  }, [key])
+  }, [key, retainRecent, availableIds])
+
   return { urls, missing }
 }

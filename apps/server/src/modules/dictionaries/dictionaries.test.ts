@@ -8,7 +8,7 @@ import { Hono } from 'hono'
 import JSZip from 'jszip'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { dictionaryLookupSchema } from '@bookdock/shared'
+import { dictionaryLookupSchema, dictionaryRulePresets, type DictionaryRulePreset } from '@bookdock/shared'
 
 const state = vi.hoisted(() => ({ directory: '' }))
 vi.mock('../../config', () => ({ config: { get dataDir() { return state.directory } } }))
@@ -18,7 +18,8 @@ import { errorHandler } from '../../middleware/error'
 import { releaseDictionaryReader } from '../../lib/mdict-reader'
 import { resetInstanceCache } from '../auth/auth.service'
 import routes from './dictionaries.routes'
-import { deleteDictionary, dictionaryCandidates, dictionaryResource, importDictionary, listDictionaries, lookupDictionary, reorderDictionaries, updateDictionary } from './dictionaries.service'
+import { deleteDictionary, dictionaryCandidates, dictionaryResource, importDictionary, listDictionaries, lookupDictionary, reorderDictionaries, restoreDictionaryPresets, updateDictionary } from './dictionaries.service'
+import * as transport from './dictionary-request'
 import { dictionaryFixture } from './dictionary-fixture'
 
 const sqlite = new Database(':memory:')
@@ -41,7 +42,9 @@ describe('personal dictionaries', () => {
     expect(result.name).toBe('Bookdock Test Dictionary')
     expect(result.fileNames).toEqual(['sample.mdx', 'sample.mdd'])
     expect((await importDictionary('reader', files())).id).toBe(id)
-    expect(listDictionaries('reader').items).toHaveLength(1)
+    expect(listDictionaries('reader').items.filter((item) => item.kind === 'mdx')).toHaveLength(1)
+    expect(listDictionaries('reader').items.filter((item) => item.kind !== 'mdx')).toHaveLength(dictionaryRulePresets.length)
+    expect(listDictionaries('reader').items.filter((item) => item.kind !== 'mdx').every((item) => !item.enabled)).toBe(true)
   })
   it('prefers exact headwords over stripped punctuation and follows entry redirects', async () => {
     const found = await lookupDictionary('reader', id, 'hello')
@@ -99,7 +102,7 @@ describe('personal dictionaries', () => {
     expect(new Uint8Array(await resource.arrayBuffer())).toEqual(new Uint8Array([137, 80, 78, 71]))
   })
   it('enforces ownership on all paths and respects disabled dictionaries', async () => {
-    expect(listDictionaries('other').items).toEqual([])
+    expect(listDictionaries('other').items.filter((item) => item.kind === 'mdx')).toEqual([])
     await expect(lookupDictionary('other', id, 'hello')).rejects.toMatchObject({ code: 'DICTIONARY_NOT_FOUND' })
     await expect(dictionaryResource('other', id, 'image.png')).rejects.toMatchObject({ code: 'DICTIONARY_NOT_FOUND' })
     await expect(deleteDictionary('other', id)).rejects.toMatchObject({ code: 'DICTIONARY_NOT_FOUND' })
@@ -113,7 +116,7 @@ describe('personal dictionaries', () => {
   it('rejects malformed bundles and leaves no published records', async () => {
     await expect(importDictionary('other', [new File(['not an mdx'], 'bad.mdx')])).rejects.toMatchObject({ code: 'DICTIONARY_INVALID' })
     await expect(importDictionary('other', [new File([mdx], 'sample.mdx'), new File([mdd], 'different.mdd')])).rejects.toMatchObject({ code: 'DICTIONARY_INVALID' })
-    expect(listDictionaries('other').items).toEqual([])
+    expect(listDictionaries('other').items.filter((item) => item.kind === 'mdx')).toEqual([])
     expect(dictionaryLookupSchema.safeParse({ word: 'x'.repeat(501) }).success).toBe(false)
     expect(dictionaryCandidates('“running”')).toContain('run')
   })
@@ -122,7 +125,7 @@ describe('personal dictionaries', () => {
     app.onError(errorHandler)
     app.use('*', async (c, next) => { c.set('user', null); c.set('guest', true); await next() })
     app.route('/api/v1/dictionaries', routes)
-    for (const endpoint of ['', `/${id}/lookup?word=hello`, `/${id}/resource?key=image.png`]) expect((await app.request('/api/v1/dictionaries' + endpoint)).status).toBe(401)
+    for (const endpoint of ['', '/rules/presets', `/${id}/lookup?word=hello`, `/${id}/resource?key=image.png`]) expect((await app.request('/api/v1/dictionaries' + endpoint)).status).toBe(401)
   })
   it('supports renaming and instance-scope sharing', async () => {
     const imported = await importDictionary('owner', files())
@@ -134,16 +137,17 @@ describe('personal dictionaries', () => {
 
     // Owner renames and sets scope to instance
     const updated = updateDictionary('owner', 'owner', imported.id, { name: 'Shared Oxford', scope: 'instance' })
-    expect(updated.items[0]!.name).toBe('Shared Oxford')
-    expect(updated.items[0]!.scope).toBe('instance')
+    const ownerItem = updated.items.find((item) => item.id === imported.id)!
+    expect(ownerItem.name).toBe('Shared Oxford')
+    expect(ownerItem.scope).toBe('instance')
 
     // Member now sees the instance dictionary
     const memberList = listDictionaries('member')
-    expect(memberList.items).toHaveLength(1)
-    expect(memberList.items[0]!.id).toBe(imported.id)
-    expect(memberList.items[0]!.name).toBe('Shared Oxford')
-    expect(memberList.items[0]!.scope).toBe('instance')
-    expect(memberList.items[0]!.mine).toBe(false)
+    const memberShared = memberList.items.find((item) => item.id === imported.id)!
+    expect(memberShared).toBeDefined()
+    expect(memberShared.name).toBe('Shared Oxford')
+    expect(memberShared.scope).toBe('instance')
+    expect(memberShared.mine).toBe(false)
 
     // Member can look up word from instance dictionary
     const lookupResult = await lookupDictionary('member', imported.id, 'hello')
@@ -151,29 +155,43 @@ describe('personal dictionaries', () => {
 
     // Member can rename it locally (even if scope: 'instance' is passed unchanged)
     const memberRenamed = updateDictionary('member', 'member', imported.id, { name: 'Member Local Name', scope: 'instance' })
-    expect(memberRenamed.items[0]!.name).toBe('Member Local Name')
-    expect(listDictionaries('owner').items[0]!.name).toBe('Shared Oxford')
+    expect(memberRenamed.items.find((item) => item.id === imported.id)!.name).toBe('Member Local Name')
+    expect(listDictionaries('owner').items.find((item) => item.id === imported.id)!.name).toBe('Shared Oxford')
 
     // Member cannot change scope of instance dictionary
     expect(() => updateDictionary('member', 'member', imported.id, { scope: 'user' })).toThrow()
 
     // Member can disable it independently without disabling it for owner
     updateDictionary('member', 'member', imported.id, { enabled: false })
-    expect(listDictionaries('member').items[0]!.enabled).toBe(false)
-    expect(listDictionaries('owner').items[0]!.enabled).toBe(true)
+    expect(listDictionaries('member').items.find((item) => item.id === imported.id)!.enabled).toBe(false)
+    expect(listDictionaries('owner').items.find((item) => item.id === imported.id)!.enabled).toBe(true)
 
     // Member cannot delete instance dictionary
     await expect(deleteDictionary('member', 'member', imported.id)).rejects.toMatchObject({ code: 'FORBIDDEN' })
 
     // Owner can delete instance dictionary
     await deleteDictionary('owner', 'owner', imported.id)
-    expect(listDictionaries('member').items).toEqual([])
+    expect(listDictionaries('member').items.find((item) => item.id === imported.id)).toBeUndefined()
   })
   it('deletes the bundle and clears its remembered selection', async () => {
     await deleteDictionary('reader', id)
-    expect(listDictionaries('reader')).toEqual({ items: [], lastUsedId: null })
+    const remaining = listDictionaries('reader')
+    expect(remaining.items.find((item) => item.id === id)).toBeUndefined()
+    expect(remaining.lastUsedId).toBeNull()
     await expect(fs.stat(path.join(state.directory, 'dictionaries', 'reader', id))).rejects.toMatchObject({ code: 'ENOENT' })
     await expect(lookupDictionary('reader', id, 'hello')).rejects.toMatchObject({ code: 'DICTIONARY_NOT_FOUND' })
+  })
+  it('keeps deleted built-in presets absent until explicit restore', async () => {
+    const initial = listDictionaries('member')
+    expect(initial.restoreAvailable).toBe(false)
+    const firstPreset = initial.items.find((item) => 'presetId' in item && item.presetId)!
+    await deleteDictionary('member', 'member', firstPreset.id)
+    const afterDelete = listDictionaries('member')
+    expect(afterDelete.restoreAvailable).toBe(true)
+    expect(afterDelete.items).toHaveLength(initial.items.length - 1)
+    const restored = restoreDictionaryPresets('member')
+    expect(restored.restoreAvailable).toBe(false)
+    expect(restored.items).toHaveLength(initial.items.length)
   })
   it('imports more dictionaries than the retired count limit allowed', async () => {
     for (let index = 0; index < 21; index++) {
@@ -182,9 +200,9 @@ describe('personal dictionaries', () => {
       expect(imported.id).toBeDefined()
     }
     expect(listDictionaries('other').items.length).toBeGreaterThanOrEqual(21)
-    const items = listDictionaries('other').items
+    const items = listDictionaries('other').items.filter((item) => item.mine)
     await Promise.all(items.map((item) => deleteDictionary('other', item.id)))
-    expect(listDictionaries('other').items).toEqual([])
+    expect(listDictionaries('other').items.filter((item) => item.mine)).toEqual([])
   }, 120_000)
   it('gates member imports behind allowUserResourceUpload while the owner stays exempt', async () => {
     sqlite.exec("INSERT INTO instance(id, owner_user_id, allow_user_resource_upload) VALUES ('instance', 'owner', 0)")
@@ -271,5 +289,145 @@ describe('personal dictionaries', () => {
     expect(dkny.html).toContain('<b style="font-size:180%;">dkny</b>')
     expect(dkny.html).not.toMatch(/`[1-4]`/)
     await deleteDictionary('other', imported.id)
+  })
+})
+
+describe('dictionary rules', () => {
+  function client(userId: string) {
+    const app = new Hono()
+    app.onError(errorHandler)
+    app.use('*', async (c, next) => {
+      c.set('user', { id: userId, username: userId, role: userId === 'owner' ? 'owner' : 'member', avatarKey: null })
+      c.set('guest', false)
+      await next()
+    })
+    app.route('/', routes)
+    return (path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST') =>
+      app.request(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  }
+  const owner = client('owner')
+  const member = client('member')
+  const rule = {
+    kind: 'online',
+    request: { method: 'GET', url: 'https://example.org/word/{{word}}' },
+    extract: { mode: 'css', sections: [{ selector: '.def', remove: ['.ad'] }, { selector: 'aside', title: '<Examples>', limit: 1 }] },
+  }
+  const file = { version: 1, name: 'Example', rule }
+
+  it('browses presets without installing them and imports independent editable copies', async () => {
+    const before = listDictionaries('member')
+    const catalog = async (): Promise<DictionaryRulePreset[]> => (await (await member('/rules/presets')).json()).data
+    const presets = await catalog()
+    expect(new Set(presets.map((preset) => preset.id)).size).toBe(presets.length)
+    expect(listDictionaries('member')).toEqual(before)
+    const files = presets.map((preset) => preset.file)
+    const imported = await member('/rules/import', files)
+    expect(imported.status).toBe(201)
+    const { data: items } = await imported.json()
+    expect(items).toHaveLength(files.length)
+    for (const item of items) {
+      expect(item).toMatchObject({ enabled: false, mine: true, scope: 'user' })
+    }
+    const copy = items.find((item: { kind: string }) => item.kind === 'online')
+    expect((await member('/' + copy.id, { rule, revision: copy.revision, name: 'Personal' }, 'PATCH')).status).toBe(200)
+    expect(await (await member('/' + copy.id + '/export')).json()).toEqual({ ...file, name: 'Personal' })
+    for (const item of items) await deleteDictionary('member', item.id)
+    expect(await catalog()).toEqual(presets)
+    expect(listDictionaries('member')).toEqual(before)
+  })
+
+  it('pins sharing consent to the displayed revision and never exposes shared configuration', async () => {
+    const fetch = vi.spyOn(transport, 'requestDictionary').mockResolvedValue(
+      '<div class="def" onclick="evil()"><script>evil()</script><b>hello</b><a href="/evil">world</a><img src="evil"><div class="ad">ad</div></div><aside>test</aside><aside>skip</aside>',
+    )
+    try {
+      const created = await (await owner('/rules', file)).json()
+      const { id, revision } = created.data
+      expect(created.data).toMatchObject({ enabled: false, domain: 'example.org', kind: 'online' })
+      expect(created.data).not.toHaveProperty('rule')
+      expect((await (await owner('/library')).json()).data.rules[id]).toEqual({ ...file, revision })
+      expect((await member('/' + id + '/rule')).status).toBe(404)
+      expect((await owner('/' + id, { scope: 'instance', enabled: true, revision }, 'PATCH')).status).toBe(200)
+      expect(listDictionaries('member').items.find((item) => item.id === id)?.enabled).toBe(false)
+      expect((await (await member('/library')).json()).data.rules[id]).toBeUndefined()
+      expect((await member('/' + id + '/rule')).status).toBe(404)
+      expect((await member('/' + id + '/export')).status).toBe(403)
+      expect((await member('/export', { ids: [id] })).status).toBe(403)
+      expect((await member('/' + id, { rule, revision }, 'PATCH')).status).toBe(403)
+      expect((await member('/' + id, { enabled: true }, 'PATCH')).status).toBe(409)
+      const lookup = () => member('/' + id + '/lookup', { word: 'a/b?', revision })
+      expect((await lookup()).status).toBe(404)
+      expect((await member('/' + id, { enabled: true, revision }, 'PATCH')).status).toBe(200)
+      expect((await member('/' + id + '/lookup?word=hello')).status).toBe(404)
+      expect((await member('/' + id + '/resource?key=image.png')).status).toBe(404)
+      expect(fetch).not.toHaveBeenCalled()
+      const response = await (await lookup()).json()
+      expect(response.data).toMatchObject({
+        status: 'matched', mode: 'inline', externalUrl: 'https://example.org/word/a%2Fb%3F',
+        html: '<div><b>hello</b>world</div><h3>&lt;Examples&gt;</h3>test',
+      })
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(listDictionaries('member').lastUsedId).toBe(id)
+      const changed = { ...rule, request: { method: 'GET', url: 'https://other.example/?q={{word}}' } }
+      expect((await owner('/' + id, { rule: changed, revision }, 'PATCH')).status).toBe(200)
+      expect((await lookup()).status).toBe(404)
+      expect((await member('/' + id, { enabled: true, revision }, 'PATCH')).status).toBe(409)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      await deleteDictionary('owner', id)
+    } finally { fetch.mockRestore() }
+  })
+
+  it('previews encoded form requests, JSON arrays, empty results and malformed responses without saving preferences', async () => {
+    const fetch = vi.spyOn(transport, 'requestDictionary').mockResolvedValueOnce('{"data":[{"text":"<img>"},{"text":"two"},{"text":"skip"}]}')
+      .mockResolvedValueOnce('{}').mockResolvedValueOnce('invalid')
+    const before = listDictionaries('member')
+    const preview = () => member('/rules/test', {
+      word: 'a & b', rule: {
+        kind: 'online', request: { method: 'POST', url: 'https://example.org/search', body: 'q={{word}}' },
+        extract: { mode: 'json', sections: [{ path: 'data.*.text', limit: 2 }] },
+      },
+    })
+    try {
+      expect((await (await preview()).json()).data).toMatchObject({ html: '<p>&lt;img&gt;</p><p>two</p>', elapsedMs: expect.any(Number) })
+      expect(fetch.mock.calls[0]?.[2]).toBe('q=a%20%26%20b')
+      expect((await (await preview()).json()).data.status).toBe('unmatched')
+      expect((await preview()).status).toBe(422)
+      expect(listDictionaries('member')).toEqual(before)
+    } finally { fetch.mockRestore() }
+  })
+
+  it('round-trips an external rule and supports mixed archives without requesting the destination', async () => {
+    const reader = client('reader')
+    const external = { ...file, rule: { kind: 'external', url: 'https://example.org/?q={{word}}' } }
+    const before = listDictionaries('reader')
+    expect((await reader('/rules/import', [external, { ...file, version: 2 }])).status).toBe(400)
+    expect(listDictionaries('reader')).toEqual(before)
+    const [item] = (await (await reader('/rules/import', [external])).json()).data
+    expect((await reader('/' + item.id, { scope: 'instance' }, 'PATCH')).status).toBe(403)
+    expect((await reader('/' + item.id, { enabled: true }, 'PATCH')).status).toBe(200)
+    const result = await reader('/' + item.id + '/lookup', { word: 'a&b', revision: item.revision })
+    expect((await result.json()).data).toEqual({ mode: 'external', query: 'a&b', externalUrl: 'https://example.org/?q=a%26b' })
+    expect(await (await reader('/' + item.id + '/export')).json()).toEqual(external)
+    const mdxItem = await importDictionary('reader', files())
+    const batch = await reader('/export', { ids: [mdxItem.id, item.id] })
+    const archive = await JSZip.loadAsync(await batch.arrayBuffer())
+    expect(JSON.parse(await archive.file('Example/rule.json')!.async('string'))).toEqual(external)
+    expect(archive.file(/\.mdx$/)).toHaveLength(1)
+    await deleteDictionary('reader', item.id)
+  })
+
+  it('rejects unsafe templates, headers and non-public destinations', async () => {
+    for (const url of ['http://example.org/', 'https://127.0.0.1/', 'https://user@example.org/', 'https://example.org:8080/', 'https://{{word}}.example.org/']) {
+      expect((await member('/rules', { ...file, rule: { kind: 'external', url: url + '{{word}}' } })).status).toBe(400)
+    }
+    const request = { ...rule.request, headers: { cookie: 'secret' } }
+    expect((await member('/rules', { ...file, rule: { ...rule, request } })).status).toBe(400)
+    for (const ip of ['127.0.0.1', '10.0.0.1', '169.254.169.254', '100.64.0.1', '192.168.1.1', '224.0.0.1']) {
+      expect(transport.isPublicDictionaryAddress(ip, 4)).toBe(false)
+    }
+    for (const ip of ['::ffff:7f00:1', '::1', 'fc00::1', 'fe80::1', '2002:7f00:1::']) {
+      expect(transport.isPublicDictionaryAddress(ip, 6)).toBe(false)
+    }
+    expect(transport.isPublicDictionaryAddress('8.8.8.8', 4)).toBe(true)
   })
 })

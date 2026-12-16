@@ -1,3 +1,4 @@
+import { deviceBookReplacements } from '@/features/reading-data/rule-library'
 import { useEffect, useRef, useState } from 'react'
 import { useQueries } from '@tanstack/react-query'
 
@@ -55,15 +56,16 @@ export default function DownloadDialog({ books, userId, onClose }: DownloadDialo
   const batch = books.length > 1
   const preferenceKey = batch ? `bd-download-choice:batch:${preferenceOwner}` : `bd-download-choice:${preferenceOwner}`
   const [choice, setChoice] = useState<DownloadChoice>(() => savedChoice(preferenceOwner, batch))
+  const account = useAuthStore((state) => state.user?.id ?? null)
   const ruleQueries = useQueries({
     queries: books.map((book) => ({
       // A mixed batch asks each book's own authority, so the key is per book
       // too: a device book's rules must not land in a server cache entry.
       queryKey: isDeviceBook(book.ref)
-        ? ['client-replacements', book.ref.scope.vaultId, 'book', book.id]
-        : ['replacements', 'book', book.id],
-      queryFn: () => {
-        if (isDeviceBook(book.ref)) return localLibraryRepository.readReplacements(book.ref.scope.vaultId, book.ref.bookId)
+        ? ['client-replacements', book.ref.scope.vaultId, 'book', book.id, account]
+        : ['replacements', 'book', book.id, account],
+      queryFn: ({ signal }: { signal: AbortSignal }) => {
+        if (isDeviceBook(book.ref)) return deviceBookReplacements(localLibraryRepository, book.ref.scope.vaultId, book.ref.bookId, signal)
         return apiGet<ReplacementResponse>(`/replacements?bookId=${book.id}`)
       },
       networkMode: isDeviceBook(book.ref) ? 'always' as const : 'online' as const,

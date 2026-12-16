@@ -1,14 +1,14 @@
-import type { EditorTxtSaveReq } from '@bookdock/shared'
+import type { EditorTxtSaveReq, TocRuleRes } from '@bookdock/shared'
 
 import type { decodeLocalTxt, PreparedLocalTxt } from '../../reader-core/prepare-txt'
 
 export type TxtWorkerInput =
-  | { operation?: 'prepare'; file: Blob; fileName: string; title: string; contentId: string }
+  | { operation?: 'prepare'; rules?: TocRuleRes[]; file: Blob; fileName: string; title: string; contentId: string }
   | { operation: 'edit'; draft: EditorTxtSaveReq; fileName: string; title: string; contentId: string }
   | { operation: 'decode'; file: Blob }
 
-export function prepareTxtInWorker(file: File, title: string, contentId: string, signal: AbortSignal): Promise<PreparedLocalTxt> {
-  return runTxtWorker<PreparedLocalTxt>({ file, fileName: file.name, title, contentId }, signal)
+export function prepareTxtInWorker(file: File, title: string, contentId: string, signal: AbortSignal, rules?: TocRuleRes[]): Promise<PreparedLocalTxt> {
+  return runTxtWorker<PreparedLocalTxt>({ file, rules, fileName: file.name, title, contentId }, signal)
 }
 
 export function prepareEditedTxtInWorker(draft: EditorTxtSaveReq, fileName: string, title: string, contentId: string, signal: AbortSignal): Promise<PreparedLocalTxt> {

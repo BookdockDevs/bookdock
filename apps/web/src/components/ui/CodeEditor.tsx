@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import CodeMirror, { EditorState, EditorView, type ReactCodeMirrorRef } from '@uiw/react-codemirror'
 import { css } from '@codemirror/lang-css'
+import { json } from '@codemirror/lang-json'
 import { xml } from '@codemirror/lang-xml'
 import { linter, type Diagnostic } from '@codemirror/lint'
 import { githubLightInit, githubDarkInit } from '@uiw/codemirror-theme-github'
@@ -33,6 +34,7 @@ export interface CodeEditorProps {
   minHeight?: string
   maxHeight?: string
   issues?: CodeIssue[]
+  showStats?: boolean
   extraHeaderActions?: ReactNode
   className?: string
 }
@@ -50,6 +52,7 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
     minHeight = '280px',
     maxHeight,
     issues = [],
+    showStats = true,
     extraHeaderActions,
     className,
   },
@@ -210,7 +213,9 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
         ? [xml()]
         : language === 'css'
           ? [css()]
-          : []
+          : language === 'json'
+            ? [json()]
+            : []
     return [
       ...langExt,
       EditorView.lineWrapping,
@@ -466,9 +471,6 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
               {label}
             </span>
           )}
-        </div>
-
-        <div className="flex items-center gap-2">
           {/* Status info: Issue counts or valid indicator */}
           {issues.length > 0 ? (
             <button
@@ -494,17 +496,20 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
               </svg>
             </span>
           ) : null}
+        </div>
 
-          {/* Lines & chars counter (only when content exists) */}
-          {lineCount > 0 && (
-            <div className="hidden items-center gap-1.5 font-mono text-[11px] text-current/50 sm:flex">
-              <span>{_('common.linesCount', { count: lineCount })}</span>
-              <span>·</span>
-              <span>{_('common.charsCount', { count: charCount })}</span>
-            </div>
+        <div className="flex items-center gap-1">
+          {/* Lines & chars counter (only when enabled and content exists) */}
+          {showStats && lineCount > 0 && (
+            <>
+              <div className="mr-1 hidden items-center gap-1.5 font-mono text-[11px] text-current/50 sm:flex">
+                <span>{_('common.linesCount', { count: lineCount })}</span>
+                <span>·</span>
+                <span>{_('common.charsCount', { count: charCount })}</span>
+              </div>
+              <div className="mr-1 hidden h-3 w-px bg-stone-200 sm:block dark:bg-stone-700/60" />
+            </>
           )}
-
-          <div className="h-3 w-px bg-stone-200 dark:bg-stone-700/60" />
 
           {extraHeaderActions}
 
@@ -532,7 +537,7 @@ const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeEd
       </div>
 
       {/* Editor Body: CodeMirror */}
-      <div className="relative min-w-0 flex-1 overflow-hidden" style={{ height }}>
+      <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden" style={{ height }}>
         <CodeMirror
           ref={cmRef}
           value={value}

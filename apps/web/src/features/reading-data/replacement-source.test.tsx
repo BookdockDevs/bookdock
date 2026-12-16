@@ -19,15 +19,15 @@ vi.mock('@/stores/auth.store', () => {
   return { useAuthStore: Object.assign(useAuthStore, { getState: () => authState, subscribe: () => () => {} }), getAuthSessionRevision: () => 0 }
 })
 
-const { readReplacements, readReplacementOverrides, mutateReplacement, overrideReplacement } = vi.hoisted(() => ({
+const { readReplacements, accountOverrides, mutateReplacement, overrideReplacement } = vi.hoisted(() => ({
   readReplacements: vi.fn(async () => ({ data: [{ id: 'rule-from-vault' }] })),
-  readReplacementOverrides: vi.fn(async () => ({}) as Record<string, boolean>),
+  accountOverrides: vi.fn(async () => ({}) as Record<string, boolean>),
   mutateReplacement: vi.fn(async () => undefined),
   overrideReplacement: vi.fn(async () => undefined),
 }))
 vi.mock('@/features/local-library/repository', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/features/local-library/repository')>()
-  return { ...actual, localLibraryRepository: { ...actual.localLibraryRepository, readReplacements, readReplacementOverrides, mutateReplacement, overrideReplacement } }
+  return { ...actual, localLibraryRepository: { ...actual.localLibraryRepository, ruleSnapshot: vi.fn(async () => undefined), readReplacements, accountOverrides, mutateReplacement, overrideReplacement } }
 })
 
 vi.mock('@/api/client', async (importOriginal) => ({
@@ -64,7 +64,7 @@ describe('replacement rule ownership', () => {
     vi.mocked(apiPost).mockReset()
     vi.mocked(apiPost).mockResolvedValue({ data: { id: 'created' } } as never)
     readReplacements.mockClear()
-    readReplacementOverrides.mockClear()
+    accountOverrides.mockClear()
     mutateReplacement.mockClear()
     overrideReplacement.mockClear()
     authState.user = null
@@ -87,7 +87,7 @@ describe('replacement rule ownership', () => {
       { id: 'vault-global', bookId: null, enabled: true },
       { id: 'device-own', bookId: 'device-book', enabled: true },
     ] } as never)
-    readReplacementOverrides.mockResolvedValue({ 'account-global': false })
+    accountOverrides.mockResolvedValue({ 'account-global': false })
 
     const { result } = renderHook(() => useBookReplacements('device-book'), { wrapper: wrapper(client(), deviceRef) })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
@@ -95,15 +95,15 @@ describe('replacement rule ownership', () => {
     // The account owns the global set; only this device book's own rules come
     // from the vault. The regression: asking the server for the device book id
     // returned BOOK_NOT_FOUND and left every such reader with no rules.
-    expect(apiGet).toHaveBeenCalledWith('/replacements')
+    expect(apiGet).toHaveBeenCalledWith('/replacements', expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(result.current.data?.data.map((row) => row.id)).toEqual(['account-global', 'device-own'])
     expect(result.current.data?.data[0]).toMatchObject({ hasOverride: true, effectiveEnabled: false })
   })
 
-  it('falls back to the device copy when the account cannot be reached', async () => {
+  it('keeps only book-specific rules without a snapshot when the account cannot be reached', async () => {
     authState.user = { id: 'reader', privateLibraryId: 'lib-1' }
-    vi.mocked(apiGet).mockRejectedValue(new Error('offline'))
-    readReplacements.mockResolvedValue({ data: [{ id: 'device-own', bookId: 'device-book', enabled: true }] } as never)
+    vi.mocked(apiGet).mockRejectedValue(new TypeError('offline'))
+    readReplacements.mockResolvedValue({ data: [{ id: 'guest-global', bookId: null }, { id: 'device-own', bookId: 'device-book', enabled: true }] } as never)
 
     const { result } = renderHook(() => useBookReplacements('device-book'), { wrapper: wrapper(client(), deviceRef) })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
@@ -132,7 +132,7 @@ describe('replacement rule ownership', () => {
 
   it('keeps a per-book override on the device that holds the book', async () => {
     authState.user = { id: 'reader', privateLibraryId: 'lib-1' }
-    vi.mocked(apiGet).mockResolvedValue({ data: [{ id: 'account-global', bookId: null, enabled: true, clientVersion: 4 }] } as never)
+    vi.mocked(apiGet).mockResolvedValue({ data: [{ id: 'account-global', bookId: null, enabled: true }] } as never)
     const queryClient = client()
     const read = renderHook(() => useBookReplacements('device-book'), { wrapper: wrapper(queryClient, deviceRef) })
     await waitFor(() => expect(read.result.current.isSuccess).toBe(true))
@@ -141,7 +141,7 @@ describe('replacement rule ownership', () => {
     await result.current.mutateAsync({ replacementId: 'account-global', body: { bookId: 'device-book', enabled: false } })
     // The rule is the account's; the "off for this book" switch is this book's,
     // so it is stored beside the book and versioned against the rule it mirrors.
-    expect(overrideReplacement).toHaveBeenCalledWith('device-vault', 'account-global', 'device-book', false, 4)
+    expect(accountOverrides).toHaveBeenCalledWith('device-vault', 'device-book', 'reader', { id: 'account-global', enabled: false })
   })
 
   it('reads a server book from the account while signed in', async () => {

@@ -15,6 +15,7 @@
   "dependencies": {
     "@bookdock/shared": "workspace:*",
     "@codemirror/lang-css": "^6.3.1",
+    "@codemirror/lang-json": "^6.0.2",
     "@codemirror/lang-xml": "^6.1.0",
     "@codemirror/lint": "^6.9.8",
     "@codemirror/merge": "^6.12.2",

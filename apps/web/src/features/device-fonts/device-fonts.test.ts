@@ -1,3 +1,4 @@
+import { renderHook, waitFor } from '@testing-library/react'
 import { IDBFactory } from 'fake-indexeddb'
 import { Blob as NativeBlob, File as NativeFile } from 'node:buffer'
 import { deflateSync } from 'node:zlib'
@@ -330,5 +331,55 @@ describe('device font blob URL pool', () => {
     urls.releaseDeviceFontUrl(imported.font.id)
     expect(urls.peekDeviceFontUrl(imported.font.id)).toBeNull()
     expect(URL.revokeObjectURL).toHaveBeenCalledWith(url)
+  })
+
+  it('retains recently used URLs in LRU order, drops deleted ones, and revokes all on unmount', async () => {
+    const { urls } = await freshModules()
+    const urlStub = stubObjectUrls()
+    const database = new DeviceFontStore('bookdock-device-fonts')
+    const first = (await database.import(fontFile(buildSfnt('FontA'), 'a.ttf'))).font
+    const second = (await database.import(fontFile(buildSfnt('FontB'), 'b.ttf'))).font
+    const third = (await database.import(fontFile(buildSfnt('FontC'), 'c.ttf'))).font
+    const allIds = new Set([first.id, second.id, third.id])
+
+    const { result, rerender, unmount } = renderHook(
+      ({ ids, availableIds }: { ids: string[]; availableIds: ReadonlySet<string> }) =>
+        urls.useDeviceFontUrls(ids, { retainRecent: 2, availableIds }),
+      { initialProps: { ids: [first.id], availableIds: allIds } },
+    )
+
+    await waitFor(() => expect(result.current.urls[first.id]).toBeTruthy())
+    const firstUrl = result.current.urls[first.id]!
+    expect(urlStub.count()).toBe(1)
+
+    // Switch to second: first stays retained within the cap of 2
+    rerender({ ids: [second.id], availableIds: allIds })
+    await waitFor(() => expect(result.current.urls[second.id]).toBeTruthy())
+    const secondUrl = result.current.urls[second.id]!
+    expect(result.current.urls[first.id]).toBe(firstUrl)
+    expect(urlStub.revoked).toEqual([])
+
+    // Switch back to first: reuses the exact same blob URL without re-creating it
+    rerender({ ids: [first.id], availableIds: allIds })
+    expect(result.current.urls[first.id]).toBe(firstUrl)
+    expect(urlStub.count()).toBe(2)
+
+    // Switch to third: exceeds cap of 2, so least-recently-used (second) is evicted
+    rerender({ ids: [third.id], availableIds: allIds })
+    await waitFor(() => expect(result.current.urls[third.id]).toBeTruthy())
+    const thirdUrl = result.current.urls[third.id]!
+    expect(urlStub.revoked).toContain(secondUrl)
+    expect(result.current.urls[first.id]).toBe(firstUrl)
+
+    // Deleting a retained inactive font immediately revokes its URL
+    const withoutFirst = new Set([second.id, third.id])
+    rerender({ ids: [third.id], availableIds: withoutFirst })
+    expect(urlStub.revoked).toContain(firstUrl)
+    expect(result.current.urls[first.id]).toBeUndefined()
+
+    // Unmounting releases all remaining URLs
+    unmount()
+    expect(urlStub.revoked).toContain(thirdUrl)
+    expect(urls.useDeviceFontUrlStore.getState().urls).toEqual({})
   })
 })

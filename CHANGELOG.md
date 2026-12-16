@@ -4,9 +4,18 @@ All notable changes to Bookdock are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Added online and external dictionary rules alongside MDX dictionaries across Web and Server, including built-in presets (Zdic, Youdao, Chinese Wikipedia, Free Dictionary, Baidu Baike, and Google Search), JSON rule import/export, CSS/JSON extraction with live preview and optional server proxy, and standalone device-local dictionary management without signing in.
+- Added device-local TOC rules (with built-in presets) and text replacement rules for guest and offline reading, along with read-only cached snapshots of signed-in account rules when the server is unreachable.
+
 ### Changed
 
 - Refreshed the Bookdock brand logo across Web, browser extension icons, and iOS app/launch icons with a balanced twin-sail open-book mark and adaptive light/dark palette.
+- Improved Web reader dictionary and translation popups with selection-anchored adaptive heights, headword and external-link header layout, wider theme-tinted selector pills, and refined dictionary iframe typography with thin themed scrollbars.
+- Switched Web settings list toggles (Dictionaries, Text Replacements, TOC Rules, TTS Services, AI Prompts, and Access Tokens) to optimistic per-item updates so toggling one entry no longer dims or flashes the rest of the list.
+- Preloaded switched Web reader fonts before applying style changes and retained a bounded LRU of recently used device font URLs, reducing default-font flashes when switching fonts in the reader.
+- Rebuilt the E-Ink Web client bundle with updated safe-area inset and page-surface handling.
 
 ### Fixed
 
@@ -1659,9 +1668,18 @@ All notable changes to Bookdock are documented here.
 
 ### [未发布]
 
+#### 新增
+
+- Web 端与服务端在原有 MDX 词典基础上新增在线词典与外链词典规则，内置汉典、有道词典、中文维基百科、Free Dictionary、百度百科与 Google 搜索等预设，支持 JSON 规则导入导出、CSS/JSON 释义提取实时预览与可选服务端代理，未登录时也可在浏览器本地独立管理词典。
+- 为游客与离线阅读新增浏览器本地目录规则（含内置预设）与全局替换规则；已登录账号断网时自动降级为只读缓存快照，保留查看与使用能力。
+
 #### 优化
 
 - 焕新 Bookdock 品牌 Logo，在 Web 端、浏览器扩展图标与 iOS 应用及启动图标中统一采用新版双帆书脊造型与浅/深色自适应配色。
+- 优化 Web 阅读器查词与翻译弹窗：改为按选区锚定的区间自适应高度，查词顶栏直接展示当前词头与外链入口，放宽并统一主题色调选择器，优化词典 iframe 排版与细滚动条。
+- 统一优化 Web 设置中各列表开关（词典、替换规则、目录规则、TTS 服务、AI 提示词与访问令牌），改为按条目乐观更新，消除切换单条开关时整表变暗闪烁的问题。
+- Web 阅读器切换字体时提前预加载目标字体，并对最近使用的设备字体 URL 保留有界 LRU 缓存，减少切换字体时的默认字体闪烁。
+- 重新构建 E-Ink Web 客户端产物，同步安全区边距与滚动模式页面背景处理。
 
 #### 修复
 

@@ -3,6 +3,7 @@ import DOMPurify from 'dompurify'
 import { BASE_URL } from '@/api/client'
 
 export function dictionaryResourceUrl(id: string, raw: string, base = '') {
+  if (!id) return null
   const value = raw.trim().replaceAll('\\', '/')
   if (!value || value.startsWith('//') || /^[a-z][a-z\d+.-]*:/i.test(value) || [...value].some((char) => char.charCodeAt(0) < 32)) return null
   try {
@@ -13,7 +14,7 @@ export function dictionaryResourceUrl(id: string, raw: string, base = '') {
   } catch { return null }
 }
 
-export async function dictionaryDocument(html: string, id: string, signal: AbortSignal, theme: { bg: string; fg: string; accent: string }) {
+export async function dictionaryDocument(html: string, id: string, signal: AbortSignal, theme: { bg: string; fg: string; accent: string; sub?: string }) {
   const document = new DOMParser().parseFromString(DOMPurify.sanitize(html, {
     WHOLE_DOCUMENT: true,
     ADD_TAGS: ['style', 'link', 'audio'], ADD_ATTR: ['controls', 'preload'],
@@ -69,13 +70,40 @@ export async function dictionaryDocument(html: string, id: string, signal: Abort
     anchor.removeAttribute('target')
   }
   for (const audio of document.querySelectorAll('audio')) { audio.controls = true; audio.preload = 'none'; audio.removeAttribute('autoplay') }
-  const resourcePrefix = `${location.origin}${BASE_URL}/dictionaries/${encodeURIComponent(id)}/resource`
-  const csp = `default-src 'none'; img-src ${resourcePrefix}; media-src ${resourcePrefix}; font-src ${resourcePrefix}; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'`
+  const resourcePrefix = id ? `${location.origin}${BASE_URL}/dictionaries/${encodeURIComponent(id)}/resource` : null
+  const csp = resourcePrefix
+    ? `default-src 'none'; img-src ${resourcePrefix}; media-src ${resourcePrefix}; font-src ${resourcePrefix}; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'`
+    : `default-src 'none'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'`
   const meta = document.createElement('meta')
   meta.setAttribute('http-equiv', 'Content-Security-Policy'); meta.setAttribute('content', csp)
   document.head.prepend(meta)
+  const sub = theme.sub ?? theme.accent
   const themeStyle = document.createElement('style')
-  themeStyle.textContent = `html{color-scheme:light dark;background:${theme.bg};color:${theme.fg}}body{margin:0;padding:12px 16px;font:14px/1.7 system-ui;overflow-wrap:anywhere}img{max-width:100%;height:auto;vertical-align:middle}audio{max-width:100%}a{color:${theme.accent}}a[data-sound-src]{cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;vertical-align:middle;margin:0 2px}a[data-sound-src]:hover{opacity:0.75}a[data-sound-src]:active{transform:scale(0.95)}pre{white-space:pre-wrap}table{max-width:100%}`
+  themeStyle.textContent = [
+    `html{color-scheme:light dark;background:${theme.bg};color:${theme.fg};scrollbar-width:thin;scrollbar-color:color-mix(in srgb,${sub} 28%,${theme.bg}) transparent}`,
+    `html::-webkit-scrollbar{width:6px;height:6px}`,
+    `html::-webkit-scrollbar-track{background:transparent}`,
+    `html::-webkit-scrollbar-thumb{background:color-mix(in srgb,${sub} 28%,${theme.bg});border-radius:999px}`,
+    `html::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,${sub} 44%,${theme.bg})}`,
+    `html::-webkit-scrollbar-thumb:active{background:color-mix(in srgb,${sub} 64%,${theme.bg})}`,
+    `html::-webkit-scrollbar-button{display:none;width:0;height:0}`,
+    `body{margin:0;padding:12px 16px 18px;font:13.5px/1.65 system-ui,-apple-system,sans-serif;overflow-wrap:anywhere}`,
+    `:where(body>*:first-child){margin-top:0}`,
+    `:where(body>*:last-child){margin-bottom:0}`,
+    `:where(p){margin:0.55em 0}`,
+    `:where(h1,h2,h3,h4){margin:0.75em 0 0.35em;font-weight:600;line-height:1.4}`,
+    `:where(h3){font-size:0.95em;color:${sub}}`,
+    `:where(ul,ol){margin:0.5em 0;padding-left:1.3em}`,
+    `:where(li){margin:0.25em 0}`,
+    `img{max-width:100%;height:auto;vertical-align:middle}`,
+    `audio{max-width:100%}`,
+    `a{color:${theme.accent}}`,
+    `a[data-sound-src]{cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;vertical-align:middle;margin:0 2px}`,
+    `a[data-sound-src]:hover{opacity:0.75}`,
+    `a[data-sound-src]:active{transform:scale(0.95)}`,
+    `pre{white-space:pre-wrap}`,
+    `table{max-width:100%}`,
+  ].join('')
   document.head.append(themeStyle)
   return '<!doctype html>' + document.documentElement.outerHTML
 }

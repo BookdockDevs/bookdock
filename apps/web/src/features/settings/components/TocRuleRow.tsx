@@ -14,6 +14,7 @@ import { DragHandleIcon, EditIcon, TrashIcon } from './row-icons'
 interface TocRuleRowProps {
   rule: TocRuleRes
   disabled: boolean
+  toggling?: boolean
   sorting: boolean
   onToggle: () => void
   onEdit: () => void
@@ -27,7 +28,7 @@ interface TocRuleRowProps {
   onSelect: () => void
 }
 
-export default function TocRuleRow({ rule, disabled, sorting, onToggle, onEdit, onDelete, editable = true, selectable = true, selected, onSelect }: TocRuleRowProps) {
+export default function TocRuleRow({ rule, disabled, toggling = false, sorting, onToggle, onEdit, onDelete, editable = true, selectable = true, selected, onSelect }: TocRuleRowProps) {
   const _ = useTranslation()
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: rule.id,
@@ -86,7 +87,14 @@ export default function TocRuleRow({ rule, disabled, sorting, onToggle, onEdit, 
           {rule.availability === 'instance' && <Badge>{_('settings.resourceScopeInstance')}</Badge>}
           <Badge>{rule.builtIn ? _('settings.tocRulesBuiltIn') : _('settings.tocRulesCustom')}</Badge>
           <div className="flex shrink-0 items-center gap-1">
-            <Toggle checked={rule.enabled} onChange={onToggle} disabled={disabled} ariaLabel={rule.name || _('settings.tocRulesEnabled')} />
+            <Toggle
+              checked={rule.enabled}
+              onChange={onToggle}
+              disabled={disabled || toggling}
+              busy={toggling}
+              dimOnDisabled={disabled}
+              ariaLabel={rule.name || _('settings.tocRulesEnabled')}
+            />
           </div>
         </>
       )}

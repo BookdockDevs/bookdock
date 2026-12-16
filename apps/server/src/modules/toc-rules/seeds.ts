@@ -1,10 +1,16 @@
 import { and, eq, isNull, sql } from 'drizzle-orm'
 
-import type { TocRulePattern } from '@bookdock/shared'
+import { SEED_TOC_RULES, type SeedTocRule, type TocRulePattern } from '@bookdock/shared'
 
 import { getDb } from '../../db/client'
 import { settings, tocRules } from '../../db/schema'
 import { createId } from '../../lib/id'
+
+export { SEED_TOC_RULES }
+const DEFAULT_SEED_ORDER = SEED_TOC_RULES.map((rule) => rule.seedKey)
+const { name: ZH_HIERARCHY_NAME, patterns: ZH_HIERARCHY_PATTERNS } = SEED_TOC_RULES.find((rule) => rule.seedKey === 'toc.zh-hierarchy')!
+const ZH_VOLUME_REGEX = ZH_HIERARCHY_PATTERNS[0]!.regex
+const ZH_CHAPTER_REGEX = ZH_HIERARCHY_PATTERNS[1]!.regex
 
 /** Settings key that records that a user has been seeded (delete-all sticks). */
 const SEEDED_KEY = 'tocRuleSeeded'
@@ -18,28 +24,11 @@ const MIGRATABLE_DEFAULT_ORDERS = [
   ['toc.zh-hierarchy', 'toc.numeric', 'toc.en'],
 ]
 
-export interface SeedTocRule {
-  seedKey: string
-  name: string
-  patterns: TocRulePattern[]
-}
-
-/**
- * Built-in presets installed once per user on first access. The single-regex
- * patterns are merged into our multi-level presets. The hierarchy preset is
- * first so volume/chapter recognition has priority; the scanner
- * compacts levels that are not observed in the current book.
- */
-const DEFAULT_SEED_ORDER = ['toc.zh-hierarchy', 'toc.numeric', 'toc.en']
-
 const ZH_FLAT_NAME = '中文网文（章/回 平铺）'
 const LEGACY_ZH_HIERARCHY_NAME = '中文网文（卷·章·节）'
-const ZH_HIERARCHY_NAME = '中文网文（卷·章）'
 const LEGACY_ZH_VOLUME_REGEX = '^[ \\t　]{0,4}第\\s{0,4}[\\d〇零一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+?\\s{0,4}卷.{0,30}$'
-const ZH_VOLUME_REGEX = '^[ \\t　]{0,4}(?:【|\\[|〖)?(?:第\\s{0,4}[\\d〇零一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+?\\s{0,4}(?:卷|部(?![分是门落赛游]))|(?<!（)卷\\s{0,4}[\\d〇零一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+|[上中下][部卷]|终卷|最终卷)(?:】|\\]|〗)?(?:[\\s:：、_—\\-].{0,30}|[^\\n。，；]{0,30})$'
 const ZH_LEGACY_CHAPTER_REGEX = '^[ \\t　]{0,4}第\\s{0,4}[\\d〇零一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+?\\s{0,4}章.{0,30}$'
 const LEGACY_ZH_CHAPTER_V2_REGEX = '^[ \\t　]{0,4}(?:序章|楔子|正文(?!完|结)|终章|后记|尾声|番外|第\\s{0,4}[\\d〇零一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+?\\s{0,4}(?:章|回(?![合来事去])|话|集(?![合和]))).{0,30}$'
-const ZH_CHAPTER_REGEX = '^[ \\t　]{0,4}(?:【|\\[|〖)?(?:[引楔]子|[引序前]言|自序|序文|序章|正文(?!完|结)|[末终]章|大结局|后记|尾声|番外|外[篇传]|后篇|扉页|.{0,4}感言|第\\s{0,4}[\\d〇零一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+?\\s{0,4}(?:章|回(?![合来事去])|节(?!课)|篇(?!张)|话|集(?![合和])))(?:】|\\]|〗)?(?:[\\s:：、_—\\-].{0,35}|[^\\n。，；]{0,35})$'
 const ZH_SECTION_REGEX = '^[ \\t　]{0,4}第\\s{0,4}[\\d〇零一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+?\\s{0,4}节(?!课).{0,30}$'
 const ZH_FLAT_REGEX = '^[ \\t　]{0,4}(?:序章|楔子|正文(?!完|结)|终章|后记|尾声|番外|第\\s{0,4}[\\d〇零一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+?\\s{0,4}(?:章|回(?![合来事去])|话|集(?![合和]))).{0,30}$'
 
@@ -49,7 +38,6 @@ const ZH_HIERARCHY_WITH_SECTION_PATTERNS: TocRulePattern[] = [
   { level: 3, regex: ZH_SECTION_REGEX, replacement: null, enabled: true },
 ]
 
-const ZH_HIERARCHY_PATTERNS: TocRulePattern[] = ZH_HIERARCHY_WITH_SECTION_PATTERNS.slice(0, 2)
 
 const LEGACY_ZH_HIERARCHY_PATTERNS: TocRulePattern[] = [
   { level: 1, regex: ZH_VOLUME_REGEX, replacement: null, enabled: true },
@@ -77,38 +65,6 @@ const LEGACY_ZH_HIERARCHY_V2_WITH_SECTION_PATTERNS: TocRulePattern[] = [
 const LEGACY_ZH_FLAT_PATTERNS: TocRulePattern[] = [
   { level: 1, regex: ZH_FLAT_REGEX, replacement: null, enabled: true },
 ]
-
-export const SEED_TOC_RULES: SeedTocRule[] = [
-  {
-    seedKey: 'toc.zh-hierarchy',
-    name: ZH_HIERARCHY_NAME,
-    patterns: ZH_HIERARCHY_PATTERNS,
-  },
-  {
-    seedKey: 'toc.en',
-    name: 'English Chapter/Section/Part',
-    patterns: [
-      {
-        level: 1,
-        regex: '^[ \\t　]{0,4}(?:[Cc]hapter|[Ss]ection|[Pp]art|ＰＡＲＴ|[Nn][oO][.、]|[Ee]pisode)\\s{0,4}\\d{1,4}.{0,30}$',
-        replacement: null,
-        enabled: true,
-      },
-    ],
-  },
-  {
-    seedKey: 'toc.numeric',
-    name: '数字/大写数字 分隔符 标题',
-    patterns: [
-      {
-        level: 1,
-        regex: '^[ \\t　]{0,4}(?:\\d{1,5}[:：,.， 、_—\\-]|[〇零一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]{1,8}章?[ 、_—\\-]).{1,30}$',
-        replacement: null,
-        enabled: true,
-      },
-    ],
-  },
-].sort((a, b) => DEFAULT_SEED_ORDER.indexOf(a.seedKey) - DEFAULT_SEED_ORDER.indexOf(b.seedKey))
 
 function hasSeeded(userId: string): boolean {
   const db = getDb()

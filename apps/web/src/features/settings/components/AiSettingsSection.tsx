@@ -258,6 +258,7 @@ function AiPromptTemplates({ prompts, restoreAvailable }: { prompts: AiPromptTem
   const isOwner = user?.role === 'owner'
   const createPrompt = useCreateAiPrompt()
   const updatePrompt = useUpdateAiPrompt()
+  const togglePrompt = useUpdateAiPrompt()
   const deletePrompt = useDeleteAiPrompt()
   const reorderPrompts = useReorderAiPrompts()
   const restorePrompts = useRestoreAiPrompts()
@@ -272,6 +273,7 @@ function AiPromptTemplates({ prompts, restoreAvailable }: { prompts: AiPromptTem
   const [pendingBulkDelete, setPendingBulkDelete] = useState<AiPromptTemplate[] | null>(null)
   const [pendingExport, setPendingExport] = useState<AiPromptTemplate[] | null>(null)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [pendingToggleIds, setPendingToggleIds] = useState<string[]>([])
   const [importing, setImporting] = useState(false)
   const importInputRef = useRef<HTMLInputElement>(null)
   const [sorting, setSorting] = useState(false)
@@ -573,13 +575,24 @@ function AiPromptTemplates({ prompts, restoreAvailable }: { prompts: AiPromptTem
             key={prompt.id}
             prompt={prompt}
             disabled={busy || importing}
+            toggling={pendingToggleIds.includes(prompt.id)}
             sorting={sorting}
             selectable
             selected={selectedIds.includes(prompt.id)}
             onSelectChange={(checked) => {
               setSelectedIds((prev) => checked ? (prev.includes(prompt.id) ? prev : [...prev, prompt.id]) : prev.filter((id) => id !== prompt.id))
             }}
-            onToggle={(enabled) => updatePrompt.mutate({ id: prompt.id, body: { enabled } }, { onError: showError })}
+            onToggle={(enabled) => {
+              if (busy || importing || pendingToggleIds.includes(prompt.id)) return
+              setPendingToggleIds((prev) => (prev.includes(prompt.id) ? prev : [...prev, prompt.id]))
+              togglePrompt.mutate(
+                { id: prompt.id, body: { enabled } },
+                {
+                  onError: showError,
+                  onSettled: () => setPendingToggleIds((prev) => prev.filter((id) => id !== prompt.id)),
+                },
+              )
+            }}
             onEdit={() => openEdit(prompt)}
             onDelete={() => setPendingDelete(prompt)}
           />)}

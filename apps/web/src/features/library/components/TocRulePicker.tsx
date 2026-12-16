@@ -226,7 +226,7 @@ export default function TocRulePicker({
     })
   }
 
-  const headerActions = (
+  const headerActions = rulesQuery.data?.readOnly ? null : (
     <button
       type="button"
       onClick={() => setRuleEditor({ mode: 'create' })}
@@ -344,7 +344,7 @@ export default function TocRulePicker({
                         </span>
                       )}
                     </button>
-                    {rule.mine !== false && (
+                    {!rulesQuery.data?.readOnly && rule.mine !== false && (
                       <button
                         type="button"
                         disabled={isApplying}
@@ -507,7 +507,7 @@ export default function TocRulePicker({
       </Modal>
 
       {/* Global / Book-Specific TOC Rule Editor */}
-      {ruleEditor !== null && (
+      {ruleEditor !== null && (!rulesQuery.data?.readOnly || ruleEditor.mode === 'edit-custom') && (
         <BookCustomTocEditor
           target={target}
           mode={ruleEditor.mode}

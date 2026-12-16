@@ -64,6 +64,16 @@ beforeEach(() => {
 })
 
 describe('TocRulesSettingsSection', () => {
+  it('lets a disconnected account export its snapshot while keeping writes disabled', () => {
+    Object.assign(mocks.query.data, { readOnly: true })
+    render(<TocRulesSettingsSection />)
+    expect(screen.getByText('settings.rulesOffline')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'settings.tocExportAll' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'settings.tocImport' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'settings.tocRulesNew' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'settings.editModeEnter' })).toBeDisabled()
+  })
+
   it.each([false, true])('distinguishes restored presets from no change (%s)', (added) => {
     render(<TocRulesSettingsSection />)
     fireEvent.click(screen.getByRole('button', { name: 'settings.editModeEnter' }))

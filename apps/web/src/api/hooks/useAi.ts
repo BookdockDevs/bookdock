@@ -177,10 +177,36 @@ export function useCreateAiPrompt() {
 export function useUpdateAiPrompt() {
   const queryClient = useQueryClient()
   const accountId = useAuthStore((state) => state.user?.id ?? null)
+  const configKey = aiConfigKey(accountId)
+  const mutationKey = [...configKey, 'update-prompt'] as const
   return useMutation({
-    mutationKey: [...aiConfigKey(accountId), 'update-prompt'],
+    mutationKey,
+    onMutate: async ({ id, body }: { id: string; body: AiPromptUpdateReq }) => {
+      if (body.enabled === undefined || !accountId || useAuthStore.getState().user?.id !== accountId) return undefined
+      const previousEnabled = queryClient.getQueryData<{ data: AiConfigRes }>(configKey)?.data.prompts.find((prompt) => prompt.id === id)?.enabled
+      if (previousEnabled === undefined) return undefined
+      const apply = () => queryClient.setQueryData<{ data: AiConfigRes }>(configKey, (prev) =>
+        prev ? { data: { ...prev.data, prompts: prev.data.prompts.map((prompt) => prompt.id === id ? { ...prompt, enabled: body.enabled! } : prompt) } } : prev,
+      )
+      apply()
+      await queryClient.cancelQueries({ queryKey: configKey })
+      apply()
+      return { accountId, id, previousEnabled }
+    },
     mutationFn: ({ id, body }: { id: string; body: AiPromptUpdateReq }) => requestForAiAccount(accountId, () => apiPatch<{ data: AiPromptTemplate }>(`/ai/prompts/${id}`, body)),
-    onSuccess: () => invalidateAiCatalog(queryClient, accountId),
+    onError: (_error, _vars, context) => {
+      if (!context || useAuthStore.getState().user?.id !== context.accountId) return
+      const key = aiConfigKey(context.accountId)
+      queryClient.setQueryData<{ data: AiConfigRes }>(key, (prev) =>
+        prev ? { data: { ...prev.data, prompts: prev.data.prompts.map((prompt) => prompt.id === context.id ? { ...prompt, enabled: context.previousEnabled } : prompt) } } : prev,
+      )
+    },
+    onSettled: () => {
+      if (useAuthStore.getState().user?.id !== accountId) return
+      if (queryClient.isMutating({ mutationKey }) <= 1) {
+        invalidateAiCatalog(queryClient, accountId)
+      }
+    },
   })
 }
 

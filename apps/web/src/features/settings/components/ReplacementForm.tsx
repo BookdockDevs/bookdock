@@ -5,7 +5,6 @@ import { compileReplacementRegex, type TextReplacementRes, type ReplacementCreat
 import { useCreateReplacement, useReplacements, useUpdateReplacement } from '@/api/hooks/useReplacements'
 import SegmentedControl from '@/components/ui/SegmentedControl'
 import Toggle from '@/components/ui/Toggle'
-import { useLocalCatalog } from '@/features/reading-data/catalog-source-context'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getUserErrorNotification } from '@/lib/error-message'
 import { notify } from '@/lib/notifications'
@@ -67,7 +66,6 @@ function initialScope(
 
 export default function ReplacementForm({ bookId, initial, selection, groups, onSavingChange, onDone }: ReplacementFormProps) {
   const _ = useTranslation()
-  const localCatalog = useLocalCatalog()
   const user = useAuthStore((state) => state.user)
   const isOwner = user?.role === 'owner'
   const createReplacement = useCreateReplacement()
@@ -184,7 +182,7 @@ export default function ReplacementForm({ bookId, initial, selection, groups, on
         // Only a global pattern rule can be published; a book-scoped rule keeps
         // its personal scope and the server rejects the field anyway. Device
         // vaults have no publisher, so the field is not sent there either.
-        if (scope === 'global' && !localCatalog) body.availability = availability
+        if (scope === 'global' && user) body.availability = availability
         if (initialIsPoint) {
           // point → pattern: the snapshot becomes the pattern; anchors are
           // cleared server-side. Scope: keep the patch's book, or promote.
@@ -219,7 +217,7 @@ export default function ReplacementForm({ bookId, initial, selection, groups, on
             ...common,
             matchType: 'pattern',
             ...(scope === 'book' ? { bookId } : {}),
-            ...(scope === 'global' && !localCatalog ? { availability } : {}),
+            ...(scope === 'global' && user ? { availability } : {}),
             pattern: trimmed,
             isRegex,
             applyTo,
@@ -426,7 +424,7 @@ export default function ReplacementForm({ bookId, initial, selection, groups, on
         </div>
       )}
 
-      {scope === 'global' && !localCatalog && isOwner && (
+      {scope === 'global' && isOwner && (
         <fieldset className="space-y-1.5">
           <legend className="text-xs text-stone-400 dark:text-stone-500">{_('settings.resourceScope')}</legend>
           <SegmentedControl

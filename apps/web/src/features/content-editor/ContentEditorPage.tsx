@@ -281,7 +281,6 @@ export default function ContentEditorPage() {
 
 function ContentEditorWorkbench() {
   const _ = useTranslation()
-  const local = useLocalCatalog()
   const serviceAccount = useAuthStore((state) => state.user)
   const { id } = useParams({ strict: false }) as { id: string }
   const { libraryId, libraryBookId, versionLinkId } = useSearch({ strict: false }) as ContentEditorSearch
@@ -293,7 +292,7 @@ function ContentEditorWorkbench() {
   const chaptersQuery = useEditorChapters(id, book?.format === 'txt', book?.revisionId)
   const sourceQuery = useEditorTxtSource(book)
   const needsChapters = typeof sourceQuery.data === 'string'
-  const tocRulesQuery = useTocRules(!local || Boolean(serviceAccount))
+  const tocRulesQuery = useTocRules()
 
   const [draft, setDraft] = useState<EditorDraft | null>(null)
   const [discardConfirm, setDiscardConfirm] = useState(false)
@@ -1117,6 +1116,8 @@ function ContentEditorWorkbench() {
         {/* Content Tools Dialog */}
         {contentTool && (
           <ContentToolDialog
+            key={serviceAccount?.id ?? 'device'}
+            rulesReadOnly={tocRulesQuery.data?.readOnly}
             mode={contentTool}
             bookId={book.id}
             initialText={contentTool === 'rechapter' && !draftUsesRemoteOutline.current && !draft.units.some((unit) => unit.unloaded) ? serializeDraft() : ''}

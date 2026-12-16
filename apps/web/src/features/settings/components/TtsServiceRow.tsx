@@ -15,6 +15,7 @@ interface TtsServiceRowProps {
   service: TtsServiceRes
   editing: boolean
   disabled: boolean
+  toggling?: boolean
   /** Consumers may switch their own service on or off but never edit or delete it. */
   canEdit: boolean
   onToggle: (enabled: boolean) => void
@@ -22,7 +23,7 @@ interface TtsServiceRowProps {
   onDelete: () => void
 }
 
-export default function TtsServiceRow({ service, editing, disabled, canEdit, onToggle, onEdit, onDelete }: TtsServiceRowProps) {
+export default function TtsServiceRow({ service, editing, disabled, toggling = false, canEdit, onToggle, onEdit, onDelete }: TtsServiceRowProps) {
   const _ = useTranslation()
   const { setNodeRef, attributes, listeners, transform, transition, isDragging } = useSortable({
     id: service.id,
@@ -64,7 +65,14 @@ export default function TtsServiceRow({ service, editing, disabled, canEdit, onT
         <>
           {service.availability === 'instance' && <Badge>{_('settings.resourceScopeInstance')}</Badge>}
           <div className="flex shrink-0 items-center gap-1">
-            <Toggle checked={service.enabled} disabled={disabled} ariaLabel={service.name} onChange={onToggle} />
+            <Toggle
+              checked={service.enabled}
+              disabled={disabled || toggling}
+              busy={toggling}
+              dimOnDisabled={disabled}
+              ariaLabel={service.name}
+              onChange={onToggle}
+            />
           </div>
         </>
       ) : (

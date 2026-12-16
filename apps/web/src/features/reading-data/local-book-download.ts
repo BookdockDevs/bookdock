@@ -1,3 +1,4 @@
+import { deviceBookReplacements } from './rule-library'
 import JSZip from 'jszip'
 import { ApiError } from '@/api/client'
 import { buildTxtEpubMetadata } from '@bookdock/shared'
@@ -20,7 +21,7 @@ export async function prepareLocalBookFile(ref: ClientBookRef, format: 'epub' | 
   }
   signal.throwIfAborted()
   if (book.format === 'txt' && !edited && format === 'txt') return repository.getNormalizedText(ref)
-  const rules = edited && isDeviceBook(ref) ? (await repository.readReplacements(ref.scope.vaultId, ref.bookId)).data.filter((rule) => rule.locationAvailable !== false) : []
+  const rules = edited && isDeviceBook(ref) ? (await deviceBookReplacements(repository, ref.scope.vaultId, ref.bookId, signal)).data.filter((rule) => rule.locationAvailable !== false) : []
   if (book.format === 'txt') {
     const publication = await repository.getPublicationFile(ref)
     if (!edited && format === 'epub') return packageLocalTxtEpub(publication, book, await repository.getCover(ref), signal)

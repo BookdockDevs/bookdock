@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error plain vendored ESM without type declarations
 import { EPUB } from '../../../public/foliate-js/epub.js'
 import { localCatalogOperations } from './catalog'
+import { deviceTocChanges, restorePresets } from './device-rules'
 import { addLocalBook } from './ingest'
 import { decodeLocalTxt, prepareEditedLocalTxt, prepareLocalTxt } from '../../reader-core/prepare-txt'
 import { prepareTxtInWorker } from './prepare-txt-worker'
@@ -31,7 +32,7 @@ beforeEach(() => {
   vi.stubGlobal('TextDecoder', TextDecoder); vi.stubGlobal('TextEncoder', TextEncoder)
   vi.stubGlobal('FoliateReader', { ...zip, EPUB })
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('TXT processing must not use HTTP') }))
-  vi.mocked(prepareTxtInWorker).mockImplementation(async (input, title, contentId, signal) => { signal.throwIfAborted(); return prepareLocalTxt(input, input.name, title, contentId) })
+  vi.mocked(prepareTxtInWorker).mockImplementation(async (input, title, contentId, signal, rules) => { signal.throwIfAborted(); return prepareLocalTxt(input, input.name, title, contentId, undefined, rules) })
   file = new File([text], 'Device book.txt')
 })
 afterEach(async () => { await repository.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
@@ -172,4 +173,40 @@ describe('device TXT processing and persistence', () => {
     expect(rawBook.title).toBe('《偷来的春天》01-42完本_作品作者：学会偷懒')
     expect(rawBook.authors).toEqual([])
   })
+})
+
+it('persists an empty library, restores only missing presets and applies enabled imported rules without HTTP', async () => {
+  const vault = scope.vaultId
+  const { data: seeds } = await repository.readTocRules(vault)
+  expect(seeds).toHaveLength(3)
+  await repository.changeTocRules(vault, deviceTocChanges.delete(seeds.map((item) => item.id)))
+  await repository.close()
+  expect(await repository.readTocRules(vault)).toEqual({ data: [], restoreAvailable: true })
+  const { data: [rule] } = await repository.changeTocRules(vault, deviceTocChanges.import({
+    kind: 'bookdock.toc-rules', formatVersion: 1,
+    rules: [{ name: 'Letters', enabled: true, patterns: [{ level: 1, regex: '^Letter [ABC]$', enabled: true, replacement: null }] }],
+  }))
+  expect(rule.enabled).toBe(false)
+  const restored = await repository.changeTocRules(vault, restorePresets)
+  expect((await repository.changeTocRules(vault, restorePresets)).data).toEqual([])
+  await repository.changeTocRules(vault, deviceTocChanges.reorder([...restored.data.map((item) => item.id), rule.id]))
+  expect((await repository.readTocRules(vault)).data.at(-1)?.id).toBe(rule.id)
+  await repository.changeTocRules(vault, deviceTocChanges.update(rule.id, { enabled: true }))
+  const body = ['A', 'B', 'C'].map((letter) => 'Letter ' + letter + '\n' + 'x'.repeat(1200)).join('\n')
+  const book = await addLocalBook(new File([body], 'Letters.txt'), vault, identity)
+  expect(book.textSource?.ruleSelection).toMatchObject({ label: 'Letters', auto: true })
+  expect(book.textSource?.chapters.map((chapter) => chapter.title)).toEqual(['Letter A', 'Letter B', 'Letter C'])
+  await repository.accountOverrides(vault, book.ref.bookId, 'a', { id: 'pattern', enabled: false })
+  expect(await repository.accountOverrides(vault, book.ref.bookId, 'b')).toEqual({})
+  expect(await repository.accountOverrides(vault, book.ref.bookId, 'a')).toEqual({ pattern: false })
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+it('rejects a conflicting replacement batch atomically and imports valid definitions disabled', async () => {
+  const entry = { pattern: 'a', replacement: 'b', name: 'First', enabled: true, applyTo: 'content' as const, isRegex: false }
+  const transfer = { kind: 'bookdock.text-replacements' as const, formatVersion: 1 as const, rules: [entry] }
+  const saved = await repository.importReplacements(scope.vaultId, transfer)
+  expect(saved.data).toMatchObject([{ enabled: false, bookId: null, name: 'First' }])
+  await expect(repository.importReplacements(scope.vaultId, { ...transfer, rules: [{ ...entry, name: 'Next' }, entry] })).rejects.toThrow()
+  expect(await repository.readReplacements(scope.vaultId)).toEqual(saved)
 })

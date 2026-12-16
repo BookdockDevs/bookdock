@@ -8,6 +8,7 @@ interface ContentToolDialogProps {
   bookId: string
   initialText: string
   remoteDraft?: EditorTxtSparseSaveReq
+  rulesReadOnly?: boolean
   rules: TocRuleRes[]
   customPatterns?: TocRulePattern[]
   existingUnits: readonly EditorUnit[]
@@ -23,6 +24,7 @@ export default function ContentToolDialog({
   bookId,
   initialText,
   remoteDraft,
+  rulesReadOnly,
   rules,
   customPatterns,
   existingUnits,
@@ -51,6 +53,7 @@ export default function ContentToolDialog({
 
   return (
     <ContentRechapterModal
+      rulesReadOnly={rulesReadOnly}
       initialText={initialText}
       remoteDraft={remoteDraft ? { bookId, draft: remoteDraft } : undefined}
       rules={rules}

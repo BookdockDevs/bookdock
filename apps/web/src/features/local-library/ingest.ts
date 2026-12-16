@@ -6,6 +6,7 @@ import { localEpubProvider } from '../reader/content/local-epub-provider'
 import { createCoverThumbnail } from './cover-thumbnail'
 import { localRecordId } from './id'
 import { publicationBookMetadata, publicationMetadata } from './publication-metadata'
+import { rulesForTxtImport } from '../reading-data/rule-library'
 import { prepareTxtInWorker } from './prepare-txt-worker'
 import { localLibraryRepository } from './repository'
 import type { LocalLibraryRepository } from './repository'
@@ -47,7 +48,8 @@ export async function addLocalBook(file: File, vaultId: string, identity?: Param
       ? [derived.author]
       : []
   const signal = identity?.signal ?? new AbortController().signal
-  const prepared = await prepareTxtInWorker(file, title, contentId, signal)
+  const rules = await rulesForTxtImport(repository, vaultId, signal)
+  const prepared = await prepareTxtInWorker(file, title, contentId, signal, rules)
   signal.throwIfAborted()
   const now = identity?.createdAt ?? Date.now()
   const ref = { scope: { kind: 'local' as const, vaultId }, bookId }

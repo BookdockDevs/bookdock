@@ -28,6 +28,7 @@ export default function AccessTokensSection() {
   const [created, setCreated] = useState<AccessTokenCreateRes | null>(null)
   const [editing, setEditing] = useState<AccessToken | null>(null)
   const [pendingDelete, setPendingDelete] = useState<AccessToken | null>(null)
+  const [pendingToggleIds, setPendingToggleIds] = useState<string[]>([])
 
   const tokensQuery = useQuery({
     queryKey: ['access-tokens'],
@@ -35,10 +36,33 @@ export default function AccessTokensSection() {
   })
 
   const toggleMutation = useMutation({
+    mutationKey: ['access-tokens', 'toggle'],
+    onMutate: async ({ id, disabled }: { id: string; disabled: boolean }) => {
+      const previousDisabled = queryClient.getQueryData<{ data: AccessTokenListRes }>(['access-tokens'])?.data.tokens.find((token) => token.id === id)?.disabled
+      if (previousDisabled === undefined) return undefined
+      const apply = () => queryClient.setQueryData<{ data: AccessTokenListRes }>(['access-tokens'], (prev) =>
+        prev ? { data: { ...prev.data, tokens: prev.data.tokens.map((token) => token.id === id ? { ...token, disabled } : token) } } : prev,
+      )
+      apply()
+      await queryClient.cancelQueries({ queryKey: ['access-tokens'] })
+      apply()
+      return { id, previousDisabled }
+    },
     mutationFn: ({ id, disabled }: { id: string; disabled: boolean }) =>
       apiPost(`/tokens/${id}/${disabled ? 'disable' : 'enable'}`, {}),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['access-tokens'] }),
-    onError: (error) => notify.error(getUserErrorNotification(error, 'settings.tokensUpdateFailed')),
+    onError: (error, _vars, context) => {
+      if (context) {
+        queryClient.setQueryData<{ data: AccessTokenListRes }>(['access-tokens'], (prev) =>
+          prev ? { data: { ...prev.data, tokens: prev.data.tokens.map((token) => token.id === context.id ? { ...token, disabled: context.previousDisabled } : token) } } : prev,
+        )
+      }
+      notify.error(getUserErrorNotification(error, 'settings.tokensUpdateFailed'))
+    },
+    onSettled: () => {
+      if (queryClient.isMutating({ mutationKey: ['access-tokens', 'toggle'] }) <= 1) {
+        void queryClient.invalidateQueries({ queryKey: ['access-tokens'] })
+      }
+    },
   })
 
   // Deletion failures surface inline in the confirm dialog (onConfirm awaits
@@ -196,9 +220,18 @@ export default function AccessTokensSection() {
 
                     <Toggle
                       checked={!token.disabled}
-                      disabled={toggleMutation.isPending}
+                      disabled={pendingToggleIds.includes(token.id)}
+                      busy={pendingToggleIds.includes(token.id)}
+                      dimOnDisabled={false}
                       ariaLabel={token.disabled ? _('settings.tokensEnable') : _('settings.tokensDisable')}
-                      onChange={(checked) => toggleMutation.mutate({ id: token.id, disabled: !checked })}
+                      onChange={(checked) => {
+                        if (pendingToggleIds.includes(token.id)) return
+                        setPendingToggleIds((prev) => (prev.includes(token.id) ? prev : [...prev, token.id]))
+                        toggleMutation.mutate(
+                          { id: token.id, disabled: !checked },
+                          { onSettled: () => setPendingToggleIds((prev) => prev.filter((id) => id !== token.id)) },
+                        )
+                      }}
                     />
                   </div>
                 </div>

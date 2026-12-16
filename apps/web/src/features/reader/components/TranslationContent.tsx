@@ -237,8 +237,8 @@ export default function TranslationContent({ bookId, text, preferences, config, 
               title={selectedLangLabel}
               disabled={save.isPending}
               onClick={() => setLangOpen((prev) => !prev)}
-              className={`flex h-7 items-center gap-1 rounded-lg border border-[var(--bd-read-accent)]/60 bg-stone-500/5 px-2 text-xs font-medium text-[var(--bd-read-text)] transition-colors hover:bg-stone-500/10 hover:border-[var(--bd-read-accent)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--bd-read-primary)] disabled:opacity-40 ${
-                langOpen ? 'bg-stone-500/15 border-[var(--bd-read-accent)]' : ''
+              className={`flex h-7 items-center gap-1 rounded-lg border border-[var(--bd-read-accent)]/60 bg-[var(--bd-read-accent)]/15 px-2 text-xs font-medium text-[var(--bd-read-text)] transition-colors hover:border-[var(--bd-read-accent)] hover:bg-[var(--bd-read-accent)]/25 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--bd-read-primary)] disabled:opacity-40 ${
+                langOpen ? 'border-[var(--bd-read-accent)] bg-[var(--bd-read-accent)]/30' : ''
               }`}
             >
               <span>{selectedLangLabel}</span>
@@ -317,10 +317,10 @@ export default function TranslationContent({ bookId, text, preferences, config, 
             follow.current = element.scrollHeight - element.scrollTop - element.clientHeight < 32
           }
         }}
-        className="reader-scrollbar min-h-0 flex-1 overflow-y-auto px-4 py-3"
+        className="reader-scrollbar min-h-0 flex-auto overflow-y-auto px-4 py-3"
       >
         {!available && !output ? (
-          <div className="flex h-full min-h-[160px] flex-col items-center justify-center gap-3 p-4 text-center">
+          <div className="flex min-h-24 flex-col items-center justify-center gap-3 p-4 text-center">
             <p role="status" className="max-w-[220px] text-xs leading-relaxed text-[var(--bd-read-sub)]">
               {status}
             </p>

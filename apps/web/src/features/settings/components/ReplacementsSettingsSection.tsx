@@ -1,4 +1,3 @@
-import { useLocalCatalog } from '@/features/reading-data/catalog-source-context'
 import { useMemo, useState } from 'react'
 
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core'
@@ -44,7 +43,6 @@ function ReplaceIcon({ className }: { className?: string }) {
 }
 
 export default function ReplacementsSettingsSection() {
-  const local = useLocalCatalog()
   const _ = useTranslation()
   const replacementsQuery = useReplacements()
   const { data } = replacementsQuery
@@ -85,28 +83,36 @@ export default function ReplacementsSettingsSection() {
   const [formSaving, setFormSaving] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<TextReplacementRes[] | null>(null)
   const [importOpen, setImportOpen] = useState(false)
-  const [editing, setEditing] = useState(false)
+  const readOnly = data?.readOnly === true
+  const [editRequested, setEditing] = useState(false)
+  const editing = editRequested && !readOnly
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [pendingToggleIds, setPendingToggleIds] = useState<string[]>([])
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }))
   const selectedRules = rules.filter((rule) => selectedIds.includes(rule.id))
   // Rules published by another account show up here so their switch and order
   // can be managed, but the definition is the publisher's: no edit, no delete.
   const ownRules = rules.filter((rule) => rule.mine !== false)
-  const busy = updateReplacement.isPending || deleteReplacement.isPending || reorderReplacements.isPending
+  const busy = readOnly || deleteReplacement.isPending || reorderReplacements.isPending
   const showError = (error: unknown) => notify.error(getUserErrorNotification(error, 'settings.replacementOperationFailed'))
   const listReady = !replacementsQuery.isError && (!replacementsQuery.isPending || replacementsQuery.data)
 
   function onToggle(rule: TextReplacementRes) {
+    if (busy || !listReady || pendingToggleIds.includes(rule.id)) return
+    setPendingToggleIds((prev) => (prev.includes(rule.id) ? prev : [...prev, rule.id]))
     updateReplacement.mutate(
       { id: rule.id, body: { enabled: !rule.enabled } },
-      { onError: showError },
+      {
+        onError: showError,
+        onSettled: () => setPendingToggleIds((prev) => prev.filter((id) => id !== rule.id)),
+      },
     )
   }
 
   function confirmDelete() {
     if (!pendingDelete || busy) return
     const ruleIds = pendingDelete.map((rule) => rule.id)
-    deleteReplacement.mutate({ ruleIds, ...(local ? { expectedVersions: Object.fromEntries(pendingDelete.map((rule) => [rule.id, rule.clientVersion!])) } : {}) }, {
+    deleteReplacement.mutate({ ruleIds, ...(pendingDelete.every((row) => row.clientVersion !== undefined) ? { expectedVersions: Object.fromEntries(pendingDelete.map((rule) => [rule.id, rule.clientVersion!])) } : {}) }, {
       onSuccess: () => {
         setDraftIds((current) => current?.filter((id) => !ruleIds.includes(id)) ?? current)
         setSelectedIds([])
@@ -191,9 +197,9 @@ export default function ReplacementsSettingsSection() {
         }
         action={
           <div className="flex shrink-0 items-center gap-1">
-            {editing && <RuleSelectionActions disabled={busy || !listReady} selectedCount={selectedRules.length} onExport={local ? undefined : () => requestExportRules(selectedRules)} onDelete={() => setPendingDelete(selectedRules.filter((rule) => rule.mine !== false))} />}
+            {editing && <RuleSelectionActions disabled={busy || !listReady} selectedCount={selectedRules.length} onExport={() => requestExportRules(selectedRules)} onDelete={() => setPendingDelete(selectedRules.filter((rule) => rule.mine !== false))} />}
             {!editing && <>
-              {!local && <button
+              <button
                 type="button"
                 disabled={busy || !listReady}
                 onClick={() => setImportOpen(true)}
@@ -202,17 +208,17 @@ export default function ReplacementsSettingsSection() {
                 title={_('settings.replacementsImport')}
               >
                 <ImportIcon />
-              </button>}
-              {!local && <button
+              </button>
+              <button
                 type="button"
-                disabled={busy || !listReady || rules.length === 0}
+                disabled={(!readOnly && busy) || !listReady || rules.length === 0}
                 onClick={() => requestExportRules(rules)}
                 className="flex h-8 w-8 items-center justify-center rounded-lg text-stone-400 transition-colors hover:bg-stone-100 hover:text-stone-700 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-stone-800 dark:hover:text-stone-200"
                 aria-label={_('settings.replacementsExportAll')}
                 title={_('settings.replacementsExportAll')}
               >
                 <ExportIcon />
-              </button>}
+              </button>
             </>}
             <EditModeButton
               active={editing}
@@ -232,6 +238,11 @@ export default function ReplacementsSettingsSection() {
           </div>
         }
       >
+      {readOnly && (
+        <p role="status" className="mt-3 mb-1 rounded-xl bg-stone-100/80 px-3 py-2 text-xs text-stone-500 dark:bg-stone-800/80 dark:text-stone-400">
+          {_('settings.rulesOffline')}
+        </p>
+      )}
       {editing && (
         <RuleSelectAllBar
           disabled={busy || !listReady || ownRules.length === 0}
@@ -268,6 +279,7 @@ export default function ReplacementsSettingsSection() {
                   rule={rule}
                   editing={editing}
                   disabled={busy || !listReady}
+                  toggling={pendingToggleIds.includes(rule.id)}
                   editable={rule.mine !== false}
                   selectable={rule.mine !== false}
                   onToggle={() => onToggle(rule)}
@@ -283,7 +295,7 @@ export default function ReplacementsSettingsSection() {
       )}
       </SettingsCard>
 
-      {pendingDelete && (
+      {!readOnly && pendingDelete && (
         <ConfirmDialog
           title={_('settings.confirmDeleteTitle')}
           message={<>
@@ -299,7 +311,7 @@ export default function ReplacementsSettingsSection() {
         />
       )}
 
-      {form && (
+      {!readOnly && form && (
         <Modal
           title={_(form.mode === 'create' ? 'settings.replacementsNew' : 'settings.replacementsEdit')}
           onClose={() => { if (!formSaving) setForm(null) }}
@@ -324,7 +336,7 @@ export default function ReplacementsSettingsSection() {
         />
       )}
 
-      {importOpen && (
+      {!readOnly && importOpen && (
         <ReplacementImportDialog
           // Only our own names can conflict: the server checks the caller's
           // rows, and a published rule keeps its name with the publisher.
@@ -336,7 +348,7 @@ export default function ReplacementsSettingsSection() {
   )
 }
 
-function ReplacementRow({ rule, editing, disabled, editable, selectable, onToggle, onEdit, onDelete, selected, onSelect }: { rule: TextReplacementRes; editing: boolean; disabled: boolean; editable: boolean; selectable: boolean; onToggle: () => void; onEdit: () => void; onDelete?: () => void; selected: boolean; onSelect: () => void }) {
+function ReplacementRow({ rule, editing, disabled, toggling = false, editable, selectable, onToggle, onEdit, onDelete, selected, onSelect }: { rule: TextReplacementRes; editing: boolean; disabled: boolean; toggling?: boolean; editable: boolean; selectable: boolean; onToggle: () => void; onEdit: () => void; onDelete?: () => void; selected: boolean; onSelect: () => void }) {
   const _ = useTranslation()
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: rule.id,
@@ -393,7 +405,14 @@ function ReplacementRow({ rule, editing, disabled, editable, selectable, onToggl
           {rule.isRegex && <Badge>{_('settings.replacementsRegex')}</Badge>}
           {rule.group?.trim() && <Badge>{rule.group.trim()}</Badge>}
           <div className="flex shrink-0 items-center gap-1">
-            <Toggle checked={rule.enabled} onChange={onToggle} disabled={disabled} ariaLabel={_('settings.replacementsEnabled')} />
+            <Toggle
+              checked={rule.enabled}
+              onChange={onToggle}
+              disabled={disabled || toggling}
+              busy={toggling}
+              dimOnDisabled={disabled}
+              ariaLabel={_('settings.replacementsEnabled')}
+            />
           </div>
         </>
       )}

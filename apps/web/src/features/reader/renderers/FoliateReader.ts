@@ -63,7 +63,7 @@ import { chapterIndexAtFraction, sectionFractionBoundaries } from '../lib/progre
 import { forwardTextPaths } from '../lib/forward-text-paths'
 import { getSelectionGeometry } from '../lib/selection-geometry'
 import { ttsBoundaryRange } from '../lib/tts-text-range'
-import { waitForReaderFonts } from '../lib/reader-font-ready'
+import { preloadReaderFont, waitForReaderFonts } from '../lib/reader-font-ready'
 import { BOOKMARK_CONTEXT_MAX_LENGTH, READER_SEARCH_RESULT_LIMIT, applyTitleReplacements, readerReplacementCountEventSchema, readerSearchEventSchema, type BookFormat, type ReaderManifestEntry, type ReaderSearchRequest } from '@bookdock/shared'
 
 import {
@@ -1735,6 +1735,9 @@ export class FoliateReader implements BookReader {
   private fontStyleSheet = ''
   private fontReadyWaiter: ((signal: AbortSignal) => Promise<void>) | null = null
   private fontStyles = new Map<Document, HTMLStyleElement>()
+  private fontSwapAbort: AbortController | null = null
+  private pendingFont: FontConfig | null = null
+  private preloadingFontStyles = new Map<Document, HTMLStyleElement>()
   // Documents whose stylesheet the paginator never wrote (a superseded
   // section load). They get the same sheet injected directly, so a bare
   // section can never be shown.
@@ -3646,10 +3649,91 @@ export class FoliateReader implements BookReader {
     this.fontReadyWaiter = waiter
   }
 
-  applyFont(cfg: FontConfig) {
+  private clearPendingFontSwap() {
+    this.fontSwapAbort?.abort()
+    this.fontSwapAbort = null
+    this.pendingFont = null
+    for (const style of this.preloadingFontStyles.values()) style.remove()
+    this.preloadingFontStyles.clear()
+  }
+
+  private commitFont(cfg: FontConfig) {
     this.font = cfg
     this.emit('readingSettingsChanged')
     this.applyStyles()
+  }
+
+  private createFontStyleElement(doc: Document, css: string): HTMLStyleElement {
+    const style = doc.createElement('style')
+    style.dataset.bdReaderFonts = ''
+    style.dataset.loadState = css.includes('@import') ? 'loading' : 'loaded'
+    style.onload = () => { style.dataset.loadState = 'loaded' }
+    style.onerror = () => { style.dataset.loadState = 'error' }
+    style.textContent = css
+    return style
+  }
+
+  applyFont(cfg: FontConfig) {
+    const nextCss = cfg.fontCss ?? ''
+    const prevCss = this.font.fontCss ?? ''
+    const forceFont = this.bookFormat === 'txt'
+      || (this.bookFormat === 'epub' && !this.view?.isFixedLayout && cfg.overrideBookFont)
+      || this.shouldApplyCleanReading()
+    const contents = this.view?.renderer?.getContents?.() ?? []
+    const visibleDoc = (contents.find((content: { index: number }) => content.index === this.currentSectionIndex)?.doc
+      ?? contents[0]?.doc) as Document | undefined
+
+    const shouldPreload = Boolean(nextCss)
+      && nextCss !== prevCss
+      && forceFont
+      && !this.view?.isFixedLayout
+      && Boolean(visibleDoc)
+      && typeof visibleDoc?.fonts?.load === 'function'
+      && this.documentHasAppStyles(visibleDoc)
+
+    if (!shouldPreload || !visibleDoc) {
+      this.clearPendingFontSwap()
+      this.commitFont(cfg)
+      return
+    }
+
+    if (this.pendingFont && (this.pendingFont.fontCss ?? '') === nextCss) {
+      this.pendingFont = cfg
+      return
+    }
+
+    this.clearPendingFontSwap()
+    const controller = new AbortController()
+    this.fontSwapAbort = controller
+    this.pendingFont = cfg
+    for (const content of contents) {
+      const doc = content.doc as Document | undefined
+      if (!doc?.head) continue
+      const preloadStyle = this.createFontStyleElement(doc, nextCss)
+      doc.head.prepend(preloadStyle)
+      this.preloadingFontStyles.set(doc, preloadStyle)
+    }
+
+    const stack = cfg.fontStack ?? FONT_OPTIONS[0].value
+    void preloadReaderFont(
+      visibleDoc,
+      { stack, size: cfg.size, weight: cfg.fontWeight },
+      controller.signal,
+      this.container?.getBoundingClientRect(),
+      this.fontWaitTimeoutMs(nextCss),
+    ).finally(() => {
+      if (this.destroyed || controller.signal.aborted || this.fontSwapAbort !== controller) return
+      const next = this.pendingFont ?? cfg
+      for (const [doc, preloadStyle] of this.preloadingFontStyles) {
+        const previous = this.fontStyles.get(doc)
+        if (previous && previous !== preloadStyle) previous.remove()
+        this.fontStyles.set(doc, preloadStyle)
+      }
+      this.preloadingFontStyles.clear()
+      this.fontSwapAbort = null
+      this.pendingFont = null
+      this.commitFont(next)
+    })
   }
 
   applyParagraphStyle(cfg: ParagraphStyle) {
@@ -5326,6 +5410,8 @@ export class FoliateReader implements BookReader {
           this.themeFontStyles.delete(doc)
           this.fontStyles.get(doc)?.remove()
           this.fontStyles.delete(doc)
+          this.preloadingFontStyles.get(doc)?.remove()
+          this.preloadingFontStyles.delete(doc)
           this.clearDocHighlightLayer(doc)
           const sel = this.selectionDocs.get(doc)
           if (sel) {
@@ -5504,6 +5590,7 @@ export class FoliateReader implements BookReader {
 
   destroy() {
     this.startupAbort.abort()
+    this.clearPendingFontSwap()
     this.releaseBookLease?.()
     this.releaseBookLease = null
     this.userContentStyles.clear()
@@ -6693,8 +6780,7 @@ export class FoliateReader implements BookReader {
     }
   }
 
-  private fontWaitTimeoutMs(): number {
-    const css = this.fontStyleSheet
+  private fontWaitTimeoutMs(css = this.fontStyleSheet): number {
     if (!css) return 400
     const hasRemoteUrl = /https?:\/\//i.test(css) || css.includes('@import')
     if (!hasRemoteUrl) return 1500
@@ -6765,13 +6851,8 @@ export class FoliateReader implements BookReader {
       const fontStyle = this.fontStyles.get(doc)
       if (!fontStyle || fontStyle.textContent !== this.fontStyleSheet) {
         fontStyle?.remove()
-        const next = doc.createElement('style')
-        next.dataset.bdReaderFonts = ''
+        const next = this.createFontStyleElement(doc, this.fontStyleSheet)
         this.fontStyles.set(doc, next)
-        next.dataset.loadState = this.fontStyleSheet.includes('@import') ? 'loading' : 'loaded'
-        next.onload = () => { next.dataset.loadState = 'loaded' }
-        next.onerror = () => { next.dataset.loadState = 'error' }
-        next.textContent = this.fontStyleSheet
         doc.head?.prepend(next)
       }
     } else {

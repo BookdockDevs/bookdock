@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { DictionaryList } from '@bookdock/shared'
+import type { DictionaryLibrary } from '@bookdock/shared'
 
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (key: string) => key }))
 vi.mock('../api/client', async (original) => ({ ...await original<typeof import('../api/client')>(), apiGet: vi.fn(), apiPatch: vi.fn(), apiDelete: vi.fn(), apiUpload: vi.fn() }))
@@ -12,7 +12,7 @@ import DictionariesSettingsSection from '../features/settings/components/Diction
 import { useAuthStore } from '../stores/auth.store'
 import { useToastStore } from '../stores/toast.store'
 
-const data: DictionaryList = {
+const data: DictionaryLibrary = {
   items: [
     {
       id: 'dict-one',
@@ -25,6 +25,7 @@ const data: DictionaryList = {
       mine: true,
     },
   ],
+  rules: {},
   lastUsedId: null,
 }
 
@@ -99,7 +100,7 @@ describe('dictionary management using existing settings components', () => {
     vi.mocked(apiUpload).mockReturnValueOnce(new Promise((_resolve, reject) => { rejectUpload = reject }))
     const view = mount()
     await screen.findByText('Test dictionary')
-    const input = view.container.querySelector('input[type="file"]')!
+    const input = view.container.querySelector('input[accept=".mdx,.mdd,.css"]')!
     const files = [new File(['fixture'], 'sample.mdx')]
     fireEvent.change(input, { target: { files } })
     await waitFor(() => expect(apiUpload).toHaveBeenCalledOnce())
@@ -107,7 +108,7 @@ describe('dictionary management using existing settings components', () => {
     expect(screen.getByRole('button', { name: 'dictionary.importing' })).toBeDisabled()
     expect(vi.mocked(apiUpload).mock.calls[0]![1].getAll('files')).toEqual(files)
     rejectUpload(new Error('Failed'))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'dictionary.import' })).not.toBeDisabled())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'dictionary.add' })).not.toBeDisabled())
     fireEvent.change(input, { target: { files } })
     await waitFor(() => expect(apiUpload).toHaveBeenCalledTimes(2))
   })
@@ -115,19 +116,77 @@ describe('dictionary management using existing settings components', () => {
   it('does not upload cancelled or invalid selections', async () => {
     const view = mount()
     await screen.findByText('Test dictionary')
-    const input = view.container.querySelector('input[type="file"]')!
+    const input = view.container.querySelector('input[accept=".mdx,.mdd,.css"]')!
     fireEvent.change(input, { target: { files: [] } })
     fireEvent.change(input, { target: { files: [new File(['fixture'], 'sample.mdd')] } })
     expect(apiUpload).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('hides the import entry while keeping management available when imports are not allowed', async () => {
+  it('hides MDX upload while keeping rule management available when file uploads are not allowed', async () => {
     const view = mount({ canImportDictionaries: false })
     await screen.findByText('Test dictionary')
-    expect(screen.queryByRole('button', { name: 'dictionary.import' })).not.toBeInTheDocument()
-    expect(view.container.querySelector('input[type="file"]')).toBeNull()
+    expect(view.container.querySelector('input[accept=".mdx,.mdd,.css"]')).toBeNull()
     expect(screen.getByRole('switch', { name: 'Test dictionary' })).toBeInTheDocument()
     expect(screen.getByLabelText('settings.editModeEnter')).toBeInTheDocument()
+  })
+
+  it('enables an online dictionary rule directly with its current revision', async () => {
+    vi.mocked(apiGet).mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'online-one',
+            name: 'Wiktionary',
+            kind: 'online',
+            domain: 'en.wiktionary.org',
+            revision: 'rev-1',
+            extractMode: 'json',
+            enabled: false,
+            size: 0,
+            fileNames: [],
+            createdAt: 1,
+            scope: 'user',
+            mine: true,
+          },
+        ],
+        rules: {},
+        lastUsedId: null,
+      },
+    })
+    mount()
+    await screen.findByText('Wiktionary')
+    fireEvent.click(screen.getByRole('switch', { name: 'Wiktionary' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(apiPatch).toHaveBeenCalledWith('/dictionaries/online-one', { enabled: true, revision: 'rev-1' }))
+  })
+
+  it('toggles a dictionary optimistically without disabling sibling rows or header controls and rolls back on failure', async () => {
+    vi.mocked(apiGet).mockResolvedValue({
+      data: {
+        ...data,
+        items: [data.items[0], { ...data.items[0], id: 'dict-two', name: 'Second dictionary', enabled: false }],
+      },
+    })
+    let rejectToggle!: (error: Error) => void
+    vi.mocked(apiPatch).mockReturnValueOnce(new Promise((_resolve, reject) => { rejectToggle = reject }))
+
+    mount()
+    await screen.findByText('Second dictionary')
+    const firstSwitch = screen.getByRole('switch', { name: 'Test dictionary' })
+    const secondSwitch = screen.getByRole('switch', { name: 'Second dictionary' })
+    expect(firstSwitch).toHaveAttribute('aria-checked', 'true')
+    expect(secondSwitch).toHaveAttribute('aria-checked', 'false')
+
+    fireEvent.click(firstSwitch)
+    await waitFor(() => expect(firstSwitch).toHaveAttribute('aria-checked', 'false'))
+    expect(firstSwitch).toBeDisabled()
+    expect(firstSwitch).toHaveAttribute('aria-busy', 'true')
+    expect(secondSwitch).not.toBeDisabled()
+    expect(screen.getByLabelText('settings.editModeEnter')).not.toBeDisabled()
+
+    rejectToggle(new Error('Failed'))
+    await waitFor(() => expect(firstSwitch).toHaveAttribute('aria-checked', 'true'))
+    await waitFor(() => expect(firstSwitch).not.toBeDisabled())
   })
 })

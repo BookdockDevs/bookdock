@@ -6,7 +6,9 @@ import type { DictionaryItem } from '@bookdock/shared'
 import Badge from '@/components/ui/Badge'
 import Checkbox from '@/components/ui/Checkbox'
 import Toggle from '@/components/ui/Toggle'
+import { displayDictionaryName } from '@/features/dictionaries/library'
 import { useTranslation } from '@/hooks/useTranslation'
+import i18n from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 
 import { DragHandleIcon, EditIcon, TrashIcon } from './row-icons'
@@ -16,7 +18,9 @@ interface DictionaryRowProps {
   isOwner: boolean
   editing: boolean
   disabled: boolean
+  toggling?: boolean
   selected?: boolean
+  selectable?: boolean
   onSelectChange?: (checked: boolean) => void
   onToggle: (enabled: boolean) => void
   onEdit: () => void
@@ -28,7 +32,9 @@ export default function DictionaryRow({
   isOwner,
   editing,
   disabled,
+  toggling = false,
   selected = false,
+  selectable = true,
   onSelectChange,
   onToggle,
   onEdit,
@@ -41,6 +47,8 @@ export default function DictionaryRow({
     animateLayoutChanges: () => false,
   })
   const canDelete = item.mine || isOwner
+  const displayName = displayDictionaryName(item, i18n.language)
+  const domain = 'domain' in item ? item.domain : null
 
   return (
     <li
@@ -55,8 +63,8 @@ export default function DictionaryRow({
       {editing && (
         <Checkbox
           checked={selected}
-          disabled={disabled}
-          aria-label={item.name}
+          disabled={disabled || !selectable}
+          aria-label={displayName}
           onChange={(checked) => onSelectChange?.(checked)}
           className="shrink-0"
         />
@@ -67,8 +75,8 @@ export default function DictionaryRow({
           {...attributes}
           {...listeners}
           disabled={disabled}
-          aria-label={_('dictionary.reorder', { name: item.name })}
-          title={_('dictionary.reorder', { name: item.name })}
+          aria-label={_('dictionary.reorder', { name: displayName })}
+          title={_('dictionary.reorder', { name: displayName })}
           className="flex h-8 w-7 shrink-0 cursor-grab touch-none items-center justify-center rounded-lg text-stone-400 transition-colors hover:bg-stone-100 hover:text-stone-700 active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-stone-800 dark:hover:text-stone-200"
         >
           <DragHandleIcon />
@@ -76,17 +84,30 @@ export default function DictionaryRow({
       )}
 
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium text-stone-900 dark:text-stone-100" title={item.name}>
-          {item.name}
+        <p className="truncate text-sm font-medium text-stone-900 dark:text-stone-100" title={displayName}>
+          {displayName}
         </p>
+        {domain && (
+          <p className="truncate text-xs text-stone-400 dark:text-stone-500" title={domain}>
+            {domain}
+          </p>
+        )}
       </div>
 
       {!editing ? (
         <>
           {item.scope === 'instance' && <Badge>{_('settings.resourceScopeInstance')}</Badge>}
+          {item.kind === 'external' && <Badge>{_('dictionary.kindExternal')}</Badge>}
           {item.fileNames.length > 1 && <Badge>{_('dictionary.withResources')}</Badge>}
           <div className="flex shrink-0 items-center gap-1">
-            <Toggle checked={item.enabled} ariaLabel={item.name} disabled={disabled} onChange={onToggle} />
+            <Toggle
+              checked={item.enabled}
+              ariaLabel={displayName}
+              disabled={disabled || toggling}
+              busy={toggling}
+              dimOnDisabled={disabled}
+              onChange={onToggle}
+            />
           </div>
         </>
       ) : (
@@ -104,8 +125,8 @@ export default function DictionaryRow({
           {canDelete && (
             <button
               type="button"
-              aria-label={_('dictionary.delete', { name: item.name })}
-              title={_('dictionary.delete', { name: item.name })}
+              aria-label={_('dictionary.delete', { name: displayName })}
+              title={_('dictionary.delete', { name: displayName })}
               disabled={disabled}
               onClick={onDelete}
               className="flex h-7 w-7 items-center justify-center rounded-lg text-red-500 transition-colors hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-red-950/40"

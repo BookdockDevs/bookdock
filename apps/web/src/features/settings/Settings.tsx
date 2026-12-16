@@ -344,9 +344,10 @@ export default function Settings() {
               <FontsSettingsSection canUploadResources={userResourceUploadAllowed} />
               <TtsSettingsSection id="tts-settings" />
               <AiSettingsSection id="ai-settings" />
-              {!isGuest && <DictionariesSettingsSection canImportDictionaries={userResourceUploadAllowed} />}
-              {!isGuest && <TocRulesSettingsSection />}
-              {(local || !isGuest || guestVaultAccess) && <ReplacementsSettingsSection />}
+              <DictionariesSettingsSection key={'dict-' + (user?.id ?? 'device')} canImportDictionaries={userResourceUploadAllowed} />
+              {/* The route also admits offline guests without a live instance response. */}
+              <TocRulesSettingsSection key={'toc-' + (user?.id ?? 'device')} />
+              <ReplacementsSettingsSection key={'replacements-' + (user?.id ?? 'device')} />
             </div>
           )}
           {visitedSections.has('library') && (

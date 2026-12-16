@@ -38,3 +38,10 @@ await build({
   entryPoints: ['src/lib/mdict.worker.ts'], bundle: true, platform: 'node', format: 'esm',
   target: 'node22', outfile: 'dist/mdict.worker.mjs', external,
 })
+
+await build({
+  // Bundle each parser's own entities version. The server's external version
+  // has a different decoder API from the one used by htmlparser2.
+  entryPoints: ['src/modules/dictionaries/dictionary-extract.worker.ts'], bundle: true, platform: 'node', format: 'esm',
+  target: 'node22', outfile: 'dist/dictionary-extract.worker.mjs',
+})

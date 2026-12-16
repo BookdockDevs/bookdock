@@ -3,7 +3,7 @@ import { act, render, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { useReaderRenderer } from '@/features/reader/hooks/useReaderRenderer'
-import { waitForReaderFonts } from '@/features/reader/lib/reader-font-ready'
+import { preloadReaderFont, waitForReaderFonts } from '@/features/reader/lib/reader-font-ready'
 import { FoliateReader, openZipFromWholeFile } from '@/features/reader/renderers/FoliateReader'
 import { useUiStore } from '@/stores/ui.store'
 import { getAuthSessionRevision } from '@/stores/auth.store'
@@ -132,6 +132,115 @@ describe('chapter font readiness', () => {
     const wait = waitForReaderFonts(document, controller.signal)
     controller.abort()
     expect(await wait).toBe(false)
+    Reflect.deleteProperty(document, 'fonts')
+  })
+
+  it('preloads an incoming font stack before committing a runtime font switch', async () => {
+    const doc = document.implementation.createHTMLDocument('chapter')
+    const p = doc.createElement('p')
+    p.textContent = '春眠不觉晓'
+    doc.body.appendChild(p)
+    const appStyle = doc.createElement('style')
+    appStyle.textContent = 'html { --bd-app-style: 1; }'
+    doc.head.appendChild(appStyle)
+
+    const resolvers: Array<() => void> = []
+    const load = vi.fn(() => new Promise<void>((resolve) => { resolvers.push(resolve) }))
+    Object.defineProperty(doc, 'fonts', { configurable: true, value: { load } })
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1 })
+
+    const setStyles = vi.fn()
+    const reader = new FoliateReader({ url: '/book', format: 'txt', bookId: 'b1' })
+    const internal = reader as unknown as {
+      view: { isFixedLayout: boolean; removeEventListener: () => void; renderer: { setStyles: typeof setStyles; getContents: () => Array<{ index: number; doc: Document }> } }
+      currentSectionIndex: number
+      fontStyles: Map<Document, HTMLStyleElement>
+    }
+    internal.currentSectionIndex = 0
+    internal.view = {
+      isFixedLayout: false,
+      removeEventListener: vi.fn(),
+      renderer: {
+        setStyles,
+        getContents: () => [{ index: 0, doc }],
+      },
+    }
+
+    // Initial system font applies synchronously
+    reader.applyFont({
+      fontFamily: 'sans-serif',
+      fontStack: '"PingFang SC", sans-serif',
+      fontCss: '',
+      size: 18,
+      lineHeight: 1.6,
+      fontWeight: 400,
+      overrideBookFont: true,
+    })
+    expect(setStyles).toHaveBeenCalledTimes(1)
+
+    // Switching to a local font injects a preload <style> without swapping font-family yet
+    const notoCss = '@font-face { font-family: "bd-font-offline-noto"; src: url("blob:noto") format("opentype"); font-display: swap; }'
+    reader.applyFont({
+      fontFamily: 'noto-serif-sc',
+      fontStack: '"bd-font-offline-noto", serif',
+      fontCss: notoCss,
+      size: 18,
+      lineHeight: 1.6,
+      fontWeight: 400,
+      overrideBookFont: true,
+    })
+    expect(setStyles).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(load).toHaveBeenCalledWith('400 18px "bd-font-offline-noto", serif', '春眠不觉晓'))
+    const preloadedStyle = doc.head.querySelector('style[data-bd-reader-fonts]')
+    expect(preloadedStyle?.textContent).toBe(notoCss)
+
+    // Resolving doc.fonts.load commits the swap and promotes the exact same <style> node
+    resolvers[0]!()
+    await waitFor(() => expect(setStyles).toHaveBeenCalledTimes(2))
+    expect(setStyles.mock.calls[1]![0]).toContain('"bd-font-offline-noto"')
+    expect(internal.fontStyles.get(doc)).toBe(preloadedStyle)
+    expect(doc.head.querySelectorAll('style[data-bd-reader-fonts]')).toHaveLength(1)
+
+    // Rapidly switching A -> B cancels A and only commits B
+    const kaiCss = '@font-face { font-family: "bd-font-offline-kai"; src: url("blob:kai") format("truetype"); font-display: swap; }'
+    const zhuqueCss = '@font-face { font-family: "bd-font-offline-zhuque"; src: url("blob:zhuque") format("truetype"); font-display: swap; }'
+    reader.applyFont({
+      fontFamily: 'lxgw-wenkai',
+      fontStack: '"bd-font-offline-kai", serif',
+      fontCss: kaiCss,
+      size: 18,
+      lineHeight: 1.6,
+      fontWeight: 400,
+      overrideBookFont: true,
+    })
+    await waitFor(() => expect(resolvers).toHaveLength(2))
+    reader.applyFont({
+      fontFamily: 'zhuque-fangsong',
+      fontStack: '"bd-font-offline-zhuque", serif',
+      fontCss: zhuqueCss,
+      size: 18,
+      lineHeight: 1.6,
+      fontWeight: 400,
+      overrideBookFont: true,
+    })
+    await waitFor(() => expect(resolvers).toHaveLength(3))
+    resolvers[1]!()
+    await Promise.resolve()
+    expect(setStyles).toHaveBeenCalledTimes(2)
+    resolvers[2]!()
+    await waitFor(() => expect(setStyles).toHaveBeenCalledTimes(3))
+    expect(setStyles.mock.calls[2]![0]).toContain('"bd-font-offline-zhuque"')
+    expect(doc.head.querySelectorAll('style[data-bd-reader-fonts]')).toHaveLength(1)
+    reader.destroy()
+  })
+
+  it('aborts preloadReaderFont promptly when cancelled', async () => {
+    Object.defineProperty(document, 'fonts', { configurable: true, value: { load: vi.fn(() => new Promise(() => {})) } })
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1 })
+    const controller = new AbortController()
+    const pending = preloadReaderFont(document, { stack: '"bd-font-test", serif', size: 18, weight: 400 }, controller.signal)
+    controller.abort()
+    await expect(pending).resolves.toBe(false)
     Reflect.deleteProperty(document, 'fonts')
   })
 })

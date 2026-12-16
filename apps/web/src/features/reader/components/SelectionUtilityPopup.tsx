@@ -14,11 +14,23 @@ interface SelectionUtilityPopupProps {
   kind: 'translation' | 'dictionary'
   target: SelectionInfo
   onClose: () => void
+  /** Explicit pixel height (clamped to [minHeight, maxHeight]); omit for CSS content-adaptive sizing. */
   height?: number
+  minHeight?: number
+  maxHeight?: number
   children: ReactNode
 }
 
-export default function SelectionUtilityPopup({ title, kind, target, onClose, height = 250, children }: SelectionUtilityPopupProps) {
+export default function SelectionUtilityPopup({
+  title,
+  kind,
+  target,
+  onClose,
+  height,
+  minHeight = 160,
+  maxHeight = 360,
+  children,
+}: SelectionUtilityPopupProps) {
   const root = useRef<HTMLDivElement>(null)
   const closeRef = useRef(onClose)
   closeRef.current = onClose
@@ -68,9 +80,17 @@ export default function SelectionUtilityPopup({ title, kind, target, onClose, he
   }, [renderer])
   useEffect(() => { if ((user?.id ?? null) !== initialUserId.current) closeRef.current() }, [user])
   const bounds = viewport.bounds ?? { left: 0, top: 0, width: viewport.width, height: viewport.height }
-  const size = { width: Math.max(1, Math.min(420, bounds.width - 24)), height: Math.max(1, Math.min(height, bounds.height - 24)) }
+  const maxAvailableHeight = Math.max(1, bounds.height - 24)
+  const targetMaxHeight = Math.max(1, Math.min(maxHeight, maxAvailableHeight))
+  const size = { width: Math.max(1, Math.min(420, bounds.width - 24)), height: targetMaxHeight }
   const position = noteEditorPosition(target.rect, mode, size, viewport, { rects: target.geometry?.rects ?? (target.rect ? [target.rect] : []), backward: target.geometry?.backward ?? false, focusX: target.geometry?.focusX ?? target.rect?.left ?? 0, ...target.geometry, bounds })
-  return <div ref={root} role="dialog" aria-label={title} data-reader-modal data-reader-translation={kind === 'translation' ? '' : undefined} data-reader-dictionary={kind === 'dictionary' ? '' : undefined} className="fixed z-[70]" style={{ left: position.left, top: position.top, width: position.width ?? size.width, height: position.maxHeight ?? size.height, animation: 'note-editor-in 140ms ease-out forwards', '--note-dx': '0px', '--note-dy': position.placement === 'above' ? '8px' : '-8px' } as CSSProperties}>
-    <div className="flex h-full flex-col overflow-hidden rounded-xl border border-[var(--bd-read-accent)]/80 bg-[var(--bd-read-bg)] text-[var(--bd-read-text)] shadow-lg">{children}</div>
+  const effectiveMaxHeight = position.maxHeight ?? size.height
+  const effectiveMinHeight = Math.min(minHeight, effectiveMaxHeight)
+  const effectiveHeight = height !== undefined ? Math.min(Math.max(height, effectiveMinHeight), effectiveMaxHeight) : undefined
+  const verticalAnchor: CSSProperties = position.placement === 'above'
+    ? { bottom: Math.max(0, viewport.height - (position.top + effectiveMaxHeight)) }
+    : { top: position.top }
+  return <div ref={root} role="dialog" aria-label={title} data-reader-modal data-reader-translation={kind === 'translation' ? '' : undefined} data-reader-dictionary={kind === 'dictionary' ? '' : undefined} className="fixed z-[70] flex flex-col transition-[height] duration-150 ease-out" style={{ left: position.left, ...verticalAnchor, width: position.width ?? size.width, minHeight: effectiveMinHeight, maxHeight: effectiveMaxHeight, ...(effectiveHeight !== undefined ? { height: effectiveHeight } : {}), animation: 'note-editor-in 140ms ease-out forwards', '--note-dx': '0px', '--note-dy': position.placement === 'above' ? '8px' : '-8px' } as CSSProperties}>
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--bd-read-accent)]/80 bg-[var(--bd-read-bg)] text-[var(--bd-read-text)] shadow-lg">{children}</div>
   </div>
 }

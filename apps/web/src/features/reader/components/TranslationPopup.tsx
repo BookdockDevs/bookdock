@@ -22,7 +22,7 @@ export default function TranslationPopup({ bookId, target }: TranslationPopupPro
   const ai = useAiConfig({ enabled: available })
   const hasData = Boolean(available && preferences.data && ai.data && !preferences.isError && !ai.isError)
   const isError = Boolean(preferences.isError || ai.isError)
-  return <SelectionUtilityPopup title={_('translation.title')} kind="translation" target={target} onClose={() => useReaderState.getState().setTranslationTarget(null)}>
+  return <SelectionUtilityPopup title={_('translation.title')} kind="translation" target={target} minHeight={160} maxHeight={360} onClose={() => useReaderState.getState().setTranslationTarget(null)}>
         {hasData ? (
           <TranslationContent
             key={`${bookId}:${user?.id}:${target.cfiRange ?? target.text}`}
@@ -35,7 +35,7 @@ export default function TranslationPopup({ bookId, target }: TranslationPopupPro
         ) : (
           <>
             {/* Header stays intact during loading/error */}
-            <div className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--bd-read-accent)]/40 px-4">
+            <div className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--bd-read-accent)]/40 px-3.5">
               <span className="flex items-center gap-1.5 text-sm font-medium">
                 <TranslateIcon size={16} className="text-[var(--bd-read-primary)]" />
                 <span>{_('translation.title')}</span>

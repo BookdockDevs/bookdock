@@ -1,0 +1,128 @@
+[
+  {
+    "id": "zdic",
+    "nameEn": "Hanzi Dictionary (Zdic)",
+    "file": {
+      "version": 1,
+      "name": "汉典",
+      "rule": {
+        "kind": "online",
+        "request": {
+          "method": "GET",
+          "url": "https://zdic.net/hans/{{word}}"
+        },
+        "extract": {
+          "mode": "css",
+          "sections": [
+            {
+              "limit": 1,
+              "selector": "#jbjs .sense-group, #xxjs .sense-group, #gyjs .sense-group",
+              "remove": [
+                "button"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "id": "youdao-en-zh",
+    "nameEn": "Youdao Dictionary",
+    "file": {
+      "version": 1,
+      "name": "有道词典",
+      "rule": {
+        "kind": "online",
+        "request": {
+          "method": "GET",
+          "url": "https://dict.youdao.com/w/eng/{{word}}/"
+        },
+        "extract": {
+          "mode": "css",
+          "sections": [
+            {
+              "limit": 1,
+              "selector": "#phrsListTab .trans-container ul"
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "id": "wikipedia-zh",
+    "nameEn": "Chinese Wikipedia",
+    "file": {
+      "version": 1,
+      "name": "中文维基百科",
+      "rule": {
+        "kind": "online",
+        "request": {
+          "method": "GET",
+          "url": "https://zh.wikipedia.org/api/rest_v1/page/summary/{{word}}"
+        },
+        "extract": {
+          "mode": "json",
+          "sections": [
+            {
+              "path": "extract"
+            }
+          ]
+        },
+        "externalUrl": "https://zh.wikipedia.org/wiki/{{word}}"
+      }
+    }
+  },
+  {
+    "id": "free-dictionary-en",
+    "nameEn": "Free Dictionary (English)",
+    "file": {
+      "version": 1,
+      "name": "Free Dictionary 英英词典",
+      "rule": {
+        "kind": "online",
+        "request": {
+          "method": "GET",
+          "url": "https://api.dictionaryapi.dev/api/v2/entries/en/{{word}}"
+        },
+        "extract": {
+          "mode": "json",
+          "sections": [
+            {
+              "path": "0.phonetic"
+            },
+            {
+              "limit": 8,
+              "path": "*.meanings.*.definitions.*.definition"
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "id": "baidu-baike",
+    "nameEn": "Baidu Baike",
+    "file": {
+      "version": 1,
+      "name": "百度百科",
+      "rule": {
+        "kind": "external",
+        "url": "https://baike.baidu.com/item/{{word}}"
+      }
+    }
+  },
+  {
+    "id": "google-search",
+    "nameEn": "Google Search",
+    "file": {
+      "version": 1,
+      "name": "Google 搜索",
+      "rule": {
+        "kind": "external",
+        "url": "https://www.google.com/search?q={{word}}"
+      }
+    }
+  }
+]

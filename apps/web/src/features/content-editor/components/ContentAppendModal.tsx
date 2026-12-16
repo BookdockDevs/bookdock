@@ -217,14 +217,15 @@ export default function ContentAppendModal({
 
     // Auto detection based on content
     const normalized = normalizeTxtText(text || '')
-    const auto = validRules.length > 0 ? pickTxtTocRule(validRules, normalized) : undefined
-    let matchedRule = auto ? validRules.find((r) => r.id === auto.id) : undefined
-    if (!matchedRule && validRules.length > 0) {
-      matchedRule = validRules.find((r) =>
+    const enabledRules = validRules.filter((rule) => rule.enabled !== false)
+    const auto = enabledRules.length > 0 ? pickTxtTocRule(enabledRules, normalized) : undefined
+    let matchedRule = auto ? enabledRules.find((r) => r.id === auto.id) : undefined
+    if (!matchedRule && enabledRules.length > 0) {
+      matchedRule = enabledRules.find((r) =>
         r.patterns.some((p) => {
           try { return new RegExp(p.regex, 'm').test(normalized) } catch { return false }
         }),
-      ) ?? (validRules.length === 1 ? validRules[0] : undefined)
+      ) ?? (enabledRules.length === 1 ? enabledRules[0] : undefined)
     }
 
     if (matchedRule && matchedRule.patterns.length > 0) {

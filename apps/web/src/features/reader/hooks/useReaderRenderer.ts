@@ -328,7 +328,14 @@ export function useReaderRenderer({
     () => [...new Set([resolvedFont.primary.device?.id, resolvedFont.companion.device?.id].filter((id): id is string => Boolean(id)))],
     [resolvedFont],
   )
-  const { urls: deviceFontUrls, missing: missingDeviceFonts } = useDeviceFontUrls(selectedDeviceIds)
+  const availableDeviceFontIds = useMemo(
+    () => new Set(deviceCatalog.fonts.map((font) => font.id)),
+    [deviceCatalog.fonts],
+  )
+  const { urls: deviceFontUrls, missing: missingDeviceFonts } = useDeviceFontUrls(selectedDeviceIds, {
+    retainRecent: 4,
+    availableIds: availableDeviceFontIds,
+  })
 
   const themeDeviceFontIds = useMemo(() => {
     if (!contentFontRefs.length) return []
@@ -839,9 +846,9 @@ export function useReaderRenderer({
 
   useEffect(() => {
     const current = rendererRef.current
-    if (!current) return
+    if (!current || !deviceUrlsReady) return
     current.applyFont({ fontFamily: effectiveFontFamily, fontStack, fontCss, size: fontSize, lineHeight, fontWeight, overrideBookFont })
-  }, [effectiveFontFamily, effectiveCjkFontFamily, fontStack, fontCss, fontSize, lineHeight, fontWeight, overrideBookFont, renderer])
+  }, [effectiveFontFamily, effectiveCjkFontFamily, fontStack, fontCss, fontSize, lineHeight, fontWeight, overrideBookFont, renderer, deviceUrlsReady])
 
   useEffect(() => {
     initialFontsReadyRef.current = initialFontsReady

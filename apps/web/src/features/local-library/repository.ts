@@ -1,10 +1,11 @@
-import { acceptsReadingTimerClaim, applyReaderBookSettingsPatch, classificationValueKey, clientBookRefSchema, settingsUpdateSchema, clientReplacementSchema, replacementCreateSchema, replacementUpdateSchema, clientNoteImageSchema, CONTENT_DRAFT_TTL_MS, IDEA_IMAGE_MAX_COUNT, clientBookKey, clientBookSchema, clientPublicationReplacementSchema, clientCatalogAttributesSchema, clientCatalogPreferencesSchema, clientManualTimerSnapshotSchema, clientNoteSchema, clientOrganizationSchema, emptyClientOrganization, clientReadingCaptureGroupSchema, clientReadingCaptureSchema, clientReadingEntrySchema, clientReadingCoverageIntervalsSchema, clientReadingGroupEntrySchema, clientReadingSessionSchema, clientReadingSessionCommandSchema, clientReadingLedgerClearSchema, clientReadingSessionUpdateSchema, clientReadingCompletionsSchema, clientReadingStateSchema, clientReadingTimerDraftSchema, clientReviewSchema, migrateLegacyReaderBookSettings, readerBookSettingsPatchSchema, readerBookSettingsSchema, localDraftEnvelopeSchema, CONTENT_EDITOR_MAX_REQUEST_BYTES, mergeTimeFragments, readingTimerClaimSchema, sameClientBook, subtractTimeFragments } from '@bookdock/shared'
+import { replacementTransferFileSchema, type ReplacementImportReq, type TocRuleListRes, type TocRuleRes, acceptsReadingTimerClaim, applyReaderBookSettingsPatch, classificationValueKey, clientBookRefSchema, settingsUpdateSchema, clientReplacementSchema, replacementCreateSchema, replacementUpdateSchema, clientNoteImageSchema, CONTENT_DRAFT_TTL_MS, IDEA_IMAGE_MAX_COUNT, clientBookKey, clientBookSchema, clientPublicationReplacementSchema, clientCatalogAttributesSchema, clientCatalogPreferencesSchema, clientManualTimerSnapshotSchema, clientNoteSchema, clientOrganizationSchema, emptyClientOrganization, clientReadingCaptureGroupSchema, clientReadingCaptureSchema, clientReadingEntrySchema, clientReadingCoverageIntervalsSchema, clientReadingGroupEntrySchema, clientReadingSessionSchema, clientReadingSessionCommandSchema, clientReadingLedgerClearSchema, clientReadingSessionUpdateSchema, clientReadingCompletionsSchema, clientReadingStateSchema, clientReadingTimerDraftSchema, clientReviewSchema, migrateLegacyReaderBookSettings, readerBookSettingsPatchSchema, readerBookSettingsSchema, localDraftEnvelopeSchema, CONTENT_EDITOR_MAX_REQUEST_BYTES, mergeTimeFragments, readingTimerClaimSchema, sameClientBook, subtractTimeFragments } from '@bookdock/shared'
 import type { AiMessageRes, AiThreadDetailRes, AiThreadRes, AiThreadSettings, AiThreadUpdateReq, ArchiveDeleteRes, TrashSettings, ClientReplacement, TextReplacementRes, ReplacementCreateReq, ReplacementUpdateReq, ClientNoteImage, ClientBook, ClientTxtPublication, LocalEditorDraftEnvelope, ClientPublicationReplacement, EditorTxtSaveRes, ClientReadingLedgerClear, ClientVaultReadingSnapshot, ClientBookNotesSnapshot, ClientBookRef, ClassificationKind, ClientCatalogAttributes, ClientCatalogPreferences, ClientShelfItem, ClientManualTimerSnapshot, ClientNote, ClientOrganization, ClientReadingCapture, ClientReadingCaptureGroup, ClientReadingEntry, ClientReadingBookSnapshot, ClientReadingGroupEntry, ClientReadingLedger, ClientReadingSession, ClientReadingSessionCommand, ClientReadingSessionUpdate, ClientReadingCompletion, ClientReadingCompletions, ClientReadingState, ClientReadingTimerDraft, ClientReview, ClientReviewInput, ReadingTimerClaimInput, ReadingTimerLease, ReadStatus } from '@bookdock/shared'
 import { validateDeviceOrganization } from '@bookdock/shared'
 
 import { createCoverThumbnail } from './cover-thumbnail'
 import { preparePublicationRelocationInWorker } from './epub-editor-worker'
 import type { PublicationRelocationSnapshot } from './publication-relocation'
+import { checkTransfer, missingPresets, restorePresets, type DeviceTocRule } from './device-rules'
 import { localRecordId } from './id'
 import { localTimerCaptureGroup } from './reading-capture-group'
 import { projectLocalReadingBook } from './reading-projection'
@@ -773,6 +774,60 @@ export class LocalLibraryRepository {
     return this.transaction(['notes'], 'readonly', async (tx) => (await request<ClientNote[]>(tx.objectStore('notes').index('book').getAll([ref.scope.kind === 'local' ? ref.scope.vaultId : '', ref.bookId]))).map((note) => clientNoteSchema.parse(note)))
   }
 
+  async ruleSnapshot<T>(accountId: string, kind: 'toc-rules' | 'replacements', value?: T | null, signal?: AbortSignal) {
+    const key = JSON.stringify(['rule-snapshot', location.origin, accountId, kind])
+    return this.transaction(['settings'], value === undefined ? 'readonly' : 'readwrite', async (tx) => {
+      const store = tx.objectStore('settings')
+      if (value === undefined) return request<T | undefined>(store.get(key))
+      if (value === null) await request(store.delete(key))
+      else await request(store.put(value, key))
+      return undefined
+    }, signal, false)
+  }
+
+  private async withTocRules<T>(vaultId: string, write: boolean, operation: (rows: DeviceTocRule[]) => T) {
+    return this.transaction(['settings'], 'readwrite', async (tx) => {
+      const store = tx.objectStore('settings')
+      const key = JSON.stringify(['toc-rules', vaultId])
+      const saved = await request<DeviceTocRule[] | undefined>(store.get(key))
+      const rows = saved ?? []
+      if (!saved) restorePresets(rows)
+      const result = operation(rows)
+      if (!saved || write) {
+        rows.forEach((row, i) => { row.sortOrder = i })
+        await request(store.put(rows, key))
+      }
+      return result
+    }, undefined, write)
+  }
+
+  readTocRules(vaultId: string): Promise<TocRuleListRes> {
+    return this.withTocRules(vaultId, false, (rows) => ({ data: rows, restoreAvailable: missingPresets(rows).length > 0 }))
+  }
+
+  async changeTocRules<T extends TocRuleRes | TocRuleRes[] | null>(vaultId: string, change: (rows: DeviceTocRule[]) => T) {
+    return { data: await this.withTocRules(vaultId, true, change) }
+  }
+
+  async importReplacements(vaultId: string, input: ReplacementImportReq) {
+    const file = replacementTransferFileSchema.parse(input)
+    const ids = await this.transaction(['settings'], 'readwrite', async (tx) => {
+      const store = tx.objectStore('settings')
+      const key = JSON.stringify(['replacement-rules', vaultId])
+      const rows = (await request<ClientReplacement[] | undefined>(store.get(key)) ?? []).map((row) => clientReplacementSchema.parse(row))
+      checkTransfer(file, rows.filter((row) => !row.book).map((row) => row.rule.name))
+      if (rows.length + file.rules.length > 1000) throw new LocalLibraryError('conflict', 'Replacement limit exceeded')
+      const now = Date.now()
+      const added = file.rules.map((entry) => {
+        const rule = replacementCreateSchema.parse({ ...entry, name: entry.name?.trim(), group: entry.group ?? undefined, enabled: false })
+        return clientReplacementSchema.parse({ id: localRecordId(), book: null, contentId: null, rule, version: 1, createdAt: now, updatedAt: now })
+      })
+      await request(store.put([...rows, ...added], key))
+      return new Set(added.map((row) => row.id))
+    })
+    return { data: (await this.readReplacements(vaultId)).data.filter((row) => ids.has(row.id)) }
+  }
+
   async readReplacements(vaultId: string, bookId?: string): Promise<{ data: TextReplacementRes[] }> {
     return this.transaction(['settings', 'books'], 'readonly', async (tx) => {
       const rows = (await request<ClientReplacement[] | undefined>(tx.objectStore('settings').get(JSON.stringify(['replacement-rules', vaultId]))) ?? []).map((row) => clientReplacementSchema.parse(row))
@@ -791,10 +846,22 @@ export class LocalLibraryRepository {
   }
 
   /** Per-book enable/disable overrides for the rules this device can see. */
-  async readReplacementOverrides(vaultId: string, bookId: string): Promise<Record<string, boolean>> {
-    return this.transaction(['settings'], 'readonly', async (tx) => (
-      await request<Record<string, boolean> | undefined>(tx.objectStore('settings').get(JSON.stringify(['replacement-overrides', vaultId, bookId]))) ?? {}
-    ))
+  async accountOverrides(vaultId: string, bookId: string, accountId: string, change?: { id: string; enabled: boolean | null }) {
+    return this.transaction(['settings', 'books'], change ? 'readwrite' : 'readonly', async (tx) => {
+      await this.requireBook(tx, { scope: { kind: 'local', vaultId }, bookId })
+      const store = tx.objectStore('settings')
+      const key = JSON.stringify(['account-overrides', vaultId, bookId])
+      const all = await request<Record<string, Record<string, boolean>> | undefined>(store.get(key)) ?? {}
+      const owner = JSON.stringify([location.origin, accountId])
+      const overrides = all[owner] ?? {}
+      if (change) {
+        if (change.enabled === null) delete overrides[change.id]
+        else overrides[change.id] = change.enabled
+        all[owner] = overrides
+        await request(store.put(all, key))
+      }
+      return overrides
+    })
   }
 
   async mutateReplacement(vaultId: string, id: string, command: { create: ReplacementCreateReq; expectedContentId?: string } | { update: ReplacementUpdateReq; expectedVersion: number } | { delete: true; expectedVersion: number }): Promise<void> {
@@ -2328,6 +2395,7 @@ export class LocalLibraryRepository {
   const rules = await request<ClientReplacement[] | undefined>(tx.objectStore('settings').get(rulesKey)) ?? []
   await request(tx.objectStore('settings').put(rules.filter((row) => !row.book || !sameClientBook(row.book, ref)), rulesKey))
   await request(tx.objectStore('settings').delete(JSON.stringify(['replacement-overrides', ref.scope.kind === 'local' ? ref.scope.vaultId : '', ref.bookId])))
+  await request(tx.objectStore('settings').delete(JSON.stringify(['account-overrides', ref.scope.kind === 'local' ? ref.scope.vaultId : '', ref.bookId])))
   const imagePrefix = JSON.stringify(['note-image', ...clientBookKey(ref)]).slice(0, -1) + ','
   for (const imageKey of await request(tx.objectStore('files').getAllKeys())) if (typeof imageKey === 'string' && imageKey.startsWith(imagePrefix)) await request(tx.objectStore('files').delete(imageKey))
   await request(tx.objectStore('books').delete(key(ref)))
