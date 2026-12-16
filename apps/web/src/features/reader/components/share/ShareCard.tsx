@@ -1,4 +1,4 @@
-import type { Ref } from 'react'
+import { memo, type Ref } from 'react'
 
 import { QuoteLeftIcon } from '../annotation-icons'
 import { cardColors, type CardColors, type ShareCardBackground, type ShareCardBrand, type ShareCardTemplate } from './card-prefs'
@@ -290,7 +290,7 @@ function TitleChapterAttribution({
 /** The exportable excerpt card. Visuals are self-contained: template / font /
  *  background come from share-card prefs, independent of the reading/UI theme,
  *  so the PNG matches what users see in the preview. */
-export default function ShareCard({
+const ShareCard = memo(function ShareCard({
   text,
   title,
   author,
@@ -473,4 +473,6 @@ export default function ShareCard({
       )}
     </div>
   )
-}
+})
+
+export default ShareCard

@@ -6439,6 +6439,7 @@ export class FoliateReader implements BookReader {
       font[color="rgb(0,0,0)"], font[color="rgb(0, 0, 0)"] {
         color: var(--bd-theme-text) !important;
       }`
+    const hasWallpaper = Boolean((this.theme as { wallpaper?: { url: string } }).wallpaper?.url)
     // External imports must never delay the core theme and layout rules.
     const css = `
       ${fontVariables}
@@ -6464,7 +6465,7 @@ export class FoliateReader implements BookReader {
         font-variant-ligatures: none;
       }
       ::selection {
-        background-color: color-mix(in srgb, var(--bd-theme-primary, ${this.theme.primary ?? this.theme.text}) 30%, transparent);
+        background-color: color-mix(in srgb, var(--bd-theme-primary, ${this.theme.primary ?? this.theme.text}) 30%, ${hasWallpaper ? 'transparent' : `var(--bd-theme-bg, ${this.theme.bg})`});
         color: inherit;
       }
       ${fontDescendantStyles}
@@ -6482,7 +6483,7 @@ export class FoliateReader implements BookReader {
         color: transparent !important;
       }
       html { background-color: transparent !important; }
-      ${(this.readingMode === 'page' || Boolean((this.theme as { wallpaper?: { url: string } }).wallpaper?.url)) ? 'body { background-color: transparent !important; }' : ''}
+      ${(this.readingMode === 'page' || hasWallpaper) ? 'body { background-color: transparent !important; }' : ''}
       body {
         padding-top: ${scrollTopPad} !important;
         padding-bottom: ${vPad}px !important;

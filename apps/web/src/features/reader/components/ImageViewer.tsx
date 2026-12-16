@@ -306,7 +306,7 @@ export function ImageViewer({ image, bookTitle, onClose }: ImageViewerProps) {
 
   return (
     <div
-      className="fixed inset-0 z-[80] overflow-hidden bg-black/90 backdrop-blur-sm text-white select-none"
+      className="fixed inset-0 z-[80] overflow-hidden bg-black/90 text-white select-none"
       role="dialog"
       aria-modal="true"
       aria-label={_('reader.imageViewerTitle')}

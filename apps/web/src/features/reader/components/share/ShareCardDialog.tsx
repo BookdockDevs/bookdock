@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { useQuery } from '@tanstack/react-query'
 
@@ -25,12 +25,117 @@ import { useReaderState } from '../../state/reader-state'
 import { useDeviceFontStore } from '@/features/device-fonts/store'
 import { ensureDeviceFontFace, releaseDeviceFontFace } from '../../fonts'
 import { buildFontOptions, ensureBuiltinFontLoaded, isRetiredLatinFont, resolveDualFont, useFontLoaderStore, waitForCardFont, type FontOption } from '../../fonts'
-import { CloseIcon, CopyIcon, DownloadIcon, SpinnerIcon } from '../annotation-icons'
+import { CheckIcon, CloseIcon, CopyIcon, DownloadIcon, SpinnerIcon } from '../annotation-icons'
 import ShareCard, { SHARE_CARD_WIDTH } from './ShareCard'
 import { BACKGROUND_OPTIONS, BRAND_OPTIONS, SHARE_CARD_TEMPLATES, loadShareCardPrefs, saveShareCardPrefs, type ShareCardPrefs } from './card-prefs'
 import { copyCardBlob, downloadCardBlob, getCardBlob, withCardExportTimeout } from './export-image'
 import { embedCardFonts } from './embed-fonts'
 import { formatChineseDate, formatShareDate, shareFileName } from './share-text'
+
+const EDGE_FADE_PX = 24
+
+interface ScrollableOptionRowProps {
+  activeKey: string
+  /** Identity for the current dialog session; resets initial auto-reveal on reopen. */
+  sessionKey: unknown
+  /** Changes when the rendered option list updates (e.g. async font catalog load). */
+  listSignature: string
+  className: string
+  children: ReactNode
+}
+
+/** Horizontal option strip that reveals the selected item on open and applies
+ *  a dynamic edge fade only on sides with hidden overflow. */
+function ScrollableOptionRow({
+  activeKey,
+  sessionKey,
+  listSignature,
+  className,
+  children,
+}: ScrollableOptionRowProps) {
+  const rowRef = useRef<HTMLDivElement>(null)
+  const revealedSessionRef = useRef<unknown>(null)
+  const prevActiveKeyRef = useRef(activeKey)
+  const [fade, setFade] = useState({ left: false, right: false })
+
+  const updateFade = useCallback(() => {
+    const el = rowRef.current
+    if (!el) return
+    const left = el.scrollLeft > 2
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2
+    setFade((prev) => (prev.left === left && prev.right === right ? prev : { left, right }))
+  }, [])
+
+  useLayoutEffect(() => {
+    const el = rowRef.current
+    if (!el) return
+    const ro = new ResizeObserver(updateFade)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [updateFade])
+
+  useLayoutEffect(() => {
+    const el = rowRef.current
+    if (!el) return
+    const activeEl = el.querySelector<HTMLElement>('[data-active="true"]')
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth)
+
+    if (activeEl && revealedSessionRef.current !== sessionKey) {
+      revealedSessionRef.current = sessionKey
+      prevActiveKeyRef.current = activeKey
+      if (maxScroll > 0) {
+        const centered = activeEl.offsetLeft - (el.clientWidth - activeEl.offsetWidth) / 2
+        el.scrollLeft = Math.max(0, Math.min(maxScroll, centered))
+      }
+      updateFade()
+      return
+    }
+
+    if (activeEl && prevActiveKeyRef.current !== activeKey) {
+      prevActiveKeyRef.current = activeKey
+      if (maxScroll > 0) {
+        const itemLeft = activeEl.offsetLeft
+        const itemRight = itemLeft + activeEl.offsetWidth
+        const visibleLeft = el.scrollLeft + EDGE_FADE_PX
+        const visibleRight = el.scrollLeft + el.clientWidth - EDGE_FADE_PX
+        if (itemLeft < visibleLeft || itemRight > visibleRight) {
+          const target = Math.max(0, Math.min(maxScroll, itemLeft - (el.clientWidth - activeEl.offsetWidth) / 2))
+          if (typeof el.scrollTo === 'function') {
+            el.scrollTo({ left: target, behavior: 'smooth' })
+          } else {
+            el.scrollLeft = target
+          }
+        }
+      }
+    }
+
+    updateFade()
+  }, [activeKey, sessionKey, listSignature, updateFade])
+
+  const maskImage =
+    fade.left && fade.right
+      ? `linear-gradient(to right, transparent, black ${EDGE_FADE_PX}px, black calc(100% - ${EDGE_FADE_PX}px), transparent)`
+      : fade.left
+        ? `linear-gradient(to right, transparent, black ${EDGE_FADE_PX}px, black)`
+        : fade.right
+          ? `linear-gradient(to right, black, black calc(100% - ${EDGE_FADE_PX}px), transparent)`
+          : undefined
+
+  return (
+    <div
+      ref={rowRef}
+      data-fade={fade.left && fade.right ? 'both' : fade.left ? 'left' : fade.right ? 'right' : undefined}
+      onScroll={updateFade}
+      onWheel={(e) => {
+        if (e.deltaY !== 0) e.currentTarget.scrollLeft += e.deltaY
+      }}
+      style={maskImage ? { maskImage, WebkitMaskImage: maskImage } : undefined}
+      className={`relative flex min-w-0 flex-1 items-center overflow-x-auto no-scrollbar ${className}`}
+    >
+      {children}
+    </div>
+  )
+}
 
 interface ShareCardDialogProps {
   bookId: string
@@ -104,9 +209,23 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
   const cardRef = useRef<HTMLDivElement>(null)
   const [{ scale, height }, setMetrics] = useState({ scale: 1, height: 0 })
   const [copying, setCopying] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const copiedTimerRef = useRef<number | null>(null)
   const [saving, setSaving] = useState(false)
   const exporting = copying || saving
   const [prefs, setPrefs] = useState<ShareCardPrefs>(loadShareCardPrefs)
+
+  useEffect(() => {
+    setCopied(false)
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current)
+      copiedTimerRef.current = null
+    }
+  }, [shareTarget, prefs])
+
+  useEffect(() => () => {
+    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
+  }, [])
 
   useEffect(() => {
     if (!shareTarget || fontsPending || fontsError || deviceFontStatus !== 'ready') return
@@ -165,7 +284,8 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
     const update = () => {
       const available = el.clientWidth
       const s = Math.min(1, available / SHARE_CARD_WIDTH)
-      setMetrics({ scale: s, height: card.offsetHeight * s })
+      const nextHeight = card.offsetHeight * s
+      setMetrics((prev) => (prev.scale === s && prev.height === nextHeight ? prev : { scale: s, height: nextHeight }))
     }
     update()
     const ro = new ResizeObserver(update)
@@ -180,7 +300,7 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
     return createPortal(
       <div
         data-reader-modal=""
-        className={`fixed inset-0 z-[70] flex items-end justify-center bg-black/50 p-0 pb-[env(safe-area-inset-bottom)] backdrop-blur-sm sm:items-center sm:p-4 ${dialogLayout.className} animate-modal-backdrop`}
+        className={`fixed inset-0 z-[70] flex items-end justify-center overscroll-none bg-black/50 p-0 pb-[env(safe-area-inset-bottom)] sm:items-center sm:p-4 ${dialogLayout.className} animate-modal-backdrop`}
         style={dialogLayout.style}
         onClick={() => setShareTarget(null)}
       >
@@ -260,6 +380,12 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
       const blob = await withCardExportTimeout(exportBlob())
       if (await copyCardBlob(blob)) {
         notify.success({ key: 'share.copied' })
+        setCopied(true)
+        if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
+        copiedTimerRef.current = window.setTimeout(() => {
+          setCopied(false)
+          copiedTimerRef.current = null
+        }, 2000)
         return
       }
       notify.error({ key: 'share.copyFailed' })
@@ -274,7 +400,7 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
   return createPortal(
     <div
       data-reader-modal=""
-      className={`fixed inset-0 z-[70] flex items-end justify-center bg-black/50 p-0 pb-[env(safe-area-inset-bottom)] backdrop-blur-sm sm:items-center sm:p-4 ${dialogLayout.className} animate-modal-backdrop`}
+      className={`fixed inset-0 z-[70] flex items-end justify-center overscroll-none bg-black/50 p-0 pb-[env(safe-area-inset-bottom)] sm:items-center sm:p-4 ${dialogLayout.className} animate-modal-backdrop`}
       style={dialogLayout.style}
       onClick={() => setShareTarget(null)}
     >
@@ -295,7 +421,7 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
             <CloseIcon size={16} />
           </button>
         </div>
-        <div ref={previewRef} className="flex min-h-[380px] flex-1 justify-center overflow-y-auto custom-scrollbar [scrollbar-gutter:stable] px-4 py-3 sm:px-6">
+        <div ref={previewRef} className="flex min-h-[380px] flex-1 justify-center overflow-y-auto overscroll-contain bg-white [contain:layout_paint] custom-scrollbar [scrollbar-gutter:stable] px-4 py-3 sm:px-6 dark:bg-stone-900">
           <div style={{ width: SHARE_CARD_WIDTH * scale, height: height || undefined }} className="shrink-0 flex justify-center self-start">
             <div style={{ transform: scale < 1 ? `scale(${scale})` : undefined, transformOrigin: 'top center', width: SHARE_CARD_WIDTH }}>
               <ShareCard
@@ -323,11 +449,11 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
               <span className="w-8 shrink-0 text-xs font-medium text-stone-400 dark:text-stone-500">
                 {_('share.templateLabel')}
               </span>
-              <div
-                onWheel={(e) => {
-                  if (e.deltaY !== 0) e.currentTarget.scrollLeft += e.deltaY
-                }}
-                className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar py-1 px-0.5"
+              <ScrollableOptionRow
+                activeKey={prefs.template}
+                sessionKey={shareTarget}
+                listSignature={SHARE_CARD_TEMPLATES.join(',')}
+                className="gap-1.5 py-1 px-0.5 pr-1"
               >
                 {SHARE_CARD_TEMPLATES.map((t) => {
                   const active = prefs.template === t
@@ -335,6 +461,7 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
                     <button
                       key={t}
                       type="button"
+                      data-active={active || undefined}
                       onClick={() => patchPrefs({ template: t })}
                       className={`shrink-0 rounded-full px-3 py-1 text-xs transition-all ${
                         active
@@ -346,17 +473,17 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
                     </button>
                   )
                 })}
-              </div>
+              </ScrollableOptionRow>
             </div>
             <div className="flex items-center gap-2">
               <span className="w-8 shrink-0 text-xs font-medium text-stone-400 dark:text-stone-500">
                 {_('share.font')}
               </span>
-              <div
-                onWheel={(e) => {
-                  if (e.deltaY !== 0) e.currentTarget.scrollLeft += e.deltaY
-                }}
-                className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar py-1 px-0.5"
+              <ScrollableOptionRow
+                activeKey={prefs.font}
+                sessionKey={shareTarget}
+                listSignature={enabledFontOptions.map((o) => o.id).join(',')}
+                className="gap-1.5 py-1 px-0.5 pr-1"
               >
                 {enabledFontOptions.map((opt) => {
                   const active = prefs.font === opt.id || (isRetiredLatinFont(prefs.font) && opt.stack === resolvedFont.primary.stack)
@@ -364,6 +491,7 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
                     <button
                       key={opt.id}
                       type="button"
+                      data-active={active || undefined}
                       onClick={() => onSelectFont(opt)}
                       style={{ fontFamily: opt.stack }}
                       className={`flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-xs transition-all ${
@@ -377,18 +505,18 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
                     </button>
                   )
                 })}
-              </div>
+              </ScrollableOptionRow>
             </div>
             {showCjkFontPicker && (
               <div className="flex items-center gap-2">
                 <span className="w-8 shrink-0 text-xs font-medium text-stone-400 dark:text-stone-500">
                   {_('share.cjkFont')}
                 </span>
-                <div
-                  onWheel={(e) => {
-                    if (e.deltaY !== 0) e.currentTarget.scrollLeft += e.deltaY
-                  }}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar py-1 px-0.5"
+                <ScrollableOptionRow
+                  activeKey={prefs.cjkFont}
+                  sessionKey={shareTarget}
+                  listSignature={enabledCjkOptions.map((o) => o.id).join(',')}
+                  className="gap-1.5 py-1 px-0.5 pr-1"
                 >
                   {enabledCjkOptions.map((opt) => {
                     const active = prefs.cjkFont === opt.id
@@ -396,6 +524,7 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
                       <button
                         key={opt.id}
                         type="button"
+                        data-active={active || undefined}
                         onClick={() => onSelectCjkFont(opt)}
                         style={{ fontFamily: opt.stack }}
                         className={`flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-xs transition-all ${
@@ -409,18 +538,18 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
                       </button>
                     )
                   })}
-                </div>
+                </ScrollableOptionRow>
               </div>
             )}
             <div className="flex items-center gap-2">
               <span className="w-8 shrink-0 text-xs font-medium text-stone-400 dark:text-stone-500">
                 {_('share.background')}
               </span>
-              <div
-                onWheel={(e) => {
-                  if (e.deltaY !== 0) e.currentTarget.scrollLeft += e.deltaY
-                }}
-                className="flex min-w-0 flex-1 items-center gap-2.5 overflow-x-auto no-scrollbar py-2.5 px-1.5"
+              <ScrollableOptionRow
+                activeKey={prefs.background}
+                sessionKey={shareTarget}
+                listSignature={BACKGROUND_OPTIONS.map((b) => b.id).join(',')}
+                className="gap-2.5 py-2.5 px-1.5"
               >
                 {BACKGROUND_OPTIONS.map((b) => {
                   const active = prefs.background === b.id
@@ -428,6 +557,7 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
                     <button
                       key={b.id}
                       type="button"
+                      data-active={active || undefined}
                       onClick={() => patchPrefs({ background: b.id })}
                       title={_(`share.bg.${b.id}`)}
                       style={{ background: b.colors.bg }}
@@ -439,7 +569,7 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
                     />
                   )
                 })}
-              </div>
+              </ScrollableOptionRow>
             </div>
             <div className="flex items-center gap-2">
               <span className="w-8 shrink-0 text-xs font-medium text-stone-400 dark:text-stone-500">
@@ -474,8 +604,8 @@ export default function ShareCardDialog({ bookId, fallbackTitle, fallbackAuthor 
               disabled={exporting}
               className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-stone-300/80 bg-white py-2.5 px-4 text-xs sm:text-sm font-medium text-stone-700 transition-colors hover:bg-stone-50 hover:text-stone-900 disabled:opacity-50 dark:border-stone-700 dark:bg-stone-800/80 dark:text-stone-200 dark:hover:bg-stone-700 dark:hover:text-stone-100"
             >
-              {copying ? <SpinnerIcon size={16} /> : <CopyIcon size={16} />}
-              <span>{_('share.copyImage')}</span>
+              {copying ? <SpinnerIcon size={16} /> : copied ? <CheckIcon size={16} /> : <CopyIcon size={16} />}
+              <span>{copied ? _('common.copied') : _('share.copyImage')}</span>
             </button>
             <button
               type="button"

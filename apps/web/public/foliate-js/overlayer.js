@@ -364,7 +364,8 @@ export class Overlayer {
         const { color = 'red', style = 'underline', writingMode, opacity = 0.85 } = options
         const g = createSVGElement('g')
         g.setAttribute('fill', color)
-        g.setAttribute('fill-opacity', opacity)
+        // Group-level opacity avoids double-darkening where adjacent ink segments meet.
+        g.style.opacity = String(opacity)
         const vertical = writingMode === 'vertical-rl' || writingMode === 'vertical-lr'
         const fragments = style === 'dashed' ? rects.flatMap(rect => {
             const length = vertical ? rect.height : rect.width
@@ -396,7 +397,12 @@ export class Overlayer {
                 const half = thickness / 2 * (0.35 + 0.65 * taper)
                     * (1 + 0.1 * Math.sin(distance / wavelength * 2.1))
                 const center = Math.sin(distance / wavelength * Math.PI * 2) * amplitude
-                const base = vertical ? rect.right + thickness : rect.bottom + thickness
+                // Keep ink anchored near the glyph descent edge so tight line-heights
+                // do not push underlines into the next line's ascenders.
+                const offset = style === 'squiggly' ? amplitude * 0.5 : 0
+                const base = vertical
+                    ? rect.right + offset
+                    : rect.bottom - thickness * 0.25 + offset
                 upper.push(vertical
                     ? `${base + center - half},${rect.top + distance}`
                     : `${rect.left + distance},${base + center - half}`)
@@ -427,21 +433,44 @@ export class Overlayer {
         } = options
 
         const g = createSVGElement('g')
-        g.setAttribute('fill', color)
-        if (fillOpacity != null) {
-            g.setAttribute('fill-opacity', String(fillOpacity))
-        } else {
-            g.style.opacity = opacity != null ? String(opacity) : 'var(--overlayer-highlight-opacity, .3)'
-        }
-        if (stroke) {
-            g.setAttribute('stroke', stroke)
-            g.setAttribute('stroke-width', String(strokeWidth ?? 1.5))
-            g.setAttribute('stroke-linejoin', 'round')
-            if (strokeOpacity != null) {
-                g.setAttribute('stroke-opacity', String(strokeOpacity))
-            }
-        }
         g.style.mixBlendMode = blendMode ?? 'var(--overlayer-highlight-blend-mode, normal)'
+
+        // Use group-level opacity for fills so overlapping line rects at tight
+        // line-heights composite as a single uniform layer instead of double-darkening.
+        let fillTarget = g
+        let strokeTarget = null
+        if (stroke) {
+            fillTarget = createSVGElement('g')
+            fillTarget.setAttribute('fill', color)
+            fillTarget.setAttribute('stroke', 'none')
+            fillTarget.style.opacity = fillOpacity != null
+                ? String(fillOpacity)
+                : opacity != null
+                    ? String(opacity)
+                    : 'var(--overlayer-highlight-opacity, .3)'
+
+            strokeTarget = createSVGElement('g')
+            strokeTarget.setAttribute('fill', 'none')
+            strokeTarget.setAttribute('stroke', stroke)
+            strokeTarget.setAttribute('stroke-width', String(strokeWidth ?? 1.5))
+            strokeTarget.setAttribute('stroke-linejoin', 'round')
+            if (strokeOpacity != null) {
+                strokeTarget.setAttribute('stroke-opacity', String(strokeOpacity))
+            }
+            g.append(fillTarget, strokeTarget)
+        } else {
+            g.setAttribute('fill', color)
+            g.style.opacity = fillOpacity != null
+                ? String(fillOpacity)
+                : opacity != null
+                    ? String(opacity)
+                    : 'var(--overlayer-highlight-opacity, .3)'
+        }
+
+        const appendShape = (el) => {
+            fillTarget.append(el)
+            if (strokeTarget) strokeTarget.append(el.cloneNode(false))
+        }
 
         const mergedRects = mergeLineRects(rects, vertical)
         for (const [index, { left, top, height, width }] of mergedRects.entries()) {
@@ -464,7 +493,7 @@ export class Overlayer {
                 el.setAttribute('d', `M${points.map(([along, across]) => vertical
                     ? `${left + across},${top + along}`
                     : `${left + along},${top + across}`).join(' L')} Z`)
-                g.append(el)
+                appendShape(el)
                 continue
             }
             const isFirst = index === 0
@@ -505,7 +534,7 @@ export class Overlayer {
                 el.setAttribute('y', y)
                 el.setAttribute('height', h)
                 el.setAttribute('width', w)
-                g.append(el)
+                appendShape(el)
             } else {
                 const el = createSVGElement('path')
                 const d = `
@@ -521,7 +550,7 @@ export class Overlayer {
                 Z
             `.trim().replace(/\s+/g, ' ')
                 el.setAttribute('d', d)
-                g.append(el)
+                appendShape(el)
             }
         }
         return g

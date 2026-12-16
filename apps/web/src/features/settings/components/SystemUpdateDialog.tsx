@@ -204,7 +204,7 @@ export default function SystemUpdateDialog({
   return createPortal(
     <div
       role="presentation"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs transition-opacity animate-in fade-in"
+      className="fixed inset-0 z-50 flex items-center justify-center overscroll-none bg-black/50 p-4 animate-modal-backdrop"
       onClick={onClose}
     >
       <div

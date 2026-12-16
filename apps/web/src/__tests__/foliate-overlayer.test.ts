@@ -9,11 +9,11 @@ const rects = [
 ]
 
 describe('foliate overlayer compatibility', () => {
-  it('uses one marker opacity without changing default overlays', () => {
+  it('uses group-level opacity so overlapping marker lines do not double-darken', () => {
     const group = Overlayer.highlight(rects, { color: '#eab308', fillOpacity: 0.21, pen: true, blendMode: 'multiply' })
     expect(group.getAttribute('fill')).toBe('#eab308')
-    expect(group.getAttribute('fill-opacity')).toBe('0.21')
-    expect(group.style.opacity).toBe('')
+    expect(group.getAttribute('fill-opacity')).toBeNull()
+    expect(group.style.opacity).toBe('0.21')
     expect(group.style.mixBlendMode).toBe('multiply')
     expect(group.childElementCount).toBe(2)
   })
@@ -40,16 +40,22 @@ describe('foliate overlayer compatibility', () => {
     expect(group.style.opacity).toBe('var(--overlayer-highlight-opacity, .3)')
   })
 
-  it('merges contiguous inline rects on the same line to avoid stroke seams', () => {
+  it('merges contiguous inline rects on the same line and separates fill opacity from stroke', () => {
     const inlineSplitRects = [
       { left: 10, top: 20, right: 60, bottom: 40, width: 50, height: 20 },
       { left: 60, top: 20, right: 90, bottom: 40, width: 30, height: 20 },
       { left: 90, top: 20, right: 150, bottom: 40, width: 60, height: 20 },
       { left: 10, top: 45, right: 80, bottom: 65, width: 70, height: 20 },
     ]
-    const group = Overlayer.highlight(inlineSplitRects, { color: '#f59e0b', stroke: '#d97706' })
+    const group = Overlayer.highlight(inlineSplitRects, { color: '#f59e0b', fillOpacity: 0.32, stroke: '#d97706', strokeOpacity: 0.85 })
 
     expect(group.childElementCount).toBe(2)
+    const [fillGroup, strokeGroup] = Array.from(group.children) as SVGGElement[]
+    expect(fillGroup.style.opacity).toBe('0.32')
+    expect(fillGroup.childElementCount).toBe(2)
+    expect(strokeGroup.getAttribute('stroke')).toBe('#d97706')
+    expect(strokeGroup.getAttribute('stroke-opacity')).toBe('0.85')
+    expect(strokeGroup.childElementCount).toBe(2)
   })
 
   it('preserves Bookdock idea annotations as dashed underlines', () => {

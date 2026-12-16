@@ -15,11 +15,14 @@ All notable changes to Bookdock are documented here.
 - Improved Web reader dictionary and translation popups with selection-anchored adaptive heights, headword and external-link header layout, wider theme-tinted selector pills, and refined dictionary iframe typography with thin themed scrollbars.
 - Switched Web settings list toggles (Dictionaries, Text Replacements, TOC Rules, TTS Services, AI Prompts, and Access Tokens) to optimistic per-item updates so toggling one entry no longer dims or flashes the rest of the list.
 - Preloaded switched Web reader fonts before applying style changes and retained a bounded LRU of recently used device font URLs, reducing default-font flashes when switching fonts in the reader.
+- Improved the Web excerpt share dialog and full-screen modal overlays: aligned the excerpt share, confirmation, idea overlay, image viewer, and system update backdrops with `Modal` by removing full-viewport `backdrop-blur` and added a composited preview scroll surface for smoother opening and scrolling, plus inline copied confirmation on the copy-image button, automatic centering of off-screen selected options on open, and dynamic edge fade masks on overflowing option rows.
 - Rebuilt the E-Ink Web client bundle with updated safe-area inset and page-surface handling.
 
 ### Fixed
 
 - Updated the WeRead gateway `skill_version` to `1.0.6` and allowed non-fatal `upgrade_info` notices that accompany valid response payloads, preventing WeRead metadata lookup and reading-history imports from failing on upstream minor version updates.
+- Fixed exported Web excerpt share cards showing an oversized blank gap below paragraphs that reflowed to fewer lines, by preserving exact fractional font sizes and omitting frozen paragraph heights during SVG-to-PNG export.
+- Fixed Web reader highlight overlap darkening and underline crowding at tight line heights across selection (`::selection`), manual marker highlights, search, TTS, and ink underlines (mixing solid-theme selections against the opaque theme background, switching SVG overlay fills/ink to group-level `opacity`, and raising ink underlines closer to the glyph descent edge).
 
 ## [0.8.16] - 2026-12-12
 
@@ -1679,11 +1682,14 @@ All notable changes to Bookdock are documented here.
 - 优化 Web 阅读器查词与翻译弹窗：改为按选区锚定的区间自适应高度，查词顶栏直接展示当前词头与外链入口，放宽并统一主题色调选择器，优化词典 iframe 排版与细滚动条。
 - 统一优化 Web 设置中各列表开关（词典、替换规则、目录规则、TTS 服务、AI 提示词与访问令牌），改为按条目乐观更新，消除切换单条开关时整表变暗闪烁的问题。
 - Web 阅读器切换字体时提前预加载目标字体，并对最近使用的设备字体 URL 保留有界 LRU 缓存，减少切换字体时的默认字体闪烁。
+- 优化 Web 书摘分享弹窗与全屏弹窗遮罩：将书摘分享、确认弹窗、想法浮层、图片查看器与系统更新弹窗的遮罩统一对齐 `Modal`（移除全屏 `backdrop-blur` 并优化预览滚动合成层），提升弹窗打开与长书摘滚动流畅度；为书摘「复制图片」按钮补充行内勾选已复制反馈，打开弹窗时自动将靠后的当前选中项居中滚入视野，并为横向溢出的选项栏增加动态边缘渐隐遮罩。
 - 重新构建 E-Ink Web 客户端产物，同步安全区边距与滚动模式页面背景处理。
 
 #### 修复
 
 - 将微信读书网关请求的 `skill_version` 升级至 `1.0.6`，并放行正常业务回包中附带的非致命 `upgrade_info` 提示，避免上游小版本更新导致微信读书书籍信息刮削与阅读记录导入失败。
+- 修复 Web 书摘导出图片时偶发段落间距异常偏大的问题：改为直接克隆计算样式生成 SVG 导出，完整保留小数字号（如 `15.5px`）且不再锁死段落高度，避免导出重排少一行后在段尾留出多余空白。
+- 修复 Web 阅读器在较小行间距下的高亮叠加加深与划线压字问题：统一覆盖拖选（`::selection`）、笔记荧光笔高亮、搜索、TTS 及划线（纯色主题选区改为与不透明背景混色，SVG 覆盖层色块与划线统一改为组级 `opacity` 合成避免行间叠色，并微调划线基线上收以避免压住下一行字头）。
 
 ### [0.8.16] - 2026-12-12
 

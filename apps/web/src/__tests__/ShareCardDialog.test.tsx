@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import { apiGet } from '@/api/client'
 import { useFonts } from '@/api/hooks/useFonts'
 import i18n from '../i18n/i18n'
 import ShareCardDialog from '../features/reader/components/share/ShareCardDialog'
-import { loadShareCardPrefs } from '../features/reader/components/share/card-prefs'
+import { loadShareCardPrefs, saveShareCardPrefs } from '../features/reader/components/share/card-prefs'
 import { embedCardFonts } from '../features/reader/components/share/embed-fonts'
 import { copyCardBlob, downloadCardBlob, getCardBlob } from '../features/reader/components/share/export-image'
 import { useFontLoaderStore } from '../features/reader/fonts'
@@ -111,6 +111,11 @@ describe('ShareCardDialog', () => {
     fireEvent.click(copy)
     await waitFor(() => expect(copyCardBlob).toHaveBeenCalled())
     expect(getCardBlob).toHaveBeenCalledTimes(2)
+    expect(await screen.findByRole('button', { name: '已复制' })).toBeInTheDocument()
+
+    // Changing card appearance resets the copied indicator back to the copy label.
+    fireEvent.click(screen.getByRole('button', { name: '日历' }))
+    expect(screen.getByRole('button', { name: '复制图片' })).toBeInTheDocument()
   })
 
   it('notifies error and recovers button state when export fails', async () => {
@@ -138,6 +143,32 @@ describe('ShareCardDialog', () => {
 
     expect(await screen.findByText('加载失败，请重试')).toBeInTheDocument()
     expect(screen.queryByText('保存图片')).not.toBeInTheDocument()
+  })
+
+  it('reveals an off-screen selected font and applies edge fade on overflowing rows', async () => {
+    saveShareCardPrefs({ ...loadShareCardPrefs(), font: 'lxgw-wenkai' })
+    renderDialog()
+
+    const fontLabel = await screen.findByText('字体', { selector: 'span' })
+    const scrollRow = fontLabel.nextElementSibling as HTMLDivElement
+    const activeChip = scrollRow.querySelector<HTMLButtonElement>('[data-active="true"]')!
+    expect(activeChip.textContent).toBe('霞鹜文楷')
+
+    Object.defineProperty(scrollRow, 'clientWidth', { configurable: true, value: 300 })
+    Object.defineProperty(scrollRow, 'scrollWidth', { configurable: true, value: 700 })
+    Object.defineProperty(activeChip, 'offsetLeft', { configurable: true, value: 460 })
+    Object.defineProperty(activeChip, 'offsetWidth', { configurable: true, value: 80 })
+
+    // Reopen dialog session so the initial auto-reveal runs with the measured geometry.
+    act(() => {
+      useReaderState.setState({ shareTarget: { text: '另一段摘录', chapter: '第三十三章' } })
+    })
+
+    await waitFor(() => {
+      // Centered: 460 - (300 - 80) / 2 = 350
+      expect(scrollRow.scrollLeft).toBe(350)
+    })
+    expect(scrollRow.dataset.fade).toBe('both')
   })
 
 })
