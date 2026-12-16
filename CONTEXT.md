@@ -171,6 +171,40 @@ _Avoid_: reparsing when the user-facing result is a new chapter structure.
 A chapter explicitly labeled “Prologue,” or preliminary content before the first TOC title that has not yet been assigned to another chapter. It is not present in every book.
 _Avoid_: assuming every book has a prologue.
 
+## Dictionaries and Rules
+
+**Dictionary rule**:
+A user-managed dictionary configuration used to look up a selected word or short phrase. It is either an MDX file dictionary or a versioned online/external rule; personal rules belong to the active library (standalone device or signed-in account).
+_Avoid_: treating MDX files as the only dictionary kind.
+
+**Online dictionary rule**:
+A versioned rule that requests a configured source and extracts definitions with CSS selectors or JSON dot paths. Server execution enforces public HTTPS, verified addresses, no redirects, restricted headers, bounded responses and rate limits; a signed-in owner may opt a personal online rule into server-proxied lookup.
+_Avoid_: assuming every online lookup runs on the server or that a personal rule is shared.
+
+**External dictionary rule**:
+A versioned rule that returns only a URL template for an explicit user click. The client substitutes the selected word locally and never sends it to Bookdock automatically.
+_Avoid_: treating an external link as a server lookup or automatic navigation.
+
+**Dictionary preset**:
+A built-in dictionary template with a stable preset ID, supplied with Web, Server and iOS. Built-in presets are installed once as disabled personal copies when a device or account library is first read; restore appends only missing presets without overwriting existing copies or renewing consent.
+_Avoid_: immutable built-in dictionary, or seeding presets enabled.
+
+**Dictionary rule revision**:
+Every edit to a device or account rule creates a new revision. Shared online rules keep the creator's enabled choice, while other users must explicitly enable each new revision; lookup requests carry the selected revision so stale selections are rejected. Imported rules start disabled.
+_Avoid_: carrying an old enabled choice onto a new shared revision or omitting revision from lookups.
+
+**Device rule library**:
+The standalone browser-local library of TOC rules, text replacement rules and dictionary rules that exists without a signed-in account. It is never silently merged into or written to an account library; portable JSON files are the explicit transfer path, and account snapshots stay read-only.
+_Avoid_: treating a signed-in account library as the standalone library or queueing account configuration writes.
+
+**Account rule snapshot**:
+A read-only local snapshot of a signed-in account's rule library keyed by origin, account and rule kind. It is used only after a transport failure; an authorization failure clears it, and it never falls back to anonymous rules or accepts queued writes.
+_Avoid_: using a snapshot as an offline account write queue.
+
+**Dictionary server proxy**:
+A device-local preference, keyed by origin and account, that allows the server to fetch a personal online rule on the owner's behalf. It is stored outside portable rule files, defaults off for general hosts but applies to the known non-CORS dictionary hosts unless explicitly overridden, and is unavailable when signed out or offline.
+_Avoid_: writing the proxy preference into rule files or applying it to shared rules.
+
 ## Library Concepts
 
 **Work and book version**:

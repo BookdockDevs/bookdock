@@ -24,7 +24,7 @@ Organize EPUB and TXT books, read them online, and keep your highlights, notes, 
 ## Highlights
 
 - **Dual-library offline reading**: Read local device books directly without uploading, or cache server books in the browser to keep reading and taking notes offline with automatic sync on reconnect.
-- **Deep reader customization**: Build shareable day/night themes with custom fonts, wallpapers, and book CSS, paired with MDict dictionaries, AI selection translation, and an AI reading assistant.
+- **Deep reader customization**: Build shareable day/night themes with custom fonts, wallpapers, and book CSS, paired with MDict and online dictionaries, AI selection translation, and an AI reading assistant.
 - **Built-in e-book editor**: Organize and update TXT chapters with rule previews, and edit EPUB navigation or XHTML side by side, complete with diff review and local draft recovery.
 - **Multi-device ecosystem**: Includes a lightweight e-ink interface, Legado book sources, a drag-and-drop browser extension, WeChat Read / Legado archive imports, and WebDAV / S3 external storage.
 
@@ -75,7 +75,7 @@ Organize EPUB and TXT books, read them online, and keep your highlights, notes, 
 | **Fonts and media** | Use built-in fonts or upload your own, and play audio and video embedded in EPUB books. |
 | **EPUB notes** | Read and copy notes in a popup, and return to your reading position after following a link within the book. |
 | **E-ink reading** | Use a lightweight bookshelf and paginated reader, adjust display and tap zones, apply text replacements, and synchronize reading progress. |
-| **Reading tools** | Look up words with custom MDict dictionaries, translate selections with AI, and use text-to-speech, automatic reading, and an AI reading assistant; configure services and customize the selection toolbar. |
+| **Reading tools** | Look up words with custom MDict dictionaries and online/external dictionary rules, translate selections with AI, and use text-to-speech, automatic reading, and an AI reading assistant; configure services and customize the selection toolbar. |
 | **Reading records** | Save progress, highlights, bookmarks, thoughts, and reviews; track reading time with customizable modules, multi-mode visualization charts, and an archive overview dashboard; clear a book's archive by All / Time / Notes scope. |
 | **Excerpt sharing** | Create share cards for excerpts or ideas, customize templates and fonts, and copy or save the images. |
 
@@ -84,7 +84,7 @@ Organize EPUB and TXT books, read them online, and keep your highlights, notes, 
 | Feature | Description |
 | :--- | :--- |
 | **Content editing** | Organize and update TXT chapters and preview chapter rules. Edit EPUB navigation and XHTML with a side-by-side source preview. Review changes before saving and recover local drafts. |
-| **Text and table-of-contents rules** | Apply global or per-book text replacements, make individual corrections, and use TXT table-of-contents rules; import and export rules. |
+| **Text and table-of-contents rules** | Apply global or per-book text replacements, make individual corrections, and use TXT table-of-contents rules, with offline local rules and rule import/export. |
 | **External storage** | Connect WebDAV or S3-compatible storage to browse and import books; store book files remotely with a local cache. |
 | **Import and export** | Import books from external storage, download books individually or in batches; import reading history from WeChat Read and Legado, and export reading archives to structured JSON, Markdown, and CSV. |
 

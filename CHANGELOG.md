@@ -2,27 +2,33 @@
 
 All notable changes to Bookdock are documented here.
 
-## [Unreleased]
+## [0.8.17] - 2026-12-17
+
+### Highlights
+
+- Added online and external dictionary rules alongside MDX dictionaries, with built-in presets, JSON import/export, CSS/JSON extraction, optional server proxy, and standalone local management without signing in.
+- Added device-local TOC rules and text replacement rules for guest and offline reading, with read-only cached snapshots of signed-in account rules when offline.
+- Refreshed the Bookdock brand logo and refined the Web reader, popups, and excerpt share card experience.
 
 ### Added
 
-- Added online and external dictionary rules alongside MDX dictionaries across Web and Server, including built-in presets (Zdic, Youdao, Chinese Wikipedia, Free Dictionary, Baidu Baike, and Google Search), JSON rule import/export, CSS/JSON extraction with live preview and optional server proxy, and standalone device-local dictionary management without signing in.
-- Added device-local TOC rules (with built-in presets) and text replacement rules for guest and offline reading, along with read-only cached snapshots of signed-in account rules when the server is unreachable.
+- Added online and external dictionary rules alongside MDX dictionaries across Web and Server, including built-in presets (Zdic, Youdao, Chinese Wikipedia, Free Dictionary, Baidu Baike, and Google Search), JSON rule import/export, CSS/JSON definition extraction with live preview and optional server proxy, and standalone device-local dictionary management without signing in.
+- Added device-local TOC rules (with built-in presets) and text replacement rules for guest and offline reading, along with read-only cached snapshots of signed-in account rules when offline or when the server is unreachable.
 
 ### Changed
 
 - Refreshed the Bookdock brand logo across Web, browser extension icons, and iOS app/launch icons with a balanced twin-sail open-book mark and adaptive light/dark palette.
-- Improved Web reader dictionary and translation popups with selection-anchored adaptive heights, headword and external-link header layout, wider theme-tinted selector pills, and refined dictionary iframe typography with thin themed scrollbars.
-- Switched Web settings list toggles (Dictionaries, Text Replacements, TOC Rules, TTS Services, AI Prompts, and Access Tokens) to optimistic per-item updates so toggling one entry no longer dims or flashes the rest of the list.
-- Preloaded switched Web reader fonts before applying style changes and retained a bounded LRU of recently used device font URLs, reducing default-font flashes when switching fonts in the reader.
-- Improved the Web excerpt share dialog and full-screen modal overlays: aligned the excerpt share, confirmation, idea overlay, image viewer, and system update backdrops with `Modal` by removing full-viewport `backdrop-blur` and added a composited preview scroll surface for smoother opening and scrolling, plus inline copied confirmation on the copy-image button, automatic centering of off-screen selected options on open, and dynamic edge fade masks on overflowing option rows.
-- Rebuilt the E-Ink Web client bundle with updated safe-area inset and page-surface handling.
+- Improved Web reader dictionary and translation popups with selection-anchored adaptive heights, a headword and external-link header layout, wider theme-tinted selector pills, and refined dictionary iframe typography with thin themed scrollbars.
+- Preloaded switched Web reader fonts before applying style changes and retained recently used device font URLs, reducing default-font flashes when switching fonts in the reader.
+- Improved the Web excerpt share dialog and full-screen overlays for smoother opening and scrolling (removing full-viewport backdrop blur and optimizing the preview scroll surface), added inline copied confirmation on the copy-image button, auto-centered off-screen selected options on open, and added dynamic edge fade masks to overflowing option rows.
+- Switched Web settings list toggles (Dictionaries, Text Replacements, TOC Rules, TTS Services, AI Prompts, and Access Tokens) to optimistic per-item updates so toggling one entry no longer dims or flashes the rest of the list, and aligned offline read-only notices into consistent in-card banners.
+- Rebuilt the E-Ink Web client bundle with updated safe-area inset and scroll-mode page background handling.
 
 ### Fixed
 
-- Updated the WeRead gateway `skill_version` to `1.0.6` and allowed non-fatal `upgrade_info` notices that accompany valid response payloads, preventing WeRead metadata lookup and reading-history imports from failing on upstream minor version updates.
-- Fixed exported Web excerpt share cards showing an oversized blank gap below paragraphs that reflowed to fewer lines, by preserving exact fractional font sizes and omitting frozen paragraph heights during SVG-to-PNG export.
-- Fixed Web reader highlight overlap darkening and underline crowding at tight line heights across selection (`::selection`), manual marker highlights, search, TTS, and ink underlines (mixing solid-theme selections against the opaque theme background, switching SVG overlay fills/ink to group-level `opacity`, and raising ink underlines closer to the glyph descent edge).
+- Fixed Web reader highlight overlap darkening and underline crowding at tight line heights across text selection, marker highlights, search results, TTS, and underlines.
+- Fixed exported Web excerpt share cards showing an oversized blank gap below paragraphs that reflowed to fewer lines, by preserving exact fractional font sizes and natural paragraph heights during export.
+- Fixed WeRead metadata lookup and reading-history imports failing on upstream minor version updates by updating the gateway version and allowing non-fatal upgrade notices alongside valid responses.
 
 ## [0.8.16] - 2026-12-12
 
@@ -1669,27 +1675,33 @@ All notable changes to Bookdock are documented here.
 
 ## 中文
 
-### [未发布]
+### [0.8.17] - 2026-12-17
+
+#### 亮点
+
+- 在原有 MDX 词典基础上新增在线词典与外链词典规则，内置常用预设，支持 JSON 导入导出、CSS/JSON 释义提取、可选服务端代理以及免登录本机独立管理。
+- 为游客与离线阅读新增本机目录规则与替换规则，已登录账号断网时自动回退至只读缓存快照。
+- 焕新 Bookdock 品牌 Logo，并全面打磨 Web 阅读器、查词与翻译浮窗及书摘分享卡片的视觉与流畅度。
 
 #### 新增
 
 - Web 端与服务端在原有 MDX 词典基础上新增在线词典与外链词典规则，内置汉典、有道词典、中文维基百科、Free Dictionary、百度百科与 Google 搜索等预设，支持 JSON 规则导入导出、CSS/JSON 释义提取实时预览与可选服务端代理，未登录时也可在浏览器本地独立管理词典。
-- 为游客与离线阅读新增浏览器本地目录规则（含内置预设）与全局替换规则；已登录账号断网时自动降级为只读缓存快照，保留查看与使用能力。
+- 为游客与离线阅读新增浏览器本地目录规则（含内置预设）与全局替换规则；已登录账号离线或服务端不可达时自动降级为只读缓存快照，保留查看与使用能力。
 
 #### 优化
 
 - 焕新 Bookdock 品牌 Logo，在 Web 端、浏览器扩展图标与 iOS 应用及启动图标中统一采用新版双帆书脊造型与浅/深色自适应配色。
 - 优化 Web 阅读器查词与翻译弹窗：改为按选区锚定的区间自适应高度，查词顶栏直接展示当前词头与外链入口，放宽并统一主题色调选择器，优化词典 iframe 排版与细滚动条。
-- 统一优化 Web 设置中各列表开关（词典、替换规则、目录规则、TTS 服务、AI 提示词与访问令牌），改为按条目乐观更新，消除切换单条开关时整表变暗闪烁的问题。
-- Web 阅读器切换字体时提前预加载目标字体，并对最近使用的设备字体 URL 保留有界 LRU 缓存，减少切换字体时的默认字体闪烁。
-- 优化 Web 书摘分享弹窗与全屏弹窗遮罩：将书摘分享、确认弹窗、想法浮层、图片查看器与系统更新弹窗的遮罩统一对齐 `Modal`（移除全屏 `backdrop-blur` 并优化预览滚动合成层），提升弹窗打开与长书摘滚动流畅度；为书摘「复制图片」按钮补充行内勾选已复制反馈，打开弹窗时自动将靠后的当前选中项居中滚入视野，并为横向溢出的选项栏增加动态边缘渐隐遮罩。
+- Web 阅读器切换字体时提前预加载目标字体，并缓存最近使用的设备字体地址，减少切换字体时的默认字体闪烁。
+- 优化 Web 书摘分享弹窗与全屏弹窗遮罩：移除全屏背景模糊并优化预览滚动层以提升打开与长书摘滚动流畅度，为「复制图片」按钮补充行内已复制反馈，打开弹窗时自动将靠后的选中项居中滚入视野，并为横向溢出的选项栏增加动态边缘渐隐遮罩。
+- 统一优化 Web 设置中各列表开关（词典、替换规则、目录规则、TTS 服务、AI 提示词与访问令牌），改为按条目乐观更新，消除切换单条开关时整表变暗闪烁的问题，并将离线只读提示统一收入卡片内横幅。
 - 重新构建 E-Ink Web 客户端产物，同步安全区边距与滚动模式页面背景处理。
 
 #### 修复
 
-- 将微信读书网关请求的 `skill_version` 升级至 `1.0.6`，并放行正常业务回包中附带的非致命 `upgrade_info` 提示，避免上游小版本更新导致微信读书书籍信息刮削与阅读记录导入失败。
-- 修复 Web 书摘导出图片时偶发段落间距异常偏大的问题：改为直接克隆计算样式生成 SVG 导出，完整保留小数字号（如 `15.5px`）且不再锁死段落高度，避免导出重排少一行后在段尾留出多余空白。
-- 修复 Web 阅读器在较小行间距下的高亮叠加加深与划线压字问题：统一覆盖拖选（`::selection`）、笔记荧光笔高亮、搜索、TTS 及划线（纯色主题选区改为与不透明背景混色，SVG 覆盖层色块与划线统一改为组级 `opacity` 合成避免行间叠色，并微调划线基线上收以避免压住下一行字头）。
+- 修复 Web 阅读器在较小行间距下的高亮叠加加深与划线压字问题，统一改善拖选、荧光笔高亮、搜索结果、语音朗读及划线的显示效果。
+- 修复 Web 书摘导出图片时偶发段落间距异常偏大的问题：导出时完整保留小数字号且不再固定段落高度，避免重排后在段尾留出多余空白。
+- 修复微信读书上游小版本更新导致书籍信息刮削与阅读记录导入失败的问题：更新网关请求版本并放行正常回包中的非致命升级提示。
 
 ### [0.8.16] - 2026-12-12
 

@@ -437,12 +437,39 @@
     - 做法：新增 `hidden-content.js`（`HIDDEN_CONTENT_SELECTOR` / `isHiddenContent` / `isHiddenContentNode`），纯选择器 + 一次 `closest()`；`tts.js` 把它并入 `SKIP_ANCESTORS`，并在 `getBlocks` 里对块级节点额外判 `isHiddenContent`，避免隐藏块与相邻块合并成一句。宿主 `book-search.ts` 的 `isContentTextNode` 复用同一判定（搜索与章节文本/字数）。
     - 影响/验证：不改变可见正文的句子边界与 CFI；`tts.test.ts` 与 `book-search.test.ts` 覆盖 `.duokan-footnote-content`、`aside[epub|type~=footnote]`、`[hidden]`、内联 `display:none`；`alt` 内联注（`footnotes.js` 的 `img alt` 路径）不受影响。
 
+### 2.6 0.8.17 滚动页边表面与紧行高墨迹（2026-12-17）
+
+33. **`paginator.js` / scrolled 页眉页脚表面色与 `data-surface` 标记（2026-12-10，`1e7de68c`）**
+    - 对应版本：Upstream `foliate-js` submodule `74d8022c3700ea76088afd58c3ae6dabfcaf2cc4` 的 `Paginator` 属性与 shadow CSS。
+    - 根因：scrolled 模式下页眉/页脚三格信息栏可能落在页芯（page）或页外 gutter（outside）两种表面上，旧样式只按单一 `--_background-color` / Canvas 取色；当页面与外部表面分色（或使用背景图）时，pill 背景与脚下表面不一致。
+    - 需求：页眉页脚槽位按实际所在表面取色；scrolled flow 下逐槽判断 page/outside，非 scrolled flow 清掉标记；属性或布局变化时同步刷新。
+    - 不能只放适配层：页眉页脚 DOM、shadow CSS 和槽位几何都在 paginator 内部，外部宿主无法可靠测量或覆盖其背景变量。
+    - 做法：`Paginator.observedAttributes` 增加 `scrolled-page-color` / `scrolled-outside-color`；`#syncScrolledMarginalColors(pageColor, outsideBg)` 写入 `--_scrolled-page-bg` / `--_scrolled-outside-bg`，CSS 以 `--_marginal-bg` 取表面色；`#syncScrolledMarginalSurfaces()` 在 scrolled flow 下用容器矩形与 `--_max-inline-size` 计算每槽中心，落到 page 范围标 `data-surface="page"`，否则标 `outside`（中间槽固定 page），非 scrolled flow 移除标记；在布局、flow、背景与属性更新时重新同步。
+    - 影响/验证：只影响 scrolled flow 页眉页脚 pill 背景/文字，不改变正文布局、CFI 或分页；`foliate-paginator.test.ts` 覆盖分色与表面标记，分色 scroll 主题的实机观感需浏览器确认 `[B]`。
+
+34. **`paginator.js` / `scrolledViewportFloor` 短 section 填满滚动视口（`8395b608`）**
+    - 对应版本：Upstream `foliate-js` submodule `74d8022c3700ea76088afd58c3ae6dabfcaf2cc4` 的 `View` / `Paginator` 滚动布局。
+    - 根因：scrolled 模式下所有已挂载 section 的自然高度之和小于视口时（单章滚动里的短标题章、长卷末尾的短节或短书），内容在视口中段被截断，最后 section 下方留空/背景断裂。
+    - 需求：短 section 至少撑满视口并让最后一个 section 延伸到视口底边，同时真实内容高度只增不减；flow 离开 scrolled 后恢复。
+    - 不能只放适配层：section view 的 iframe、body `min-height` 与 overlayer 尺寸都由核心排版生命周期维护，宿主无法在每次布局变更时统一计算。
+    - 做法：导出 `scrolledViewportFloor(naturalSizes, viewportSize)` 计算每个 section 的最小高度；`View` 记录 `#scrolledContentSize` / `#scrolledNaturalSize` / `#scrolledFloor`，以 `max(scrolledNaturalSize, scrolledFloor)` 设置 iframe/element 尺寸、body `min-height` 与 overlayer 尺寸；`Paginator.#syncScrolledViewportFloor()` 在布局/尺寸/flow 变化时按当前视口重算，非 scrolled flow 将所有 view 的 floor 归零。
+    - 影响/验证：只影响 scrolled/continuous 的短 section 填充高度与背景覆盖，不改变 CFI、进度或章节文本；`foliate-paginator.test.ts` 覆盖 floor 计算与短章场景，浏览器/真机短章与末节显示需人工确认 `[B]`。
+
+35. **`overlayer.js` / 高亮分组透明度与下划线贴近降部（2026-12-17，`ec09fe54`）**
+    - 对应版本：Upstream `foliate-js` submodule `74d8022c3700ea76088afd58c3ae6dabfcaf2cc4` 的 `Overlayer.highlight` / `Overlayer.ink`。
+    - 根因：紧行高下相邻高亮行矩形各自带 opacity 叠加，重叠带二次加深；同一条带 stroke 的 mark 共用 fill/stroke 透明度会叠色；下划线基线取 `rect.bottom` 再向下偏，紧行高时压入下一行升部。
+    - 需求：marker、搜索、TTS 等高亮在同一条视觉层内只合成一次透明度；带描边时 fill 与 stroke 分离控制；墨迹下划线基线靠近字形降部边缘，直/波浪线保留锥形笔触与组透明度。
+    - 不能只放适配层：SVG 路径拆分、矩形合并与 overlay 生命周期由核心拥有；宿主 CSS 无法改变分组透明度或单条 path 基线。
+    - 做法：`Overlayer.highlight` 在无 stroke 时对单一 `<g>` 使用组级 `style.opacity`；有 stroke 时创建 `fillTarget`/`strokeTarget` 两个 `<g>` 分别承载 fill 与 stroke，`appendShape` 把同一形状同时挂到两组（stroke 组用 `cloneNode(false)`），`g.style.mixBlendMode` 保留；`Overlayer.ink` 把基线改为横排 `rect.bottom - thickness * 0.25 + offset`、竖排 `rect.right + offset`（squiggly 的 `offset` 为 `amplitude * 0.5`），并以组级 `style.opacity` 替代 `fill-opacity` 避免接缝加深；宿主 `FoliateReader.ts` 的 `::selection` 在纯色主题混入 30% 主题主色 + 主题背景，壁纸时保持 `transparent` 混色并让 body 背景透明。
+    - 影响/验证：只影响标注/高亮/选择外观，不改变标注 CFI、存储范围或 hit-test 矩形；`foliate-overlayer.test.ts` 新增分组透明度断言，搜索/TTS/想法共用该入口；浅色/深色与紧行高下的实机外观需人工确认 `[B]`。
+
 ## 3. Bookdock 宿主适配（不属于第二套核心）
 
 这些行为保留在 `apps/web/src/features/reader/renderers/FoliateReader.ts`，不再复制进旧 renderer：
 
 - server Range、HEAD、缓存、失败回退和文本/章节预取；
 - 页面宽度、gutter、边距、行距、段距、字体、主题、书籍 CSS 覆盖和简繁转换；
+- 阅读主题的 `::selection` 混色（30% 主题主色 + 主题背景，壁纸时透明）与壁纸/分页模式 body 透明背景；字体切换前预加载可见文本字体并中止过期切换（`preloadReaderFont`、`fontSwapAbort`、`preloadingFontStyles`、`pendingFont`）；
 - page/scroll/continuous/snap-turn、滚轮、iframe 键盘、click area、页眉页脚三格信息栏；
 - CFI、fraction、章节进度、覆盖区间、跨端恢复和 re-toc 失效策略；
 - 搜索/选择/标注/脚注/翻译/TTS 生命周期、popup guard、取消和错误降级；
