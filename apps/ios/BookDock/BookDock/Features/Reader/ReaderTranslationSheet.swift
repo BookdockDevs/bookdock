@@ -80,6 +80,8 @@ struct ReaderTranslationSheet: View {
     @State private var translatedText = ""
     @State private var errorMessage: String?
     @State private var showSystemPopup = false
+    @State private var copied = false
+    @State private var copiedResetTask: Task<Void, Never>?
 
     private var sourceText: String {
         selection.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -97,99 +99,20 @@ struct ReaderTranslationSheet: View {
     var body: some View {
         let request = networkAttempt
         NavigationStack {
-            List {
-                Section {
-                    HStack(spacing: 10) {
-                        Menu {
-                            ForEach(engines) { engine in
-                                Button {
-                                    selectEngine(engine)
-                                } label: {
-                                    if engine == selectedEngine {
-                                        Label(engine.label, systemImage: "checkmark")
-                                    } else {
-                                        Text(engine.label)
-                                    }
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "sparkles")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                                Text(selectedEngine?.label ?? bookDockText("选择翻译来源"))
-                                    .font(.subheadline.weight(.medium))
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .padding(.horizontal, 12)
-                            .frame(height: 38)
-                            .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(engines.isEmpty)
-                        .accessibilityLabel(bookDockText("翻译引擎"))
-
-                        if !usesSystemPopup {
-                            Menu {
-                                ForEach(ReaderTranslation.Language.allCases) { option in
-                                    Button {
-                                        selectLanguage(option)
-                                    } label: {
-                                        if option == targetLang {
-                                            Label(option.label, systemImage: "checkmark")
-                                        } else {
-                                            Text(option.label)
-                                        }
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Text(targetLang.label)
-                                        .font(.subheadline.weight(.medium))
-                                        .lineLimit(1)
-                                    Image(systemName: "chevron.up.chevron.down")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.tertiary)
-                                }
-                                .padding(.horizontal, 12)
-                                .frame(height: 38)
-                                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(bookDockText("目标语言"))
-                        }
-                    }
-                    .foregroundStyle(.primary)
-                    .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
-                    .listRowBackground(Color.clear)
-                }
-
-                Section(bookDockText("原文")) {
-                    Text(sourceText)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .lineLimit(5)
-                }
-
-                Section(bookDockText("译文")) {
-                    translationResultContent
-                }
-                if let preferenceError {
-                    Section {
-                        Text(preferenceError).font(.footnote).foregroundStyle(.secondary)
-                        Button(bookDockText("重试保存翻译设置"), action: saveInstancePreferences)
-                    }
-                }
+            VStack(spacing: 0) {
+                translationCard
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .padding(.bottom, 18)
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle(bookDockText("翻译"))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .ignoresSafeArea(.container, edges: .bottom)
+            .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    enginePickerMenu
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(bookDockText("完成")) {
                         dismiss()
@@ -217,18 +140,98 @@ struct ReaderTranslationSheet: View {
         .onChange(of: selection) { _, _ in triggerTranslation() }
         .onDisappear {
             cancelTranslation()
+            copiedResetTask?.cancel()
             preferenceWriteID = nil
         }
     }
 
+    private var enginePickerMenu: some View {
+        Menu {
+            ForEach(engines) { engine in
+                Button {
+                    selectEngine(engine)
+                } label: {
+                    if engine == selectedEngine {
+                        Label(engine.label, systemImage: "checkmark")
+                    } else {
+                        Text(engine.label)
+                    }
+                }
+            }
+        } label: {
+            toolbarEngineLabel
+        }
+        .disabled(engines.isEmpty)
+        .accessibilityLabel(bookDockText("翻译引擎"))
+    }
+
     @ViewBuilder
-    private var translationResultContent: some View {
+    private var toolbarEngineLabel: some View {
+        let content = HStack(spacing: 4) {
+            Text(selectedEngine?.label ?? bookDockText("选择翻译来源"))
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
+        .foregroundStyle(.primary)
+
+        if #available(iOS 26.0, *) {
+            content
+        } else {
+            content
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(Color(.tertiarySystemFill), in: Capsule())
+        }
+    }
+
+    private var translationCard: some View {
+        VStack(spacing: 0) {
+            translationCardBody
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if let preferenceError {
+                Divider()
+                HStack(spacing: 8) {
+                    Text(preferenceError)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button(bookDockText("重试"), action: saveInstancePreferences)
+                        .font(.footnote.weight(.medium))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+            }
+
+            if !usesSystemPopup {
+                Divider()
+                translationCardFooter
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var translationCardBody: some View {
         if selectedEngine == nil && loadingEngines {
-            ProgressView(bookDockText("正在加载翻译来源…"))
+            HStack(spacing: 10) {
+                ProgressView()
+                Text(bookDockText("正在加载翻译来源…"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if selectedEngine == nil && errorMessage == nil {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(spacing: 10) {
                 Text(instanceStatusFailed ? bookDockText("无法读取实例翻译来源。") : bookDockText("所选翻译来源暂不可用。"))
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
                 if !engines.isEmpty {
                     Text(bookDockText("请选择一个可用的翻译来源。"))
                         .foregroundStyle(.secondary)
@@ -238,56 +241,178 @@ struct ReaderTranslationSheet: View {
                 }
                 if instanceStatusFailed {
                     Button(bookDockText("重新加载翻译来源")) { loadGeneration += 1 }
+                        .buttonStyle(.bordered)
                 }
             }
             .font(.subheadline)
+            .padding(20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if selectedEngine == .system && !ReaderTranslation.canTranslateInApp {
             if ReaderTranslation.canPresentSystemTranslation {
                 Button {
                     showSystemPopup = true
                 } label: {
                     Label(bookDockText("打开系统翻译"), systemImage: "character.bubble")
-                        .frame(maxWidth: .infinity, alignment: .center)
                 }
+                .font(.subheadline.weight(.medium))
+                .buttonStyle(.bordered)
                 .disabled(sourceText.isEmpty)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Text(bookDockText("需要 iOS 17.4 或更高版本以使用系统翻译"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .padding(20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+        } else if !translatedText.isEmpty {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(translatedText)
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if translating {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(bookDockText("正在翻译…"))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let errorMessage {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        translationRecoveryActions
+                    }
+                }
+                .padding(16)
+            }
+        } else if translating {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text(bookDockText("正在翻译…"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let errorMessage {
+            VStack(spacing: 12) {
+                Text(errorMessage)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                translationRecoveryActions
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            if !translatedText.isEmpty {
-                Text(translatedText)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
+            Button(bookDockText("开始翻译"), action: triggerTranslation)
+                .font(.subheadline.weight(.medium))
+                .buttonStyle(.bordered)
+                .disabled(selectedEngine == nil)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var translationRecoveryActions: some View {
+        HStack(spacing: 10) {
+            Button(bookDockText("重试"), action: triggerTranslation)
+            if selectedEngine?.isInstance == true {
+                Button(bookDockText("重新加载翻译来源")) { loadGeneration += 1 }
+                    .disabled(loadingEngines)
             }
-            if translating {
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text(bookDockText("正在翻译…"))
+        }
+        .buttonStyle(.bordered)
+        .font(.subheadline)
+    }
+
+    private var translationCardFooter: some View {
+        HStack(spacing: 8) {
+            Menu {
+                ForEach(ReaderTranslation.Language.allCases) { option in
+                    Button {
+                        selectLanguage(option)
+                    } label: {
+                        if option == targetLang {
+                            Label(option.label, systemImage: "checkmark")
+                        } else {
+                            Text(option.label)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(targetLang.label)
+                        .font(.footnote.weight(.medium))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    Spacer()
-                    Button(bookDockText("停止"), action: cancelTranslation)
-                        .buttonStyle(.borderless)
                 }
-                .font(.subheadline)
-            } else if let errorMessage {
-                Text(errorMessage).font(.subheadline).foregroundStyle(.secondary)
-                Button(bookDockText("重试"), action: triggerTranslation)
-                if selectedEngine?.isInstance == true {
-                    Button(bookDockText("重新加载翻译来源")) { loadGeneration += 1 }
-                        .disabled(loadingEngines)
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(Color(.tertiarySystemFill), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(bookDockText("目标语言"))
+
+            Spacer(minLength: 8)
+
+            if translating {
+                Button(action: cancelTranslation) {
+                    Label(bookDockText("停止"), systemImage: "stop.fill")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(Color(.tertiarySystemFill), in: Capsule())
                 }
-            } else if !translatedText.isEmpty {
-                Button {
-                    UIPasteboard.general.string = translatedText
-                } label: {
-                    Label(bookDockText("复制译文"), systemImage: "doc.on.doc")
+                .buttonStyle(.plain)
+            } else {
+                if !translatedText.isEmpty {
+                    Button {
+                        copyTranslation()
+                    } label: {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(copied ? Color.accentColor : .primary)
+                            .frame(width: 32, height: 30)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(bookDockText("复制译文"))
                 }
-                Button(bookDockText("重新翻译"), action: triggerTranslation)
-            } else if selectedEngine != nil {
-                Button(bookDockText("开始翻译"), action: triggerTranslation)
+
+                if selectedEngine != nil {
+                    Button(action: triggerTranslation) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 32, height: 30)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(bookDockText("重新翻译"))
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private func copyTranslation() {
+        UIPasteboard.general.string = translatedText
+        copied = true
+        copiedResetTask?.cancel()
+        copiedResetTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled {
+                copied = false
             }
         }
     }
@@ -436,6 +561,8 @@ struct ReaderTranslationSheet: View {
     private func triggerTranslation() {
         guard preview == nil else { return }
         cancelTranslation()
+        copiedResetTask?.cancel()
+        copied = false
         translatedText = ""
         errorMessage = nil
         guard let engine = selectedEngine, !usesSystemPopup else { return }

@@ -59,20 +59,20 @@ struct ReaderDictionarySheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
-                sourcePickerMenu
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
-
+            VStack(spacing: 0) {
                 definitionCard
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 12)
+                    .padding(.top, 4)
+                    .padding(.bottom, 18)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .ignoresSafeArea(.container, edges: .bottom)
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            .navigationTitle(bookDockText("词典"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    sourcePickerMenu
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(bookDockText("完成")) { dismiss() }
                 }
@@ -125,22 +125,31 @@ struct ReaderDictionarySheet: View {
                 Label(bookDockText("管理词典"), systemImage: "gearshape")
             }
         } label: {
-            HStack(spacing: 6) {
-                Text(sourceTitle)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 12)
-            .frame(height: 38)
-            .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            toolbarSourceLabel
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(bookDockText("选择词典"))
+    }
+
+    @ViewBuilder
+    private var toolbarSourceLabel: some View {
+        let content = HStack(spacing: 4) {
+            Text(sourceTitle)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
+        .foregroundStyle(.primary)
+
+        if #available(iOS 26.0, *) {
+            content
+        } else {
+            content
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(Color(.tertiarySystemFill), in: Capsule())
+        }
     }
 
     private var definitionCard: some View {

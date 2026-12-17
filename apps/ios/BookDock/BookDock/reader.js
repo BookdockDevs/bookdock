@@ -1096,6 +1096,74 @@ async function loadPublication() {
     return null
   }
   let nativeSelectionDocument
+  const selectionGeometry = (doc, range, rawSelection = null) => {
+    const frame = doc?.defaultView?.frameElement?.getBoundingClientRect?.()
+    const offsetX = frame ? frame.left : 0
+    const offsetY = frame ? frame.top : 0
+    const clientRects = Array.from(range?.getClientRects?.() ?? [])
+      .filter(r => r.width >= 2 && r.height >= 2)
+      .map(r => ({
+        x: offsetX + r.left,
+        y: offsetY + r.top,
+        width: r.width,
+        height: r.height,
+      }))
+    let rect = null
+    if (clientRects.length > 0) {
+      let minX = clientRects[0].x
+      let minY = clientRects[0].y
+      let maxX = clientRects[0].x + clientRects[0].width
+      let maxY = clientRects[0].y + clientRects[0].height
+      for (let i = 1; i < clientRects.length; i++) {
+        const r = clientRects[i]
+        if (r.x < minX) minX = r.x
+        if (r.y < minY) minY = r.y
+        if (r.x + r.width > maxX) maxX = r.x + r.width
+        if (r.y + r.height > maxY) maxY = r.y + r.height
+      }
+      rect = { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
+    } else {
+      const box = range?.getBoundingClientRect?.()
+      if (box && (box.width > 0 || box.height > 0)) {
+        rect = {
+          x: offsetX + box.left,
+          y: offsetY + box.top,
+          width: box.width,
+          height: box.height,
+        }
+      }
+    }
+    const first = clientRects[0] ?? rect
+    const last = clientRects[clientRects.length - 1] ?? rect
+    const multiline = Boolean(
+      first && last && clientRects.length > 1 &&
+      Math.abs(last.y - first.y) > Math.min(first.height, last.height) * 0.5
+    )
+    let backward = false
+    if (rawSelection?.focusNode && doc?.createRange) {
+      try {
+        const focus = doc.createRange()
+        focus.setStart(rawSelection.focusNode, rawSelection.focusOffset)
+        focus.collapse(true)
+        backward = focus.compareBoundaryPoints(Range.START_TO_START, range) === 0
+      } catch {}
+    }
+    const preferBelow = Boolean(rawSelection && multiline && !backward)
+    const focusRect = (preferBelow ? last : first) ?? rect
+    const element = range?.startContainer?.nodeType === 1 ? range.startContainer : range?.startContainer?.parentElement
+    const computedStyle = element && doc?.defaultView?.getComputedStyle?.(element)
+    const fontSize = parseFloat(computedStyle?.fontSize) || 18
+    const parsedLineHeight = parseFloat(computedStyle?.lineHeight)
+    const lineHeight = Number.isFinite(parsedLineHeight) ? parsedLineHeight : fontSize * 1.5
+    return {
+      rect,
+      focusRect,
+      lineHeight,
+      fontSize,
+      preferBelow,
+      isNative: Boolean(rawSelection),
+    }
+  }
   const selection = (doc, index) => {
     const value = doc.getSelection()
     const text = value?.toString().trim()
@@ -1109,17 +1177,18 @@ async function loadPublication() {
     const range = value.getRangeAt(0)
     publishAutoEvent('textSelectionStart')
     const cfi = reader.getCFI(index, range)
-    const box = range.getBoundingClientRect()
-    const frame = doc.defaultView?.frameElement?.getBoundingClientRect?.()
-    const rect = box ? {
-      x: (frame ? frame.left : 0) + box.left,
-      y: (frame ? frame.top : 0) + box.top,
-      width: box.width,
-      height: box.height,
-    } : null
+    const geometry = selectionGeometry(doc, range, value)
     const spineHref = typeof book.sections?.[index]?.id === 'string' ? book.sections[index].id : null
     const textOffset = selectionTextOffset(doc, range)
-    void send('selection', { cfi, text, chapter: position?.chapter, rect, spineHref, textOffset }).catch(() => {})
+    void send('selection', {
+      cfi,
+      text,
+      chapter: position?.chapter,
+      rect: geometry.rect,
+      geometry,
+      spineHref,
+      textOffset,
+    }).catch(() => {})
   }
   reader.addEventListener('load', ({ detail: { doc, index } }) => {
     applyTtsHighlightVars(doc?.documentElement)
@@ -1231,6 +1300,7 @@ async function loadPublication() {
         ? book.sections[index].id
         : null
       const textOffset = selectionTextOffset(doc, hit.range)
+      const geometry = selectionGeometry(doc, hit.range, null)
       resolved.push({
         annotationId,
         cfi,
@@ -1238,7 +1308,12 @@ async function loadPublication() {
         own: mark.own !== '0',
         text: text || ' ',
         textLength: text.length,
-        rect,
+        rect: rect ?? geometry.rect,
+        geometry: {
+          ...geometry,
+          rect: rect ?? geometry.rect,
+          focusRect: geometry.focusRect ?? rect,
+        },
         spineHref,
         textOffset,
         distance: typeof hit.distance === 'number' ? hit.distance : 0,
@@ -1288,6 +1363,7 @@ async function loadPublication() {
       text: primary.text,
       chapter: position?.chapter,
       rect: primary.rect,
+      geometry: primary.geometry,
       spineHref: primary.spineHref,
       textOffset: primary.textOffset,
       annotationId: primary.annotationId,

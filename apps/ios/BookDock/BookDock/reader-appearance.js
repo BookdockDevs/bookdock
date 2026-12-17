@@ -202,7 +202,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     document.documentElement.style.backgroundColor = outside
     if (reader.isFixedLayout) {
       if (restore) void paint()
-      return { ...layout, ...preferences, fontSize, lineHeight, scrolling: false, background: outside, foreground: fg, fixed: true }
+      return { ...layout, ...preferences, fontSize, lineHeight, scrolling: false, background: outside, foreground: fg, primary: primary || fg, fixed: true }
     }
     const flow = scrolling ? 'scrolled' : 'paginated'
     const wallpaper = imageURLs.get(theme.wallpaperAssetId)
@@ -242,6 +242,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       body { color: ${fg} !important; font-size: ${fontSize}px !important; font-weight: ${layout.fontWeight};
         -webkit-text-size-adjust: none; text-size-adjust: none; }
       body { line-height: ${lineHeight}; ${fontFamily ? `font-family: ${fontFamily};` : ''} }
+      ::selection { background-color: color-mix(in srgb, ${primary || fg} 30%, transparent); color: inherit; }
       .bd-native-video { position: relative; display: grid; break-inside: avoid; }
       .bd-native-video video { display: block; width: 100%; height: auto; object-fit: contain; }
       .bd-native-video[data-no-poster] { min-height: 3rem; background: color-mix(in srgb, currentColor 12%, transparent); }
@@ -354,7 +355,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     }
     if (stamp !== generation) return
     if (restore) void paint()
-    return { ...layout, ...preferences, unavailableFontIds, fontSize, lineHeight, scrolling, background: outside, foreground: fg, fixed: false }
+    return { ...layout, ...preferences, unavailableFontIds, fontSize, lineHeight, scrolling, background: outside, foreground: fg, primary: primary || fg, fixed: false }
   }
 
   return {

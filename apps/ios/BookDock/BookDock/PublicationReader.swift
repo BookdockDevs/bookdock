@@ -69,6 +69,21 @@ final class ReaderControls: ObservableObject {
                          blue: Double(value & 255) / 255)
         }
 
+        static func uiColor(_ raw: Any?) -> UIColor? {
+            guard let raw = raw as? String, raw.count == 7, raw.first == "#",
+                  let value = UInt32(raw.dropFirst(), radix: 16) else { return nil }
+            return UIColor(
+                red: CGFloat((value >> 16) & 255) / 255,
+                green: CGFloat((value >> 8) & 255) / 255,
+                blue: CGFloat(value & 255) / 255,
+                alpha: 1
+            )
+        }
+
+        var selectionTintColor: UIColor? {
+            Self.uiColor(values["primary"]) ?? Self.uiColor(values["foreground"])
+        }
+
         init?(_ raw: Any?) {
             guard let fields = raw as? [String: Any], let size = fields["fontSize"] as? Double,
                   (12...64).contains(size), let lineHeight = fields["lineHeight"] as? Double,
@@ -121,10 +136,20 @@ final class ReaderControls: ObservableObject {
         let token = UUID()
     }
 
+    struct SelectionGeometry: Equatable {
+        let boundingRect: CGRect
+        let focusRect: CGRect
+        let lineHeight: CGFloat
+        let fontSize: CGFloat
+        let preferBelow: Bool
+        let isNative: Bool
+    }
+
     @Published fileprivate(set) var bookmarkState: BookmarkState?
     let readingActivity = PassthroughSubject<(ReaderAnchor, AutomaticReadingTimer.Activity), Never>()
     @Published var selection: ReaderAnchor?
     @Published var selectionRect: CGRect?
+    @Published var selectionGeometry: SelectionGeometry?
     @Published var selectedMarkID: String?
     @Published var activeIdeaHit: IdeaHitEvent?
     lazy var speech = ReaderSpeech(controls: self)
@@ -200,6 +225,7 @@ final class ReaderControls: ObservableObject {
         mediaOverlayLabel = ""
         selection = nil
         selectionRect = nil
+        selectionGeometry = nil
         selectedMarkID = nil
         activeIdeaHit = nil
         currentChapterHref = nil
@@ -245,6 +271,7 @@ final class ReaderControls: ObservableObject {
     func clearSelection() {
         selection = nil
         selectionRect = nil
+        selectionGeometry = nil
         selectedMarkID = nil
         deselectNativeSelection()
     }
@@ -1237,6 +1264,9 @@ struct PublicationReader: UIViewRepresentable {
                         return ReaderControls.Chapter(title: title, href: href, depth: max(0, depth))
                     }
                     reader.controls.layout = ReaderControls.Layout(body["layout"])
+                    if let tint = reader.controls.layout?.selectionTintColor {
+                        reader.controls.view?.tintColor = tint
+                    }
                     reader.controls.atBookEnd = body["atBookEnd"] as? Bool == true
                     reader.controls.conversionPosition = nil
                     reader.controls.searchHistory = UserDefaults.standard.stringArray(forKey: reader.publication.searchHistoryKey) ?? []
@@ -1299,6 +1329,7 @@ struct PublicationReader: UIViewRepresentable {
                     let highlights = parseHits(body["highlights"])
                     reader.controls.selection = nil
                     reader.controls.selectionRect = nil
+                    reader.controls.selectionGeometry = nil
                     reader.controls.selectedMarkID = nil
                     reader.controls.activeIdeaHit = ReaderControls.IdeaHitEvent(
                         ideas: ideas,
@@ -1321,16 +1352,38 @@ struct PublicationReader: UIViewRepresentable {
                             spineHref: spineHref,
                             textOffset: textOffset
                         )
-                        if let rect = body["rect"] as? [String: Double],
-                           let x = rect["x"], let y = rect["y"],
-                           let width = rect["width"], let height = rect["height"] {
-                            reader.controls.selectionRect = CGRect(x: x, y: y, width: width, height: height)
+                        let parseRect: (Any?) -> CGRect? = { raw in
+                            guard let dict = raw as? [String: Double],
+                                  let x = dict["x"], let y = dict["y"],
+                                  let width = dict["width"], let height = dict["height"] else {
+                                return nil
+                            }
+                            return CGRect(x: x, y: y, width: width, height: height)
+                        }
+                        let boundingRect = parseRect(body["rect"])
+                        reader.controls.selectionRect = boundingRect
+                        if let geom = body["geometry"] as? [String: Any],
+                           let rect = parseRect(geom["rect"]) ?? boundingRect {
+                            let focusRect = parseRect(geom["focusRect"]) ?? rect
+                            let fontSize = CGFloat((geom["fontSize"] as? Double) ?? 18)
+                            let lineHeight = CGFloat((geom["lineHeight"] as? Double) ?? Double(fontSize * 1.5))
+                            let preferBelow = (geom["preferBelow"] as? Bool) ?? false
+                            let isNative = (geom["isNative"] as? Bool) ?? (annotationId == nil)
+                            reader.controls.selectionGeometry = ReaderControls.SelectionGeometry(
+                                boundingRect: rect,
+                                focusRect: focusRect,
+                                lineHeight: lineHeight,
+                                fontSize: fontSize,
+                                preferBelow: preferBelow,
+                                isNative: isNative
+                            )
                         } else {
-                            reader.controls.selectionRect = nil
+                            reader.controls.selectionGeometry = nil
                         }
                     } else {
                         reader.controls.selection = nil
                         reader.controls.selectionRect = nil
+                        reader.controls.selectionGeometry = nil
                         reader.controls.selectedMarkID = nil
                     }
                 case "search":
@@ -1352,6 +1405,9 @@ struct PublicationReader: UIViewRepresentable {
                     }
                 case "appearance-layout":
                     reader.controls.layout = ReaderControls.Layout(body["layout"])
+                    if let tint = reader.controls.layout?.selectionTintColor {
+                        reader.controls.view?.tintColor = tint
+                    }
                 case "native-gutter-limit":
                     if let limit = body["limit"] as? Double, (0...120).contains(limit),
                        reader.controls.horizontalPaddingLimit != limit {

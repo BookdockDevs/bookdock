@@ -246,6 +246,12 @@ struct SettingsView: View {
             Toggle(bookDockText("自动阅读计时"), isOn: $model.appPreferences.automaticReadingTimer)
 
             NavigationLink {
+                SelectionToolbarSettingsView()
+            } label: {
+                Text(bookDockText("选中文本工具"))
+            }
+
+            NavigationLink {
                 TocRulesSettingsView(model: model)
             } label: {
                 Text(bookDockText("TXT 目录规则"))

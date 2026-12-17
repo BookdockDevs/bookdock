@@ -1346,3 +1346,6 @@
 "%lld 章" = "%lld ch.";
 "已找到 %lld 条（部分结果）" = "%lld matches (partial)";
 "按键盘搜索键开始搜索" = "Tap Search on the keyboard to search";
+"选中文本工具" = "Selection Toolbar";
+"重置" = "Reset";
+"拖动右侧手柄可调整顺序，关闭开关可隐藏对应操作，至少保留一项。" = "Drag handles to reorder actions. Turn off switches to hide actions; keep at least one visible.";

@@ -324,6 +324,7 @@ struct ReadingScreen: View {
                 }
                 ReaderSelectionBubble(
                     rect: controls.selectionRect,
+                    geometry: controls.selectionGeometry,
                     busy: busy,
                     existingMark: existingMark,
                     onHighlight: { style, color in

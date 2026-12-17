@@ -369,9 +369,11 @@ private struct SelectionBubbleSizeKey: PreferenceKey {
 
 struct ReaderSelectionBubble: View {
     let rect: CGRect?
+    var geometry: ReaderControls.SelectionGeometry? = nil
     let busy: Bool
     var existingMark: ReaderMark? = nil
     var initialShowStyleBar = false
+    var toolbarPreferences: ReaderSelectionToolbarPreferences = ReaderPreferencesStore.loadSelectionToolbarPreferences()
     let onHighlight: (ReaderHighlightStyle, ReaderHighlightColor) -> Void
     let onDelete: (() -> Void)?
     let onNote: () -> Void
@@ -402,9 +404,11 @@ struct ReaderSelectionBubble: View {
 
     init(
         rect: CGRect?,
+        geometry: ReaderControls.SelectionGeometry? = nil,
         busy: Bool,
         existingMark: ReaderMark? = nil,
         initialShowStyleBar: Bool = false,
+        toolbarPreferences: ReaderSelectionToolbarPreferences = ReaderPreferencesStore.loadSelectionToolbarPreferences(),
         onHighlight: @escaping (ReaderHighlightStyle, ReaderHighlightColor) -> Void,
         onDelete: (() -> Void)? = nil,
         onNote: @escaping () -> Void,
@@ -418,9 +422,11 @@ struct ReaderSelectionBubble: View {
         onShare: (() -> Void)? = nil
     ) {
         self.rect = rect
+        self.geometry = geometry
         self.busy = busy
         self.existingMark = existingMark
         self.initialShowStyleBar = initialShowStyleBar
+        self.toolbarPreferences = toolbarPreferences.normalized()
         self.onHighlight = onHighlight
         self.onDelete = onDelete
         self.onNote = onNote
@@ -441,8 +447,14 @@ struct ReaderSelectionBubble: View {
 
     var body: some View {
         GeometryReader { geo in
-            let maxWidth = max(0, geo.size.width - 24)
-            let placement = resolvedPlacement(in: geo.size, safeAreaInsets: geo.safeAreaInsets, maxWidth: maxWidth)
+            let horizontalMargin: CGFloat = 16
+            let maxWidth = max(0, geo.size.width - horizontalMargin * 2)
+            let placement = resolvedPlacement(
+                in: geo.size,
+                safeAreaInsets: geo.safeAreaInsets,
+                maxWidth: maxWidth,
+                horizontalMargin: horizontalMargin
+            )
             ZStack(alignment: .topLeading) {
                 VStack(spacing: 8) {
                     if placement.placedBelow {
@@ -459,7 +471,6 @@ struct ReaderSelectionBubble: View {
                         fittedBubbleContent(maxWidth: maxWidth)
                     }
                 }
-                .frame(maxWidth: maxWidth)
                 .background {
                     GeometryReader { proxy in
                         Color.clear.preference(key: SelectionBubbleSizeKey.self, value: proxy.size)
@@ -488,52 +499,86 @@ struct ReaderSelectionBubble: View {
     }
 
     private var availableActions: [BubbleAction] {
+        let prefs = toolbarPreferences.normalized()
         var items: [BubbleAction] = []
-        if existingMark != nil, let onDelete {
-            items.append(BubbleAction(
+        var includedDelete = false
+
+        for action in prefs.order {
+            if action == .highlight, existingMark != nil, let onDelete {
+                if !prefs.hidden.contains(.highlight) {
+                    includedDelete = true
+                    items.append(BubbleAction(
+                        id: "delete",
+                        systemImage: "trash",
+                        label: "删除划线",
+                        tint: .red,
+                        role: .destructive,
+                        perform: onDelete
+                    ))
+                }
+                continue
+            }
+            guard !prefs.hidden.contains(action) else { continue }
+            switch action {
+            case .highlight:
+                items.append(BubbleAction(
+                    id: "highlight",
+                    systemImage: "highlighter",
+                    label: "划线",
+                    tint: showsStyleBar ? Color.accentColor : .primary,
+                    active: showsStyleBar
+                ) {
+                    showStyleBar = true
+                    commitHighlight(style: selectedStyle, color: selectedColor)
+                })
+            case .note:
+                items.append(BubbleAction(id: "note", systemImage: "lightbulb", label: "想法", perform: onNote))
+            case .copy:
+                items.append(BubbleAction(id: "copy", systemImage: "doc.on.doc", label: "复制", perform: onCopy))
+            case .dictionary:
+                if let onDictionary {
+                    items.append(BubbleAction(id: "dictionary", systemImage: "book.closed", label: "词典", perform: onDictionary))
+                }
+            case .translate:
+                if let onTranslate {
+                    items.append(BubbleAction(id: "translate", systemImage: "character.bubble", label: "翻译", perform: onTranslate))
+                }
+            case .search:
+                if let onSearch {
+                    items.append(BubbleAction(id: "search", systemImage: "magnifyingglass", label: "搜索", perform: onSearch))
+                }
+            case .ai:
+                if let onAskAI {
+                    items.append(BubbleAction(id: "ai", systemImage: "sparkles", label: "AI", perform: onAskAI))
+                }
+            case .speak:
+                if let onSpeak {
+                    items.append(BubbleAction(id: "speak", systemImage: "speaker.wave.2", label: "朗读", perform: onSpeak))
+                }
+            case .share:
+                if let onShare {
+                    items.append(BubbleAction(id: "share", systemImage: "square.and.arrow.up", label: "分享", perform: onShare))
+                }
+            case .replace:
+                if let onReplace {
+                    items.append(BubbleAction(id: "replace", systemImage: "arrow.left.arrow.right", label: "替换", perform: onReplace))
+                }
+            }
+        }
+
+        if existingMark != nil, !includedDelete, let onDelete {
+            items.insert(BubbleAction(
                 id: "delete",
                 systemImage: "trash",
                 label: "删除划线",
                 tint: .red,
                 role: .destructive,
                 perform: onDelete
-            ))
-        } else {
-            items.append(BubbleAction(
-                id: "highlight",
-                systemImage: "highlighter",
-                label: "划线",
-                tint: showsStyleBar ? Color.accentColor : .primary,
-                active: showsStyleBar
-            ) {
-                showStyleBar = true
-                commitHighlight(style: selectedStyle, color: selectedColor)
-            })
+            ), at: 0)
         }
 
-        items.append(BubbleAction(id: "note", systemImage: "lightbulb", label: "想法", perform: onNote))
-        items.append(BubbleAction(id: "copy", systemImage: "doc.on.doc", label: "复制", perform: onCopy))
-
-        if let onDictionary {
-            items.append(BubbleAction(id: "dictionary", systemImage: "book.closed", label: "词典", perform: onDictionary))
-        }
-        if let onTranslate {
-            items.append(BubbleAction(id: "translate", systemImage: "character.bubble", label: "翻译", perform: onTranslate))
-        }
-        if let onSearch {
-            items.append(BubbleAction(id: "search", systemImage: "magnifyingglass", label: "搜索", perform: onSearch))
-        }
-        if let onAskAI {
-            items.append(BubbleAction(id: "ai", systemImage: "sparkles", label: "AI", perform: onAskAI))
-        }
-        if let onSpeak {
-            items.append(BubbleAction(id: "speak", systemImage: "speaker.wave.2", label: "朗读", perform: onSpeak))
-        }
-        if let onShare {
-            items.append(BubbleAction(id: "share", systemImage: "square.and.arrow.up", label: "分享", perform: onShare))
-        }
-        if let onReplace {
-            items.append(BubbleAction(id: "replace", systemImage: "arrow.left.arrow.right", label: "替换", perform: onReplace))
+        if items.isEmpty {
+            items.append(BubbleAction(id: "copy", systemImage: "doc.on.doc", label: "复制", perform: onCopy))
         }
         return items
     }
@@ -695,37 +740,58 @@ struct ReaderSelectionBubble: View {
     private func resolvedPlacement(
         in size: CGSize,
         safeAreaInsets: EdgeInsets,
-        maxWidth: CGFloat
+        maxWidth: CGFloat,
+        horizontalMargin: CGFloat
     ) -> (origin: CGPoint, placedBelow: Bool) {
         let split = partitionedActions(maxWidth: maxWidth)
         let slotCount = split.visible.count + (split.overflow.isEmpty ? 0 : 1)
         let estimatedWidth = min(maxWidth, CGFloat(slotCount) * 34 + CGFloat(max(0, slotCount - 1)) * 2 + 12)
-        let bubbleWidth = min(maxWidth, bubbleSize.width > 0 ? bubbleSize.width : estimatedWidth)
+        let bubbleWidth = min(maxWidth, max(bubbleSize.width, estimatedWidth))
         let bubbleHeight = bubbleSize.height > 0 ? bubbleSize.height : (showsStyleBar ? 92 : 42)
-        let horizontalMargin: CGFloat = 12
         let minX = horizontalMargin
         let maxX = max(minX, size.width - horizontalMargin - bubbleWidth)
         let safeTop: CGFloat = 52
         let safeBottom = max(safeTop + bubbleHeight, size.height - 24)
 
-        guard let rect, rect.width > 0 || rect.height > 0 else {
+        let anchorRect = geometry?.boundingRect ?? rect
+        guard let anchorRect, anchorRect.width > 0 || anchorRect.height > 0 else {
             let x = max(minX, min(maxX, (size.width - bubbleWidth) / 2))
             let y = max(safeTop, min(safeBottom - bubbleHeight, size.height * 0.42 - bubbleHeight / 2))
             return (CGPoint(x: x, y: y), false)
         }
 
-        let localMinY = rect.minY - safeAreaInsets.top
-        let localMaxY = rect.maxY - safeAreaInsets.top
-        let x = max(minX, min(maxX, rect.midX - safeAreaInsets.leading - bubbleWidth / 2))
-        let gap: CGFloat = 16
-        let aboveTop = localMinY - gap - bubbleHeight
-        if aboveTop >= safeTop {
-            return (CGPoint(x: x, y: aboveTop), false)
+        let localMinY = anchorRect.minY - safeAreaInsets.top
+        let localMaxY = anchorRect.maxY - safeAreaInsets.top
+        let horizontalAnchor = geometry?.focusRect.midX ?? anchorRect.midX
+        let x = max(minX, min(maxX, horizontalAnchor - safeAreaInsets.leading - bubbleWidth / 2))
+
+        // Native WKWebView selection highlights and grabber handles span the full CSS line box
+        // rather than the tighter text rect; compensate by half-leading plus handle clearance.
+        let halfLeading = geometry.map { max(0, ($0.lineHeight - $0.fontSize) / 2) } ?? 0
+        let gap: CGFloat = if let geometry, !geometry.isNative {
+            14
+        } else {
+            min(44, max(16, 16 + halfLeading + 6))
         }
 
+        let aboveTop = localMinY - gap - bubbleHeight
         let belowTop = localMaxY + gap
-        if belowTop + bubbleHeight <= safeBottom {
-            return (CGPoint(x: x, y: belowTop), true)
+        let preferBelow = geometry?.preferBelow ?? false
+
+        if preferBelow {
+            if belowTop + bubbleHeight <= safeBottom {
+                return (CGPoint(x: x, y: belowTop), true)
+            }
+            if aboveTop >= safeTop {
+                return (CGPoint(x: x, y: aboveTop), false)
+            }
+        } else {
+            if aboveTop >= safeTop {
+                return (CGPoint(x: x, y: aboveTop), false)
+            }
+            if belowTop + bubbleHeight <= safeBottom {
+                return (CGPoint(x: x, y: belowTop), true)
+            }
         }
 
         let spaceAbove = localMinY - safeTop

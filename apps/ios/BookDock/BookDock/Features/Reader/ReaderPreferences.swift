@@ -101,6 +101,73 @@ struct ReaderSpeechPreferences: Codable, Equatable {
     var rate: Double = 1.0
 }
 
+enum ReaderSelectionAction: String, CaseIterable, Identifiable, Codable {
+    case highlight
+    case note
+    case copy
+    case dictionary
+    case translate
+    case search
+    case ai
+    case speak
+    case share
+    case replace
+
+    var id: String { rawValue }
+
+    static let defaultOrder: [Self] = [
+        .highlight, .note, .copy, .dictionary, .translate,
+        .search, .ai, .speak, .share, .replace
+    ]
+
+    var label: String {
+        switch self {
+        case .highlight: return bookDockText("划线")
+        case .note: return bookDockText("想法")
+        case .copy: return bookDockText("复制")
+        case .dictionary: return bookDockText("词典")
+        case .translate: return bookDockText("翻译")
+        case .search: return bookDockText("搜索")
+        case .ai: return bookDockText("AI")
+        case .speak: return bookDockText("朗读")
+        case .share: return bookDockText("分享")
+        case .replace: return bookDockText("替换")
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .highlight: return "highlighter"
+        case .note: return "lightbulb"
+        case .copy: return "doc.on.doc"
+        case .dictionary: return "book.closed"
+        case .translate: return "character.bubble"
+        case .search: return "magnifyingglass"
+        case .ai: return "sparkles"
+        case .speak: return "speaker.wave.2"
+        case .share: return "square.and.arrow.up"
+        case .replace: return "arrow.left.arrow.right"
+        }
+    }
+}
+
+struct ReaderSelectionToolbarPreferences: Codable, Equatable {
+    var order: [ReaderSelectionAction] = ReaderSelectionAction.defaultOrder
+    var hidden: Set<ReaderSelectionAction> = []
+
+    var isDefault: Bool {
+        let normalized = normalized()
+        return normalized.order == ReaderSelectionAction.defaultOrder && normalized.hidden.isEmpty
+    }
+
+    func normalized() -> Self {
+        var seen = Set<ReaderSelectionAction>()
+        let resolvedOrder = (order + ReaderSelectionAction.defaultOrder).filter { seen.insert($0).inserted }
+        let resolvedHidden = hidden.count >= resolvedOrder.count ? [] : hidden
+        return Self(order: resolvedOrder, hidden: resolvedHidden)
+    }
+}
+
 enum ReaderPreferencesStore {
     private static let globalAppearanceKey = "bookdock.reader.defaultAppearance"
     private static let showHeaderFooterKey = "bookdock.reader.showHeaderFooter"
@@ -110,6 +177,22 @@ enum ReaderPreferencesStore {
     private static let translationEngineIDKey = "bookdock.reader.translationEngineID"
     private static let translationTargetLangKey = "bookdock.reader.translationTargetLang"
     private static let speechPreferencesKey = "bookdock.reader.speechPreferences"
+    private static let selectionToolbarPreferencesKey = "bookdock.reader.selectionToolbarPreferences"
+
+    static func loadSelectionToolbarPreferences() -> ReaderSelectionToolbarPreferences {
+        guard let data = UserDefaults.standard.data(forKey: selectionToolbarPreferencesKey),
+              let decoded = try? JSONDecoder().decode(ReaderSelectionToolbarPreferences.self, from: data) else {
+            return ReaderSelectionToolbarPreferences()
+        }
+        return decoded.normalized()
+    }
+
+    static func saveSelectionToolbarPreferences(_ prefs: ReaderSelectionToolbarPreferences) {
+        let normalized = prefs.normalized()
+        if let data = try? JSONEncoder().encode(normalized) {
+            UserDefaults.standard.set(data, forKey: selectionToolbarPreferencesKey)
+        }
+    }
 
     static func loadTranslationEngineID() -> String {
         UserDefaults.standard.string(forKey: translationEngineIDKey) ?? "system"
