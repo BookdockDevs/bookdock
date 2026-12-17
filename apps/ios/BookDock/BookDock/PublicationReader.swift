@@ -463,6 +463,28 @@ private final class ReaderWKWebView: WKWebView {
     }
 }
 
+@MainActor
+enum ReaderWebViewWarmup {
+    private(set) static var websiteDataStore: WKWebsiteDataStore = .nonPersistent()
+    private static var standbyWebView: WKWebView?
+
+    static func prewarm() {
+        PublicationReader.prewarmContentRuleList()
+        guard standbyWebView == nil else { return }
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = websiteDataStore
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
+        webView.loadHTMLString("<!doctype html><html><body></body></html>", baseURL: nil)
+        standbyWebView = webView
+    }
+
+    static func resetSession() {
+        standbyWebView?.stopLoading()
+        standbyWebView = nil
+        websiteDataStore = .nonPersistent()
+    }
+}
+
 struct PublicationReader: UIViewRepresentable {
     enum TapZone: String {
         case left, center, right
@@ -487,13 +509,47 @@ struct PublicationReader: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(reader: self) }
 
+    private static var cachedContentRuleList: WKContentRuleList?
+
+    static func prewarmContentRuleList() {
+        loadContentRuleList { _, _ in }
+    }
+
+    private static func loadContentRuleList(completion: @escaping (WKContentRuleList?, Error?) -> Void) {
+        if let cached = cachedContentRuleList {
+            completion(cached, nil)
+            return
+        }
+        let identifier = "BookDockPublicationNetwork-v1"
+        WKContentRuleListStore.default().lookUpContentRuleList(forIdentifier: identifier) { existing, _ in
+            if let existing {
+                cachedContentRuleList = existing
+                completion(existing, nil)
+                return
+            }
+            WKContentRuleListStore.default().compileContentRuleList(
+                forIdentifier: identifier,
+                encodedContentRuleList: #"""
+                [
+                  {"trigger":{"url-filter":"^https?:"},"action":{"type":"block"}},
+                  {"trigger":{"url-filter":"^wss?:"},"action":{"type":"block"}},
+                  {"trigger":{"url-filter":"^ftp:"},"action":{"type":"block"}}
+                ]
+                """#
+            ) { compiled, error in
+                if let compiled { cachedContentRuleList = compiled }
+                completion(compiled, error)
+            }
+        }
+    }
+
     func makeUIView(context: Context) -> WKWebView {
         makeWebView(coordinator: context.coordinator)
     }
 
     private func makeWebView(coordinator: Coordinator) -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = ReaderWebViewWarmup.websiteDataStore
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.setURLSchemeHandler(coordinator, forURLScheme: "bookdock-reader")
@@ -610,16 +666,7 @@ struct PublicationReader: UIViewRepresentable {
         view.scrollView.pinchGestureRecognizer?.require(toFail: pinch)
         view.navigationDelegate = coordinator
         controls.view = view
-        WKContentRuleListStore.default().compileContentRuleList(
-            forIdentifier: "BookDockPublicationNetwork-v1",
-            encodedContentRuleList: #"""
-            [
-              {"trigger":{"url-filter":"^https?:"},"action":{"type":"block"}},
-              {"trigger":{"url-filter":"^wss?:"},"action":{"type":"block"}},
-              {"trigger":{"url-filter":"^ftp:"},"action":{"type":"block"}}
-            ]
-            """#
-        ) { [weak view, weak coordinator] rules, error in
+        Self.loadContentRuleList { [weak view, weak coordinator] rules, error in
             guard let view, let coordinator, !coordinator.closed else { return }
             guard let rules else {
                 coordinator.fail(error?.localizedDescription)
@@ -764,6 +811,14 @@ struct PublicationReader: UIViewRepresentable {
                 return
             }
             let path = String(url.path.dropFirst())
+            if path == "theme-resource", task.request.httpMethod == "GET",
+               let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+               let kind = query.first(where: { $0.name == "kind" })?.value,
+               let id = query.first(where: { $0.name == "id" })?.value {
+                let cacheOnly = query.first(where: { $0.name == "cacheOnly" })?.value == "1"
+                sendThemeResource(task, url: url, kind: kind, id: id, cacheOnly: cacheOnly)
+                return
+            }
             if let manifest = reader.publication.manifest, task.request.httpMethod == "GET" {
                 if path == "publication-manifest" {
                     send(data: manifest.data, mime: "application/json", to: task, url: url)
@@ -847,20 +902,45 @@ struct PublicationReader: UIViewRepresentable {
                 return
             }
 
-            do {
-                let size = try asset.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-                guard size > 0, size <= ReadingPublication.maxFileSize else { throw PublicationError.size }
-                let handle = try FileHandle(forReadingFrom: asset)
-                defer { try? handle.close() }
-                task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [
-                    "Content-Type": mime, "Content-Length": String(size), "Access-Control-Allow-Origin": "*"
-                ])!)
-                while let chunk = try handle.read(upToCount: 512 * 1024), !chunk.isEmpty {
-                    task.didReceive(chunk)
+            let taskID = ObjectIdentifier(task)
+            entryRequests[taskID] = Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { entryRequests.removeValue(forKey: taskID) }
+                do {
+                    let size = try await Task.detached(priority: .userInitiated) {
+                        try asset.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                    }.value
+                    guard !closed, !Task.isCancelled else { return }
+                    guard size > 0, size <= ReadingPublication.maxFileSize else { throw PublicationError.size }
+                    if size <= 1024 * 1024 {
+                        let data = try await Task.detached(priority: .userInitiated) {
+                            try Data(contentsOf: asset)
+                        }.value
+                        guard !closed, !Task.isCancelled else { return }
+                        task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [
+                            "Content-Type": mime, "Content-Length": String(size), "Access-Control-Allow-Origin": "*"
+                        ])!)
+                        task.didReceive(data)
+                        task.didFinish()
+                        return
+                    }
+                    let handle = try FileHandle(forReadingFrom: asset)
+                    defer { try? handle.close() }
+                    task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [
+                        "Content-Type": mime, "Content-Length": String(size), "Access-Control-Allow-Origin": "*"
+                    ])!)
+                    while !closed, !Task.isCancelled {
+                        let chunk = try await Task.detached(priority: .userInitiated) {
+                            try handle.read(upToCount: 512 * 1024)
+                        }.value
+                        guard let chunk, !chunk.isEmpty else { break }
+                        guard !closed, !Task.isCancelled else { return }
+                        task.didReceive(chunk)
+                    }
+                    if !closed, !Task.isCancelled { task.didFinish() }
+                } catch {
+                    if !closed, !Task.isCancelled { task.didFailWithError(error) }
                 }
-                task.didFinish()
-            } catch {
-                task.didFailWithError(error)
             }
         }
 
@@ -909,6 +989,44 @@ struct PublicationReader: UIViewRepresentable {
 
         func cancelEntryRequests() {
             for request in entryRequests.values { request.cancel() }
+        }
+
+        private func sendThemeResource(_ task: any WKURLSchemeTask, url: URL, kind: String, id: String, cacheOnly: Bool) {
+            let taskID = ObjectIdentifier(task)
+            entryRequests[taskID] = Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { entryRequests.removeValue(forKey: taskID) }
+                do {
+                    let asset: ReaderThemeResource
+                    var accountResourceID = id
+                    if kind == "font", id.hasPrefix("device-"),
+                       let reference = try ReadingResources.fontEntries().first(where: { $0.id == id })?.accountResource {
+                        guard reference.account == appearanceAccount else { throw ReaderServiceError.unavailable }
+                        accountResourceID = reference.id
+                    }
+                    if kind == "font", let builtin = BuiltinReadingFont.catalog.first(where: { $0.id == id }) {
+                        asset = try await builtin.resource(cacheOnly: cacheOnly)
+                        guard !closed, !Task.isCancelled else { return }
+                    } else if accountResourceID.hasPrefix("device-") {
+                        asset = try await Task.detached(priority: .userInitiated) {
+                            try ReadingResources.resource(kind: kind, id: id)
+                        }.value
+                        guard !closed, !Task.isCancelled else { return }
+                    } else if let server = reader.server, let appearanceAccount, server.account == appearanceAccount {
+                        asset = try await server.readerThemeResource(
+                            kind: kind, id: accountResourceID, offline: cacheOnly)
+                        guard !closed, !Task.isCancelled, reader.server === server, server.account == appearanceAccount else {
+                            return
+                        }
+                    } else {
+                        throw ReaderServiceError.unavailable
+                    }
+                    send(data: asset.data, mime: asset.mime, to: task, url: url)
+                } catch {
+                    guard !closed, !Task.isCancelled else { return }
+                    send(data: Data(), mime: "application/octet-stream", to: task, url: url, status: 404)
+                }
+            }
         }
 
         private func sendDownloadedArchive(_ task: any WKURLSchemeTask, url: URL) {

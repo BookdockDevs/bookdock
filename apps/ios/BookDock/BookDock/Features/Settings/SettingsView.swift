@@ -62,7 +62,7 @@ struct SettingsView: View {
                             size: 56
                         )
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(model.activeAccount?.username ?? server.account?.id ?? bookDockText("账号资料"))
+                            Text(model.activeAccount?.username ?? server.accountInfo?.username ?? bookDockText("账号资料"))
                                 .font(.title3.weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)

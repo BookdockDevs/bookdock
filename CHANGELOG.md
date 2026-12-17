@@ -2,6 +2,13 @@
 
 All notable changes to Bookdock are documented here.
 
+## [Unreleased]
+
+### Changed
+
+- The server now loads revision and cover palette data in batches for the Web bookshelf, reducing repeated database lookups.
+- The Web reading archive now reuses cached covers for books whose source is no longer available, reducing repeat downloads.
+
 ## [0.8.17] - 2026-12-17
 
 ### Highlights
@@ -1674,6 +1681,13 @@ All notable changes to Bookdock are documented here.
 - This release does not include an in-app backup center or online restore.
 
 ## 中文
+
+### [未发布]
+
+#### 优化
+
+- 加载 Web 书架时，服务端批量读取书籍修订信息和封面配色，减少重复查询。
+- 对于原书已不可用的书籍，Web 阅读档案会复用浏览器缓存的封面，减少重复下载。
 
 ### [0.8.17] - 2026-12-17
 

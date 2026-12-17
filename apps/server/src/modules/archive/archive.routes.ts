@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import { Hono } from 'hono'
 
 import { archiveBooksQuerySchema, readingImportScopeSchema, readingRangeSchema } from '@bookdock/shared'
@@ -68,7 +70,16 @@ archiveRoutes.get('/books/:bookVersionId', async (c) => {
 archiveRoutes.get('/books/:bookVersionId/cover', async (c) => {
   const user = c.get('user')!
   const cover = await getArchiveCover(user.id, c.req.param('bookVersionId'))
-  return c.body(new Uint8Array(cover.data), 200, { 'Content-Type': cover.contentType, 'Cache-Control': 'private, no-store' })
+  const etag = `"${createHash('sha256').update(cover.data).digest('base64url').slice(0, 22)}"`
+  const cacheControl = c.req.query('v') ? 'private, immutable, max-age=31536000' : 'private, no-cache'
+  if (c.req.header('if-none-match') === etag) {
+    return c.body(null, 304, { ETag: etag, 'Cache-Control': cacheControl })
+  }
+  return c.body(new Uint8Array(cover.data), 200, {
+    'Content-Type': cover.contentType,
+    ETag: etag,
+    'Cache-Control': cacheControl,
+  })
 })
 
 archiveRoutes.delete('/books/:bookVersionId', async (c) => {

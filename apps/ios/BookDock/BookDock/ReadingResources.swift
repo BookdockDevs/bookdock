@@ -67,12 +67,12 @@ enum FontPreviewRegistry {
     }
 }
 
-struct AccountReadingResource: Codable, Equatable {
+nonisolated struct AccountReadingResource: Codable, Equatable {
     let account: ServerAccount
     let id: String
 }
 
-struct DeviceReadingFont: Codable, Identifiable {
+nonisolated struct DeviceReadingFont: Codable, Identifiable {
     let id: String
     let name: String
     let filename: String
@@ -263,8 +263,8 @@ private final class BuiltinFontDownloader: NSObject, URLSessionDownloadDelegate,
 }
 
 enum ReadingResources {
-    static var directory: URL { .applicationSupportDirectory.appending(component: "BookDock/ReadingResources") }
-    private static var fontsFile: URL { directory.appending(component: "fonts.json") }
+    nonisolated static var directory: URL { .applicationSupportDirectory.appending(component: "BookDock/ReadingResources") }
+    private nonisolated static var fontsFile: URL { directory.appending(component: "fonts.json") }
     private static var themesFile: URL { directory.appending(component: "themes.json") }
 
     static func downloadedFontsDirectory(for account: ServerAccount) -> URL {
@@ -285,12 +285,12 @@ enum ReadingResources {
         }
     }
 
-    static func fontEntries() throws -> [DeviceReadingFont] {
+    nonisolated static func fontEntries() throws -> [DeviceReadingFont] {
         do { return try JSONDecoder().decode([DeviceReadingFont].self, from: Data(contentsOf: fontsFile)) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return [] }
     }
 
-    static func deviceFonts() throws -> [DeviceReadingFont] {
+    nonisolated static func deviceFonts() throws -> [DeviceReadingFont] {
         try fontEntries().filter { $0.accountResource == nil }
     }
 
@@ -375,7 +375,7 @@ enum ReadingResources {
         return CatalogFile(url: url, filename: entry.filename)
     }
 
-    static func resource(kind: String, id: String) throws -> ReaderThemeResource {
+    nonisolated static func resource(kind: String, id: String) throws -> ReaderThemeResource {
         guard id.range(of: "^[A-Za-z0-9_-]{1,100}$", options: .regularExpression) != nil else { throw ReaderServiceError.invalidInput }
         if kind == "font" {
             guard let font = try deviceFonts().first(where: { $0.id == id }) else { throw ReaderServiceError.unavailable }

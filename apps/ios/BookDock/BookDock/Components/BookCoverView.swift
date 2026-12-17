@@ -1,12 +1,16 @@
 import CryptoKit
+import ImageIO
 import SwiftUI
 import UIKit
 
 final class DiskImageCache: @unchecked Sendable {
     static let shared = DiskImageCache()
 
+    private static let maxDiskBytes: Int64 = 150 * 1024 * 1024
+    private static let maxDiskFiles = 1_500
     private let directory: URL
     private let queue = DispatchQueue(label: "local.bookdock.DiskImageCache", qos: .utility)
+    private var writesSincePrune = 0
 
     private init() {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -15,20 +19,40 @@ final class DiskImageCache: @unchecked Sendable {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
+    nonisolated static func decodeThumbnail(data: Data, maxPixelSize: CGFloat = 540) -> UIImage? {
+        guard !data.isEmpty else { return nil }
+        let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, options as CFDictionary) else {
+            return UIImage(data: data)?.preparingForDisplay()
+        }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) {
+            return UIImage(cgImage: cgImage)
+        }
+        return UIImage(data: data)?.preparingForDisplay()
+    }
+
     private func fileURL(for key: String) -> URL {
         let digest = SHA256.hash(data: Data(key.utf8))
         let hex = digest.map { String(format: "%02x", $0) }.joined()
         return directory.appendingPathComponent(hex, isDirectory: false)
     }
 
-    func loadImage(for key: String) async -> UIImage? {
+    func loadImage(for key: String, maxPixelSize: CGFloat = 540) async -> UIImage? {
         let url = fileURL(for: key)
         return await withCheckedContinuation { continuation in
             queue.async {
-                guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else {
+                guard let data = try? Data(contentsOf: url),
+                      let image = Self.decodeThumbnail(data: data, maxPixelSize: maxPixelSize) else {
                     continuation.resume(returning: nil)
                     return
                 }
+                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
                 continuation.resume(returning: image)
             }
         }
@@ -36,8 +60,14 @@ final class DiskImageCache: @unchecked Sendable {
 
     func store(_ data: Data, for key: String) {
         let url = fileURL(for: key)
-        queue.async {
+        queue.async { [weak self] in
             try? data.write(to: url, options: .atomic)
+            guard let self else { return }
+            self.writesSincePrune += 1
+            if self.writesSincePrune >= 50 {
+                self.writesSincePrune = 0
+                self.pruneIfNeeded()
+            }
         }
     }
 
@@ -47,49 +77,129 @@ final class DiskImageCache: @unchecked Sendable {
             try? FileManager.default.removeItem(at: url)
         }
     }
+
+    private func pruneIfNeeded() {
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
+        guard let urls = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys)) else {
+            return
+        }
+        var totalBytes: Int64 = 0
+        var entries: [(url: URL, size: Int64, modified: Date)] = []
+        entries.reserveCapacity(urls.count)
+        for url in urls {
+            guard let values = try? url.resourceValues(forKeys: keys) else { continue }
+            let size = Int64(values.fileSize ?? 0)
+            totalBytes += size
+            entries.append((url, size, values.contentModificationDate ?? .distantPast))
+        }
+        guard totalBytes > Self.maxDiskBytes || entries.count > Self.maxDiskFiles else { return }
+        entries.sort { $0.modified < $1.modified }
+        var remainingCount = entries.count
+        for entry in entries {
+            guard totalBytes > Self.maxDiskBytes || remainingCount > Self.maxDiskFiles else { break }
+            try? FileManager.default.removeItem(at: entry.url)
+            totalBytes -= entry.size
+            remainingCount -= 1
+        }
+    }
 }
 
 @MainActor
-private final class CoverImageCache {
+final class CoverImageCache {
     static let shared = CoverImageCache()
+
+    private struct InFlightEntry {
+        let id = UUID()
+        let task: Task<UIImage?, Never>
+        var waiters: Int
+    }
+
     private let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 300
         cache.totalCostLimit = 64 * 1024 * 1024
         return cache
     }()
-    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    private var inFlight: [String: InFlightEntry] = [:]
 
-    func image(for key: String) -> UIImage? {
-        cache.object(forKey: key as NSString)
+    func memoryKey(for cacheKey: String, maxPixelSize: CGFloat) -> String {
+        "\(cacheKey)@\(Int(maxPixelSize))"
     }
 
-    func store(_ image: UIImage, for key: String) {
+    func image(for cacheKey: String, maxPixelSize: CGFloat = 540) -> UIImage? {
+        cache.object(forKey: memoryKey(for: cacheKey, maxPixelSize: maxPixelSize) as NSString)
+    }
+
+    func store(_ image: UIImage, for cacheKey: String, maxPixelSize: CGFloat = 540) {
         let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
-        cache.setObject(image, forKey: key as NSString, cost: max(cost, 1))
+        cache.setObject(image, forKey: memoryKey(for: cacheKey, maxPixelSize: maxPixelSize) as NSString, cost: max(cost, 1))
     }
 
-    func load(cacheKey: String, bookID: String, server: BookDockServer, account: ServerAccount, archive: Bool) async -> UIImage? {
-        if let cached = image(for: cacheKey) { return cached }
-        if let existing = inFlight[cacheKey] { return await existing.value }
-
-        let task = Task<UIImage?, Never> { [weak self] in
-            if let diskImage = await DiskImageCache.shared.loadImage(for: cacheKey) {
-                self?.store(diskImage, for: cacheKey)
-                return diskImage
-            }
-            guard server.account == account, let data = await server.coverData(for: bookID, archive: archive),
-                  server.account == account, let decoded = UIImage(data: data) else {
-                return nil
-            }
-            DiskImageCache.shared.store(data, for: cacheKey)
-            self?.store(decoded, for: cacheKey)
-            return decoded
+    func cancelAll() {
+        let pending = inFlight.values
+        inFlight.removeAll()
+        for entry in pending {
+            entry.task.cancel()
         }
-        inFlight[cacheKey] = task
-        let result = await task.value
-        inFlight[cacheKey] = nil
+    }
+
+    func load(cacheKey: String, bookID: String, server: BookDockServer, account: ServerAccount, archive: Bool, maxPixelSize: CGFloat = 540) async -> UIImage? {
+        if let cached = image(for: cacheKey, maxPixelSize: maxPixelSize) { return cached }
+        let flightKey = memoryKey(for: cacheKey, maxPixelSize: maxPixelSize)
+
+        let entryID: UUID
+        let task: Task<UIImage?, Never>
+        if var existing = inFlight[flightKey] {
+            existing.waiters += 1
+            inFlight[flightKey] = existing
+            entryID = existing.id
+            task = existing.task
+        } else {
+            let newTask = Task<UIImage?, Never> { [weak self] in
+                if let diskImage = await DiskImageCache.shared.loadImage(for: cacheKey, maxPixelSize: maxPixelSize) {
+                    guard !Task.isCancelled else { return nil }
+                    self?.store(diskImage, for: cacheKey, maxPixelSize: maxPixelSize)
+                    return diskImage
+                }
+                guard !Task.isCancelled, server.account == account,
+                      let data = await server.coverData(for: bookID, archive: archive),
+                      !Task.isCancelled, server.account == account else {
+                    return nil
+                }
+                let decoded = await Task.detached(priority: .utility) {
+                    DiskImageCache.decodeThumbnail(data: data, maxPixelSize: maxPixelSize)
+                }.value
+                guard !Task.isCancelled, server.account == account, let decoded else { return nil }
+                DiskImageCache.shared.store(data, for: cacheKey)
+                self?.store(decoded, for: cacheKey, maxPixelSize: maxPixelSize)
+                return decoded
+            }
+            let entry = InFlightEntry(task: newTask, waiters: 1)
+            entryID = entry.id
+            task = newTask
+            inFlight[flightKey] = entry
+        }
+
+        let result = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.releaseWaiter(for: flightKey, id: entryID)
+            }
+        }
+        if inFlight[flightKey]?.id == entryID { inFlight[flightKey] = nil }
         return result
+    }
+
+    private func releaseWaiter(for cacheKey: String, id: UUID) {
+        guard var entry = inFlight[cacheKey], entry.id == id else { return }
+        entry.waiters -= 1
+        if entry.waiters <= 0 {
+            inFlight[cacheKey] = nil
+            entry.task.cancel()
+        } else {
+            inFlight[cacheKey] = entry
+        }
     }
 }
 
@@ -124,11 +234,16 @@ struct BookCoverView: View {
         return device.id
     }
 
+    private var targetPixelSize: CGFloat {
+        compact ? 180 : (dense ? 360 : 540)
+    }
+
     private var displayedImage: UIImage? {
         if let archiveDeviceID, archiveDeviceCover?.id == archiveDeviceID { return archiveDeviceCover?.image }
         guard let coverCacheKey else { return nil }
-        if let loadedCover, loadedCover.key == coverCacheKey { return loadedCover.image }
-        return CoverImageCache.shared.image(for: coverCacheKey)
+        let sizedKey = CoverImageCache.shared.memoryKey(for: coverCacheKey, maxPixelSize: targetPixelSize)
+        if let loadedCover, loadedCover.key == sizedKey { return loadedCover.image }
+        return CoverImageCache.shared.image(for: coverCacheKey, maxPixelSize: targetPixelSize)
     }
 
     var body: some View {
@@ -181,11 +296,15 @@ struct BookCoverView: View {
             }
             .task(id: archiveDeviceID) {
                 guard let id = archiveDeviceID else { return }
-                let bytes = await Task.detached(priority: .utility) { try? DeviceLibrary.coverData(id, archive: true) }.value
-                guard !Task.isCancelled, let bytes, let image = UIImage(data: bytes) else { return }
+                let maxPixels: CGFloat = compact ? 180 : 540
+                let image = await Task.detached(priority: .utility) { () -> UIImage? in
+                    guard let bytes = try? DeviceLibrary.coverData(id, archive: true) else { return nil }
+                    return DiskImageCache.decodeThumbnail(data: bytes, maxPixelSize: maxPixels)
+                }.value
+                guard !Task.isCancelled, let image else { return }
                 archiveDeviceCover = (id, image)
             }
-            .task(id: coverCacheKey) {
+            .task(id: coverCacheKey.map { CoverImageCache.shared.memoryKey(for: $0, maxPixelSize: targetPixelSize) }) {
                 await loadCoverIfNeeded()
             }
     }
@@ -238,9 +357,13 @@ struct BookCoverView: View {
 
     private func loadCoverIfNeeded() async {
         guard let bookID = book.coverBookID, let coverCacheKey, let server, let account = server.account else { return }
-        guard let image = await CoverImageCache.shared.load(cacheKey: coverCacheKey, bookID: bookID, server: server, account: account, archive: archiveCover),
+        let maxPixels = targetPixelSize
+        let sizedKey = CoverImageCache.shared.memoryKey(for: coverCacheKey, maxPixelSize: maxPixels)
+        guard let image = await CoverImageCache.shared.load(
+            cacheKey: coverCacheKey, bookID: bookID, server: server, account: account, archive: archiveCover, maxPixelSize: maxPixels
+        ),
               !Task.isCancelled, server.account == account else { return }
-        loadedCover = (coverCacheKey, image)
+        loadedCover = (sizedKey, image)
     }
 }
 

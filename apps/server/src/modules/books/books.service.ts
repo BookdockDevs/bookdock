@@ -305,10 +305,7 @@ export async function listBooks(userId: string, page: number, pageSize: number, 
     coverKey: sql<string | null>`coalesce(${libraryBookVersions.coverKey}, ${libraryBooks.coverKey})`,
     size: bookVersions.size,
     readStatus: effReadStatus as SQL<ReadStatus>,
-    revisionId: sql<string | null>`coalesce(
-      case when ${libraryBookVersions.kind} = 'shared' then ${libraryBookVersions.pinnedRevisionId} end,
-      (select ${contentRevisions.id} from ${contentRevisions} where ${contentRevisions.bookVersionId} = ${bookVersions.id}
-        order by ${contentRevisions.revisionNo} desc limit 1))`,
+    pinnedRevisionId: libraryBookVersions.pinnedRevisionId,
     progress: effProgress,
     pinnedAt: libraryBookVersions.pinnedAt,
     lastReadAt: bookStates.lastReadAt,
@@ -325,9 +322,6 @@ export async function listBooks(userId: string, page: number, pageSize: number, 
     sourceLibraryId: libraryBookVersions.sourceLibraryId,
     sourceLibraryBookVersionId: libraryBookVersions.sourceLibraryBookVersionId,
     kind: libraryBookVersions.kind,
-    // Extracted, not the whole meta column: list payloads must stay chapter-free.
-    coverPaletteId: sql<CoverPaletteId | null>`${revMeta('$.coverPaletteId')}`,
-    coverPaletteKey: sql<string | null>`${revMeta('$.coverPaletteKey')}`,
   }).from(libraryBookVersions)
     .innerJoin(libraryBooks, eq(libraryBookVersions.libraryBookId, libraryBooks.id))
     .innerJoin(bookVersions, eq(libraryBookVersions.bookVersionId, bookVersions.id))
@@ -379,14 +373,32 @@ export async function listBooks(userId: string, page: number, pageSize: number, 
   const taxonomy = showHidden && !trash ? loadLibraryHiddenTaxonomy(db, library.id) : null
   const sourceIds = [...new Set(rows.flatMap((row) => (row.sourceLibraryId ? [row.sourceLibraryId] : [])))]
   const sourceLinkIds = [...new Set(rows.flatMap((row) => (row.sourceLibraryBookVersionId ? [row.sourceLibraryBookVersionId] : [])))]
+  const latestRevByVersion = new Map<string, { id: string; coverPaletteId: CoverPaletteId | null; coverPaletteKey: string | null }>()
+  if (rows.length > 0) {
+    const versionIds = [...new Set(rows.map((r) => r.id))]
+    for (const rev of db.select({
+      id: contentRevisions.id,
+      bookVersionId: contentRevisions.bookVersionId,
+      coverPaletteId: sql<CoverPaletteId | null>`json_extract(${contentRevisions.meta}, '$.coverPaletteId')`,
+      coverPaletteKey: sql<string | null>`json_extract(${contentRevisions.meta}, '$.coverPaletteKey')`,
+    }).from(contentRevisions)
+      .where(inArray(contentRevisions.bookVersionId, versionIds))
+      .orderBy(desc(contentRevisions.revisionNo))
+      .all()) {
+      if (!latestRevByVersion.has(rev.bookVersionId)) {
+        latestRevByVersion.set(rev.bookVersionId, {
+          id: rev.id,
+          coverPaletteId: rev.coverPaletteId ?? null,
+          coverPaletteKey: rev.coverPaletteKey ?? null,
+        })
+      }
+    }
+  }
   const sourceNameById = new Map(
     sourceIds.length === 0 ? [] : db.select({ id: libraries.id, name: libraries.name }).from(libraries)
       .where(inArray(libraries.id, sourceIds)).all().map((row) => [row.id, row.name] as const),
   )
-  const liveSourceLibraries = new Set(
-    sourceIds.length === 0 ? [] : db.select({ id: libraries.id }).from(libraries)
-      .where(inArray(libraries.id, sourceIds)).all().map((row) => row.id),
-  )
+  const liveSourceLibraries = new Set(sourceNameById.keys())
   const liveSourceLinks = new Set(
     sourceLinkIds.length === 0 ? [] : db.select({ id: libraryBookVersions.id }).from(libraryBookVersions)
       .where(and(
@@ -396,17 +408,23 @@ export async function listBooks(userId: string, page: number, pageSize: number, 
   )
   const data = rows.map(({
     libraryBookId: _libraryBookId,
+    pinnedRevisionId,
     versionAuthors, workAuthors,
     sourceLibraryId, sourceLibraryBookVersionId, ...b
   }) => {
     // Effective hide for badging: without reveal every row here is visible
     // by construction, so a reason only ever fires in reveal mode.
+    const latestRev = latestRevByVersion.get(b.id)
+    const resolvedRevisionId = (b.kind === 'shared' ? pinnedRevisionId : null) ?? latestRev?.id ?? undefined
     const categoryPath = b.categoryRoot ? [b.categoryRoot, ...(b.categoryLeaf ? [b.categoryLeaf] : [])] : null
     const detail = taxonomy
       ? classifyWorkHidden({ hidden: b.hidden, shelfId: b.shelfId, categoryRoot: b.categoryRoot, categoryLeaf: b.categoryLeaf }, taxonomy, tagsByBook.get(_libraryBookId) ?? [])
       : { reason: null as HiddenReason | null }
     return {
-      ...b, revisionId: b.revisionId ?? undefined,
+      ...b,
+      revisionId: resolvedRevisionId,
+      coverPaletteId: latestRev?.coverPaletteId ?? null,
+      coverPaletteKey: latestRev?.coverPaletteKey ?? null,
       categoryPath,
       categoryName: b.categoryLeaf ? `${b.categoryRoot} / ${b.categoryLeaf}` : b.categoryRoot,
       authors: versionAuthors ?? workAuthors ?? [],

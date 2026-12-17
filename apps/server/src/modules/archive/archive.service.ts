@@ -52,7 +52,7 @@ import { coverThumbnailKey } from '../../lib/cover'
 import { getStorage } from '../../storage'
 import { toRes } from '../annotations/annotations.service'
 import { ideaRevision } from '../annotations/idea-access'
-import { assertReadableBook, bufferFromStream, getBook, getBookCoverContent } from '../books/books.service'
+import { assertReadableBook, getBook, getBookCoverContent, getBookCoverContentByKey } from '../books/books.service'
 import { pendingBookDataDeletionVersionIds } from '../libraries/library-query'
 import { assertSourceWorkReadable, projectReview, sourceWorkOf } from '../reviews/review-access'
 
@@ -76,13 +76,9 @@ export async function getArchiveCover(userId: string, bookVersionId: string) {
     return current
   }
   if (!archive.coverKey) throw new AppError('BOOK_NOT_FOUND')
-  const storage = getStorage()
-  const thumbnail = coverThumbnailKey(archive.coverKey)
-  const key = await storage.exists(thumbnail) ? thumbnail : archive.coverKey
-  if (!await storage.exists(key)) throw new AppError('BOOK_NOT_FOUND')
-  const ext = key.split('.').at(-1)?.toLowerCase()
-  const contentType = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : ext === 'gif' ? 'image/gif' : ext === 'svg' ? 'image/svg+xml' : 'image/jpeg'
-  return { data: await bufferFromStream(await storage.get(key)), contentType }
+  const archived = await getBookCoverContentByKey(archive.coverKey, 'thumb')
+  if (!archived) throw new AppError('BOOK_NOT_FOUND')
+  return archived
 }
 
 async function countOwned(userId: string, range: ReadingRange): Promise<ArchiveCounts> {

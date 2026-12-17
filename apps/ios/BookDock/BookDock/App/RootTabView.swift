@@ -41,6 +41,7 @@ struct RootTabView: View {
             .onOpenURL { url in Task { await model.receiveExternalBook(url) } }
             .task {
                 guard !isPreview else { return }
+                ReaderWebViewWarmup.prewarm()
                 await model.restoreServer()
             }
             .task(id: model.deviceTimerExpiry) {
@@ -52,7 +53,9 @@ struct RootTabView: View {
                 guard model.server != nil else { return }
                 await model.refreshUnreadNotifications()
                 while !Task.isCancelled {
-                    await model.flushPendingSync()
+                    if scenePhase == .active {
+                        await model.flushPendingSync()
+                    }
                     try? await Task.sleep(for: .seconds(8))
                 }
             }

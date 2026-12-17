@@ -377,7 +377,13 @@ final class AppModel {
             }
         }
     }
-    private(set) var activeAccount: BookDockServer.Account?
+    private(set) var activeAccount: BookDockServer.Account? {
+        didSet {
+            if let key = accountProfileCacheKey, let activeAccount, let data = try? JSONEncoder().encode(activeAccount) {
+                UserDefaults.standard.set(data, forKey: key)
+            }
+        }
+    }
     var unreadNotificationCount = 0
     private(set) var instance: BookDockServer.Instance?
     private(set) var instanceVersion: String?
@@ -462,6 +468,8 @@ final class AppModel {
     private var toastTask: Task<Void, Never>?
     private var catalogRequest: UUID?
     private var filterTask: Task<Void, Never>?
+    private var loginRefreshTask: Task<Void, Never>?
+    private var readerPrefetchTask: Task<Void, Never>?
     private var readerOpenTask: Task<Void, Never>?
     private(set) var openingBookTitle: String?
     private enum ServerBookListing: Equatable {
@@ -576,6 +584,10 @@ final class AppModel {
 
     private var serverSettingsKey: String? {
         server?.account.map { "bookdock.server.preferences." + ReadingContent.hash([$0.instance.absoluteString, $0.id]) }
+    }
+
+    private var accountProfileCacheKey: String? {
+        server?.account.map { "bookdock.account.profile." + ReadingContent.hash([$0.instance.absoluteString, $0.id]) }
     }
 
     var recentBooks: [LibraryBookItem] {
@@ -743,24 +755,44 @@ final class AppModel {
         recentlyDeleted.count
     }
 
-    func isServerBookHidden(_ book: ServerBook) -> Bool {
-        if book.hidden == true { return true }
-        if book.sharedLibraryId == nil, let shelfID = book.shelfId,
-           shelves.contains(where: { $0.hidden && $0.id == shelfID }) {
-            return true
-        }
-        if let bookPath = book.categoryPath?.map({ Data($0.utf8) }), !bookPath.isEmpty,
-           categories.contains(where: { $0.hidden && !$0.path.isEmpty && bookPath.starts(with: $0.path.map { Data($0.utf8) }) }) {
-            return true
-        }
-        if let bookTags = book.tags, !bookTags.isEmpty {
-            let hiddenTags = Set(tags.lazy.filter(\.hidden).map { Data($0.name.utf8) })
-            if bookTags.contains(where: { hiddenTags.contains(Data($0.utf8)) }) {
+    private struct HiddenServerLookup {
+        let hiddenShelfIDs: Set<String>
+        let hiddenCategoryPaths: [[Data]]
+        let hiddenTagNames: Set<Data>
+        let fallbackToEffectiveHidden: Bool
+
+        func isHidden(_ book: ServerBook) -> Bool {
+            if book.hidden == true { return true }
+            if book.sharedLibraryId == nil, let shelfID = book.shelfId, hiddenShelfIDs.contains(shelfID) {
                 return true
             }
+            if !hiddenCategoryPaths.isEmpty, let rawPath = book.categoryPath, !rawPath.isEmpty {
+                let bookPath = rawPath.map { Data($0.utf8) }
+                if hiddenCategoryPaths.contains(where: { bookPath.starts(with: $0) }) {
+                    return true
+                }
+            }
+            if !hiddenTagNames.isEmpty, let bookTags = book.tags, !bookTags.isEmpty {
+                if bookTags.contains(where: { hiddenTagNames.contains(Data($0.utf8)) }) {
+                    return true
+                }
+            }
+            return fallbackToEffectiveHidden && book.effectiveHidden == true
         }
+    }
+
+    private func makeHiddenServerLookup() -> HiddenServerLookup {
         let directoryID = activeLibrary?.id ?? privateLibrary?.id
-        return (directoryID == nil || loadedDirectoryID != directoryID) && book.effectiveHidden == true
+        return HiddenServerLookup(
+            hiddenShelfIDs: Set(shelves.lazy.filter(\.hidden).map(\.id)),
+            hiddenCategoryPaths: categories.compactMap { $0.hidden && !$0.path.isEmpty ? $0.path.map { Data($0.utf8) } : nil },
+            hiddenTagNames: Set(tags.lazy.filter(\.hidden).map { Data($0.name.utf8) }),
+            fallbackToEffectiveHidden: directoryID == nil || loadedDirectoryID != directoryID
+        )
+    }
+
+    func isServerBookHidden(_ book: ServerBook) -> Bool {
+        makeHiddenServerLookup().isHidden(book)
     }
 
     func directorySort(_ kind: DirectoryKind) -> DirectorySortPreference {
@@ -945,10 +977,11 @@ final class AppModel {
 
     private func applyLocalSearchAndFormat(to items: [LibraryBookItem], serverFiltered: Bool = false) -> [LibraryBookItem] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hiddenLookup = (!viewingRecentlyDeleted && !showsHiddenBooks) ? makeHiddenServerLookup() : nil
         return items.filter { item in
-            if !viewingRecentlyDeleted && !showsHiddenBooks {
+            if let hiddenLookup {
                 if item.deviceBook?.hidden == true { return false }
-                if let serverBook = item.serverBook, isServerBookHidden(serverBook) { return false }
+                if let serverBook = item.serverBook, hiddenLookup.isHidden(serverBook) { return false }
             }
             if let authorFilter, !serverFiltered {
                 let authors = item.deviceBook?.authors ?? item.serverBook?.authors ?? item.author.map { [$0] } ?? []
@@ -2079,7 +2112,8 @@ final class AppModel {
         }
         guard let connection = activated, self.server === connection else { return }
         showToast(.success, bookDockText("已连接到 BookDock"))
-        Task { [weak self] in
+        loginRefreshTask?.cancel()
+        loginRefreshTask = Task { [weak self] in
             guard let self, self.server === connection else { return }
             do {
                 try await self.refreshAll()
@@ -2149,6 +2183,12 @@ final class AppModel {
     private func resetAccountState() {
         cancelReaderOpen()
         if case .server? = publication?.content { publication = nil }
+        CoverImageCache.shared.cancelAll()
+        ReaderWebViewWarmup.resetSession()
+        self.loginRefreshTask?.cancel()
+        self.loginRefreshTask = nil
+        self.readerPrefetchTask?.cancel()
+        self.readerPrefetchTask = nil
         self.server?.clearSessionReads()
         self.remoteStore?.stop()
         self.filterTask?.cancel()
@@ -2194,7 +2234,10 @@ final class AppModel {
     func refreshAll() async throws {
         guard let server else { return }
         let showHidden = showsHiddenBooks
-        if activeLibrary == nil, !viewingRecentlyDeleted, let home = try? await server.catalogHome(showHidden: showHidden) {
+        let currentSortBy = sortBy
+        let currentSortOrder = sortOrder
+        if activeLibrary == nil, !viewingRecentlyDeleted,
+           let home = try? await server.catalogHome(showHidden: showHidden, sortBy: currentSortBy, sortOrder: currentSortOrder) {
             guard self.server === server, !Task.isCancelled, activeLibrary == nil, !viewingRecentlyDeleted else { return }
             activeAccount = home.session
             instance = home.instance
@@ -2217,13 +2260,14 @@ final class AppModel {
             visiblePrivateTags = home.visibleTags
             loadedDirectoryID = privateLibrary?.id
             serverRecentBooks = home.recent.filter(\.readable)
+            scheduleTopRecentPrefetch(using: server)
             cacheLibraries(for: server.account)
             try reloadDeviceCatalog()
             try refreshDownloads()
-            let defaultFilter = BookQueryFilter(sortBy: .lastReadAt, sortOrder: .desc, showHidden: showHidden)
-            if serverBooks.isEmpty && currentQueryFilter == defaultFilter {
+            let homeFilter = BookQueryFilter(sortBy: currentSortBy, sortOrder: currentSortOrder, showHidden: showHidden)
+            if serverBooks.isEmpty && currentQueryFilter == homeFilter {
                 serverBooks = home.books.data.filter(\.readable)
-                serverBookListing = .paginated(defaultFilter)
+                serverBookListing = .paginated(homeFilter)
             }
             Task { [weak self] in
                 guard let self else { return }
@@ -2306,7 +2350,7 @@ final class AppModel {
                 return try await CatalogSync.shared.refresh(libraryID: targetLibraryID, server: server)
             } catch {
                 if case ReaderServiceError.busy = error, let account {
-                    return try? await CatalogSync.shared.entries(for: targetLibraryID, account: account)
+                    return try? CatalogSync.shared.entries(for: targetLibraryID, account: account)
                 }
                 if await BookDockServer.isTransportFailure(error) { throw error }
                 // Older instances and catalogs over the sync limit use pagination.
@@ -2538,6 +2582,19 @@ final class AppModel {
                     }
                 }
             }
+        }
+    }
+
+    private func scheduleTopRecentPrefetch(using connection: BookDockServer) {
+        guard server === connection, let remoteStore,
+              let topRecent = serverRecentBooks.first(where: { $0.readable && $0.readStatus == .reading }) ?? serverRecentBooks.first(where: \.readable) else {
+            return
+        }
+        readerPrefetchTask?.cancel()
+        readerPrefetchTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let self, !Task.isCancelled, self.server === connection, self.publication == nil else { return }
+            await remoteStore.prefetchOpening(topRecent, from: connection)
         }
     }
 
@@ -2843,6 +2900,15 @@ final class AppModel {
             serverPreferences = try? JSONDecoder().decode(BookDockServer.Preferences.self, from: data)
         } else {
             serverPreferences = nil
+        }
+        if let info = connection.accountInfo, info.id == account.id {
+            activeAccount = info
+        } else if let key = accountProfileCacheKey, let data = UserDefaults.standard.data(forKey: key),
+                  let cached = try? JSONDecoder().decode(BookDockServer.Account.self, from: data),
+                  cached.id == account.id {
+            activeAccount = cached
+        } else {
+            activeAccount = nil
         }
         if let cacheKey = librariesCacheKey(for: account),
            let data = UserDefaults.standard.data(forKey: cacheKey),

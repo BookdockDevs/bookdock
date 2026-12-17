@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-struct ServerAccount: Codable, Equatable {
+nonisolated struct ServerAccount: Codable, Equatable, Sendable {
     let instance: URL
     let id: String
 }

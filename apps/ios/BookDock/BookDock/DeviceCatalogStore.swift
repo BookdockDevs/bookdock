@@ -105,21 +105,91 @@ struct DeviceCatalogStore {
 
     func matchingServerBooks(_ books: [ServerBook], filter: Filter) throws -> [ServerBook] {
         guard filter.shelfId != nil || filter.categoryPath != nil || filter.tag != nil else { return books }
-        let rows = books.map {
-            Row(id: $0.sharedVersionLinkId ?? $0.id, membership: .init(shelfId: $0.shelfId, categoryPath: $0.categoryPath, tags: $0.tags ?? []))
+        let wantedCategory = filter.categoryPath.map { $0.map { Data($0.utf8) } }
+        let wantedTag = filter.tag.map { Data($0.utf8) }
+        return books.filter { book in
+            if let shelfId = filter.shelfId {
+                if shelfId == "none" {
+                    if book.shelfId != nil { return false }
+                } else if book.shelfId != shelfId {
+                    return false
+                }
+            }
+            if let wantedCategory {
+                let bookPath = (book.categoryPath ?? []).map { Data($0.utf8) }
+                if wantedCategory.isEmpty {
+                    if !bookPath.isEmpty { return false }
+                } else if filter.directCategory {
+                    if bookPath != wantedCategory { return false }
+                } else {
+                    if bookPath.count < wantedCategory.count || !bookPath.starts(with: wantedCategory) { return false }
+                }
+            }
+            if let wantedTag {
+                let tags = book.tags ?? []
+                if !tags.contains(where: { Data($0.utf8) == wantedTag }) { return false }
+            }
+            return true
         }
-        let ids: Set<String> = try call("matchingIDs", rows, filter)
-        return books.filter { ids.contains($0.sharedVersionLinkId ?? $0.id) }
     }
 
     func order(_ rows: [Sortable], preference: DirectorySortPreference?) throws -> [String] {
-        struct RowID: Decodable { let id: String }
-        let sorted: [RowID] = try call("sortSidebarItems", rows, preference)
-        return sorted.map(\.id)
+        guard rows.count > 1 else { return rows.map(\.id) }
+        let mode = preference?.mode ?? .manual
+        let sorted: [Sortable]
+        if mode == .manual {
+            sorted = rows
+        } else {
+            let defaultDir: DirectorySortPreference.Direction = (mode == .name) ? .asc : .desc
+            let dir = preference?.dir ?? defaultDir
+            let ascending = dir == .asc
+            sorted = rows.enumerated().sorted { lhs, rhs in
+                let a = lhs.element
+                let b = rhs.element
+                let order: ComparisonResult
+                switch mode {
+                case .name:
+                    order = a.name.localizedCompare(b.name)
+                case .bookCount:
+                    order = a.bookCount == b.bookCount ? .orderedSame : (a.bookCount < b.bookCount ? .orderedAscending : .orderedDescending)
+                case .recentlyAdded:
+                    order = a.createdAt == b.createdAt ? .orderedSame : (a.createdAt < b.createdAt ? .orderedAscending : .orderedDescending)
+                case .recentlyUpdated:
+                    order = a.updatedAt == b.updatedAt ? .orderedSame : (a.updatedAt < b.updatedAt ? .orderedAscending : .orderedDescending)
+                case .manual:
+                    order = .orderedSame
+                }
+                if order != .orderedSame {
+                    return ascending ? (order == .orderedAscending) : (order == .orderedDescending)
+                }
+                return lhs.offset < rhs.offset
+            }.map(\.element)
+        }
+        guard sorted.contains(where: \.pinned) else { return sorted.map(\.id) }
+        return (sorted.filter(\.pinned) + sorted.filter { !$0.pinned }).map(\.id)
     }
 
     func orderBooks(_ rows: [BookOrderValue], direction: BookSortOrder) throws -> [String] {
-        try call("sortBookIDs", rows, direction.rawValue)
+        guard rows.count > 1 else { return rows.map(\.id) }
+        let ascending = direction == .asc
+        return rows.sorted { lhs, rhs in
+            if let lNum = lhs.number, let rNum = rhs.number {
+                if lNum != rNum { return ascending ? lNum < rNum : lNum > rNum }
+                return lhs.id.localizedCompare(rhs.id) == .orderedAscending
+            }
+            if lhs.number != nil || rhs.number != nil {
+                return lhs.number != nil
+            }
+            if let lText = lhs.text, let rText = rhs.text {
+                let cmp = lText.localizedCompare(rText)
+                if cmp != .orderedSame { return ascending ? cmp == .orderedAscending : cmp == .orderedDescending }
+                return lhs.id.localizedCompare(rhs.id) == .orderedAscending
+            }
+            if lhs.text != nil || rhs.text != nil {
+                return lhs.text != nil
+            }
+            return lhs.id.localizedCompare(rhs.id) == .orderedAscending
+        }.map(\.id)
     }
 
     struct SeedTocRule: Decodable {

@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 
-import { BOOK_SORT_DEFAULT_DIR, paginationSchema, type CatalogHomeRes } from '@bookdock/shared'
+import { BOOK_SORT_DEFAULT_DIR, paginationSchema, type BookSortPrefField, type CatalogHomeRes } from '@bookdock/shared'
 
 import { AppError } from '../../middleware/error'
 import { effectiveUploadMaxBytes, getInstanceInfo } from '../auth/auth.service'
@@ -9,6 +9,8 @@ import { listCategoryValues, listTagValues } from '../classification/classificat
 import { getSettingsProjection } from '../settings/settings.service'
 import { listShelves } from '../shelves/shelves.service'
 import { listLibraries } from './libraries.service'
+
+const ALLOWED_SORT_FIELDS = new Set<BookSortPrefField>(['createdAt', 'title', 'author', 'size', 'progress', 'lastReadAt'])
 
 const catalogHomeRoutes = new Hono()
 
@@ -22,8 +24,16 @@ catalogHomeRoutes.get('/home', async (c) => {
   const showHidden = c.req.query('showHidden') === '1'
   const native = c.req.query('client') === 'ios'
   const settings = getSettingsProjection(user.id, effectiveUploadMaxBytes())
-  const field = native ? 'lastReadAt' : settings.library?.bookSort?.field ?? 'createdAt'
-  const dir = native ? 'desc' : settings.library?.bookSort?.dir ?? BOOK_SORT_DEFAULT_DIR[settings.library?.bookSort?.field ?? 'createdAt']
+  const requestedSortBy = c.req.query('sortBy')
+  const requestedSortOrder = c.req.query('sortOrder')
+  const explicitField = requestedSortBy && ALLOWED_SORT_FIELDS.has(requestedSortBy as BookSortPrefField)
+    ? (requestedSortBy as BookSortPrefField)
+    : undefined
+  const explicitDir = requestedSortOrder === 'asc' || requestedSortOrder === 'desc' ? requestedSortOrder : undefined
+  const field = explicitField ?? (native ? 'lastReadAt' : settings.library?.bookSort?.field ?? 'createdAt')
+  const dir = explicitDir ?? (explicitField
+    ? BOOK_SORT_DEFAULT_DIR[explicitField]
+    : (native ? 'desc' : settings.library?.bookSort?.dir ?? BOOK_SORT_DEFAULT_DIR[settings.library?.bookSort?.field ?? 'createdAt']))
   const libraries = await listLibraries({ userId: user.id, isGuest: false })
   const currentLibrary = libraries.find((library) => library.type === 'private')?.id
   const categories = currentLibrary ? listCategoryValues(user.id, currentLibrary, { showHidden: native || showHidden }) : Promise.resolve([])

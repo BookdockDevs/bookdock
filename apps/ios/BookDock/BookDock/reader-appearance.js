@@ -94,11 +94,12 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     if (!entry) {
       entry = { cacheOnly, promise: null }
       const current = entry
-      entry.promise = request('theme-resource', { kind, id, cacheOnly }).then(({ mime, base64 }) => {
-        const binary = atob(base64)
-        const bytes = Uint8Array.from(binary, char => char.charCodeAt(0))
-        return URL.createObjectURL(new Blob([bytes], { type: mime }))
-      }).catch(() => {
+      entry.promise = fetch(
+        `bookdock-reader://reader/theme-resource?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}&cacheOnly=${cacheOnly ? '1' : '0'}`,
+      ).then(response => {
+        if (!response.ok) throw new Error('Theme resource unavailable')
+        return response.blob()
+      }).then(blob => URL.createObjectURL(blob)).catch(() => {
         if (resourceURLs.get(key) === current) resourceURLs.delete(key)
         return null
       })

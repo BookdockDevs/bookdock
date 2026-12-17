@@ -163,7 +163,7 @@ nonisolated struct BookQueryFilter: Equatable {
 }
 
 final class BookDockServer {
-    struct Account: Decodable {
+    struct Account: Codable {
         let id: String
         let username: String?
         let role: String?
@@ -192,16 +192,18 @@ final class BookDockServer {
         let recent: [ServerBook]
     }
 
-    func catalogHome(showHidden: Bool) async throws -> CatalogHome {
+    func catalogHome(showHidden: Bool, sortBy: BookSortField = .lastReadAt, sortOrder: BookSortOrder = .desc) async throws -> CatalogHome {
         guard let account else { throw ServerError.status(401) }
         if let until = catalogHomeUnavailableUntil, until > .now { throw ServerError.status(404) }
         do {
             let home: CatalogHome = try await get(["catalog", "home"], query: [
                 URLQueryItem(name: "client", value: "ios"),
                 URLQueryItem(name: "showHidden", value: showHidden ? "1" : "0"),
+                URLQueryItem(name: "sortBy", value: sortBy.rawValue),
+                URLQueryItem(name: "sortOrder", value: sortOrder.rawValue),
                 URLQueryItem(name: "pageSize", value: "50"),
                 URLQueryItem(name: "expectedUserId", value: account.id),
-            ])
+            ], priority: .foreground)
             guard self.account == account, home.session.id == account.id else { throw CancellationError() }
             catalogHomeUnavailableUntil = nil
             return home
@@ -805,6 +807,13 @@ final class BookDockServer {
             }
         }
 
+        private struct SlotWaiter {
+            let id: UUID
+            var priority: RequestPriority
+            let sequence: UInt64
+            let continuation: CheckedContinuation<Void, Error>
+        }
+
         private struct InflightRead {
             let id = UUID()
             let task: Task<(Data, URLResponse), Error>
@@ -813,10 +822,25 @@ final class BookDockServer {
 
         private let maxConcurrent = 6
         private let maxBackground = 2
+        private var sequence: UInt64 = 0
         private var activeTotal = 0
         private var activeForeground = 0
         private var activeBackground = 0
+        private var slotQueue: [SlotWaiter] = []
         private var inflightReads: [String: InflightRead] = [:]
+
+        func cancelAll() {
+            let pending = slotQueue
+            slotQueue.removeAll()
+            for waiter in pending {
+                waiter.continuation.resume(throwing: CancellationError())
+            }
+            let inflight = inflightReads.values
+            inflightReads.removeAll()
+            for entry in inflight {
+                entry.task.cancel()
+            }
+        }
 
         func data(for request: URLRequest, priority: RequestPriority, using session: URLSession) async throws -> (Data, URLResponse) {
             let isGet = (request.httpMethod ?? "GET").uppercased() == "GET"
@@ -829,7 +853,7 @@ final class BookDockServer {
                     return try await awaitShared(dedupeKey: dedupeKey, entryID: existing.id, task: existing.task)
                 }
                 if canStart(priority: priority) { break }
-                try await Task.sleep(nanoseconds: 15_000_000)
+                try await waitForSlot(priority: priority)
             }
 
             activeTotal += 1
@@ -859,6 +883,50 @@ final class BookDockServer {
             }
         }
 
+        private func waitForSlot(priority: RequestPriority) async throws {
+            let waiterID = UUID()
+            sequence &+= 1
+            let seq = sequence
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    slotQueue.append(SlotWaiter(id: waiterID, priority: priority, sequence: seq, continuation: continuation))
+                    drain()
+                }
+            } onCancel: {
+                Task { await self.cancelSlotWaiter(id: waiterID) }
+            }
+        }
+
+        private func cancelSlotWaiter(id: UUID) {
+            if let idx = slotQueue.firstIndex(where: { $0.id == id }) {
+                let waiter = slotQueue.remove(at: idx)
+                waiter.continuation.resume(throwing: CancellationError())
+            }
+        }
+
+        private func drain() {
+            guard !slotQueue.isEmpty else { return }
+            slotQueue.sort {
+                if $0.priority.rawValue != $1.priority.rawValue {
+                    return $0.priority.rawValue < $1.priority.rawValue
+                }
+                return $0.sequence < $1.sequence
+            }
+            var index = 0
+            while index < slotQueue.count {
+                if canStart(priority: slotQueue[index].priority) {
+                    let waiter = slotQueue.remove(at: index)
+                    waiter.continuation.resume()
+                    return
+                }
+                index += 1
+            }
+        }
+
         private func completeTask(dedupeKey: String, entryID: UUID, priority: RequestPriority) {
             if inflightReads[dedupeKey]?.id == entryID {
                 inflightReads[dedupeKey] = nil
@@ -870,6 +938,7 @@ final class BookDockServer {
             activeTotal -= 1
             if priority == .foreground { activeForeground -= 1 }
             if priority == .background { activeBackground -= 1 }
+            drain()
         }
 
         private func awaitShared(dedupeKey: String, entryID: UUID, task: Task<(Data, URLResponse), Error>) async throws -> (Data, URLResponse) {
@@ -907,7 +976,7 @@ final class BookDockServer {
         private func canStart(priority: RequestPriority) -> Bool {
             if activeTotal >= maxConcurrent { return false }
             if priority == .background {
-                if activeForeground > 0 { return false }
+                if activeForeground > 0 || slotQueue.contains(where: { $0.priority == .foreground }) { return false }
                 if activeBackground >= maxBackground { return false }
             }
             return true
@@ -923,6 +992,7 @@ final class BookDockServer {
     private let redirectGuard: RedirectGuard
     private let cookies: HTTPCookieStorage?
     private var persistedToken: String?
+    private var persistedTokenExpires: Date?
     private let aiConfigCache = SessionReadCache<InstanceAIConfiguration>(maxAge: .seconds(60))
     private let aiStatusCache = SessionReadCache<InstanceAIStatus>(maxAge: .seconds(30))
     private let aiProvidersCache = SessionReadCache<[InstanceReaderServiceProvider]>(maxAge: .seconds(300))
@@ -959,6 +1029,7 @@ final class BookDockServer {
         try self.init(address: saved.account.instance.absoluteString)
         accountID = saved.account.id
         persistedToken = saved.token
+        persistedTokenExpires = saved.expires
         guard let host = baseURL.host else { throw ServerError.address }
         var fields: [HTTPCookiePropertyKey: Any] = [
             .name: "bd_token", .value: saved.token, .domain: host, .path: "/"
@@ -972,6 +1043,7 @@ final class BookDockServer {
 
     private func saveSession(ifActive: Bool) throws {
         guard let account, let cookie = cookies?.cookies(for: baseURL)?.first(where: { $0.name == "bd_token" }) else { return }
+        if ifActive, cookie.value == persistedToken, cookie.expiresDate == persistedTokenExpires { return }
         let previous = try ServerSession.load()
         if ifActive, previous?.account != account || previous?.token != persistedToken { return }
         let saved = ServerSession(account: account, token: cookie.value, expires: cookie.expiresDate)
@@ -979,6 +1051,7 @@ final class BookDockServer {
             try saved.save()
         }
         persistedToken = saved.token
+        persistedTokenExpires = saved.expires
     }
 
     func login(username: String, password: String) async throws {
@@ -1320,7 +1393,7 @@ final class BookDockServer {
         let route = archive ? ["archive", "books", bookID, "cover"] : ["books", bookID, "cover"]
         let query = archive ? [] : [URLQueryItem(name: "size", value: "thumb")]
         guard let request = try? request(route, query: query),
-              let (data, response) = try? await session.data(for: request),
+              let (data, response) = try? await requestScheduler.data(for: request, priority: .background, using: session),
               let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),
               !data.isEmpty else {
@@ -1454,12 +1527,12 @@ final class BookDockServer {
     }
 
     func prefetchReaderOpening(for book: ServerBook, cachedRevision: String?) async {
-        let warmed = SessionReadCache<ReaderOpening?>(maxAge: .seconds(10))
+        let warmed = SessionReadCache<ReaderOpening?>(maxAge: .seconds(45))
         warmedReaderOpening?.cache.invalidate(discard: true)
         warmedReaderOpening = (book.id, cachedRevision, warmed)
         do {
             if try await sessionRead(warmed, force: false, fetch: {
-                try await self.fetchReaderOpening(book.id, cachedRevision: cachedRevision, metadataOnly: false)
+                try await self.fetchReaderOpening(book.id, cachedRevision: cachedRevision, metadataOnly: false, priority: .background)
             }) == nil {
                 await prefetchReaderProgress(for: book)
             }
@@ -1470,13 +1543,13 @@ final class BookDockServer {
         if !metadataOnly, let warmed = warmedReaderOpening, warmed.book == bookID, warmed.revision == cachedRevision {
             warmedReaderOpening = nil
             return try await sessionRead(warmed.cache, force: false) {
-                try await self.fetchReaderOpening(bookID, cachedRevision: cachedRevision, metadataOnly: false)
+                try await self.fetchReaderOpening(bookID, cachedRevision: cachedRevision, metadataOnly: false, priority: .foreground)
             }
         }
-        return try await fetchReaderOpening(bookID, cachedRevision: cachedRevision, metadataOnly: metadataOnly)
+        return try await fetchReaderOpening(bookID, cachedRevision: cachedRevision, metadataOnly: metadataOnly, priority: .foreground)
     }
 
-    private func fetchReaderOpening(_ bookID: String, cachedRevision: String?, metadataOnly: Bool) async throws -> ReaderOpening? {
+    private func fetchReaderOpening(_ bookID: String, cachedRevision: String?, metadataOnly: Bool, priority: RequestPriority = .foreground) async throws -> ReaderOpening? {
         guard let account else { throw ServerError.status(401) }
         if let until = readerOpeningUnavailableUntil, until > .now { return nil }
         struct Payload: Decodable {
@@ -1493,7 +1566,7 @@ final class BookDockServer {
             cachedRevision.map { URLQueryItem(name: "cachedRevisionId", value: $0) },
             metadataOnly ? URLQueryItem(name: "metadataOnly", value: "1") : nil,
         ].compactMap { $0 }
-        let (data, response) = try await requestScheduler.data(for: request(["books", bookID, "reader", "open"], query: query), priority: .foreground, using: session)
+        let (data, response) = try await requestScheduler.data(for: request(["books", bookID, "reader", "open"], query: query), priority: priority, using: session)
         try Task.checkCancellation()
         guard self.account == account else { throw CancellationError() }
         do {
@@ -1715,7 +1788,7 @@ final class BookDockServer {
         }
     }
 
-    private struct ReaderAccountSettings: Decodable {
+    private nonisolated struct ReaderAccountSettings: Decodable {
         struct FontPreference: Decodable {
             let enabled: Bool?
         }
@@ -1742,33 +1815,53 @@ final class BookDockServer {
         var connected = true
         var fontOrder: [String] = []
         var disabledFonts: Set<String> = []
-        if connected {
-            do {
-                let settings: ReaderAccountSettings = try await get(["settings"])
-                theme.readingConfig = settings.readingConfig
-                theme.customThemes = settings.customThemes
-                fontOrder = settings.fontOrder ?? []
-                disabledFonts = Set((settings.fontPreferences ?? [:]).filter { $0.value.enabled == false }.keys)
-            } catch where Self.isTransportFailure(error) {
-                connected = false
-            } catch { return nil }
+        struct Font: Decodable {
+            let id: String
+            let family: String?
+            let name: String?
+            let scope: String?
+            let mine: Bool?
+        }
+
+        async let settingsResult: Result<ReaderAccountSettings, Error> = {
+            do { return .success(try await self.get(["settings"])) }
+            catch { return .failure(error) }
+        }()
+        async let instanceThemesResult: Result<String?, Error> = {
+            do { return .success(try await self.routeJSON(["reading-themes", "instance"])) }
+            catch { return .failure(error) }
+        }()
+        async let fontsResult: Result<[Font], Error> = {
+            do { return .success(try await self.get(["fonts"])) }
+            catch { return .failure(error) }
+        }()
+
+        let (fetchedSettings, fetchedInstanceThemes, fetchedFonts) = await (settingsResult, instanceThemesResult, fontsResult)
+
+        switch fetchedSettings {
+        case .success(let settings):
+            theme.readingConfig = settings.readingConfig
+            theme.customThemes = settings.customThemes
+            fontOrder = settings.fontOrder ?? []
+            disabledFonts = Set((settings.fontPreferences ?? [:]).filter { $0.value.enabled == false }.keys)
+        case .failure(let error) where Self.isTransportFailure(error):
+            connected = false
+        case .failure:
+            return nil
         }
 
         if connected {
-            do {
-                theme.instanceThemes = try await routeJSON(["reading-themes", "instance"])
-            } catch where Self.isTransportFailure(error) {
-            } catch { theme.instanceThemes = nil }
-
-            struct Font: Decodable {
-                let id: String
-                let family: String?
-                let name: String?
-                let scope: String?
-                let mine: Bool?
+            switch fetchedInstanceThemes {
+            case .success(let value):
+                theme.instanceThemes = value
+            case .failure(let error) where Self.isTransportFailure(error):
+                break
+            case .failure:
+                theme.instanceThemes = nil
             }
-            do {
-                let fonts: [Font] = try await get(["fonts"])
+
+            switch fetchedFonts {
+            case .success(let fonts):
                 guard self.account == account else { return nil }
                 ReadingResources.discardUnavailableFonts(for: account, available: Set(fonts.map(\.id)))
                 let enabledFontIDs = fonts.map(\.id).filter { !disabledFonts.contains($0) }
@@ -1776,9 +1869,9 @@ final class BookDockServer {
                 theme.availableFontNames = Dictionary(uniqueKeysWithValues: fonts.map { ($0.id, $0.family ?? $0.name ?? $0.id) })
                 theme.ownedAccountFontIDs = Set(fonts.filter { $0.mine == true }.map(\.id))
                 theme.instanceFontIDs = Set(fonts.filter { $0.scope == "instance" }.map(\.id))
-            } catch where Self.isTransportFailure(error) {
+            case .failure(let error) where Self.isTransportFailure(error):
                 theme.availableFonts.removeAll { disabledFonts.contains($0) }
-            } catch {
+            case .failure:
                 theme.availableFonts = []
                 theme.availableFontNames = nil
                 theme.ownedAccountFontIDs = nil
@@ -2444,6 +2537,7 @@ extension BookDockServer {
 
     @MainActor
     func clearSessionReads() {
+        Task { await requestScheduler.cancelAll() }
         invalidateAIReads(discard: true)
         aiProvidersCache.invalidate(discard: true)
         invalidateNotificationInbox()

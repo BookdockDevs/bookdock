@@ -68,7 +68,7 @@ final class RemoteReadingStore: ObservableObject {
         }
     }
 
-    private struct BookState: Codable {
+    private nonisolated struct BookState: Codable {
         let bookID: String
         var snapshot: Snapshot?
         var download: Download?
@@ -78,7 +78,7 @@ final class RemoteReadingStore: ObservableObject {
         var annotationDeletions: [String: AnnotationDeletion]?
         var observedRevision: String?
 
-        mutating func settleAutomaticDraft(deviceID: String) {
+        @MainActor mutating func settleAutomaticDraft(deviceID: String) {
             if let draft = automaticDraft, let time = draft.settled, !operations.contains(where: { $0.id == time.id }) {
                 operations.append(Operation(id: time.id, revision: draft.revisionId, change: .automaticTime(time, deviceID: deviceID)))
             }
@@ -96,6 +96,9 @@ final class RemoteReadingStore: ObservableObject {
     private(set) var automaticReceiptCount = 0
     private var flushing = false
     private var active = true
+    private var writeVersion: UInt64 = 0
+    private var dirtyBookIDs: Set<String>?
+    private var nextDraftExpiry: Int?
     var isActive: Bool { active }
 
     init(account: ServerAccount) { self.account = account }
@@ -593,15 +596,67 @@ final class RemoteReadingStore: ObservableObject {
     func flush(using server: BookDockServer) async throws {
         guard active, !flushing else { return }
         try require(server)
+        let now = AutomaticReadingTimer.now
+        if let dirty = dirtyBookIDs, dirty.isEmpty, (nextDraftExpiry ?? .max) > now {
+            return
+        }
         flushing = true
         defer { flushing = false }
 
-        var pendingBooks = try states()
-        for i in pendingBooks.indices where (pendingBooks[i].automaticDraft?.expiresAt ?? .max) <= AutomaticReadingTimer.now {
-            pendingBooks[i].settleAutomaticDraft(deviceID: Self.timerDeviceID)
-            try save(pendingBooks[i])
+        let scanVersion = writeVersion
+        let dir = directory
+        let loadedStates: [BookState] = try await Task.detached(priority: .utility) {
+            guard FileManager.default.fileExists(atPath: dir.path) else { return [] }
+            return try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "json" }
+                .map { try JSONDecoder().decode(BookState.self, from: Data(contentsOf: $0)) }
+        }.value
+        try require(server)
+
+        var earliestExpiry: Int?
+        var pendingIDs = Set<String>()
+        for loaded in loadedStates {
+            if let expiry = loaded.automaticDraft?.expiresAt {
+                if expiry <= AutomaticReadingTimer.now {
+                    // Re-read the latest on-disk state on MainActor before settling so we never clobber concurrent writes.
+                    var fresh = try state(loaded.bookID)
+                    if let freshExpiry = fresh.automaticDraft?.expiresAt {
+                        if freshExpiry <= AutomaticReadingTimer.now {
+                            fresh.settleAutomaticDraft(deviceID: Self.timerDeviceID)
+                            try save(fresh)
+                        } else {
+                            earliestExpiry = min(earliestExpiry ?? .max, freshExpiry)
+                        }
+                    }
+                    if fresh.operations.contains(where: { $0.rejection == nil }) {
+                        pendingIDs.insert(fresh.bookID)
+                    }
+                    continue
+                } else {
+                    earliestExpiry = min(earliestExpiry ?? .max, expiry)
+                }
+            }
+            if loaded.operations.contains(where: { $0.rejection == nil }) {
+                pendingIDs.insert(loaded.bookID)
+            }
         }
-        pendingBooks = pendingBooks.filter { $0.operations.contains(where: { $0.rejection == nil }) }
+        if writeVersion == scanVersion {
+            nextDraftExpiry = earliestExpiry
+            dirtyBookIDs = pendingIDs
+        } else {
+            // Concurrent writes occurred during the background scan; union pending IDs and re-scan next cycle.
+            if let earliestExpiry {
+                nextDraftExpiry = min(nextDraftExpiry ?? .max, earliestExpiry)
+            }
+            dirtyBookIDs = nil
+        }
+        var pendingBooks: [BookState] = []
+        for bookID in pendingIDs.sorted() {
+            let fresh = try state(bookID)
+            if fresh.operations.contains(where: { $0.rejection == nil }) {
+                pendingBooks.append(fresh)
+            }
+        }
         guard !pendingBooks.isEmpty else { return }
         let policy = try FailurePolicy.load()
         let syncVersion = try await server.requireReadingSync()
@@ -864,6 +919,15 @@ final class RemoteReadingStore: ObservableObject {
     private func save(_ state: BookState, notify: Bool = true) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try JSONEncoder().encode(state).write(to: stateURL(state.bookID), options: .atomic)
+        writeVersion &+= 1
+        if state.operations.contains(where: { $0.rejection == nil }) {
+            if dirtyBookIDs != nil { dirtyBookIDs?.insert(state.bookID) }
+        } else {
+            dirtyBookIDs?.remove(state.bookID)
+        }
+        if let expiry = state.automaticDraft?.expiresAt {
+            nextDraftExpiry = min(nextDraftExpiry ?? .max, expiry)
+        }
         if notify { changeCount += 1 }
     }
 }

@@ -31,7 +31,7 @@ struct CatalogSyncEntry: Codable, Identifiable {
     let createdAt: Int?
     let updatedAt: Int
 
-    var id: String { libraryVersionLinkId }
+    nonisolated var id: String { libraryVersionLinkId }
 
     func serverBook(libraryID: String, isPersonal: Bool, previous: ServerBook?) -> ServerBook {
         let resolvedMeta: ServerBook.CatalogMetadata? = {
@@ -100,7 +100,7 @@ struct CatalogSyncPage: Decodable {
     let hasMore: Bool?
 }
 
-final class CatalogSync {
+actor CatalogSync {
     private struct Snapshot: Codable {
         let cursor: String
         let entries: [String: CatalogSyncEntry]
@@ -108,24 +108,57 @@ final class CatalogSync {
 
     static let shared = CatalogSync(directory: .applicationSupportDirectory.appending(component: "BookDock/Catalog"))
     private let directory: URL
-    private var active = Set<String>()
+    private var inFlight: [String: Task<[CatalogSyncEntry], Error>] = [:]
+    private static let cacheLock = NSLock()
+    nonisolated(unsafe) private static var memoryEntries: [String: [CatalogSyncEntry]] = [:]
 
     init(directory: URL) { self.directory = directory }
 
-    private func key(_ account: ServerAccount, _ libraryID: String) -> String {
+    private nonisolated func key(_ account: ServerAccount, _ libraryID: String) -> String {
         ReadingContent.hash([account.instance.absoluteString, account.id, libraryID])
     }
 
-    func entries(for libraryID: String, account: ServerAccount) throws -> [CatalogSyncEntry]? {
-        try snapshot(key(account, libraryID))?.entries.values.sorted { $0.id < $1.id }
+    private nonisolated func file(_ key: String) -> URL { directory.appending(component: key + ".json") }
+
+    private nonisolated func withMemoryCache<T>(_ body: (inout [String: [CatalogSyncEntry]]) -> T) -> T {
+        Self.cacheLock.lock()
+        defer { Self.cacheLock.unlock() }
+        return body(&Self.memoryEntries)
+    }
+
+    nonisolated func entries(for libraryID: String, account: ServerAccount) throws -> [CatalogSyncEntry]? {
+        let k = key(account, libraryID)
+        if let cached = withMemoryCache({ $0[k] }) {
+            return cached
+        }
+        guard let snap = try loadSnapshotFromDisk(k) else { return nil }
+        let sorted = snap.entries.values.sorted { $0.id < $1.id }
+        withMemoryCache { $0[k] = sorted }
+        return sorted
     }
 
     func refresh(libraryID: String, server: BookDockServer) async throws -> [CatalogSyncEntry] {
-        guard let account = server.account else { throw ServerError.status(401) }
-        let key = key(account, libraryID)
-        guard active.insert(key).inserted else { throw ReaderServiceError.busy }
-        defer { active.remove(key) }
-        let previous = try snapshot(key)
+        guard let account = await server.account else { throw ServerError.status(401) }
+        let k = key(account, libraryID)
+        if let existing = inFlight[k] {
+            return try await existing.value
+        }
+        let task = Task<[CatalogSyncEntry], Error> {
+            try await self.performRefresh(key: k, libraryID: libraryID, account: account, server: server)
+        }
+        inFlight[k] = task
+        defer {
+            if inFlight[k] == task { inFlight[k] = nil }
+        }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func performRefresh(key: String, libraryID: String, account: ServerAccount, server: BookDockServer) async throws -> [CatalogSyncEntry] {
+        let previous = try loadSnapshotFromDisk(key)
         var cursor = previous?.cursor
         var entries = previous?.entries ?? [:]
         var mode: CatalogSyncPage.Mode?
@@ -133,16 +166,17 @@ final class CatalogSync {
         var resetCount = 0
         while true {
             try Task.checkCancellation()
-            guard server.account == account else { throw ServerError.status(403) }
+            guard await server.account == account else { throw ServerError.status(403) }
             let result: CatalogSyncPage
             do {
                 result = try await server.catalogChanges(libraryID: libraryID, cursor: cursor)
             } catch let error as ServerError where error.code == "LIBRARY_NOT_FOUND" {
-                guard server.account == account else { throw ServerError.status(403) }
+                guard await server.account == account else { throw ServerError.status(403) }
                 if previous != nil { try FileManager.default.removeItem(at: file(key)) }
+                withMemoryCache { $0[key] = nil }
                 throw error
             }
-            guard server.account == account else { throw ServerError.status(403) }
+            guard await server.account == account else { throw ServerError.status(403) }
             if result.mode == .reset {
                 guard cursor != nil, resetCount == 0 else { throw ServerError.invalidResponse }
                 resetCount += 1
@@ -172,16 +206,16 @@ final class CatalogSync {
                 try Task.checkCancellation()
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 try JSONEncoder().encode(Snapshot(cursor: next, entries: entries)).write(to: file(key), options: .atomic)
-                return entries.values.sorted { $0.id < $1.id }
+                let sorted = entries.values.sorted { $0.id < $1.id }
+                withMemoryCache { $0[key] = sorted }
+                return sorted
             }
             guard visited.insert(next).inserted, visited.count <= 2_000 else { throw ServerError.invalidResponse }
             cursor = next
         }
     }
 
-    private func file(_ key: String) -> URL { directory.appending(component: key + ".json") }
-
-    private func snapshot(_ key: String) throws -> Snapshot? {
+    private nonisolated func loadSnapshotFromDisk(_ key: String) throws -> Snapshot? {
         do { return try JSONDecoder().decode(Snapshot.self, from: Data(contentsOf: file(key))) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
     }
