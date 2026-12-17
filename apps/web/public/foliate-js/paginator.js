@@ -1677,6 +1677,8 @@ export class Paginator extends HTMLElement {
     #nativeGutterLimit
     #headerText = ['', '', '']
     #footerText = ['', '', '']
+    #headerConfigured = false
+    #footerConfigured = false
     #views = new Map() // Map<sectionIndex, View>
     #primaryIndex = -1
     #vertical = false
@@ -2715,18 +2717,26 @@ export class Paginator extends HTMLElement {
         const safeLeft = parseFloat(style.getPropertyValue('--_safe-left')) || 0
         const flow = this.getAttribute('flow')
         const showHeader = this.hasAttribute('show-header')
+        const showFooter = this.hasAttribute('show-footer')
+        const headerActive = showHeader && (!this.#headerConfigured || this.#top.hasAttribute('data-header-active'))
+        const footerActive = showFooter && (!this.#footerConfigured || this.#top.hasAttribute('data-footer-active'))
         this.#syncPageFullscreen()
         // When the top header rail is visible, it owns the top safe area and
         // user margin. When hidden in paginated mode, move safeTop + marginTop
         // into the inner document so normal text clears the Dynamic Island
         // while section-opening `duokan-bleed` banners can pull up to y = 0.
+        // In native page-surfaces mode, reserve space only for active marginals
+        // and add user vertical padding on top so 0 clears the rails cleanly
+        // without creating a slider dead zone.
         const pageMode = flow !== 'scrolled'
+        const headerReserve = headerActive ? 26 : 0
+        const footerReserve = footerActive ? 25 : 0
         const contentMarginTop = pageMode ? (this.nativePageSurfaces
-            ? safeTop + Math.max(marginTop, showHeader ? 22 : 0)
+            ? safeTop + headerReserve + marginTop
             : (!showHeader ? safeTop + marginTop : 0)) : 0
         const safeBottom = parseFloat(style.getPropertyValue('--_safe-bottom')) || 0
         const contentMarginBottom = pageMode && this.nativePageSurfaces
-            ? safeBottom + Math.max(marginBottom, this.hasAttribute('show-footer') ? 17 : 0)
+            ? safeBottom + footerReserve + marginBottom
             : 0
         this.#marginTop = contentMarginTop
         this.#marginBottom = contentMarginBottom
@@ -2908,16 +2918,27 @@ export class Paginator extends HTMLElement {
             fontSize === 0
                 ? this.#top.style.removeProperty('--_marginal-font-size')
                 : this.#top.style.setProperty('--_marginal-font-size', `${fontSize}px`)
-        if (configuredHeader !== undefined)
+        const prevHeaderActive = this.#top.hasAttribute('data-header-active')
+        const prevFooterActive = this.#top.hasAttribute('data-footer-active')
+        if (configuredHeader !== undefined) {
+            this.#headerConfigured = true
             this.#top.toggleAttribute('data-header-active', configuredHeader.some(Boolean))
-        if (configuredFooter !== undefined)
+        }
+        if (configuredFooter !== undefined) {
+            this.#footerConfigured = true
             this.#top.toggleAttribute('data-footer-active', configuredFooter.some(Boolean))
+        }
         if (fontSize !== undefined) {
             const renderedFontSize = fontSize || 12
             this.#top.style.setProperty('--_marginal-band', `${Math.max(28, Math.ceil(renderedFontSize * 1.4 + 6))}px`)
         }
         if (!this.heads || !this.feet) this.#ensureMarginals()
         else this.#setMarginalTexts()
+        if (this.nativePageSurfaces && !this.scrolled && this.#views.size > 0
+            && (prevHeaderActive !== this.#top.hasAttribute('data-header-active')
+                || prevFooterActive !== this.#top.hasAttribute('data-footer-active'))) {
+            this.render()
+        }
     }
     updateSectionStyles(update) {
         if (!this.#primaryView || !this.#lastLayout) {

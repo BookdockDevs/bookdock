@@ -112,6 +112,339 @@ struct ContentImageLightboxView: View {
     }
 }
 
+enum ReaderIdeaImageStager {
+    static func stagePhotoItem(_ item: PhotosPickerItem, commands: AnnotationCommands) async throws -> ReaderContentImage? {
+        guard let rawData = try await item.loadTransferable(type: Data.self) else { return nil }
+        let fileExtension = supportedImageExtension(for: rawData)
+        let outputData: Data
+        let outputExt: String
+        if let fileExtension {
+            outputData = rawData
+            outputExt = fileExtension
+        } else if let uiImage = UIImage(data: rawData), let jpeg = uiImage.jpegData(compressionQuality: 0.88) {
+            outputData = jpeg
+            outputExt = "jpg"
+        } else {
+            throw ReaderServiceError.invalidInput
+        }
+
+        let tempURL = FileManager.default.temporaryDirectory
+            .appending(component: "\(UUID().uuidString).\(outputExt)")
+        try outputData.write(to: tempURL, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        return try commands.stageImage(tempURL)
+    }
+
+    static func supportedImageExtension(for data: Data) -> String? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) == 1,
+              let typeID = CGImageSourceGetType(source),
+              let type = UTType(typeID as String) else {
+            return nil
+        }
+        if type == .jpeg { return "jpg" }
+        if type == .png { return "png" }
+        if type == .webP { return "webp" }
+        return nil
+    }
+}
+
+struct ReaderIdeaComposerSheet: View {
+    private static let maxImages = 9
+
+    let isNote: Bool
+    let isRemote: Bool
+    let commands: AnnotationCommands
+    let server: BookDockServer?
+    let onSave: (String, [ReaderContentImage]?, ReaderVisibility?) throws -> Void
+    let onCancel: () -> Void
+
+    @State private var text: String
+    @State private var images: [ReaderContentImage]
+    @State private var newlyStaged: [ReaderContentImage] = []
+    @State private var visibility: ReaderVisibility
+    @State private var userChangedVisibility = false
+    @State private var visibilityEligible: Bool
+    @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var importingFiles = false
+    @State private var processingImages = false
+    @State private var errorMessage: String?
+    @State private var didSave = false
+    @FocusState private var editorFocused: Bool
+
+    private let hasInitialVisibility: Bool
+
+    init(
+        initialText: String,
+        isNote: Bool = true,
+        isRemote: Bool,
+        initialImages: [ReaderContentImage] = [],
+        initialVisibility: ReaderVisibility? = nil,
+        previewVisibilityEligible: Bool = false,
+        commands: AnnotationCommands,
+        server: BookDockServer?,
+        onSave: @escaping (String, [ReaderContentImage]?, ReaderVisibility?) throws -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.isNote = isNote
+        self.isRemote = isRemote
+        self.hasInitialVisibility = initialVisibility != nil
+        self.commands = commands
+        self.server = server
+        self.onSave = onSave
+        self.onCancel = onCancel
+        _text = State(initialValue: initialText)
+        _images = State(initialValue: initialImages)
+        _visibility = State(initialValue: initialVisibility ?? .private)
+        _visibilityEligible = State(initialValue: previewVisibilityEligible)
+    }
+
+    private var canSave: Bool {
+        let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return hasText || (isNote && !images.isEmpty)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField(bookDockText("写下你的想法…"), text: $text, axis: .vertical)
+                        .font(.body)
+                        .lineSpacing(4)
+                        .lineLimit(3...12)
+                        .focused($editorFocused)
+                        .frame(maxWidth: .infinity, minHeight: 88, alignment: .topLeading)
+
+                    if isNote && !images.isEmpty {
+                        IdeaImageStripView(
+                            images: images,
+                            commands: commands,
+                            server: server,
+                            thumbnailSize: 68,
+                            onRemove: { removed in
+                                images.removeAll { $0.id == removed.id }
+                                if let idx = newlyStaged.firstIndex(where: { $0.id == removed.id }) {
+                                    let staged = newlyStaged.remove(at: idx)
+                                    try? commands.discardStagedImage(staged)
+                                }
+                            }
+                        )
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 22)
+                .padding(.bottom, 12)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    editorFocused = true
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+
+            if let errorMessage {
+                HStack(spacing: 8) {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        self.errorMessage = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(bookDockText("关闭"))
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 6)
+            }
+
+            Divider()
+
+            toolbarRow
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+        }
+        .presentationDetents(images.isEmpty ? [.height(216), .medium] : [.height(296), .medium])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(24)
+        .interactiveDismissDisabled(processingImages)
+        .onAppear {
+            DispatchQueue.main.async {
+                editorFocused = true
+            }
+        }
+        .onDisappear {
+            if !didSave {
+                for staged in newlyStaged {
+                    try? commands.discardStagedImage(staged)
+                }
+                newlyStaged.removeAll()
+            }
+        }
+        .onChange(of: selectedPhotoItems) { _, items in
+            guard !items.isEmpty else { return }
+            let picked = items
+            selectedPhotoItems = []
+            Task { await stagePhotoPickerItems(picked) }
+        }
+        .fileImporter(
+            isPresented: $importingFiles,
+            allowedContentTypes: [.jpeg, .png, .webP],
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case let .success(urls):
+                stageFileURLs(urls)
+            case let .failure(error):
+                errorMessage = error.localizedDescription
+            }
+        }
+        .task {
+            guard isNote && isRemote, let server else { return }
+            if let composer = try? await server.ideaComposer(for: commands.content) {
+                visibilityEligible = composer.eligible
+                if !hasInitialVisibility && !userChangedVisibility {
+                    visibility = composer.defaultVisibility
+                }
+            }
+        }
+    }
+
+    private var toolbarRow: some View {
+        HStack(spacing: 12) {
+            if isNote {
+                let atLimit = images.count >= Self.maxImages
+                PhotosPicker(
+                    selection: $selectedPhotoItems,
+                    maxSelectionCount: max(1, Self.maxImages - images.count),
+                    matching: .images
+                ) {
+                    Image(systemName: "photo")
+                        .font(.body.weight(.medium))
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .tint(.secondary)
+                .foregroundStyle(.secondary)
+                .disabled(processingImages || atLimit)
+                .accessibilityLabel(bookDockText("从相册选择"))
+
+                Button {
+                    importingFiles = true
+                } label: {
+                    Image(systemName: "folder")
+                        .font(.body.weight(.medium))
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .disabled(processingImages || atLimit)
+                .accessibilityLabel(bookDockText("选择文件"))
+
+                if !images.isEmpty || processingImages {
+                    HStack(spacing: 4) {
+                        if processingImages {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Text("\(images.count)/\(Self.maxImages)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            if isNote && isRemote && visibilityEligible {
+                Menu {
+                    Button {
+                        visibility = .private
+                        userChangedVisibility = true
+                    } label: {
+                        Label(bookDockText("私密"), systemImage: visibility == .private ? "checkmark" : "lock")
+                    }
+                    Button {
+                        visibility = .shared
+                        userChangedVisibility = true
+                    } label: {
+                        Label(bookDockText("共享"), systemImage: visibility == .shared ? "checkmark" : "globe")
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: visibility == .shared ? "globe" : "lock.fill")
+                            .font(.caption2)
+                        Text(visibility == .shared ? bookDockText("共享") : bookDockText("私密"))
+                            .font(.caption.weight(.medium))
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color(.tertiarySystemFill), in: Capsule())
+                }
+                .accessibilityLabel(bookDockText("可见性"))
+            }
+
+            Spacer(minLength: 4)
+
+            Button(bookDockText("保存")) {
+                do {
+                    try onSave(
+                        text,
+                        isNote ? images : nil,
+                        (isNote && isRemote && visibilityEligible) ? visibility : nil
+                    )
+                    didSave = true
+                    newlyStaged.removeAll()
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .controlSize(.small)
+            .tint(.blue)
+            .disabled(!canSave || processingImages)
+        }
+    }
+
+    private func stagePhotoPickerItems(_ items: [PhotosPickerItem]) async {
+        processingImages = true
+        defer { processingImages = false }
+        errorMessage = nil
+
+        for item in items {
+            guard images.count < Self.maxImages else { break }
+            do {
+                if let staged = try await ReaderIdeaImageStager.stagePhotoItem(item, commands: commands) {
+                    images.append(staged)
+                    newlyStaged.append(staged)
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func stageFileURLs(_ urls: [URL]) {
+        errorMessage = nil
+        for url in urls {
+            guard images.count < Self.maxImages else { break }
+            do {
+                let staged = try commands.stageImage(url)
+                images.append(staged)
+                newlyStaged.append(staged)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
 struct ReaderIdeaEditorSheet: View {
     private static let maxImages = 9
 
@@ -413,28 +746,10 @@ struct ReaderIdeaEditorSheet: View {
         for item in items {
             guard images.count < Self.maxImages else { break }
             do {
-                guard let rawData = try await item.loadTransferable(type: Data.self) else { continue }
-                let fileExtension = Self.supportedImageExtension(for: rawData)
-                let outputData: Data
-                let outputExt: String
-                if let fileExtension {
-                    outputData = rawData
-                    outputExt = fileExtension
-                } else if let uiImage = UIImage(data: rawData), let jpeg = uiImage.jpegData(compressionQuality: 0.88) {
-                    outputData = jpeg
-                    outputExt = "jpg"
-                } else {
-                    throw ReaderServiceError.invalidInput
+                if let staged = try await ReaderIdeaImageStager.stagePhotoItem(item, commands: commands) {
+                    images.append(staged)
+                    newlyStaged.append(staged)
                 }
-
-                let tempURL = FileManager.default.temporaryDirectory
-                    .appending(component: "\(UUID().uuidString).\(outputExt)")
-                try outputData.write(to: tempURL, options: .atomic)
-                defer { try? FileManager.default.removeItem(at: tempURL) }
-
-                let staged = try commands.stageImage(tempURL)
-                images.append(staged)
-                newlyStaged.append(staged)
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -463,17 +778,33 @@ struct ReaderIdeaEditorSheet: View {
     }
 
     private static func supportedImageExtension(for data: Data) -> String? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              CGImageSourceGetCount(source) == 1,
-              let typeID = CGImageSourceGetType(source),
-              let type = UTType(typeID as String) else {
-            return nil
-        }
-        if type == .jpeg { return "jpg" }
-        if type == .png { return "png" }
-        if type == .webP { return "webp" }
-        return nil
+        ReaderIdeaImageStager.supportedImageExtension(for: data)
     }
+}
+
+#Preview("Idea Composer - Compact Local") {
+    ReaderIdeaComposerSheet(
+        initialText: "读到大低谷纪念碑这一段，非常有力量。",
+        isRemote: false,
+        commands: AnnotationCommands(content: .device(bookID: UUID(), revisionID: "preview")),
+        server: nil,
+        onSave: { _, _, _ in },
+        onCancel: {}
+    )
+}
+
+#Preview("Idea Composer - Compact Remote") {
+    ReaderIdeaComposerSheet(
+        initialText: "",
+        isRemote: true,
+        initialVisibility: .shared,
+        previewVisibilityEligible: true,
+        commands: AnnotationCommands(content: .device(bookID: UUID(), revisionID: "preview")),
+        server: nil,
+        onSave: { _, _, _ in },
+        onCancel: {}
+    )
+    .preferredColorScheme(.dark)
 }
 
 #Preview("Idea Editor") {

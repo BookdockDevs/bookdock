@@ -127,6 +127,8 @@ nonisolated struct ReadingPublication: Identifiable {
     var tocRule: DeviceTocSelection? = nil
     var replacements: [ReaderReplacementRule] = []
     var startAnchor: String? = nil
+    var ideaLibraryID: String? = nil
+    var ideaListingID: String? = nil
     var conversionOnly = false
     var wordCountOnly = false
 

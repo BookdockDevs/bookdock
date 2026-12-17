@@ -527,4 +527,13 @@ describe('foliate paginator Duokan layout contract', () => {
     expect(paginatorSource).toContain("'justify-content': 'center'")
     expect(paginatorSource).toContain("['display', 'flex-direction', 'justify-content', 'align-items', 'min-height']")
   })
+
+  it('adds native vertical padding on top of safe areas and active-only marginal reserves', () => {
+    expect(paginatorSource).toContain("const headerActive = showHeader && (!this.#headerConfigured || this.#top.hasAttribute('data-header-active'))")
+    expect(paginatorSource).toContain("const footerActive = showFooter && (!this.#footerConfigured || this.#top.hasAttribute('data-footer-active'))")
+    expect(paginatorSource).toContain('const headerReserve = headerActive ? 26 : 0')
+    expect(paginatorSource).toContain('const footerReserve = footerActive ? 25 : 0')
+    expect(paginatorSource).toContain('? safeTop + headerReserve + marginTop')
+    expect(paginatorSource).toContain('? safeBottom + footerReserve + marginBottom')
+  })
 })

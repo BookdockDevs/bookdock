@@ -1292,3 +1292,17 @@
 "在浏览器中打开" = "Open in browser";
 "未找到该词条" = "No entry found.";
 "修改规则后需重新启用" = "Re-enable required after editing the rule";
+"显示他人想法" = "Show others' ideas";
+"查看重叠划线" = "View overlapping highlight";
+"上一条想法" = "Previous idea";
+"下一条想法" = "Next idea";
+"写我的想法" = "Write my idea";
+"已共享 · 查看讨论" = "Shared · View discussion";
+"查看讨论" = "View discussion";
+"%lld 赞 · %lld 评论" = "%lld likes · %lld comments";
+"刚刚" = "Just now";
+"查看详情" = "View details";
+"全部 %lld 条" = "All %lld";
+"想法（%lld）" = "Ideas (%lld)";
+"我的想法" = "My idea";
+"书友" = "Reader";

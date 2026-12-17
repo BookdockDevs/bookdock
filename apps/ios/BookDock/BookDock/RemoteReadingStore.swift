@@ -246,7 +246,8 @@ final class RemoteReadingStore: ObservableObject {
            let manifest = server.cachedPublicationManifest(cached.manifest, content: content) {
             return ReadingPublication(title: saved.title, content: content, readStatus: saved.readStatus, format: saved.format,
                 coverKey: saved.coverKey, manifest: manifest, cacheGeneration: generation, refreshOpeningProgress: true,
-                revalidateOpeningAccess: true, replacements: ReadingRules.cachedReplacements(for: content, server: server))
+                revalidateOpeningAccess: true, replacements: ReadingRules.cachedReplacements(for: content, server: server),
+                ideaLibraryID: saved.ideaLibraryID ?? book.ideaLibraryID, ideaListingID: saved.ideaListingID ?? book.ideaListingID)
         }
         do {
             let cachedRevision = usableCachedRevision(download: download, partial: cached, server: server)
@@ -270,13 +271,15 @@ final class RemoteReadingStore: ObservableObject {
                let manifest = server.cachedPublicationManifest(cached.manifest, content: content) {
                 return ReadingPublication(title: detail.title, content: content, readStatus: detail.readStatus, format: detail.format,
                     coverKey: detail.coverKey, manifest: manifest, cacheGeneration: generation, refreshOpeningProgress: opening == nil,
-                    replacements: ReadingRules.cachedReplacements(for: content, server: server))
+                    replacements: ReadingRules.cachedReplacements(for: content, server: server),
+                    ideaLibraryID: detail.ideaLibraryID ?? book.ideaLibraryID, ideaListingID: detail.ideaListingID ?? book.ideaListingID)
             }
             async let progress: Void = refreshLegacyProgressIfNeeded(opening, content: content, server: server, status: detail.readStatus ?? .reading)
             var publication: ReadingPublication
             if let manifest = opening?.manifest {
                 publication = ReadingPublication(title: detail.title, content: content, readStatus: detail.readStatus,
-                    format: detail.format, coverKey: detail.coverKey, manifest: manifest)
+                    format: detail.format, coverKey: detail.coverKey, manifest: manifest,
+                    ideaLibraryID: detail.ideaLibraryID ?? book.ideaLibraryID, ideaListingID: detail.ideaListingID ?? book.ideaListingID)
             } else if opening?.useFile == true {
                 publication = try await server.downloadPublication(for: detail, content: content)
             } else {
@@ -287,7 +290,11 @@ final class RemoteReadingStore: ObservableObject {
                 catch where BookDockServer.isTransportFailure(error) {}
                 try require(server)
                 publication.replacements = ReadingRules.cachedReplacements(for: content, server: server)
-                if download == nil, let manifest = publication.manifest, let metadata = try? JSONEncoder().encode(detail) {
+                var cachedBook = detail
+                if cachedBook.sharedLibraryId == nil { cachedBook.sharedLibraryId = book.sharedLibraryId }
+                if cachedBook.sharedVersionLinkId == nil { cachedBook.sharedVersionLinkId = book.sharedVersionLinkId }
+                if cachedBook.source == nil { cachedBook.source = book.source }
+                if download == nil, let manifest = publication.manifest, let metadata = try? JSONEncoder().encode(cachedBook) {
                     await cache.prepare(scope: cacheScope, book: key, revision: content.revisionID, metadata: metadata,
                                         manifest: manifest.data, generation: generation)
                     publication.cacheGeneration = generation
@@ -894,7 +901,8 @@ final class RemoteReadingStore: ObservableObject {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         return ReadingPublication(title: download.book.title, input: url,
             content: .server(instance: account.instance, accountID: account.id, bookVersionID: download.book.id, revisionID: revision),
-            readStatus: download.book.readStatus, usingDownload: offline, format: download.book.format, coverKey: download.book.coverKey)
+            readStatus: download.book.readStatus, usingDownload: offline, format: download.book.format, coverKey: download.book.coverKey,
+            ideaLibraryID: download.book.ideaLibraryID, ideaListingID: download.book.ideaListingID)
     }
 
     private func fileURL(_ name: String) -> URL { directory.appendingPathComponent(name) }

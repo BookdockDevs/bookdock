@@ -222,15 +222,17 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     const showFooter = layout.showFooter
     const header = showHeader ? [layout.headerLeft, layout.headerCenter, layout.headerRight] : ['none', 'none', 'none']
     const footer = showFooter ? [layout.footerLeft, layout.footerCenter, layout.footerRight] : ['none', 'none', 'none']
+    const hasHeader = header.some(field => field !== 'none')
+    const hasFooter = footer.some(field => field !== 'none')
     // iOS keeps header/footer typography proportional to body text so desktop
     // presets cannot push uneditable font sizes into compact safe-area bars.
     const nextMarginals = { header, footer, fontSize: 0 }
     const pageMargin = scrolling ? 0 : Math.min(vertical, window.innerHeight * 0.25)
     const scrolledTopPad = scrolling
-      ? `calc(var(--bd-safe-area-top, 0px) + max(${showHeader ? 22 : 0}px, clamp(0px, ${vertical}px, 25vh)))`
+      ? `calc(var(--bd-safe-area-top, 0px) + ${hasHeader ? 26 : 0}px + clamp(0px, ${vertical}px, 25vh))`
       : '0px'
     const scrolledBottomPad = scrolling ? `clamp(0px, ${vertical}px, 25vh)` : '0px'
-    const nextGeometry = JSON.stringify([inset, pageMargin, cap, showHeader, showFooter, nextMarginals, layout.pageAnimation, options.reduceMotion, outside])
+    const nextGeometry = JSON.stringify([inset, pageMargin, cap, hasHeader, hasFooter, nextMarginals, layout.pageAnimation, options.reduceMotion, outside])
     let currentThemeState = { bg, fg, fontSize, lineHeight, fontWeight: layout.fontWeight, fontFamily, forceFont, letterSpacing: layout.letterSpacing, fontFacesCss: fontFaces.join('\n') }
     lastFootnoteAppearance = currentThemeState
     const styles = `${fontFaces.join('\n')}
@@ -328,8 +330,8 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       renderer.setAttribute('top-margin', `${pageMargin}px`)
       renderer.setAttribute('bottom-margin', `${pageMargin}px`)
       renderer.setAttribute('background-color', outside)
-      renderer.toggleAttribute('show-header', showHeader)
-      renderer.toggleAttribute('show-footer', showFooter)
+      renderer.toggleAttribute('show-header', hasHeader)
+      renderer.toggleAttribute('show-footer', hasFooter)
       marginalLayout = nextMarginals
       updateMarginals()
       clearTimeout(clock)

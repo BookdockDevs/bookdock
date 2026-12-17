@@ -194,6 +194,10 @@ struct ReaderTheme: Codable, Equatable {
         resolvedDisplayValue("cleanReading") { $0 as? Bool } ?? false
     }
 
+    var showFriendIdeas: Bool {
+        resolvedDisplayValue("showFriendIdeas") { $0 as? Bool } ?? true
+    }
+
     static func activePreset(for account: ServerAccount?) -> String? {
         UserDefaults.standard.string(forKey: presetKey(for: account))
     }

@@ -630,12 +630,24 @@ export class View extends HTMLElement {
             let { clientX, clientY } = e
             const overlay = this.#getOverlayer(index)?.overlayer
             const tolerance = this.hasAttribute('touch-annotation-hit-area') ? 12 : 5
-            const [value, range, rect] = overlay?.hitTest({ x: clientX, y: clientY }, {
-                tolerance, filter: isInteractiveAnnotation,
-            }) ?? []
-            if (value) {
-                this.#emit('show-annotation', { value, index, range, rect })
+            const point = { x: clientX, y: clientY }
+            const options = { tolerance, filter: isInteractiveAnnotation }
+            const allHits = overlay?.hitTestAll?.(point, options)
+            if (allHits?.length) {
+                // Keep overlapping marks together without including nearby lines.
+                const nearest = allHits.reduce((min, hit) => Math.min(min, hit.distance), Infinity)
+                const hits = allHits.filter(hit => hit.distance === nearest)
+                    .map(hit => ({ value: hit.key, range: hit.range, rect: hit.rect, distance: hit.distance }))
+                const { value, range, rect } = hits[0]
+                this.#emit('show-annotation', { value, index, range, rect, hits })
                 return
+            }
+            if (!allHits && overlay) {
+                const [value, range, rect] = overlay.hitTest(point, options)
+                if (value) {
+                    this.#emit('show-annotation', { value, index, range, rect })
+                    return
+                }
             }
             if (doc.getSelection()?.type === 'Range') return
             const position = doc.position

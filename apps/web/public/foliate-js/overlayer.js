@@ -257,6 +257,32 @@ export class Overlayer {
         }
         return closest
     }
+    hitTestAll({ x, y }, { tolerance = 5, filter } = {}) {
+        const arr = Array.from(this.#map.entries())
+        const maxDist = tolerance * tolerance
+        const hits = []
+        for (let i = arr.length - 1; i >= 0; i--) {
+            const [key, { range, rects }] = arr[i]
+            if (filter && !filter(key)) continue
+            let bestRect = null
+            let bestDist = Infinity
+            for (const rect of rects) {
+                if (rect.width <= 0 || rect.height <= 0) continue
+                const dx = Math.max(rect.left - x, 0, x - rect.right)
+                const dy = Math.max(rect.top - y, 0, y - rect.bottom)
+                const distance = dx * dx + dy * dy
+                if (distance < bestDist) {
+                    bestDist = distance
+                    bestRect = rect
+                    if (distance === 0) break
+                }
+            }
+            if (bestRect && bestDist <= maxDist) {
+                hits.push({ key, range, rect: bestRect, distance: bestDist })
+            }
+        }
+        return hits
+    }
     static underline(rects, options = {}) {
         const { color = 'red', width: strokeWidth = 2, padding = 0, writingMode } = options
         const g = createSVGElement('g')
@@ -361,7 +387,7 @@ export class Overlayer {
         return g
     }
     static ink(rects, options = {}) {
-        const { color = 'red', style = 'underline', writingMode, opacity = 0.85 } = options
+        const { color = 'red', style = 'underline', writingMode, opacity = 0.85, offset: extraOffset = 0, thicknessScale = 1 } = options
         const g = createSVGElement('g')
         g.setAttribute('fill', color)
         // Group-level opacity avoids double-darkening where adjacent ink segments meet.
@@ -386,7 +412,7 @@ export class Overlayer {
             const length = vertical ? rect.height : rect.width
             if (length <= 0) continue
             const fontSize = vertical ? rect.width : rect.height
-            const thickness = Math.max(1.4, Math.min(2.8, fontSize * 0.065))
+            const thickness = Math.max(1.4, Math.min(2.8, fontSize * 0.065)) * thicknessScale
             const amplitude = style === 'squiggly' ? fontSize * 0.035 : fontSize * 0.003
             const wavelength = Math.max(12, fontSize * 0.75)
             const steps = Math.max(2, Math.ceil(length / 1.5))
@@ -399,10 +425,10 @@ export class Overlayer {
                 const center = Math.sin(distance / wavelength * Math.PI * 2) * amplitude
                 // Keep ink anchored near the glyph descent edge so tight line-heights
                 // do not push underlines into the next line's ascenders.
-                const offset = style === 'squiggly' ? amplitude * 0.5 : 0
+                const offset = (style === 'squiggly' ? amplitude * 0.5 : 0) + extraOffset
                 const base = vertical
                     ? rect.right + offset
-                    : rect.bottom - thickness * 0.25 + offset
+                    : (extraOffset > 0 ? rect.bottom + offset : rect.bottom - thickness * 0.25 + offset)
                 upper.push(vertical
                     ? `${base + center - half},${rect.top + distance}`
                     : `${rect.left + distance},${base + center - half}`)

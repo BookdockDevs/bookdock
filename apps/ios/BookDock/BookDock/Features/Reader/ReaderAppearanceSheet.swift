@@ -203,6 +203,7 @@ struct ReaderAppearanceSnapshot {
     let marginalFontSize: Int
     let chineseConversion: ReaderControls.ChineseConversion
     let cleanReading: Bool
+    let showFriendIdeas: Bool
 
     let themes: [ReaderThemeOption]
     let palettes: [ReaderThemeOption]
@@ -286,6 +287,7 @@ struct ReaderAppearanceSnapshot {
         self.chineseConversion = (values["chineseConversion"] as? String)
             .flatMap(ReaderControls.ChineseConversion.init(rawValue:)) ?? chineseConversion
         cleanReading = values["cleanReading"] as? Bool ?? false
+        showFriendIdeas = values["showFriendIdeas"] as? Bool ?? true
 
         selectedThemeId = values["selectedThemeId"] as? String
         effectivePaletteId = values["effectivePaletteId"] as? String ?? (values["slot"] as? String == "dark" ? "night" : "paper")
@@ -1807,6 +1809,12 @@ private struct ReaderDisplaySettingsView: View {
                     ))
                     .tint(nil as Color?)
                 }
+
+                Toggle(bookDockText("显示他人想法"), isOn: Binding(
+                    get: { snapshot.showFriendIdeas },
+                    set: { onUpdateFields(["showFriendIdeas": $0]) }
+                ))
+                .tint(nil as Color?)
             }
 
             Section {

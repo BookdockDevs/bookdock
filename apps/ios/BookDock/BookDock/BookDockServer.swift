@@ -5,6 +5,11 @@ nonisolated struct ServerBook: Codable, Identifiable, Hashable, Sendable {
     struct CatalogMetadata: Codable, Hashable {
         let bookmeta: DeviceBookMetadata?
     }
+    struct BookSource: Codable, Hashable, Sendable {
+        let libraryId: String
+        let libraryBookVersionId: String?
+        let libraryName: String?
+    }
     let id: String
     let title: String
     let format: String
@@ -36,8 +41,11 @@ nonisolated struct ServerBook: Codable, Identifiable, Hashable, Sendable {
     var effectiveHidden: Bool? = nil
     var authors: [String]? = nil
     var meta: CatalogMetadata? = nil
+    var source: BookSource? = nil
 
     var readable: Bool { ["epub", "txt"].contains(format) }
+    var ideaLibraryID: String? { source?.libraryId ?? sharedLibraryId }
+    var ideaListingID: String? { source?.libraryBookVersionId ?? sharedVersionLinkId }
 }
 
 struct ServerBookDetail {
@@ -1508,7 +1516,8 @@ final class BookDockServer {
             return try await downloadPublication(for: book, content: content)
         }
         return ReadingPublication(title: book.title, content: content, readStatus: book.readStatus, format: book.format, coverKey: book.coverKey,
-                                  manifest: ServerPublicationManifest(data: data, entries: manifest.entries, size: manifest.size))
+                                  manifest: ServerPublicationManifest(data: data, entries: manifest.entries, size: manifest.size),
+                                  ideaLibraryID: book.ideaLibraryID, ideaListingID: book.ideaListingID)
     }
 
     func cachedPublicationManifest(_ data: Data, content: ReadingContent) -> ServerPublicationManifest? {
@@ -1766,7 +1775,8 @@ final class BookDockServer {
             throw error
         }
         return ReadingPublication(title: book.title, input: input, content: content,
-            temporaryDirectory: directory, readStatus: book.readStatus, format: book.format, coverKey: book.coverKey)
+            temporaryDirectory: directory, readStatus: book.readStatus, format: book.format, coverKey: book.coverKey,
+            ideaLibraryID: book.ideaLibraryID, ideaListingID: book.ideaListingID)
     }
 
     func downloadPublicationFile(content: ReadingContent) async throws -> URL {

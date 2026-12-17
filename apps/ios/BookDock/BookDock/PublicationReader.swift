@@ -104,11 +104,29 @@ final class ReaderControls: ObservableObject {
         let chapterHref: String?
     }
 
+    struct AnnotationHit: Equatable, Identifiable {
+        let id: String
+        let cfi: String
+        let text: String
+        let rect: CGRect?
+        let spineHref: String?
+        let textOffset: Int?
+        let isFriend: Bool
+    }
+
+    struct IdeaHitEvent: Equatable {
+        let ideas: [AnnotationHit]
+        let highlights: [AnnotationHit]
+        let chapter: String?
+        let token = UUID()
+    }
+
     @Published fileprivate(set) var bookmarkState: BookmarkState?
     let readingActivity = PassthroughSubject<(ReaderAnchor, AutomaticReadingTimer.Activity), Never>()
     @Published var selection: ReaderAnchor?
     @Published var selectionRect: CGRect?
     @Published var selectedMarkID: String?
+    @Published var activeIdeaHit: IdeaHitEvent?
     lazy var speech = ReaderSpeech(controls: self)
     @Published var matches: [SearchMatch] = []
     @Published var searching = false
@@ -182,6 +200,8 @@ final class ReaderControls: ObservableObject {
         mediaOverlayLabel = ""
         selection = nil
         selectionRect = nil
+        selectedMarkID = nil
+        activeIdeaHit = nil
         currentChapterHref = nil
         clearSearch()
     }
@@ -227,6 +247,19 @@ final class ReaderControls: ObservableObject {
         selectionRect = nil
         selectedMarkID = nil
         deselectNativeSelection()
+    }
+
+    func setFocusedAnnotation(_ cfi: String?, isFriend: Bool = false) {
+        struct Payload: Encodable {
+            let cfi: String
+            let isFriend: Bool
+        }
+        command("setFocusedAnnotation", Payload(cfi: cfi ?? "", isFriend: isFriend))
+    }
+
+    func dismissIdeaPopover() {
+        activeIdeaHit = nil
+        setFocusedAnnotation(nil)
     }
 
     func deselectNativeSelection() {
@@ -347,11 +380,18 @@ final class ReaderControls: ObservableObject {
         }
     }
 
-    func showMarks(_ marks: [ReaderMark], revision: String) {
-        let visible = marks.compactMap { mark -> [String: String]? in
+    func showMarks(_ marks: [ReaderMark], friendIdeas: [ReaderIdea] = [], revision: String) {
+        var visible = marks.compactMap { mark -> [String: String]? in
             guard mark.type != .bookmark, let cfi = mark.navigation(in: revision) else { return nil }
-            return ["value": cfi + "|" + mark.id, "type": mark.type.rawValue, "color": mark.color, "style": mark.style]
+            return ["value": cfi + "|" + mark.id, "type": mark.type.rawValue, "color": mark.color, "style": mark.style, "own": "1"]
         }
+        let ownIDs = Set(marks.map(\.id))
+        let friendVisible = friendIdeas.compactMap { idea -> [String: String]? in
+            guard !idea.own, idea.locationAvailable, !ownIDs.contains(idea.annotation.id),
+                  let cfi = idea.annotation.navigation(in: revision) else { return nil }
+            return ["value": cfi + "|" + idea.annotation.id, "type": "note", "color": "#9ca3af", "style": "dashed", "own": "0"]
+        }
+        visible.append(contentsOf: friendVisible)
         command("marks", visible)
         let bookmarks = marks.compactMap { mark -> [String: String]? in
             guard mark.type == .bookmark, let cfi = mark.navigation(in: revision) else { return nil }
@@ -1184,6 +1224,46 @@ struct PublicationReader: UIViewRepresentable {
                           cfi.hasPrefix("epubcfi("), cfi.count <= 16_384,
                           let canToggle = body["canToggle"] as? Bool else { throw PublicationError.invalid }
                     reader.controls.bookmarkState = ReaderControls.BookmarkState(cfi: cfi, id: body["id"] as? String, canToggle: canToggle)
+                case "idea-hit":
+                    func parseHits(_ raw: Any?) -> [ReaderControls.AnnotationHit] {
+                        guard let items = raw as? [[String: Any]] else { return [] }
+                        return items.compactMap { item in
+                            guard let id = item["id"] as? String, !id.isEmpty,
+                                  let cfi = item["cfi"] as? String, cfi.hasPrefix("epubcfi("), cfi.count <= 10_000,
+                                  let text = item["text"] as? String, text.utf16.count <= 100_000 else { return nil }
+                            let spineHref = (item["spineHref"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                            let rawOffset = (item["textOffset"] as? Int) ?? (item["textOffset"] as? NSNumber)?.intValue
+                            let textOffset = rawOffset.flatMap { $0 >= 0 ? $0 : nil }
+                            let rect: CGRect?
+                            if let rectDict = item["rect"] as? [String: Double],
+                               let x = rectDict["x"], let y = rectDict["y"],
+                               let width = rectDict["width"], let height = rectDict["height"] {
+                                rect = CGRect(x: x, y: y, width: width, height: height)
+                            } else {
+                                rect = nil
+                            }
+                            return ReaderControls.AnnotationHit(
+                                id: id,
+                                cfi: cfi,
+                                text: text,
+                                rect: rect,
+                                spineHref: spineHref,
+                                textOffset: textOffset,
+                                isFriend: item["isFriend"] as? Bool == true
+                            )
+                        }
+                    }
+                    let ideas = parseHits(body["ideas"])
+                    guard !ideas.isEmpty else { break }
+                    let highlights = parseHits(body["highlights"])
+                    reader.controls.selection = nil
+                    reader.controls.selectionRect = nil
+                    reader.controls.selectedMarkID = nil
+                    reader.controls.activeIdeaHit = ReaderControls.IdeaHitEvent(
+                        ideas: ideas,
+                        highlights: highlights,
+                        chapter: body["chapter"] as? String
+                    )
                 case "selection":
                     if let cfi = body["cfi"] as? String, cfi.hasPrefix("epubcfi("), cfi.count <= 10_000,
                        let text = body["text"] as? String, !text.isEmpty, text.utf16.count <= 100_000 {
@@ -1191,6 +1271,7 @@ struct PublicationReader: UIViewRepresentable {
                         let rawOffset = (body["textOffset"] as? Int) ?? (body["textOffset"] as? NSNumber)?.intValue
                         let textOffset = rawOffset.flatMap { $0 >= 0 ? $0 : nil }
                         let annotationId = (body["annotationId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                        reader.controls.dismissIdeaPopover()
                         reader.controls.selectedMarkID = annotationId
                         reader.controls.selection = ReaderAnchor(
                             cfi: cfi,

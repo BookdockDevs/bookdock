@@ -175,6 +175,7 @@ function prepareInlineMedia(doc, section, index, remoteMediaTarget) {
 }
 
 let paintedMarks = []
+let focusedIdeaMark = null
 let speechActive = false
 let speechGeneration = 0
 function stopSpeech(notify = true) {
@@ -1079,48 +1080,136 @@ async function loadPublication() {
     const color = /^#[\da-f]{6}$/i.test(annotation.color) ? annotation.color : colors[annotation.color] ?? '#eab308'
     const { Overlayer } = globalThis.FoliateReader
     const element = range?.startContainer?.nodeType === 1 ? range.startContainer : range?.startContainer?.parentElement
-    const writingMode = element && doc?.defaultView?.getComputedStyle(element).writingMode
-    if (annotation.type === 'note') draw(Overlayer.ink, { color, style: 'dashed', writingMode })
-    else if (annotation.style === 'highlight') draw(Overlayer.highlight, manualHighlightOptions(color, darkAnnotationTheme, writingMode))
-    else draw(Overlayer.ink, { color, style: annotation.style, writingMode })
+    const computedStyle = element && doc?.defaultView?.getComputedStyle(element)
+    const writingMode = computedStyle?.writingMode
+    const fontSize = parseFloat(computedStyle?.fontSize) || 18
+    const parsedLineHeight = parseFloat(computedStyle?.lineHeight)
+    const lineGap = Number.isFinite(parsedLineHeight) ? Math.max(0, (parsedLineHeight - fontSize) / 2) : fontSize * 0.25
+    const inkOffset = Math.max(0, Math.min(3, lineGap * 0.45))
+    if (annotation.type === 'idea-focus') {
+      const focusColor = annotation.isFriend
+        ? (darkAnnotationTheme ? '#e5e7eb' : '#4b5563')
+        : (darkAnnotationTheme ? '#facc15' : '#b45309')
+      draw(Overlayer.ink, {
+        color: focusColor,
+        style: 'dashed',
+        writingMode,
+        opacity: 1,
+        offset: inkOffset,
+        thicknessScale: 1.35,
+      })
+      return
+    }
+    if (annotation.type === 'note') {
+      draw(Overlayer.ink, {
+        color,
+        style: 'dashed',
+        writingMode,
+        opacity: darkAnnotationTheme ? 0.85 : 0.68,
+        offset: inkOffset,
+      })
+    } else if (annotation.style === 'highlight') {
+      draw(Overlayer.highlight, manualHighlightOptions(color, darkAnnotationTheme, writingMode))
+    } else {
+      draw(Overlayer.ink, { color, style: annotation.style, writingMode, offset: inkOffset })
+    }
   })
-  reader.addEventListener('show-annotation', ({ detail: { value, range, index, rect: hitRect } }) => {
-    if (!range || !paintedMarks.some(mark => mark.value === value)) return
-    const separator = value.lastIndexOf('|')
-    if (separator <= 0) return
-    const cfi = value.slice(0, separator)
-    const annotationId = value.slice(separator + 1)
-    const document = range.startContainer.ownerDocument
-    const rangeBox = range.getBoundingClientRect()
-    const box = (rangeBox && (rangeBox.width > 0 || rangeBox.height > 0)) ? rangeBox : hitRect
-    const frame = document?.defaultView?.frameElement?.getBoundingClientRect?.()
-    const rect = box ? {
-      x: (frame ? frame.left : 0) + box.left,
-      y: (frame ? frame.top : 0) + box.top,
-      width: box.right - box.left,
-      height: box.bottom - box.top,
-    } : null
-    const text = range.toString().trim()
-    const spineHref = typeof index === 'number' && typeof book.sections?.[index]?.id === 'string'
-      ? book.sections[index].id
-      : null
-    const textOffset = selectionTextOffset(document, range)
+  reader.addEventListener('show-annotation', ({ detail: { value, range, index, rect: hitRect, hits } }) => {
+    const rawHits = Array.isArray(hits) && hits.length ? hits : [{ value, range, rect: hitRect, distance: 0 }]
+    const markByValue = new Map(paintedMarks.map(mark => [mark.value, mark]))
+    const resolved = []
+    const seen = new Set()
+    for (const hit of rawHits) {
+      const mark = markByValue.get(hit?.value)
+      if (!mark || !hit?.range || seen.has(mark.value)) continue
+      seen.add(mark.value)
+      const separator = mark.value.lastIndexOf('|')
+      if (separator <= 0) continue
+      const cfi = mark.value.slice(0, separator)
+      const annotationId = mark.value.slice(separator + 1)
+      const doc = hit.range.startContainer.ownerDocument
+      const hitBox = hit.rect && (hit.rect.width > 0 || hit.rect.height > 0) ? hit.rect : null
+      const rangeBox = hit.range.getBoundingClientRect()
+      const box = (rangeBox && (rangeBox.width > 0 || rangeBox.height > 0)) ? rangeBox : hitBox
+      const frame = doc?.defaultView?.frameElement?.getBoundingClientRect?.()
+      const rect = box ? {
+        x: (frame ? frame.left : 0) + box.left,
+        y: (frame ? frame.top : 0) + box.top,
+        width: box.right - box.left,
+        height: box.bottom - box.top,
+      } : null
+      const text = hit.range.toString().trim()
+      const spineHref = typeof index === 'number' && typeof book.sections?.[index]?.id === 'string'
+        ? book.sections[index].id
+        : null
+      const textOffset = selectionTextOffset(doc, hit.range)
+      resolved.push({
+        annotationId,
+        cfi,
+        type: mark.type,
+        own: mark.own !== '0',
+        text: text || ' ',
+        textLength: text.length,
+        rect,
+        spineHref,
+        textOffset,
+        distance: typeof hit.distance === 'number' ? hit.distance : 0,
+        doc,
+      })
+    }
+    if (!resolved.length) return
     nativeSelectionDocument = null
-    document.getSelection()?.removeAllRanges()
+    resolved[0].doc?.getSelection()?.removeAllRanges()
+
+    const ideaHits = resolved
+      .filter(item => item.type === 'note')
+      .sort((a, b) => {
+        if (a.textLength !== b.textLength) return a.textLength - b.textLength
+        if (a.own !== b.own) return a.own ? -1 : 1
+        return a.distance - b.distance
+      })
+    const highlightHits = resolved
+      .filter(item => item.type !== 'note')
+      .sort((a, b) => {
+        if (a.textLength !== b.textLength) return a.textLength - b.textLength
+        return a.distance - b.distance
+      })
+
+    if (ideaHits.length > 0) {
+      const serializeHit = item => ({
+        id: item.annotationId,
+        cfi: item.cfi,
+        text: item.text,
+        rect: item.rect,
+        spineHref: item.spineHref,
+        textOffset: item.textOffset,
+        isFriend: !item.own,
+      })
+      void send('idea-hit', {
+        ideas: ideaHits.map(serializeHit),
+        highlights: highlightHits.map(serializeHit),
+        chapter: position?.chapter,
+      }).catch(() => {})
+      return
+    }
+
+    const primary = highlightHits[0]
+    if (!primary) return
     void send('selection', {
-      cfi,
-      text: text || ' ',
+      cfi: primary.cfi,
+      text: primary.text,
       chapter: position?.chapter,
-      rect,
-      spineHref,
-      textOffset,
-      annotationId,
+      rect: primary.rect,
+      spineHref: primary.spineHref,
+      textOffset: primary.textOffset,
+      annotationId: primary.annotationId,
     }).catch(() => {})
   })
   reader.addEventListener('create-overlay', ({ detail: { index } }) => {
     paintSearchHits(new Set([index]))
     if (searchHighlightsVisible && activeSearchMark) void reader.addAnnotation(activeSearchMark).catch(() => {})
     for (const mark of paintedMarks) void reader.addAnnotation(mark).catch(() => {})
+    if (focusedIdeaMark) void reader.addAnnotation(focusedIdeaMark).catch(() => {})
     void appearance.refresh()
   })
   reader.addEventListener('external-link', event => event.preventDefault())
@@ -1535,6 +1624,21 @@ async function loadPublication() {
       if (paintedMarks !== marks) return
       await Promise.all(marks.map(mark => reader.addAnnotation(mark)))
       if (paintedMarks === marks) await appearance.setManualMarks(marks)
+    },
+    setFocusedAnnotation: async payload => {
+      const previous = focusedIdeaMark
+      const cfi = typeof payload === 'string' ? payload : payload?.cfi
+      const isFriend = typeof payload === 'object' && payload?.isFriend === true
+      focusedIdeaMark = (typeof cfi === 'string' && cfi.startsWith('epubcfi('))
+        ? { value: `${cfi}|__idea-focus__`, type: 'idea-focus', color: isFriend ? '#4b5563' : '#b45309', style: 'dashed', isFriend }
+        : null
+      if (previous) {
+        for (const content of reader.renderer?.getContents?.() ?? []) {
+          content.overlayer?.remove?.(previous.value)
+        }
+        void reader.deleteAnnotation(previous).catch(() => {})
+      }
+      if (focusedIdeaMark) await reader.addAnnotation(focusedIdeaMark).catch(() => {})
     },
   }
   await send('ready', { chapters: chapters(book.toc), layout, atBookEnd: reader.renderer?.atEnd === true })

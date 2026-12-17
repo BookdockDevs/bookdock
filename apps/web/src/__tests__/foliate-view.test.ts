@@ -187,6 +187,19 @@ describe('foliate view renderer search contract', () => {
     click(65)
     expect(content).toHaveBeenCalledTimes(2)
     expect(annotation).toHaveBeenCalledTimes(1)
+
+    overlayer.add('overlap', range, Overlayer.underline)
+    const adjacent = range.cloneRange()
+    Object.defineProperty(adjacent, 'getClientRects', { value: () => [{ ...rect, top: 46, bottom: 66 }] })
+    overlayer.add('adjacent', adjacent, Overlayer.underline)
+    for (const y of [39, 42]) {
+      annotation.mockClear()
+      click(y)
+      expect(annotation.mock.calls[0][0].detail).toMatchObject({
+        value: 'overlap',
+        hits: [{ value: 'overlap' }, { value: mark }],
+      })
+    }
     view.close()
   })
 

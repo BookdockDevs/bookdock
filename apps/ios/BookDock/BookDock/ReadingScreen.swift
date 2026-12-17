@@ -52,7 +52,11 @@ struct ReadingScreen: View {
     @State private var chapterScrollPosition: Int?
     @State private var busy = false
     @State private var draft: MarkDraft?
-    @State private var viewingIdea: ReaderMark?
+    @State private var viewingIdea: ReaderIdeaPopoverItem?
+    @State private var viewingIdeaList: IdeaListPresentation?
+    @State private var queuedIdeaHit: ReaderControls.IdeaHitEvent?
+    @State private var queuedPopoverAction: PopoverFollowUp?
+    @State private var remoteIdeas: [ReaderIdea] = []
     @State private var queuedDraft: MarkDraft?
     @State private var timerStart: Date?
     @State private var timerUptime: TimeInterval?
@@ -99,11 +103,26 @@ struct ReadingScreen: View {
         var id: String { rawValue }
     }
 
+    private struct IdeaListPresentation: Identifiable {
+        let id = UUID()
+        let items: [ReaderIdeaPopoverItem]
+    }
+
+    private enum PopoverFollowUp {
+        case draft(MarkDraft)
+        case share(ShareDraft)
+        case delete(ReaderMark)
+        case detail(ReaderIdeaPopoverItem)
+        case list([ReaderIdeaPopoverItem])
+    }
+
     private struct MarkDraft: Identifiable {
         let id = UUID()
         let anchor: ReaderAnchor?
         let existing: ReaderMark?
         var text: String
+        var popoverRect: CGRect? = nil
+        var overlappingHighlights: [ReaderControls.AnnotationHit] = []
     }
 
     private struct MediaPlayback: Identifiable {
@@ -295,9 +314,10 @@ struct ReadingScreen: View {
                         if let existingMark {
                             restyleMark(existingMark, style: style.rawValue, color: color.rawValue)
                         } else {
-                            let newID = addMark(.highlight, at: selection, style: style.rawValue, color: color.rawValue)
-                            controls.selectedMarkID = newID
-                            controls.deselectNativeSelection()
+                            do {
+                                controls.selectedMarkID = try addMark(.highlight, at: selection, style: style.rawValue, color: color.rawValue)
+                                controls.deselectNativeSelection()
+                            } catch { notice = error.localizedDescription }
                         }
                     },
                     onDelete: existingMark.map { mark in
@@ -307,11 +327,31 @@ struct ReadingScreen: View {
                         }
                     },
                     onNote: {
-                        if let existingMark, existingMark.type == .note {
-                            draft = MarkDraft(anchor: selection, existing: existingMark, text: existingMark.note ?? "")
+                        let revision = publication.content.revisionID
+                        let anchorRect = controls.selectionRect
+                        let highlightHits: [ReaderControls.AnnotationHit] = if let existingMark, existingMark.type == .highlight {
+                            [ReaderControls.AnnotationHit(
+                                id: existingMark.id,
+                                cfi: selection.cfi,
+                                text: selection.text ?? existingMark.text,
+                                rect: anchorRect,
+                                spineHref: selection.spineHref,
+                                textOffset: selection.textOffset,
+                                isFriend: false
+                            )]
                         } else {
-                            draft = MarkDraft(anchor: selection, existing: nil, text: "")
+                            []
                         }
+                        if let existingMark, existingMark.type == .note {
+                            draft = MarkDraft(anchor: selection, existing: existingMark, text: existingMark.note ?? "", popoverRect: anchorRect, overlappingHighlights: highlightHits)
+                        } else if let sameRangeNote = records.marks.first(where: {
+                            $0.type == .note && $0.navigation(in: revision) == selection.cfi
+                        }) {
+                            draft = MarkDraft(anchor: selection, existing: sameRangeNote, text: sameRangeNote.note ?? "", popoverRect: anchorRect, overlappingHighlights: highlightHits)
+                        } else {
+                            draft = MarkDraft(anchor: selection, existing: nil, text: "", popoverRect: anchorRect, overlappingHighlights: highlightHits)
+                        }
+                        controls.clearSelection()
                     },
                     onCopy: {
                         UIPasteboard.general.string = selection.text
@@ -354,6 +394,87 @@ struct ReadingScreen: View {
                 )
                 .transition(.opacity)
             }
+
+            let resolvedPopoverItems: [ReaderIdeaPopoverItem] = {
+                guard readerVisible, draft == nil, viewingIdea == nil, viewingIdeaList == nil,
+                      shareDraft == nil, panel == nil, let event = controls.activeIdeaHit else { return [] }
+                let resolved = resolvedIdeaPopoverItems(for: event)
+                return resolved.count < 4 ? resolved : []
+            }()
+            ReaderIdeaPopoverHost(
+                items: resolvedPopoverItems,
+                overlappingHighlight: controls.activeIdeaHit.flatMap(resolvedOverlappingHighlight(for:)),
+                isRemote: isRemote,
+                commands: annotationCommands,
+                server: server,
+                onFocusItem: { item in
+                    controls.setFocusedAnnotation(item?.cfi, isFriend: item.map { !$0.own } ?? false)
+                },
+                onEdit: { mark in
+                    let activeEvent = controls.activeIdeaHit
+                    let hitRect = activeEvent?.ideas.first(where: { $0.id == mark.id })?.rect ?? activeEvent?.ideas.first?.rect
+                    let highlights = activeEvent?.highlights ?? []
+                    queuedPopoverAction = .draft(MarkDraft(anchor: nil, existing: mark, text: mark.note ?? "", popoverRect: hitRect, overlappingHighlights: highlights))
+                    controls.dismissIdeaPopover()
+                },
+                onInlineSave: { mark, text, images, visibility in
+                    try editMark(mark, text: text, images: images, visibility: visibility)
+                },
+                onWriteOwnIdea: { anchor in
+                    let activeEvent = controls.activeIdeaHit
+                    let hitRect = activeEvent?.ideas.first(where: { $0.cfi == anchor.cfi })?.rect ?? activeEvent?.ideas.first?.rect
+                    let highlights = activeEvent?.highlights ?? []
+                    let revision = publication.content.revisionID
+                    let nextDraft: MarkDraft
+                    if let existing = records.marks.first(where: {
+                        $0.type == .note && $0.navigation(in: revision) == anchor.cfi
+                    }) {
+                        nextDraft = MarkDraft(anchor: anchor, existing: existing, text: existing.note ?? "", popoverRect: hitRect, overlappingHighlights: highlights)
+                    } else {
+                        nextDraft = MarkDraft(anchor: anchor, existing: nil, text: "", popoverRect: hitRect, overlappingHighlights: highlights)
+                    }
+                    queuedPopoverAction = .draft(nextDraft)
+                    controls.dismissIdeaPopover()
+                },
+                onShare: { mark in
+                    queuedPopoverAction = .share(ShareDraft(source: ReaderShareSource(
+                        title: publication.title,
+                        chapter: mark.chapter,
+                        excerpt: mark.text,
+                        note: mark.note
+                    )))
+                    controls.dismissIdeaPopover()
+                },
+                onDelete: { mark in
+                    queuedPopoverAction = .delete(mark)
+                    controls.dismissIdeaPopover()
+                },
+                onOpenDetail: { item in
+                    queuedPopoverAction = .detail(item)
+                    controls.dismissIdeaPopover()
+                },
+                onOpenAllList: { listItems in
+                    queuedPopoverAction = .list(listItems)
+                    controls.dismissIdeaPopover()
+                },
+                onSelectHighlight: { shortcut in
+                    let chapter = controls.activeIdeaHit?.chapter ?? shortcut.mark.chapter
+                    controls.dismissIdeaPopover()
+                    controls.selectedMarkID = shortcut.mark.id
+                    controls.selection = ReaderAnchor(
+                        cfi: shortcut.hit.cfi,
+                        text: shortcut.hit.text,
+                        chapter: chapter,
+                        spineHref: shortcut.hit.spineHref,
+                        textOffset: shortcut.hit.textOffset
+                    )
+                    controls.selectionRect = shortcut.hit.rect
+                },
+                onDismiss: {
+                    controls.dismissIdeaPopover()
+                    runQueuedPopoverActionIfNeeded()
+                }
+            )
 
             VStack(spacing: 0) {
                 ReaderAutoReadingProgressBar(
@@ -615,12 +736,34 @@ struct ReadingScreen: View {
 
     private var readerLifecycle: some View {
         publicationLifecycle
-        .onChange(of: controls.selectedMarkID) { _, markID in
-            guard let markID,
-                  let mark = records.marks.first(where: { $0.id == markID }),
-                  mark.type == .note else { return }
-            controls.clearSelection()
-            viewingIdea = mark
+        .onChange(of: controls.activeIdeaHit?.token) { _, _ in
+            guard let event = controls.activeIdeaHit else {
+                if queuedPopoverAction != nil {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        runQueuedPopoverActionIfNeeded()
+                    }
+                }
+                return
+            }
+            let resolved = resolvedIdeaPopoverItems(for: event)
+            if resolved.count >= 4 {
+                controls.dismissIdeaPopover()
+                viewingIdeaList = IdeaListPresentation(items: resolved)
+            }
+        }
+        .onChange(of: controls.position?.cfi) { _, _ in
+            if controls.activeIdeaHit != nil {
+                controls.dismissIdeaPopover()
+            }
+        }
+        .onChange(of: theme?.showFriendIdeas ?? true) { _, enabled in
+            if !enabled, controls.activeIdeaHit?.ideas.allSatisfy(\.isFriend) == true {
+                controls.dismissIdeaPopover()
+            }
+            showMarks()
+        }
+        .task(id: "\(publication.content.positionKey):\(publication.ideaLibraryID ?? ""):\(publication.ideaListingID ?? "")") {
+            await refreshRemoteIdeas()
         }
         .onChange(of: controls.ready) { _, ready in
             if !ready {
@@ -677,53 +820,128 @@ struct ReadingScreen: View {
         }) { presented in
             panelView(presented)
         }
-        .sheet(item: $draft) { draft in
-            ReaderIdeaEditorSheet(
-                title: draft.existing?.type.label ?? String(localized: "想法"),
-                excerpt: draft.existing?.text ?? draft.anchor?.text,
-                initialText: draft.text,
-                isNote: draft.existing == nil || draft.existing?.type == .note,
+        .sheet(item: $draft, onDismiss: {
+            if let queued = queuedIdeaHit {
+                queuedIdeaHit = nil
+                guard readerVisible, draft == nil, viewingIdea == nil, viewingIdeaList == nil else { return }
+                DispatchQueue.main.async {
+                    controls.activeIdeaHit = queued
+                }
+            }
+        }) { activeDraft in
+            ReaderIdeaComposerSheet(
+                initialText: activeDraft.text,
+                isNote: activeDraft.existing == nil || activeDraft.existing?.type == .note,
                 isRemote: isRemote,
-                initialImages: draft.existing?.images ?? [],
-                initialVisibility: draft.existing?.visibility,
+                initialImages: activeDraft.existing?.images ?? [],
+                initialVisibility: activeDraft.existing?.visibility,
                 commands: annotationCommands,
                 server: server,
                 onSave: { text, images, visibility in
-                    self.draft = nil
-                    if let mark = draft.existing {
-                        editMark(mark, text: text, images: images, visibility: visibility)
-                    } else if let anchor = draft.anchor {
-                        addMark(.note, at: anchor, note: text, images: images, visibility: visibility)
+                    let revision = publication.content.revisionID
+                    var savedHit: ReaderControls.AnnotationHit?
+                    var savedChapter: String?
+                    if let mark = activeDraft.existing {
+                        try editMark(mark, text: text, images: images, visibility: visibility)
+                        if mark.type == .note, let rect = activeDraft.popoverRect,
+                           let cfi = mark.navigation(in: revision) ?? activeDraft.anchor?.cfi {
+                            savedHit = ReaderControls.AnnotationHit(
+                                id: mark.id,
+                                cfi: cfi,
+                                text: mark.text,
+                                rect: rect,
+                                spineHref: activeDraft.anchor?.spineHref,
+                                textOffset: activeDraft.anchor?.textOffset,
+                                isFriend: false
+                            )
+                            savedChapter = mark.chapter ?? activeDraft.anchor?.chapter
+                        }
+                    } else if let anchor = activeDraft.anchor {
+                        let newID = try addMark(.note, at: anchor, note: text, images: images, visibility: visibility)
+                        if let rect = activeDraft.popoverRect {
+                            savedHit = ReaderControls.AnnotationHit(
+                                id: newID,
+                                cfi: anchor.cfi,
+                                text: anchor.text ?? "",
+                                rect: rect,
+                                spineHref: anchor.spineHref,
+                                textOffset: anchor.textOffset,
+                                isFriend: false
+                            )
+                            savedChapter = anchor.chapter
+                        }
                     }
+                    if let savedHit {
+                        queuedIdeaHit = ReaderControls.IdeaHitEvent(
+                            ideas: [savedHit],
+                            highlights: activeDraft.overlappingHighlights,
+                            chapter: savedChapter
+                        )
+                    }
+                    self.draft = nil
                 },
                 onCancel: {
+                    queuedIdeaHit = nil
                     self.draft = nil
                 }
             )
         }
-        .sheet(item: $viewingIdea) { mark in
+        .sheet(item: $viewingIdeaList) { presentation in
+            ReaderIdeaListSheet(
+                items: presentation.items,
+                commands: annotationCommands,
+                server: server,
+                onSelectDetail: { item in
+                    viewingIdeaList = nil
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(220))
+                        viewingIdea = item
+                    }
+                },
+                onWriteOwnIdea: { anchor in
+                    viewingIdeaList = nil
+                    let revision = publication.content.revisionID
+                    let nextDraft: MarkDraft
+                    if let existing = records.marks.first(where: {
+                        $0.type == .note && $0.navigation(in: revision) == anchor.cfi
+                    }) {
+                        nextDraft = MarkDraft(anchor: anchor, existing: existing, text: existing.note ?? "")
+                    } else {
+                        nextDraft = MarkDraft(anchor: anchor, existing: nil, text: "")
+                    }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(220))
+                        draft = nextDraft
+                    }
+                },
+                onClose: {
+                    viewingIdeaList = nil
+                }
+            )
+        }
+        .sheet(item: $viewingIdea) { item in
             NavigationStack {
                 DiscussionDetailView(
-                    target: isRemote ? .idea(id: mark.id, revisionID: publication.content.revisionID) : .localIdea(mark),
+                    target: isRemote ? .idea(id: item.mark.id, revisionID: publication.content.revisionID) : .localIdea(item.mark),
                     server: isRemote ? server : nil,
                     annotationCommands: annotationCommands,
-                    onEditIdea: {
+                    onEditIdea: item.own ? {
                         viewingIdea = nil
-                        draft = MarkDraft(anchor: nil, existing: mark, text: mark.note ?? "")
-                    },
+                        draft = MarkDraft(anchor: nil, existing: item.mark, text: item.mark.note ?? "")
+                    } : nil,
                     onShareIdea: {
                         viewingIdea = nil
                         shareDraft = ShareDraft(source: ReaderShareSource(
                             title: publication.title,
-                            chapter: mark.chapter,
-                            excerpt: mark.text,
-                            note: mark.note
+                            chapter: item.mark.chapter,
+                            excerpt: item.mark.text,
+                            note: item.mark.note
                         ))
                     },
-                    onDeleteIdea: {
+                    onDeleteIdea: item.own ? {
                         viewingIdea = nil
-                        requestDelete(mark)
-                    }
+                        requestDelete(item.mark)
+                    } : nil
                 )
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
@@ -732,7 +950,7 @@ struct ReadingScreen: View {
                         } label: {
                             Image(systemName: "xmark")
                         }
-                        .accessibilityLabel(String(localized: "关闭"))
+                        .accessibilityLabel(bookDockText("关闭"))
                     }
                 }
             }
@@ -1519,8 +1737,106 @@ struct ReadingScreen: View {
         selectSearchMatch(controls.matches[(index + offset + count) % count])
     }
 
+    private var visibleFriendIdeas: [ReaderIdea] {
+        guard isRemote, theme?.showFriendIdeas ?? true else { return [] }
+        return remoteIdeas.filter { !$0.own && $0.locationAvailable }
+    }
+
+    private func refreshRemoteIdeas() async {
+        guard isRemote, let server else { return }
+        var libraryID = publication.ideaLibraryID
+        var listingID = publication.ideaListingID
+        if (libraryID == nil || listingID == nil),
+           case let .server(_, _, bookID, _) = publication.content,
+           let detail = try? await server.detail(for: bookID) {
+            libraryID = libraryID ?? detail.ideaLibraryID
+            listingID = listingID ?? detail.ideaListingID
+        }
+        guard let libraryID, let listingID, !Task.isCancelled else { return }
+        if let fetched = try? await server.readerIdeas(for: publication.content, libraryID: libraryID, listingID: listingID),
+           !Task.isCancelled {
+            remoteIdeas = fetched
+            showMarks()
+        }
+    }
+
+    private func resolvedIdeaPopoverItems(for event: ReaderControls.IdeaHitEvent) -> [ReaderIdeaPopoverItem] {
+        let remoteByID = Dictionary(uniqueKeysWithValues: remoteIdeas.map { ($0.annotation.id, $0) })
+        let ownByID = Dictionary(uniqueKeysWithValues: records.marks.filter { $0.type == .note }.map { ($0.id, $0) })
+        let showFriends = theme?.showFriendIdeas ?? true
+        return event.ideas.compactMap { hit in
+            let anchor = ReaderAnchor(
+                cfi: hit.cfi,
+                text: hit.text,
+                chapter: event.chapter,
+                spineHref: hit.spineHref,
+                textOffset: hit.textOffset
+            )
+            if let ownMark = ownByID[hit.id] {
+                let remoteMeta = remoteByID[hit.id]
+                let likes = remoteMeta?.likeCount ?? 0
+                let comments = remoteMeta?.commentCount ?? 0
+                let shared = ownMark.visibility == .shared || likes > 0 || comments > 0
+                return ReaderIdeaPopoverItem(
+                    id: ownMark.id,
+                    mark: ownMark,
+                    cfi: hit.cfi,
+                    rect: hit.rect,
+                    own: true,
+                    authorName: nil,
+                    likeCount: likes,
+                    commentCount: comments,
+                    isShared: shared,
+                    anchor: anchor
+                )
+            }
+            if showFriends, let friendIdea = remoteByID[hit.id], !friendIdea.own {
+                return ReaderIdeaPopoverItem(
+                    id: friendIdea.annotation.id,
+                    mark: friendIdea.annotation,
+                    cfi: hit.cfi,
+                    rect: hit.rect,
+                    own: false,
+                    authorName: friendIdea.author.name,
+                    likeCount: friendIdea.likeCount,
+                    commentCount: friendIdea.commentCount,
+                    isShared: true,
+                    anchor: anchor
+                )
+            }
+            return nil
+        }
+    }
+
+    private func runQueuedPopoverActionIfNeeded() {
+        guard let action = queuedPopoverAction else { return }
+        queuedPopoverAction = nil
+        guard readerVisible else { return }
+        switch action {
+        case let .draft(nextDraft):
+            draft = nextDraft
+        case let .share(nextShare):
+            shareDraft = nextShare
+        case let .delete(mark):
+            requestDelete(mark)
+        case let .detail(item):
+            viewingIdea = item
+        case let .list(items):
+            viewingIdeaList = IdeaListPresentation(items: items)
+        }
+    }
+
+    private func resolvedOverlappingHighlight(for event: ReaderControls.IdeaHitEvent) -> ReaderIdeaPopoverHighlightShortcut? {
+        for hit in event.highlights {
+            if let mark = records.marks.first(where: { $0.id == hit.id && $0.type == .highlight }) {
+                return ReaderIdeaPopoverHighlightShortcut(mark: mark, hit: hit)
+            }
+        }
+        return nil
+    }
+
     private func showMarks() {
-        controls.showMarks(records.marks, revision: publication.content.revisionID)
+        controls.showMarks(records.marks, friendIdeas: visibleFriendIdeas, revision: publication.content.revisionID)
     }
 
     private func toggleBookmark() {
@@ -1543,19 +1859,16 @@ struct ReadingScreen: View {
     @discardableResult
     func addMark(_ type: ReaderMarkType, at anchor: ReaderAnchor, note: String? = nil, style: String? = nil,
                  color: String? = nil, images: [ReaderContentImage]? = nil,
-                 visibility: ReaderVisibility? = nil) -> String {
+                 visibility: ReaderVisibility? = nil) throws -> String {
         let markID = UUID().uuidString
-        run {
-            let resolvedStyle = style ?? (type == .highlight ? "highlight" : "underline")
-            let resolvedColor = color ?? "yellow"
-            let initial = ReaderMark(id: markID, type: type, cfiRange: anchor.cfi,
-                cfiAnchor: nil, text: anchor.text ?? "", note: note,
-                chapter: anchor.chapter, style: resolvedStyle,
-                color: resolvedColor, revisionId: publication.content.revisionID, locationAvailable: true,
-                visibility: isRemote && type == .note ? visibility : nil)
-            try annotationCommands.saveMark(initial, creating: true, images: images)
-            try refreshAnnotations()
-        }
+        let resolvedStyle = style ?? (type == .highlight ? "highlight" : "underline")
+        let resolvedColor = color ?? "yellow"
+        let initial = ReaderMark(id: markID, type: type, cfiRange: anchor.cfi,
+            cfiAnchor: nil, text: anchor.text ?? "", note: note,
+            chapter: anchor.chapter, style: resolvedStyle,
+            color: resolvedColor, revisionId: publication.content.revisionID, locationAvailable: true,
+            visibility: isRemote && type == .note ? visibility : nil)
+        try persistMark(initial, creating: true, images: images)
         return markID
     }
 
@@ -1570,16 +1883,21 @@ struct ReadingScreen: View {
     }
 
     func editMark(_ mark: ReaderMark, text: String, images: [ReaderContentImage]? = nil,
-                  visibility: ReaderVisibility? = nil) {
-        run {
-            var edited = mark
-            if mark.type == .note {
-                edited.note = text
-                if isRemote { edited.visibility = visibility ?? edited.visibility }
-            } else { edited.text = text }
-            try annotationCommands.saveMark(edited, creating: false, images: images)
-            try refreshAnnotations()
-        }
+                  visibility: ReaderVisibility? = nil) throws {
+        var edited = mark
+        if mark.type == .note {
+            edited.note = text
+            if isRemote { edited.visibility = visibility ?? edited.visibility }
+        } else { edited.text = text }
+        try persistMark(edited, creating: false, images: images)
+    }
+
+    private func persistMark(_ mark: ReaderMark, creating: Bool, images: [ReaderContentImage]?) throws {
+        guard !busy, readerVisible else { throw ReaderServiceError.busy }
+        try annotationCommands.saveMark(mark, creating: creating, images: images)
+        // A refresh failure must not prompt a second write of an already saved mark.
+        do { try refreshAnnotations() }
+        catch { notice = error.localizedDescription }
     }
 
     private func requestDelete(_ mark: ReaderMark) {
