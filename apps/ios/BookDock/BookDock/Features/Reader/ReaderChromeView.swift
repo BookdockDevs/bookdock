@@ -239,7 +239,8 @@ struct ReaderHistoryPill: View {
 struct ReaderBottomBar: View {
     let canOpenContents: Bool
     let onContents: () -> Void
-    let onRecords: () -> Void
+    let onNotes: () -> Void
+    let onData: () -> Void
     let onAppearance: () -> Void
     var onAI: (() -> Void)? = nil
     var searchPosition: String? = nil
@@ -258,7 +259,14 @@ struct ReaderBottomBar: View {
                 systemImage: "highlighter",
                 label: bookDockText("笔记"),
                 disabled: false,
-                action: onRecords
+                action: onNotes
+            )
+
+            tabButton(
+                systemImage: "chart.bar",
+                label: bookDockText("数据"),
+                disabled: false,
+                action: onData
             )
 
             if let onAI {
@@ -893,7 +901,8 @@ private struct SquigglyLineShape: Shape {
             ReaderBottomBar(
                 canOpenContents: true,
                 onContents: {},
-                onRecords: {},
+                onNotes: {},
+                onData: {},
                 onAppearance: {},
                 onAI: {}
             )

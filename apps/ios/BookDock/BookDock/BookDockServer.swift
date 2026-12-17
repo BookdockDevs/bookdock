@@ -563,6 +563,7 @@ final class BookDockServer {
             let totalSeconds: Int
             let readingDays: Int
             let daily: [ReadingDailyItem]
+            let hourly: [ReadingHourlyItem]
             let remainingSeconds: Double?
             let wordsPerMinute: Double?
             let totalWordsRead: Int?
@@ -570,7 +571,7 @@ final class BookDockServer {
             let referenceDurationSeconds: Int
 
             private enum CodingKeys: String, CodingKey {
-                case totalSeconds, readingDays, daily, remainingSeconds, wordsPerMinute, totalWordsRead, wordState, referenceDurationSeconds
+                case totalSeconds, readingDays, daily, hourly, remainingSeconds, wordsPerMinute, totalWordsRead, wordState, referenceDurationSeconds
             }
 
             init(from decoder: Decoder) throws {
@@ -578,6 +579,7 @@ final class BookDockServer {
                 totalSeconds = try c.decodeRoundedInt(forKey: .totalSeconds)
                 readingDays = try c.decode(Int.self, forKey: .readingDays)
                 daily = try c.decode([ReadingDailyItem].self, forKey: .daily)
+                hourly = try c.decodeIfPresent([ReadingHourlyItem].self, forKey: .hourly) ?? []
                 remainingSeconds = try c.decodeIfPresent(Double.self, forKey: .remainingSeconds)
                 wordsPerMinute = try c.decodeIfPresent(Double.self, forKey: .wordsPerMinute)
                 totalWordsRead = try c.decodeIfPresent(Int.self, forKey: .totalWordsRead)
@@ -593,7 +595,7 @@ final class BookDockServer {
         let stats: Stats
         let sessions: SessionsPage
     }
-    struct ServerArchiveBook: Decodable, Identifiable, Hashable {
+    struct ServerArchiveBook: Codable, Identifiable, Hashable {
         let bookVersionId: String
         let title: String?
         let author: String?
@@ -694,6 +696,7 @@ final class BookDockServer {
         let chapterHref: String?
         let importChapterIndex: Int?
         let importLocator: String?
+        let visibility: ReaderVisibility?
     }
     struct UploadResult: Decodable {
         struct Corresponding: Decodable { let id: String; let title: String }
@@ -1005,6 +1008,10 @@ final class BookDockServer {
     private let aiStatusCache = SessionReadCache<InstanceAIStatus>(maxAge: .seconds(30))
     private let aiProvidersCache = SessionReadCache<[InstanceReaderServiceProvider]>(maxAge: .seconds(300))
     private let notificationsCache = SessionReadCache<InteractionPage<ReaderNotification>>(maxAge: .seconds(30))
+    private let bookDetailCache = KeyedSessionCache<String, ServerBookDetail>(maxAge: .seconds(60), limit: 32)
+    private let sharedWorkCache = KeyedSessionCache<String, CatalogPage.Work>(maxAge: .seconds(60), limit: 32)
+    private let reviewContextCache = KeyedSessionCache<String, InstanceReviewContext>(maxAge: .seconds(60), limit: 32)
+    private var sharedOpeningGrants: [String: (revision: String, expiresAt: ContinuousClock.Instant)] = [:]
     private var readerEntryProgress: (key: String, cache: SessionReadCache<ReaderProgress?>)?
     private var warmedReaderOpening: (book: String, revision: String?, cache: SessionReadCache<ReaderOpening?>)?
     private var readerOpeningUnavailableUntil: ContinuousClock.Instant?
@@ -1540,9 +1547,13 @@ final class BookDockServer {
         warmedReaderOpening?.cache.invalidate(discard: true)
         warmedReaderOpening = (book.id, cachedRevision, warmed)
         do {
-            if try await sessionRead(warmed, force: false, fetch: {
+            if let opening = try await sessionRead(warmed, force: false, fetch: {
                 try await self.fetchReaderOpening(book.id, cachedRevision: cachedRevision, metadataOnly: false, priority: .background)
-            }) == nil {
+            }) {
+                if let rev = opening.book.revisionId {
+                    recordSharedOpeningGrant(bookID: opening.book.id, revision: rev)
+                }
+            } else {
                 await prefetchReaderProgress(for: book)
             }
         } catch {}
@@ -2522,6 +2533,103 @@ extension BookDockServer {
     @MainActor var cachedAIStatus: InstanceAIStatus? { account == nil ? nil : aiStatusCache.value }
     @MainActor var cachedNotifications: InteractionPage<ReaderNotification>? { account == nil ? nil : notificationsCache.value }
 
+    @MainActor func cachedBookDetail(for bookID: String) -> ServerBookDetail? {
+        account == nil ? nil : bookDetailCache.cachedValue(for: bookID)
+    }
+
+    @MainActor func cachedBookDetail(for bookID: String, force: Bool = false) async throws -> ServerBookDetail {
+        try await keyedSessionRead(bookDetailCache, key: bookID, force: force) {
+            try await self.bookDetail(for: bookID)
+        }
+    }
+
+    @MainActor func invalidateBookDetailCache(for bookID: String? = nil, discard: Bool = false) {
+        if let bookID {
+            bookDetailCache.invalidate(for: bookID, discard: discard)
+        } else {
+            bookDetailCache.invalidateAll(discard: discard)
+        }
+    }
+
+    @MainActor func cachedSharedWork(libraryID: String, workID: String) -> CatalogPage.Work? {
+        account == nil ? nil : sharedWorkCache.cachedValue(for: "\(libraryID):\(workID)")
+    }
+
+    @MainActor func cachedSharedWork(libraryID: String, workID: String, force: Bool = false) async throws -> CatalogPage.Work {
+        try await keyedSessionRead(sharedWorkCache, key: "\(libraryID):\(workID)", force: force) {
+            try await self.sharedWork(libraryID: libraryID, workID: workID)
+        }
+    }
+
+    @MainActor func storeSharedWorkCache(_ work: CatalogPage.Work, libraryID: String) {
+        guard account != nil else { return }
+        sharedWorkCache.store(work, for: "\(libraryID):\(work.id)")
+    }
+
+    @MainActor func invalidateSharedWorkCache(libraryID: String, workID: String, discard: Bool = false) {
+        sharedWorkCache.invalidate(for: "\(libraryID):\(workID)", discard: discard)
+    }
+
+    @MainActor func cachedReviewContext(bookVersionID: String) -> InstanceReviewContext? {
+        account == nil ? nil : reviewContextCache.cachedValue(for: "book:\(bookVersionID)")
+    }
+
+    @MainActor func cachedReviewContext(libraryID: String, libraryBookID: String) -> InstanceReviewContext? {
+        account == nil ? nil : reviewContextCache.cachedValue(for: "work:\(libraryID):\(libraryBookID)")
+    }
+
+    @MainActor func cachedReviewContext(bookVersionID: String, force: Bool = false) async throws -> InstanceReviewContext {
+        try await keyedSessionRead(reviewContextCache, key: "book:\(bookVersionID)", force: force) {
+            try await self.reviewContext(bookVersionID: bookVersionID)
+        }
+    }
+
+    @MainActor func cachedReviewContext(libraryID: String, libraryBookID: String, force: Bool = false) async throws -> InstanceReviewContext {
+        try await keyedSessionRead(reviewContextCache, key: "work:\(libraryID):\(libraryBookID)", force: force) {
+            try await self.reviewContext(libraryID: libraryID, libraryBookID: libraryBookID)
+        }
+    }
+
+    @MainActor func invalidateReviewContextCache(discard: Bool = false) {
+        reviewContextCache.invalidateAll(discard: discard)
+    }
+
+    @MainActor func recordSharedOpeningGrant(bookID: String, revision: String, ttl: Duration = .seconds(300)) {
+        guard account != nil, !revision.isEmpty else { return }
+        sharedOpeningGrants[bookID] = (revision, ContinuousClock.now + ttl)
+    }
+
+    @MainActor func hasFreshSharedOpeningGrant(bookID: String, revision: String?) -> Bool {
+        guard account != nil, let revision, !revision.isEmpty,
+              let grant = sharedOpeningGrants[bookID] else { return false }
+        if grant.expiresAt <= .now {
+            sharedOpeningGrants.removeValue(forKey: bookID)
+            return false
+        }
+        return grant.revision == revision
+    }
+
+    @MainActor func clearSharedOpeningGrant(bookID: String) {
+        sharedOpeningGrants.removeValue(forKey: bookID)
+    }
+
+    @MainActor
+    private func keyedSessionRead<Key: Hashable, Value>(
+        _ cache: KeyedSessionCache<Key, Value>,
+        key: Key,
+        force: Bool,
+        fetch: @escaping @MainActor () async throws -> Value
+    ) async throws -> Value {
+        guard let account else { throw ServerError.status(401) }
+        let result = try await cache.read(for: key, force: force) {
+            let result = try await fetch()
+            guard self.account == account else { throw CancellationError() }
+            return result
+        }
+        guard self.account == account, !Task.isCancelled else { throw CancellationError() }
+        return result
+    }
+
     @MainActor
     func aiConfiguration(force: Bool = false) async throws -> InstanceAIConfiguration {
         try await sessionRead(aiConfigCache, force: force) { try await self.get(["ai", "config"]) }
@@ -2561,6 +2669,10 @@ extension BookDockServer {
         invalidateAIReads(discard: true)
         aiProvidersCache.invalidate(discard: true)
         invalidateNotificationInbox()
+        bookDetailCache.invalidateAll(discard: true)
+        sharedWorkCache.invalidateAll(discard: true)
+        reviewContextCache.invalidateAll(discard: true)
+        sharedOpeningGrants.removeAll()
         readerEntryProgress?.cache.invalidate(discard: true)
         readerEntryProgress = nil
         warmedReaderOpening?.cache.invalidate(discard: true)

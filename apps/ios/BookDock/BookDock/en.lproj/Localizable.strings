@@ -436,6 +436,8 @@
 "书籍档案" = "Book Archive";
 "自定义模块" = "Customize Modules";
 "当前离线，仅显示本机阅读记录" = "Offline — showing device reading records only";
+"当前离线，显示上次缓存与本机记录" = "Offline — showing cached archive and device records";
+"正在加载" = "Loading";
 "今日 %@" = "Today %@";
 "连续 %lld 天" = "%lld-day streak";
 "书籍" = "Books";
@@ -510,9 +512,11 @@
 "%lld 条笔记" = "%lld notes";
 "0分钟" = "0m";
 "< 1分钟" = "< 1m";
+"%lld秒" = "%llds";
 "%lld分钟" = "%lldm";
 "%lld小时" = "%lldh";
 "%lld小时%lld分" = "%lldh %lldm";
+"%lld 次" = "%lld sessions";
 "分" = "m";
 "本周总计" = "This Week";
 "本月总计" = "This Month";
@@ -573,6 +577,7 @@
 "输入书签名称" = "Enter bookmark title";
 "编辑想法" = "Edit Idea";
 "编辑书签" = "Edit Bookmark";
+"重命名书签" = "Rename Bookmark";
 "日期" = "Date";
 "小时" = "Hours";
 "分钟" = "Minutes";

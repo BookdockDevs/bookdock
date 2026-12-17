@@ -232,7 +232,13 @@ struct LibraryView: View {
     private var libraryContent: some View {
         Group {
             if model.visibleBooks.isEmpty {
-                emptyView
+                if model.refreshing && !model.hasActiveFilters {
+                    DelayedLoadingView(active: true) {
+                        libraryLoadingPlaceholder
+                    }
+                } else {
+                    emptyView
+                }
             } else if model.viewMode.isGrid {
                 gridContent
             } else {
@@ -301,10 +307,6 @@ struct LibraryView: View {
             }
 
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if model.refreshing && !model.visibleBooks.isEmpty {
-                    ProgressView()
-                        .controlSize(.small)
-                }
                 filterMenu
                     .disabled(model.visibleBooks.isEmpty && !model.hasActiveFilters)
                 if !model.viewingRecentlyDeleted {
@@ -520,6 +522,55 @@ struct LibraryView: View {
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity)
             .padding(.bottom, 16)
+    }
+
+    private var libraryLoadingPlaceholder: some View {
+        ScrollView {
+            if model.viewMode.isGrid {
+                LazyVGrid(columns: gridColumns, spacing: model.viewMode == .grid3 ? 16 : 20) {
+                    ForEach(0..<(model.viewMode == .grid3 ? 9 : 6), id: \.self) { _ in
+                        VStack(alignment: .leading, spacing: 8) {
+                            SkeletonBlock(height: model.viewMode == .grid3 ? 148 : 186, cornerRadius: 10)
+                            Text("书籍标题占位文本")
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                            Text("作者名称")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+            } else {
+                VStack(spacing: 12) {
+                    ForEach(0..<6, id: \.self) { _ in
+                        HStack(spacing: 12) {
+                            SkeletonBlock(width: 52, height: 74, cornerRadius: 8)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("书籍标题占位文本名称")
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                Text("作者名称占位")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Text("EPUB · 42%")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            Spacer()
+                        }
+                        .padding(12)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+            }
+        }
+        .skeletonPlaceholder()
     }
 
     @ViewBuilder

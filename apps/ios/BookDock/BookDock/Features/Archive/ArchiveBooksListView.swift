@@ -22,6 +22,9 @@ struct ArchiveBooksListView: View {
         self.model = model
         self.isPreview = isPreview
         _query = State(initialValue: ArchiveBookQuery(scope: scope))
+        if !isPreview && !scope.isBounded && !model.archiveBooks.isEmpty {
+            _entries = State(initialValue: model.archiveBooks)
+        }
     }
 
     private var request: Request {
@@ -39,7 +42,11 @@ struct ArchiveBooksListView: View {
                     (query.trimmedSearch.isEmpty || $0.title.localizedCaseInsensitiveContains(query.trimmedSearch))
             }.sorted(by: query.precedes)
         }
-        return loadedRequest == request ? entries : []
+        return entries
+    }
+
+    private var isInitialLoading: Bool {
+        !isPreview && loadedRequest == nil && entries.isEmpty
     }
 
     var body: some View {
@@ -53,8 +60,16 @@ struct ArchiveBooksListView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-                if !isPreview && loadedRequest != activeRequest {
-                    ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
+                if isInitialLoading {
+                    DelayedLoadingView(active: true) {
+                        VStack(spacing: 0) {
+                            ForEach(0..<6, id: \.self) { index in
+                                ArchiveBookRowPlaceholder()
+                                if index < 5 { Divider().padding(.leading, 62) }
+                            }
+                        }
+                        .skeletonPlaceholder()
+                    }
                 } else {
                     if let errorMessage {
                         VStack(alignment: .leading, spacing: 8) {

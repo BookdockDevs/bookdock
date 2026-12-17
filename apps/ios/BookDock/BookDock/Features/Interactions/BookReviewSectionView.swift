@@ -22,7 +22,13 @@ struct BookReviewSectionView: View {
         self.book = book
         self.server = server
         self.previewContext = previewContext
-        _serverContext = State(initialValue: previewContext)
+        if let previewContext {
+            _serverContext = State(initialValue: previewContext)
+        } else if let serverBook = book.serverBook, let server {
+            _serverContext = State(initialValue: server.cachedReviewContext(bookVersionID: serverBook.id))
+        } else {
+            _serverContext = State(initialValue: nil)
+        }
     }
 
     private enum EditorTarget: Identifiable {
@@ -68,7 +74,8 @@ struct BookReviewSectionView: View {
                     existing: existing,
                     server: activeServer
                 )) {
-                    await reload()
+                    activeServer.invalidateReviewContextCache()
+                    await reload(force: true)
                 }
             }
         }
@@ -168,7 +175,7 @@ struct BookReviewSectionView: View {
 
     @ViewBuilder
     private var serverSectionContent: some View {
-        let context = serverContext
+        let context = previewContext ?? serverContext ?? book.serverBook.flatMap { server?.cachedReviewContext(bookVersionID: $0.id) }
         let summary = context?.summary
         let own = context?.own
         let others = context.map { ctx in
@@ -198,15 +205,12 @@ struct BookReviewSectionView: View {
 
                 Spacer()
 
-                if loading {
-                    ProgressView()
-                        .controlSize(.small)
-                } else if let context,
-                          let server,
-                          server.account != nil,
-                          context.composer.eligible,
-                          let versionID = context.composer.bookVersionId,
-                          own == nil {
+                if let context,
+                   let server,
+                   server.account != nil,
+                   context.composer.eligible,
+                   let versionID = context.composer.bookVersionId,
+                   own == nil {
                     Button(bookDockText("写书评")) {
                         editorMode = .server(versionID, context.composer, nil, server)
                     }
@@ -216,20 +220,50 @@ struct BookReviewSectionView: View {
                 }
             }
 
-            if let own, let context {
-                serverReviewCard(own, composer: context.composer)
-            }
-
-            if !others.isEmpty, let context {
-                ForEach(others) { item in
-                    serverReviewCard(item, composer: context.composer)
+            if context == nil && loading {
+                DelayedLoadingView(active: true) {
+                    reviewCardPlaceholder
                 }
-            } else if own == nil && !loading {
-                Text(bookDockText("还没有书评"))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+            } else {
+                if let own, let context {
+                    serverReviewCard(own, composer: context.composer)
+                }
+
+                if !others.isEmpty, let context {
+                    ForEach(others) { item in
+                        serverReviewCard(item, composer: context.composer)
+                    }
+                } else if own == nil && !loading {
+                    Text(bookDockText("还没有书评"))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
+    }
+
+    private var reviewCardPlaceholder: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(Color(.tertiarySystemFill))
+                    .frame(width: 24, height: 24)
+                Text("读者昵称")
+                    .font(.caption.weight(.medium))
+                Spacer()
+                Text("4.5")
+                    .font(.caption)
+            }
+            Text("书评标题占位文案")
+                .font(.subheadline.weight(.semibold))
+            Text("这里是一段书评正文占位内容，用于在首次加载书评列表时保持柔和的骨架占位效果。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        }
+        .padding(14)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .skeletonPlaceholder()
     }
 
     private func serverReviewCard(_ review: InstanceReview, composer: InstanceReviewContext.Composer) -> some View {
@@ -359,7 +393,7 @@ struct BookReviewSectionView: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    private func reload() async {
+    private func reload(force: Bool = false) async {
         errorMessage = nil
         if let deviceBook = book.deviceBook {
             deviceReview = try? DeviceReadingRecords(content: deviceBook.content).review()
@@ -372,7 +406,7 @@ struct BookReviewSectionView: View {
         loading = true
         defer { loading = false }
         do {
-            serverContext = try await server.reviewContext(bookVersionID: serverBook.id)
+            serverContext = try await server.cachedReviewContext(bookVersionID: serverBook.id, force: force)
         } catch {
             errorMessage = BookDockServer.userFacingMessage(for: error)
         }
@@ -393,7 +427,8 @@ struct BookReviewSectionView: View {
         Task { @MainActor in
             do {
                 try await server.deleteReview(review.id)
-                await reload()
+                server.invalidateReviewContextCache()
+                await reload(force: true)
             } catch {
                 errorMessage = BookDockServer.userFacingMessage(for: error)
             }
@@ -405,7 +440,8 @@ struct BookReviewSectionView: View {
         Task { @MainActor in
             do {
                 try await server.setLiked(!review.liked, in: .review(review.id))
-                await reload()
+                server.invalidateReviewContextCache()
+                await reload(force: true)
             } catch {
                 errorMessage = BookDockServer.userFacingMessage(for: error)
             }

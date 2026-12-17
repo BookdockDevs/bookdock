@@ -51,10 +51,13 @@ struct ArchiveView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     if model.archiveOfflineFallback {
+                        let hasCachedServer = model.archiveHasSnapshot && (!model.serverArchiveBooks.isEmpty || !model.serverRecentBooks.isEmpty)
                         HStack(spacing: 8) {
                             Image(systemName: "wifi.slash")
                                 .font(.caption)
-                            Text(bookDockText("当前离线，仅显示本机阅读记录"))
+                            Text(hasCachedServer
+                                 ? bookDockText("当前离线，显示上次缓存与本机记录")
+                                 : bookDockText("当前离线，仅显示本机阅读记录"))
                                 .font(.caption)
                         }
                         .foregroundStyle(.secondary)
@@ -155,6 +158,10 @@ struct ArchiveView: View {
         }
     }
 
+    private var isInitialArchiveLoading: Bool {
+        !isPreview && model.isConnected && !model.archiveHasSnapshot && model.archiveRefreshing
+    }
+
     private var summarySection: some View {
         let weekSeconds: Int = {
             if let summaryWeek = model.readingSummary?.weekSeconds { return summaryWeek }
@@ -228,11 +235,13 @@ struct ArchiveView: View {
                             ArchiveDurationHeroText(seconds: weekSeconds, numberSize: 30, unitSize: 14)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
+                                .contentTransition(.numericText())
 
                             Text(subtitleText)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                                .contentTransition(.numericText())
                         }
 
                         Spacer(minLength: 4)
@@ -261,6 +270,7 @@ struct ArchiveView: View {
                 .padding(16)
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .skeletonPlaceholder(active: isInitialArchiveLoading && weekSeconds == 0 && totalSeconds == 0)
             }
             .buttonStyle(.plain)
         }
@@ -327,11 +337,10 @@ struct ArchiveView: View {
             }
 
             if previewEntries.isEmpty {
-                if model.archiveRefreshing && model.isConnected {
-                    Color.clear
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 88)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                if isInitialArchiveLoading {
+                    DelayedLoadingView(active: true) {
+                        archiveBooksPlaceholderCard(count: 3)
+                    }
                 } else {
                     VStack(spacing: 8) {
                         Text(bookDockText("暂无阅读记录"))
@@ -368,6 +377,44 @@ struct ArchiveView: View {
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
         }
+    }
+
+    private func archiveBooksPlaceholderCard(count: Int) -> some View {
+        VStack(spacing: 0) {
+            ForEach(0..<count, id: \.self) { index in
+                ArchiveBookRowPlaceholder()
+                if index < count - 1 {
+                    Divider()
+                        .padding(.leading, 62)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 4)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .skeletonPlaceholder()
+    }
+}
+
+struct ArchiveBookRowPlaceholder: View {
+    var body: some View {
+        HStack(spacing: 12) {
+            SkeletonBlock(width: 40, height: 56, cornerRadius: 6)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("百年孤独与阅读记录占位标题")
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                Text("12 条笔记 · 3 小时 20 分钟")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Text("3天前")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 10)
     }
 }
 

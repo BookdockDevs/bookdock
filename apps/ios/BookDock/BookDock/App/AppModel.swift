@@ -282,8 +282,71 @@ struct ArchiveMarkItem: Identifiable, Hashable {
     var chapterHref: String? = nil
     var importChapterIndex: Int? = nil
     var importLocator: String? = nil
+    var visibility: ReaderVisibility? = nil
 
     var bookmarkText: BookmarkText { BookmarkText(text: text, contextText: contextText, chapter: chapter) }
+
+    init(
+        id: String,
+        type: ReaderMarkType,
+        text: String,
+        note: String?,
+        chapter: String?,
+        color: String,
+        createdAt: Int?,
+        style: String = "highlight",
+        cfiRange: String? = nil,
+        cfiAnchor: String? = nil,
+        revisionID: String? = nil,
+        locationAvailable: Bool? = nil,
+        images: [ReaderContentImage]? = nil,
+        contextText: String? = nil,
+        chapterHref: String? = nil,
+        importChapterIndex: Int? = nil,
+        importLocator: String? = nil,
+        visibility: ReaderVisibility? = nil
+    ) {
+        self.id = id
+        self.type = type
+        self.text = text
+        self.note = note
+        self.chapter = chapter
+        self.color = color
+        self.createdAt = createdAt
+        self.style = style
+        self.cfiRange = cfiRange
+        self.cfiAnchor = cfiAnchor
+        self.revisionID = revisionID
+        self.locationAvailable = locationAvailable
+        self.images = images
+        self.contextText = contextText
+        self.chapterHref = chapterHref
+        self.importChapterIndex = importChapterIndex
+        self.importLocator = importLocator
+        self.visibility = visibility
+    }
+
+    init(from mark: ReaderMark) {
+        self.init(
+            id: mark.id,
+            type: mark.type,
+            text: mark.text,
+            note: mark.note,
+            chapter: mark.chapter,
+            color: mark.color,
+            createdAt: mark.createdAt ?? mark.updatedAt,
+            style: mark.style,
+            cfiRange: mark.cfiRange,
+            cfiAnchor: mark.cfiAnchor,
+            revisionID: mark.revisionId,
+            locationAvailable: mark.locationAvailable,
+            images: mark.images,
+            contextText: mark.contextText,
+            chapterHref: mark.chapterHref,
+            importChapterIndex: mark.importChapterIndex,
+            visibility: mark.visibility
+        )
+    }
 
     var asReaderMark: ReaderMark {
         ReaderMark(
@@ -300,6 +363,7 @@ struct ArchiveMarkItem: Identifiable, Hashable {
             locationAvailable: locationAvailable,
             createdAt: createdAt,
             updatedAt: createdAt,
+            visibility: visibility,
             images: images,
             contextText: contextText,
             chapterHref: chapterHref,
@@ -325,6 +389,7 @@ struct ArchiveBookDetailData {
     let totalSeconds: Int
     let readingDays: Int
     var daily: [BookDockServer.ReadingDailyItem] = []
+    var hourly: [BookDockServer.ReadingHourlyItem] = []
     var completions: [ArchiveCompletionItem] = []
     var sourceAvailable: Bool = true
     var nextSessionCursor: String? = nil
@@ -397,8 +462,12 @@ final class AppModel {
     private var archiveRemoteDaily: [BookDockServer.ReadingDailyItem] = []
     private var archiveRefreshID: UUID?
     private(set) var archiveRefreshing = false
+    private(set) var archiveHasSnapshot = false
     private(set) var archiveOfflineFallback = false
     private(set) var archiveRevision = 0
+    private let archiveStatsCache = KeyedSessionCache<String, ArchiveStatsSnapshot>(maxAge: .seconds(60), limit: 12)
+    private let archiveBookDetailCache = KeyedSessionCache<String, ArchiveBookDetailData>(maxAge: .seconds(60), limit: 24)
+    private let archiveChaptersCache = KeyedSessionCache<String, [ArchiveChapter]>(maxAge: .seconds(300), limit: 24)
     private(set) var recentlyDeleted: [LibraryBookItem] = []
     private(set) var incomingBooks: [IncomingBookImport] = []
     var pendingImport: IncomingBookImport? {
@@ -1367,6 +1436,8 @@ final class AppModel {
             if archiveRefreshID == requestID {
                 archiveRefreshing = false
                 archiveRevision += 1
+                archiveStatsCache.invalidateAll(discard: false)
+                archiveBookDetailCache.invalidateAll(discard: false)
             }
         }
         try? refreshReadingSummary()
@@ -1374,6 +1445,7 @@ final class AppModel {
         let localDaily = localDailyReading(from: weekRange.from, to: weekRange.to)
         guard let connection = server else {
             recentDailyReading = localDaily
+            archiveHasSnapshot = true
             archiveOfflineFallback = false
             return
         }
@@ -1387,13 +1459,17 @@ final class AppModel {
         async let books = connection.archiveBooks()
         async let daily = connection.readingDaily(from: weekRange.from, to: weekRange.to)
         var offline = false
+        var accessDenied = false
         do {
             let fetched = try await books
             guard isCurrent() else { return }
             serverArchiveBooks = fetched
         } catch {
             guard isCurrent() else { return }
-            if (error as? ServerError)?.deniesAccess == true { serverArchiveBooks = [] }
+            if (error as? ServerError)?.deniesAccess == true {
+                serverArchiveBooks = []
+                accessDenied = true
+            }
             offline = BookDockServer.isTransportFailure(error)
         }
         do {
@@ -1406,6 +1482,7 @@ final class AppModel {
             if (error as? ServerError)?.deniesAccess == true {
                 archiveRemoteDaily = []
                 archiveDailyWeek = nil
+                accessDenied = true
             }
             offline = offline || BookDockServer.isTransportFailure(error)
         }
@@ -1419,29 +1496,50 @@ final class AppModel {
         }
         archiveOfflineFallback = offline
         _ = await home
+        guard isCurrent() else { return }
+        if accessDenied, let account {
+            ArchiveSnapshotCache.shared.clear(for: account)
+            archiveHasSnapshot = false
+        } else if !offline {
+            archiveHasSnapshot = true
+            persistArchiveSnapshot(for: account)
+        }
     }
 
-    func loadArchiveStats(from: String?, to: String?, includeYearlyHeatmap: Bool) async throws -> ArchiveStatsSnapshot {
-        let today = Self.today
-        let yearAgo = Self.dayString(daysOffset: -364)
-        let local = localArchiveStats(from: from, to: to, yearFrom: includeYearlyHeatmap ? yearAgo : nil, today: today)
-        guard let connection = server else { return local }
-        do {
-            async let summaryTask = connection.readingSummary(today: today, from: from, to: to)
-            async let dailyTask = connection.readingDaily(from: from, to: to, includeMetrics: true)
-            async let hourlyTask = connection.readingHourly(from: from, to: to)
-            async let byBookTask = connection.readingByBook(from: from, to: to)
-            async let byCategoryTask = connection.readingByCategory(from: from, to: to)
-            async let byTagTask = connection.readingByTag(from: from, to: to)
-            async let yearlyTask: [BookDockServer.ReadingDailyItem] = includeYearlyHeatmap
-                ? connection.readingDaily(from: yearAgo, to: today) : []
-            let remote = try await ArchiveStatsSnapshot(summary: summaryTask, daily: dailyTask, yearlyDaily: yearlyTask,
-                hourly: hourlyTask, byBook: byBookTask, byCategory: byCategoryTask, byTag: byTagTask)
-            guard server === connection, !Task.isCancelled else { throw CancellationError() }
-            return try deviceCatalog.mergeReadingStats(remote: remote, device: local)
-        } catch where BookDockServer.isTransportFailure(error) {
-            guard server === connection, !Task.isCancelled else { throw CancellationError() }
-            return local
+    private func archiveStatsCacheKey(from: String?, to: String?, includeYearlyHeatmap: Bool) -> String {
+        let scope = server?.account.map { "\($0.instance.absoluteString)|\($0.id)" } ?? "local"
+        return "\(scope)|\(from ?? "")|\(to ?? "")|\(includeYearlyHeatmap)"
+    }
+
+    func cachedArchiveStats(from: String?, to: String?, includeYearlyHeatmap: Bool) -> ArchiveStatsSnapshot? {
+        archiveStatsCache.cachedValue(for: archiveStatsCacheKey(from: from, to: to, includeYearlyHeatmap: includeYearlyHeatmap))
+    }
+
+    func loadArchiveStats(from: String?, to: String?, includeYearlyHeatmap: Bool, force: Bool = false) async throws -> ArchiveStatsSnapshot {
+        let key = archiveStatsCacheKey(from: from, to: to, includeYearlyHeatmap: includeYearlyHeatmap)
+        let connection = server
+        return try await archiveStatsCache.read(for: key, force: force) {
+            let today = Self.today
+            let yearAgo = Self.dayString(daysOffset: -364)
+            let local = self.localArchiveStats(from: from, to: to, yearFrom: includeYearlyHeatmap ? yearAgo : nil, today: today)
+            guard let connection else { return local }
+            do {
+                async let summaryTask = connection.readingSummary(today: today, from: from, to: to)
+                async let dailyTask = connection.readingDaily(from: from, to: to, includeMetrics: true)
+                async let hourlyTask = connection.readingHourly(from: from, to: to)
+                async let byBookTask = connection.readingByBook(from: from, to: to)
+                async let byCategoryTask = connection.readingByCategory(from: from, to: to)
+                async let byTagTask = connection.readingByTag(from: from, to: to)
+                async let yearlyTask: [BookDockServer.ReadingDailyItem] = includeYearlyHeatmap
+                    ? connection.readingDaily(from: yearAgo, to: today) : []
+                let remote = try await ArchiveStatsSnapshot(summary: summaryTask, daily: dailyTask, yearlyDaily: yearlyTask,
+                    hourly: hourlyTask, byBook: byBookTask, byCategory: byCategoryTask, byTag: byTagTask)
+                guard self.server === connection, !Task.isCancelled else { throw CancellationError() }
+                return try self.deviceCatalog.mergeReadingStats(remote: remote, device: local)
+            } catch where BookDockServer.isTransportFailure(error) {
+                guard self.server === connection, !Task.isCancelled else { throw CancellationError() }
+                return local
+            }
         }
     }
 
@@ -1512,7 +1610,39 @@ final class AppModel {
         reloadDeviceBooks()
     }
 
-    func loadArchiveDetail(for entry: ArchiveBookEntry) async throws -> ArchiveBookDetailData {
+    private func archiveBookCacheKey(for entry: ArchiveBookEntry) -> String {
+        if entry.isDevice { return "local|\(entry.id)" }
+        let scope = server?.account.map { "\($0.instance.absoluteString)|\($0.id)" } ?? "disconnected"
+        return "\(scope)|\(entry.id)"
+    }
+
+    func cachedArchiveDetail(for entry: ArchiveBookEntry) -> ArchiveBookDetailData? {
+        archiveBookDetailCache.cachedValue(for: archiveBookCacheKey(for: entry))
+    }
+
+    func cachedArchiveChapters(for entry: ArchiveBookEntry) -> [ArchiveChapter]? {
+        archiveChaptersCache.cachedValue(for: archiveBookCacheKey(for: entry))
+    }
+
+    func loadArchiveChapters(for entry: ArchiveBookEntry, force: Bool = false) async throws -> [ArchiveChapter] {
+        guard let server, let serverID = entry.serverBookID else { return [] }
+        let key = archiveBookCacheKey(for: entry)
+        let account = server.account
+        return try await archiveChaptersCache.read(for: key, force: force) {
+            let fetched = try await server.archiveChapters(bookID: serverID)
+            guard self.server === server, server.account == account, !Task.isCancelled else { throw CancellationError() }
+            return fetched
+        }
+    }
+
+    func loadArchiveDetail(for entry: ArchiveBookEntry, force: Bool = false) async throws -> ArchiveBookDetailData {
+        let key = archiveBookCacheKey(for: entry)
+        return try await archiveBookDetailCache.read(for: key, force: force) {
+            try await self.fetchArchiveDetail(for: entry)
+        }
+    }
+
+    private func fetchArchiveDetail(for entry: ArchiveBookEntry) async throws -> ArchiveBookDetailData {
         if entry.isImported && entry.isDevice {
             guard let record = try DeviceHistoryImport.entries().first(where: { $0.id == entry.id }) else {
                 throw ReaderServiceError.unavailable
@@ -1527,19 +1657,7 @@ final class AppModel {
         if let deviceID = entry.deviceBookID {
             let book = try DeviceLibrary.book(deviceID)
             let record = try DeviceReadingRecords(content: book.content).load()
-            let marks = record.marks.map { mark in
-                ArchiveMarkItem(
-                    id: mark.id,
-                    type: mark.type,
-                    text: mark.text,
-                    note: mark.note,
-                    chapter: mark.chapter,
-                    color: mark.color,
-                    createdAt: mark.createdAt, style: mark.style, cfiRange: mark.cfiRange, cfiAnchor: mark.cfiAnchor,
-                    revisionID: mark.revisionId, locationAvailable: mark.locationAvailable, images: mark.images,
-                    contextText: mark.contextText, chapterHref: mark.chapterHref, importChapterIndex: mark.importChapterIndex
-                )
-            }
+            let marks = record.marks.map(ArchiveMarkItem.init(from:))
             let sessions = record.sessions
             let byDate = ReaderTime.dailyTotals(sessions)
             let totalSeconds = byDate.values.reduce(0, +)
@@ -1574,12 +1692,14 @@ final class AppModel {
                         createdAt: $0.createdAt
                     )
                 }
+            let hourly = Self.deviceHourlyDistribution(from: sessions)
             return ArchiveBookDetailData(
                 marks: marks,
                 sessions: sessions,
                 totalSeconds: totalSeconds,
                 readingDays: days,
                 daily: daily,
+                hourly: hourly,
                 completions: mappedCompletions,
                 sourceAvailable: book.deletedAt == nil && book.catalogRemoved != true,
                 totalWordsRead: wordsByDay.isEmpty ? nil : Int(wordsByDay.values.reduce(0, +).rounded()),
@@ -1612,7 +1732,7 @@ final class AppModel {
                 createdAt: item.createdAt, style: item.style ?? "highlight", cfiRange: item.cfiRange, cfiAnchor: item.cfiAnchor,
                 revisionID: item.revisionId, locationAvailable: item.locationAvailable, images: item.images,
                 contextText: item.contextText, chapterHref: item.chapterHref, importChapterIndex: item.importChapterIndex,
-                importLocator: item.importLocator
+                importLocator: item.importLocator, visibility: item.visibility
             )
         }
         if let overview {
@@ -1631,6 +1751,7 @@ final class AppModel {
                 totalSeconds: overview.stats.totalSeconds,
                 readingDays: overview.stats.readingDays,
                 daily: overview.stats.daily,
+                hourly: overview.stats.hourly,
                 completions: mappedCompletions,
                 sourceAvailable: overview.ledger.sourceAvailable ?? (resolveLibraryItem(for: entry) != nil),
                 nextSessionCursor: overview.sessions.nextCursor,
@@ -1646,6 +1767,21 @@ final class AppModel {
             marks: marks, sessions: [], totalSeconds: entry.durationSeconds, readingDays: entry.readingDays ?? 0,
             sourceAvailable: resolveLibraryItem(for: entry) != nil, instanceReviews: records.reviews ?? []
         )
+    }
+
+    private static func deviceHourlyDistribution(from sessions: [ReaderTime]) -> [BookDockServer.ReadingHourlyItem] {
+        var secondsByHour = Array(repeating: 0, count: 24)
+        var daysByHour = Array(repeating: Set<String>(), count: 24)
+        for bucket in sessions.flatMap(\.buckets) {
+            guard let hour = bucket.hour, (0...23).contains(hour), bucket.seconds > 0 else { continue }
+            secondsByHour[hour] += bucket.seconds
+            daysByHour[hour].insert(bucket.date)
+        }
+        return (0..<24).compactMap { hour in
+            secondsByHour[hour] > 0
+                ? BookDockServer.ReadingHourlyItem(hour: hour, durationSeconds: secondsByHour[hour], days: daysByHour[hour].count)
+                : nil
+        }
     }
 
     private static var today: String {
@@ -1691,6 +1827,7 @@ final class AppModel {
             let stats = try await summary
             guard server === connection else { return }
             serverReadingSummary = stats
+            persistArchiveSnapshot(for: connection.account)
         }
         try refreshReadingSummary()
     }
@@ -1803,9 +1940,9 @@ final class AppModel {
         return sortedDirectory(shelves, kind: .shelf)
     }
 
-    func loadServerBookDetail(for bookID: String) async throws -> ServerBookDetail {
+    func loadServerBookDetail(for bookID: String, force: Bool = false) async throws -> ServerBookDetail {
         guard let server else { throw ServerError.status(401) }
-        let detail = try await server.bookDetail(for: bookID)
+        let detail = try await server.cachedBookDetail(for: bookID, force: force)
         guard self.server === server else { throw CancellationError() }
         return detail
     }
@@ -2200,6 +2337,11 @@ final class AppModel {
         self.loginRefreshTask = nil
         self.readerPrefetchTask?.cancel()
         self.readerPrefetchTask = nil
+        if let account = self.server?.account {
+            ArchiveSnapshotCache.shared.clear(for: account)
+        } else if let baseURL = self.server?.baseURL, let id = self.activeAccount?.id {
+            ArchiveSnapshotCache.shared.clear(for: ServerAccount(instance: baseURL, id: id))
+        }
         self.server?.clearSessionReads()
         self.remoteStore?.stop()
         self.filterTask?.cancel()
@@ -2234,10 +2376,14 @@ final class AppModel {
         self.serverArchiveBooks = []
         self.archiveRefreshID = nil
         self.archiveRefreshing = false
+        self.archiveHasSnapshot = false
         self.archiveDailyWeek = nil
         self.archiveRemoteDaily = []
         self.recentDailyReading = []
         self.archiveOfflineFallback = false
+        self.archiveStatsCache.invalidateAll(discard: true)
+        self.archiveBookDetailCache.invalidateAll(discard: true)
+        self.archiveChaptersCache.invalidateAll(discard: true)
         self.recentlyDeleted = self.recentlyDeleted.filter(\.isDevice)
         try? self.reloadDeviceCatalog()
         try? self.refreshReadingSummary()
@@ -2290,6 +2436,9 @@ final class AppModel {
                 self.serverReadingSummary = background.0 ?? self.serverReadingSummary
                 self.instanceVersion = background.1?.version ?? self.instanceVersion
                 try? self.refreshReadingSummary()
+                if background.0 != nil {
+                    self.persistArchiveSnapshot(for: server.account)
+                }
             }
             try await reloadActiveContext(using: server, includeDirectory: false)
             return
@@ -2902,6 +3051,40 @@ final class AppModel {
         }
     }
 
+    private func restoreArchiveSnapshot(for account: ServerAccount) {
+        guard let snapshot = ArchiveSnapshotCache.shared.load(for: account) else {
+            archiveHasSnapshot = false
+            return
+        }
+        serverRecentBooks = snapshot.recentBooks
+        serverReadingSummary = snapshot.readingSummary
+        serverArchiveBooks = snapshot.archiveBooks
+        archiveRemoteDaily = snapshot.remoteDaily
+        archiveDailyWeek = snapshot.dailyWeek
+        archiveHasSnapshot = true
+        try? refreshReadingSummary()
+        let weekRange = Self.currentWeekRange()
+        let localDaily = localDailyReading(from: weekRange.from, to: weekRange.to)
+        if archiveDailyWeek == weekRange.from,
+           let merged = try? deviceCatalog.mergeDailyReading(remote: archiveRemoteDaily, device: localDaily) {
+            recentDailyReading = merged
+        } else {
+            recentDailyReading = localDaily
+        }
+    }
+
+    private func persistArchiveSnapshot(for account: ServerAccount?) {
+        guard let account else { return }
+        let snapshot = ArchiveHomeSnapshot(
+            recentBooks: serverRecentBooks,
+            readingSummary: serverReadingSummary,
+            archiveBooks: serverArchiveBooks,
+            remoteDaily: archiveRemoteDaily,
+            dailyWeek: archiveDailyWeek
+        )
+        ArchiveSnapshotCache.shared.save(snapshot, for: account)
+    }
+
     private func activate(_ connection: BookDockServer) throws {
         guard let account = connection.account else { throw ServerError.status(401) }
         if server != nil, server !== connection { resetAccountState() }
@@ -2937,6 +3120,7 @@ final class AppModel {
                 serverBookListing = .mirror
             }
         }
+        restoreArchiveSnapshot(for: account)
         try refreshDownloads()
         Task { try? await refreshCachedServerBooks() }
     }

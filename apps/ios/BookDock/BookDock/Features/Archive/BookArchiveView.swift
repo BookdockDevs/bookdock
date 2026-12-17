@@ -1,4 +1,3 @@
-import Charts
 import SwiftUI
 import UIKit
 
@@ -24,108 +23,14 @@ struct BookArchiveView: View {
         }
     }
 
-    private enum TrendMetric: String, CaseIterable, Identifiable {
-        case time, progress, words
-
-        var id: String { rawValue }
-        var label: String {
-            switch self {
-            case .time: return bookDockText("时长")
-            case .progress: return bookDockText("阅读进度")
-            case .words: return bookDockText("字数")
-            }
-        }
-
-        func value(in days: [BookDockServer.ReadingDailyItem]) -> Double? {
-            switch self {
-            case .time: return days.reduce(0) { $0 + Double($1.durationSeconds) / 60 }
-            case .progress:
-                let values = days.compactMap(\.progressDelta)
-                return values.isEmpty ? nil : values.reduce(0, +) * 100
-            case .words:
-                let values = days.compactMap(\.totalWordsRead)
-                return values.isEmpty ? nil : values.reduce(0, +)
-            }
-        }
-
-        var icon: String {
-            switch self {
-            case .time: return "clock"
-            case .progress: return "chart.line.uptrend.xyaxis"
-            case .words: return "text.alignleft"
-            }
-        }
-
-        func format(_ value: Double) -> String {
-            switch self {
-            case .time: return formatArchiveDuration(Int((value * 60).rounded()))
-            case .progress: return (value / 100).formatted(.percent.precision(.fractionLength(0...1)))
-            case .words:
-                let words = Int(value.rounded())
-                if words >= 10_000 {
-                    return "\(formatWordCountInTenThousands(words))\(bookDockText("万字"))"
-                }
-                return "\(words.formatted())\(bookDockText("字"))"
-            }
-        }
+    private struct ReviewEdit: Identifiable {
+        let id = UUID()
+        let mode: BookReviewEditorSheet.Mode
     }
 
-    private struct BookTrendBucket: Identifiable {
-        let id: String
-        let label: String
-        let value: Double?
-    }
-
-    enum NoteSort: String, CaseIterable {
-        case chapter, chapterDescending, recent, earliest
-
-        var isChapter: Bool { self == .chapter || self == .chapterDescending }
-
-        var label: String {
-            switch self {
-            case .chapter: return bookDockText("章节顺序")
-            case .chapterDescending: return bookDockText("章节倒序")
-            case .recent: return bookDockText("最新在前")
-            case .earliest: return bookDockText("最早在前")
-            }
-        }
-    }
-
-    private enum NoteRow: Identifiable {
-        case mark(ArchiveMarkItem)
-        case deviceReview(DeviceBookReview)
-        case instanceReview(InstanceReview)
-
-        var id: String {
-            switch self {
-            case .mark(let item): return "mark:" + item.id
-            case .deviceReview: return "review:device"
-            case .instanceReview(let item): return "review:" + item.id
-            }
-        }
-
-        var createdAt: Int {
-            switch self {
-            case .mark(let item): return item.createdAt ?? 0
-            case .deviceReview(let item): return item.createdAt
-            case .instanceReview(let item): return item.createdAt
-            }
-        }
-    }
-
-    private struct DayHistoryItem: Identifiable {
-        let date: String
-        let durationSeconds: Int
-        let sessions: [ReaderTime]
-        var id: String { date }
-    }
-
-    private struct MonthHistoryGroup: Identifiable {
-        let monthKey: String // "YYYY-MM"
-        let title: String
-        let totalSeconds: Int
-        let days: [DayHistoryItem]
-        var id: String { monthKey }
+    private struct ShareArchiveDraft: Identifiable {
+        let id = UUID()
+        let source: ReaderShareSource
     }
 
     @State private var archiveAccount: ServerAccount?
@@ -136,22 +41,15 @@ struct BookArchiveView: View {
     @State private var chapters: [ArchiveChapter] = []
     @State private var showLocator = false
     @State private var editingReview: ReviewEdit?
-    @State private var deletingReview: NoteRow?
-
-    private struct ReviewEdit: Identifiable {
-        let id = UUID()
-        let mode: BookReviewEditorSheet.Mode
-    }
-    @State private var noteSort: NoteSort = .chapter
+    @State private var deletingReview: BookNoteRowItem?
+    @State private var noteSort: BookNoteSort = BookNoteSort.stored
     @State private var detail: ArchiveBookDetailData?
     @State private var loading = false
     @State private var errorMessage: String?
+    @State private var selectedCalendarDate: String?
     @State private var selectedTrendDate: String?
-    @State private var trendMetric: TrendMetric = .time
-    @State private var trendChartWidth: CGFloat = 0
+    @State private var selectedHourlyBar: Int?
     @State private var editingCards = false
-    @State private var expandedMonths: Set<String> = []
-    @State private var initializedExpandedMonths = false
     @State private var loadedSessions: [ReaderTime] = []
     @State private var nextSessionCursor: String?
     @State private var loadingMoreSessions = false
@@ -159,18 +57,18 @@ struct BookArchiveView: View {
     @State private var showAddTimeSheet = false
     @State private var editingSession: ReaderTime?
     @State private var deletingSession: ReaderTime?
+    @State private var editingCompletion: ArchiveCompletionItem?
+    @State private var deletingCompletion: ArchiveCompletionItem?
     @State private var editingMark: ArchiveMarkItem?
+    @State private var renamingBookmark: ArchiveMarkItem?
+    @State private var showRenameBookmarkAlert = false
+    @State private var bookmarkNameDraft = ""
     @State private var deletingMark: ArchiveMarkItem?
     @State private var pendingClearScope: ArchiveScope?
     @State private var selectingNotes = false
     @State private var selectedNoteIDs: Set<String> = []
     @State private var confirmingBatchDeleteNotes = false
-    private struct ShareArchiveDraft: Identifiable {
-        let id = UUID()
-        let source: ReaderShareSource
-    }
-
-    @State private var exportedShareFile: ShareableCatalogFile?
+    @State private var exportedShareFile: BookRecordsShareFile?
     @State private var shareDraft: ShareArchiveDraft?
     @State private var showExportArchiveSheet = false
     @State private var mutating = false
@@ -191,6 +89,11 @@ struct BookArchiveView: View {
         self.initialSegment = initialSegment
         _segment = State(initialValue: initialSegment)
         _archiveAccount = State(initialValue: entry.isDevice ? nil : model.server?.account)
+        let cachedDetail = isPreview ? nil : model.cachedArchiveDetail(for: entry)
+        _detail = State(initialValue: cachedDetail)
+        _loadedSessions = State(initialValue: cachedDetail?.sessions ?? [])
+        _nextSessionCursor = State(initialValue: cachedDetail?.nextSessionCursor)
+        _chapters = State(initialValue: isPreview ? [] : (model.cachedArchiveChapters(for: entry) ?? []))
     }
 
     private var libraryItem: LibraryBookItem? {
@@ -206,16 +109,23 @@ struct BookArchiveView: View {
         archiveContent ?? (isPreview ? .device(bookID: UUID(), revisionID: "preview") : nil)
     }
 
-    private func canEditSession(_ session: ReaderTime) -> Bool {
-        session.source != "auto" && !(session.source == "legacy" && session.endedAt == nil)
+    private var resolvedDetail: ArchiveBookDetailData? {
+        previewDetail ?? detail ?? (isPreview ? nil : model.cachedArchiveDetail(for: entry))
+    }
+
+    private var resolvedChapters: [ArchiveChapter] {
+        if !chapters.isEmpty { return chapters }
+        return isPreview ? [] : (model.cachedArchiveChapters(for: entry) ?? [])
     }
 
     private var displayedSessions: [ReaderTime] {
-        isPreview ? effectiveDetail.sessions : loadedSessions
+        if isPreview { return effectiveDetail.sessions }
+        if !loadedSessions.isEmpty { return loadedSessions }
+        return resolvedDetail?.sessions ?? []
     }
 
     private var effectiveDetail: ArchiveBookDetailData {
-        previewDetail ?? detail ?? ArchiveBookDetailData(
+        resolvedDetail ?? ArchiveBookDetailData(
             marks: [],
             sessions: [],
             totalSeconds: entry.durationSeconds,
@@ -232,60 +142,6 @@ struct BookArchiveView: View {
         }
     }
 
-    private var reviewRows: [NoteRow] {
-        guard !selectingNotes, noteFilter == nil || noteFilter == .review else { return [] }
-        return effectiveDetail.instanceReviews.map(NoteRow.instanceReview)
-            + (effectiveDetail.deviceReview.map { [.deviceReview($0)] } ?? [])
-    }
-
-    private var timeRows: [NoteRow] {
-        (filteredMarks.map(NoteRow.mark) + reviewRows).sorted {
-            if $0.createdAt != $1.createdAt {
-                return noteSort == .earliest ? $0.createdAt < $1.createdAt : $0.createdAt > $1.createdAt
-            }
-            return $0.id < $1.id
-        }
-    }
-
-    private var chapterGroups: [ArchiveNoteChapter] {
-        ArchiveNoteChapter.groups(filteredMarks, chapters: chapters, reversed: noteSort == .chapterDescending)
-    }
-
-    private var monthHistoryGroups: [MonthHistoryGroup] {
-        let sessionsByDate = Dictionary(grouping: displayedSessions) { session in
-            session.buckets.first?.date ?? session.date
-        }
-        var daySecondsMap = Dictionary(uniqueKeysWithValues: effectiveDetail.daily.map { ($0.date, $0.durationSeconds) })
-        for (date, sum) in ReaderTime.dailyTotals(displayedSessions) {
-            daySecondsMap[date] = max(daySecondsMap[date] ?? 0, sum)
-        }
-
-        let currentYear = Calendar.current.component(.year, from: .now)
-        let sortedDates = daySecondsMap.keys.sorted(by: >)
-        var monthOrder: [String] = []
-        var byMonth: [String: [DayHistoryItem]] = [:]
-
-        for date in sortedDates {
-            let sec = daySecondsMap[date] ?? 0
-            guard sec > 0 else { continue }
-            let monthKey = String(date.prefix(7))
-            if byMonth[monthKey] == nil { monthOrder.append(monthKey) }
-            let daySessions = (sessionsByDate[date] ?? []).sorted { ($0.startedAt ?? 0) > ($1.startedAt ?? 0) }
-            byMonth[monthKey, default: []].append(DayHistoryItem(date: date, durationSeconds: sec, sessions: daySessions))
-        }
-
-        return monthOrder.map { key in
-            let days = byMonth[key] ?? []
-            let total = days.reduce(0) { $0 + $1.durationSeconds }
-            return MonthHistoryGroup(
-                monthKey: key,
-                title: formatMonthTitle(key, currentYear: currentYear),
-                totalSeconds: total,
-                days: days
-            )
-        }
-    }
-
     private var peakDay: BookDockServer.ReadingDailyItem? {
         if let maxDaily = effectiveDetail.daily.filter({ $0.durationSeconds > 0 }).max(by: { $0.durationSeconds < $1.durationSeconds }) {
             return maxDaily
@@ -293,11 +149,6 @@ struct BookArchiveView: View {
         let grouped = ReaderTime.dailyTotals(displayedSessions)
         guard let best = grouped.max(by: { $0.value < $1.value }), best.value > 0 else { return nil }
         return BookDockServer.ReadingDailyItem(date: best.key, durationSeconds: best.value)
-    }
-
-    private var progressFraction: Double? {
-        guard let raw = entry.progress, raw > 0 else { return nil }
-        return min(1, max(0, raw > 1 ? raw / 100 : raw))
     }
 
     var body: some View {
@@ -348,6 +199,23 @@ struct BookArchiveView: View {
                 }
             }
             .alert(
+                bookDockText("删除这条读完记录？"),
+                isPresented: Binding(
+                    get: { deletingCompletion != nil },
+                    set: { if !$0 { deletingCompletion = nil } }
+                )
+            ) {
+                Button(bookDockText("删除"), role: .destructive) {
+                    if let completion = deletingCompletion {
+                        deletingCompletion = nil
+                        Task { await performDeleteCompletion(completion) }
+                    }
+                }
+                Button(bookDockText("取消"), role: .cancel) {
+                    deletingCompletion = nil
+                }
+            }
+            .alert(
                 clearAlertTitle,
                 isPresented: Binding(
                     get: { pendingClearScope != nil },
@@ -384,6 +252,13 @@ struct BookArchiveView: View {
                     }
                 }
             }
+            .sheet(item: $editingCompletion) { completion in
+                if let content = effectiveContent {
+                    BookCompletionEditSheet(completion: completion, content: content, server: model.server) {
+                        await reloadAfterMutation()
+                    }
+                }
+            }
             .sheet(item: $editingMark) { mark in
                 if let content = effectiveContent {
                     ArchiveNoteEditSheet(model: model, content: content, mark: mark) {
@@ -391,8 +266,23 @@ struct BookArchiveView: View {
                     }
                 }
             }
+            .alert(
+                bookDockText("重命名书签"),
+                isPresented: $showRenameBookmarkAlert,
+                presenting: renamingBookmark
+            ) { target in
+                TextField(bookDockText("输入书签名称"), text: $bookmarkNameDraft)
+                Button(bookDockText("保存")) {
+                    let name = bookmarkNameDraft
+                    renamingBookmark = nil
+                    Task { await performRenameBookmark(target, name: name) }
+                }
+                Button(bookDockText("取消"), role: .cancel) {
+                    renamingBookmark = nil
+                }
+            }
             .sheet(item: $exportedShareFile) { item in
-                ArchiveActivityShareSheet(url: item.file.url) {
+                BookRecordsActivityShareSheet(url: item.file.url) {
                     try? FileManager.default.removeItem(at: item.file.url)
                 }
             }
@@ -422,17 +312,18 @@ struct BookArchiveView: View {
         archiveScroll
             .toolbar { archiveToolbar }
             .safeAreaInset(edge: .bottom) { selectionBar }
+            .onChange(of: noteSort) { _, value in
+                BookNoteSort.stored = value
+            }
             .onChange(of: segment) { _, newSegment in
                 if newSegment != .notes {
                     selectingNotes = false
                     selectedNoteIDs.removeAll()
                 }
-            }
-            .onAppear {
-                seedDefaultExpandedMonthIfNeeded()
-            }
-            .onChange(of: monthHistoryGroups.first?.monthKey) { _, _ in
-                seedDefaultExpandedMonthIfNeeded()
+                if newSegment != .sessions {
+                    selectedTrendDate = nil
+                    selectedHourlyBar = nil
+                }
             }
             .onChange(of: model.server?.account) { _, account in
                 if !entry.isDevice && account != archiveAccount { dismiss() }
@@ -460,7 +351,7 @@ struct BookArchiveView: View {
                 }
                 .pickerStyle(.segmented)
 
-                if let errorMessage, detail == nil && previewDetail == nil {
+                if let errorMessage, resolvedDetail == nil {
                     VStack(spacing: 10) {
                         Text(errorMessage)
                             .font(.subheadline)
@@ -473,10 +364,28 @@ struct BookArchiveView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 32)
-                } else if detail == nil && !isPreview {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 36)
+                } else if resolvedDetail == nil && !isPreview {
+                    DelayedLoadingView(active: true) {
+                        VStack(spacing: 12) {
+                            ForEach(0..<3, id: \.self) { _ in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("第一章 章节标题占位")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                    Text("这里是一段阅读划线或想法占位文本，用于保持加载期间稳定的卡片高度。")
+                                        .font(.subheadline)
+                                        .lineLimit(2)
+                                    Text("2026-01-01 · 进度 42%")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(14)
+                                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+                        }
+                        .skeletonPlaceholder()
+                    }
                 } else if segment == .notes {
                     notesContent
                 } else {
@@ -487,10 +396,20 @@ struct BookArchiveView: View {
             .padding(.top, 12)
             .padding(.bottom, 36)
         }
-        .background(Color(.systemGroupedBackground))
+        .background {
+            Color(.systemGroupedBackground)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    if selectedTrendDate != nil || selectedHourlyBar != nil {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            selectedTrendDate = nil
+                            selectedHourlyBar = nil
+                        }
+                    }
+                }
+        }
         .navigationTitle(bookDockText("阅读档案"))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarRole(.editor)
         .tint(.primary)
     }
 
@@ -592,56 +511,28 @@ struct BookArchiveView: View {
     @ViewBuilder
     private var selectionBar: some View {
         if selectingNotes && segment == .notes {
-            VStack(spacing: 0) {
-                Divider()
-                HStack(spacing: 14) {
-                    Text(bookDockText("已选 \(selectedNoteIDs.count) 条"))
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                    Spacer()
-                    Menu {
-                        Button("Markdown") { performBatchExportNotes(format: .markdown) }
-                        Button(bookDockText("纯文本")) { performBatchExportNotes(format: .text) }
-                        Button("JSON") { performBatchExportNotes(format: .json) }
-                        Button("CSV") { performBatchExportNotes(format: .csv) }
-                    } label: {
-                        Label(bookDockText("导出"), systemImage: "square.and.arrow.up")
-                            .font(.subheadline.weight(.medium))
-                    }
-                    .disabled(selectedNoteIDs.isEmpty || mutating)
-
-                    if effectiveContent != nil {
-                        Button(role: .destructive) {
-                            confirmingBatchDeleteNotes = true
-                        } label: {
-                            Label(bookDockText("删除"), systemImage: "trash")
-                                .font(.subheadline.weight(.medium))
-                        }
-                        .disabled(selectedNoteIDs.isEmpty || mutating)
-                        .confirmationDialog(
-                            bookDockText("删除选中的 \(selectedNoteIDs.count) 条笔记？"),
-                            isPresented: $confirmingBatchDeleteNotes,
-                            titleVisibility: .visible
-                        ) {
-                            Button(bookDockText("删除"), role: .destructive) {
-                                Task { await performBatchDeleteNotes() }
-                            }
-                            Button(bookDockText("取消"), role: .cancel) {}
-                        }
-                    }
+            BookNotesSelectionBar(
+                selectedCount: selectedNoteIDs.count,
+                canDelete: effectiveContent != nil,
+                disabled: mutating,
+                onExport: { format in
+                    performBatchExportNotes(format: format)
+                },
+                onDelete: {
+                    confirmingBatchDeleteNotes = true
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
-                .background(.ultraThinMaterial)
+            )
+            .confirmationDialog(
+                bookDockText("删除选中的 \(selectedNoteIDs.count) 条笔记？"),
+                isPresented: $confirmingBatchDeleteNotes,
+                titleVisibility: .visible
+            ) {
+                Button(bookDockText("删除"), role: .destructive) {
+                    Task { await performBatchDeleteNotes() }
+                }
+                Button(bookDockText("取消"), role: .cancel) {}
             }
         }
-    }
-
-    private func seedDefaultExpandedMonthIfNeeded() {
-        guard !initializedExpandedMonths, let latest = monthHistoryGroups.first?.monthKey else { return }
-        expandedMonths = [latest]
-        initializedExpandedMonths = true
     }
 
     private var compactBookHeader: some View {
@@ -718,10 +609,10 @@ struct BookArchiveView: View {
                 } label: {
                     Text(bookDockText("阅读"))
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(Color.accentColor)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)
-                        .background(Color(.systemGroupedBackground), in: Capsule())
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -740,125 +631,88 @@ struct BookArchiveView: View {
     }
 
     private var notesContent: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 8) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        noteFilterChip(title: bookDockText("全部"), active: noteFilter == nil) {
-                            noteFilter = nil
-                        }
-                        ForEach(ArchiveRecordKind.allCases) { kind in
-                            noteFilterChip(title: kind.label, active: noteFilter == kind) {
-                                noteFilter = noteFilter == kind ? nil : kind
-                            }
-                        }
-                    }
+        let commands = effectiveContent.map { AnnotationCommands(content: $0, remote: model.remoteStore) }
+        return BookNotesSectionView(
+            marks: effectiveDetail.marks,
+            chapters: resolvedChapters,
+            includeReviews: true,
+            deviceReview: effectiveDetail.deviceReview,
+            instanceReviews: effectiveDetail.instanceReviews,
+            noteFilter: $noteFilter,
+            colors: $colors,
+            styles: $styles,
+            noteSort: $noteSort,
+            selectingNotes: $selectingNotes,
+            selectedNoteIDs: $selectedNoteIDs,
+            emptyTitle: bookDockText("暂无笔记与书评"),
+            revisionID: archiveContent?.revisionID,
+            isRemote: !entry.isDevice,
+            server: model.server,
+            annotationCommands: commands,
+            canJumpMark: { mark in
+                !isPreview && libraryItem != nil && archiveContent.flatMap { mark.navigation(in: $0.revisionID) } != nil
+            },
+            canViewIdeaDetail: !isPreview,
+            canEditMark: { mark in
+                effectiveContent != nil && (mark.type == .note || mark.type == .bookmark)
+            },
+            canDeleteMark: { _ in
+                effectiveContent != nil
+            },
+            onJumpMark: { mark in
+                if let book = libraryItem {
+                    model.openBook(book, archiveMark: mark)
                 }
-
-                if noteFilter == .highlight {
-                    let hasHighlightSubFilter = !colors.isEmpty || !styles.isEmpty
-                    Menu {
-                        Menu(bookDockText("颜色")) {
-                            ForEach(ReaderHighlightColor.allCases) { color in
-                                Toggle(color.label, isOn: Binding(
-                                    get: { colors.contains(color) },
-                                    set: { if $0 { colors.insert(color) } else { colors.remove(color) } }
-                                ))
-                            }
-                        }
-                        Menu(bookDockText("样式")) {
-                            ForEach(ReaderHighlightStyle.allCases) { style in
-                                Toggle(style.label, isOn: Binding(
-                                    get: { styles.contains(style) },
-                                    set: { if $0 { styles.insert(style) } else { styles.remove(style) } }
-                                ))
-                            }
-                        }
-                        if hasHighlightSubFilter {
-                            Divider()
-                            Button(role: .destructive) {
-                                colors.removeAll()
-                                styles.removeAll()
-                            } label: {
-                                Label(bookDockText("清除筛选"), systemImage: "xmark.circle")
-                            }
-                        }
-                    } label: {
-                        Image(systemName: hasHighlightSubFilter
-                              ? "line.3.horizontal.decrease.circle.fill"
-                              : "line.3.horizontal.decrease.circle")
-                            .font(.subheadline)
-                            .foregroundStyle(hasHighlightSubFilter ? Color.accentColor : .secondary)
-                            .frame(width: 30, height: 30)
-                            .background(Color(.secondarySystemGroupedBackground), in: Circle())
-                    }
-                    .accessibilityLabel(bookDockText("筛选划线"))
+            },
+            onJumpUnavailable: { _ in
+                if libraryItem == nil {
+                    model.showToast(.info, bookDockText("未关联书库书籍，无法跳转原文"))
+                } else {
+                    model.showToast(.info, bookDockText("当前版本无法定位到原文位置"))
                 }
-
-                Menu {
-                    Picker(bookDockText("排序"), selection: $noteSort) {
-                        ForEach(NoteSort.allCases, id: \.self) { sort in
-                            Text(sort.label).tag(sort)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.up.arrow.down")
-                            .font(.caption2.weight(.semibold))
-                        Text(noteSort.label)
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
-                    .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+            },
+            onEditMark: { mark in
+                if mark.type == .bookmark {
+                    bookmarkNameDraft = mark.bookmarkText.title ?? ""
+                    renamingBookmark = mark
+                    showRenameBookmarkAlert = true
+                } else {
+                    editingMark = mark
                 }
-                .accessibilityLabel(bookDockText("排序"))
-                .accessibilityValue(noteSort.label)
+            },
+            onShareMark: { mark in
+                let bookmark = mark.type == .bookmark ? mark.bookmarkText : nil
+                shareDraft = ShareArchiveDraft(source: ReaderShareSource(
+                    title: entry.title,
+                    chapter: mark.chapter,
+                    excerpt: bookmark?.excerpt ?? mark.text,
+                    note: mark.type == .note ? mark.note : nil
+                ))
+            },
+            onCopyText: { payload in
+                UIPasteboard.general.string = payload
+                model.showToast(.info, bookDockText("已复制"))
+            },
+            onDeleteMark: { mark in
+                if mark.type == .note {
+                    deletingMark = mark
+                } else {
+                    Task { await performDeleteMark(mark) }
+                }
+            },
+            reviewRowView: { row in
+                reviewRow(row)
             }
-            .disabled(selectingNotes)
-
-            if filteredMarks.isEmpty && reviewRows.isEmpty {
-                ContentUnavailableView {
-                    Label(bookDockText("暂无笔记与书评"), systemImage: "highlighter")
-                }
-            } else if noteSort.isChapter {
-                LazyVStack(alignment: .leading, spacing: 18, pinnedViews: .sectionHeaders) {
-                    if noteSort == .chapter {
-                        ForEach(reviewRows) { noteRow($0) }
-                    }
-                    ForEach(chapterGroups, id: \.id) { group in
-                        Section {
-                            ForEach(group.items) { markCard($0) }
-                        } header: {
-                            Text(group.title)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.vertical, 6)
-                                .background(Color(.systemGroupedBackground))
-                        }
-                    }
-                    if noteSort == .chapterDescending {
-                        ForEach(reviewRows) { noteRow($0) }
-                    }
-                }
-            } else {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    ForEach(timeRows) { noteRow($0) }
-                }
-            }
-        }
+        )
     }
 
     @ViewBuilder
-    private func noteRow(_ row: NoteRow) -> some View {
+    private func reviewRow(_ row: BookNoteRowItem) -> some View {
         switch row {
-        case .mark(let mark):
-            markCard(mark, showChapter: true)
+        case .mark:
+            EmptyView()
         case .deviceReview(let review):
-            reviewCard(title: review.title, body: review.body, format: review.bodyFormat, rating: review.rating)
+            BookReviewCardView(title: review.title, bodyText: review.body, format: review.bodyFormat, rating: review.rating)
                 .contextMenu {
                     if let content = archiveContent {
                         Button(bookDockText("编辑")) {
@@ -871,7 +725,7 @@ struct BookArchiveView: View {
             NavigationLink {
                 DiscussionDetailView(target: .review(id: review.id), server: model.server)
             } label: {
-                reviewCard(title: review.title, body: review.body, format: review.bodyFormat, rating: review.rating)
+                BookReviewCardView(title: review.title, bodyText: review.body, format: review.bodyFormat, rating: review.rating)
             }
             .buttonStyle(.plain)
             .contextMenu {
@@ -895,312 +749,13 @@ struct BookArchiveView: View {
         }
     }
 
-    private func reviewCard(title: String?, body: String?, format: ReviewBodyFormat, rating: Double?) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title.flatMap { $0.isEmpty ? nil : $0 } ?? bookDockText("书评")).font(.headline)
-            if let rating { StarRatingView(rating: rating, starSize: 14) }
-            if let body, !body.isEmpty {
-                if format == .markdown, let markdown = try? AttributedString(markdown: body, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
-                    Text(markdown).font(.subheadline)
-                } else {
-                    Text(body).font(.subheadline)
-                }
-            }
-        }
-        .foregroundStyle(.primary)
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
-    }
-
-    private func deleteReview(_ row: NoteRow) async {
-        guard !mutating else { return }
-        mutating = true
-        defer { mutating = false }
-        do {
-            switch row {
-            case .mark: return
-            case .deviceReview(let review):
-                guard let content = archiveContent else { return }
-                _ = try DeviceReadingRecords(content: content).saveReview(nil, expected: review)
-            case .instanceReview(let review):
-                guard let server = model.server else { return }
-                try await server.deleteReview(review.id)
-            }
-            await reloadAfterMutation()
-        } catch { model.showError(error) }
-    }
-
-    private func noteFilterChip(title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(active ? Color(.systemBackground) : .secondary)
-                .padding(.horizontal, 11)
-                .frame(height: 30)
-                .background(
-                    active ? Color.primary : Color(.secondarySystemGroupedBackground),
-                    in: Capsule()
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func markCard(_ mark: ArchiveMarkItem, showChapter: Bool = false) -> some View {
-        let canJump = !selectingNotes && !isPreview && libraryItem != nil && archiveContent.flatMap { mark.navigation(in: $0.revisionID) } != nil
-        let canViewIdeaDetail = !selectingNotes && !isPreview && mark.type == .note
-        let canEdit = effectiveContent != nil && (mark.type == .note || mark.type == .bookmark)
-        let isSelected = selectedNoteIDs.contains(mark.id)
-        let bookmark = mark.type == .bookmark ? mark.bookmarkText : nil
-        let title = bookmark == nil ? mark.text.trimmingCharacters(in: .whitespacesAndNewlines) : bookmark?.title
-        let ideaDetailContent = Group {
-            if let note = mark.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
-                Text(note)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .lineSpacing(4)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if let imgs = mark.images, !imgs.isEmpty, let content = effectiveContent {
-                IdeaImageStripView(
-                    images: imgs,
-                    commands: AnnotationCommands(content: content, remote: model.remoteStore),
-                    server: model.server,
-                    thumbnailSize: 56
-                )
-            }
-        }
-        let cardBody = HStack(alignment: .top, spacing: 12) {
-            if selectingNotes {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
-                    .foregroundStyle(isSelected ? Color.primary : Color.secondary.opacity(0.6))
-                    .padding(.top, 2)
-            }
-
-            VStack(alignment: .leading, spacing: 10) {
-                if showChapter, let chapter = mark.chapter, !chapter.isEmpty {
-                    Text(chapter)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.tertiary)
-                }
-
-                if let bookmark {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "bookmark.fill")
-                            .font(.subheadline)
-                            .foregroundStyle(.blue)
-                            .padding(.top, 2)
-
-                        VStack(alignment: .leading, spacing: 5) {
-                            let heading = (bookmark.title?.isEmpty == false ? bookmark.title : nil)
-                                ?? (bookmark.excerpt == nil ? (mark.chapter ?? mark.type.label) : nil)
-                            if let heading {
-                                Text(heading)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(2)
-                            }
-                            if let excerpt = bookmark.excerpt {
-                                Text(excerpt)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineSpacing(3)
-                                    .lineLimit(3)
-                            }
-                        }
-                    }
-                } else if mark.type == .note {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if canViewIdeaDetail {
-                            NavigationLink {
-                                DiscussionDetailView(
-                                    target: (!entry.isDevice && model.server != nil)
-                                        ? .idea(id: mark.id, revisionID: archiveContent?.revisionID)
-                                        : .localIdea(mark.asReaderMark),
-                                    server: !entry.isDevice ? model.server : nil,
-                                    annotationCommands: effectiveContent.map { AnnotationCommands(content: $0, remote: model.remoteStore) }
-                                )
-                            } label: {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    ideaDetailContent
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        } else {
-                            ideaDetailContent
-                        }
-
-                        if let title, !title.isEmpty {
-                            let excerptView = HStack(alignment: .top, spacing: 8) {
-                                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                                    .fill(markAccentColor(mark))
-                                    .frame(width: 2.5)
-                                Text(title)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineSpacing(4)
-                                    .lineLimit(3)
-                            }
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color(.systemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .contentShape(Rectangle())
-
-                            if canViewIdeaDetail && canJump {
-                                Button {
-                                    if let book = libraryItem {
-                                        model.openBook(book, archiveMark: mark)
-                                    }
-                                } label: {
-                                    excerptView
-                                }
-                                .buttonStyle(.plain)
-                            } else {
-                                excerptView
-                            }
-                        }
-                    }
-                } else {
-                    HStack(alignment: .top, spacing: 10) {
-                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                            .fill(markAccentColor(mark))
-                            .frame(width: 2.5)
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            if let title, !title.isEmpty {
-                                Text(title)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.primary)
-                                    .lineSpacing(5)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            ideaDetailContent
-                        }
-                    }
-                }
-
-                HStack {
-                    Text(mark.type.label)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-
-                    if let createdAt = mark.createdAt {
-                        Text("·")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                        Text(formatMarkDate(createdAt))
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-
-                    Spacer()
-                }
-            }
-        }
-        .padding(14)
-        .background(
-            isSelected && selectingNotes
-                ? Color.primary.opacity(0.06)
-                : Color(.secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-        return Group {
-            if selectingNotes {
-                Button {
-                    if isSelected {
-                        selectedNoteIDs.remove(mark.id)
-                    } else {
-                        selectedNoteIDs.insert(mark.id)
-                    }
-                } label: {
-                    cardBody
-                }
-                .buttonStyle(.plain)
-            } else if canJump && !canViewIdeaDetail {
-                Button {
-                    if let book = libraryItem {
-                        model.openBook(book, archiveMark: mark)
-                    }
-                } label: {
-                    cardBody
-                }
-                .buttonStyle(.plain)
-            } else {
-                cardBody
-            }
-        }
-        .contextMenu {
-            if !selectingNotes {
-                if canJump {
-                    Button {
-                        if let book = libraryItem {
-                            model.openBook(book, archiveMark: mark)
-                        }
-                    } label: {
-                        Label(bookDockText("跳转原文"), systemImage: "book.pages")
-                    }
-                }
-
-                Button {
-                    let payload = bookmark?.copyText ?? [mark.text, mark.note]
-                        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                        .filter { !$0.isEmpty }
-                        .joined(separator: "\n\n")
-                    UIPasteboard.general.string = payload
-                    model.showToast(.info, bookDockText("已复制"))
-                } label: {
-                    Label(bookDockText("复制"), systemImage: "doc.on.doc")
-                }
-
-                if bookmark?.copyText != nil || !mark.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                   mark.note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
-                    Button {
-                        shareDraft = ShareArchiveDraft(source: ReaderShareSource(
-                            title: entry.title,
-                            chapter: mark.chapter,
-                            excerpt: bookmark?.excerpt ?? mark.text,
-                            note: mark.type == .note ? mark.note : nil
-                        ))
-                    } label: {
-                        Label(bookDockText("分享"), systemImage: "square.and.arrow.up")
-                    }
-                }
-
-                if canEdit {
-                    Button {
-                        editingMark = mark
-                    } label: {
-                        Label(bookDockText("编辑"), systemImage: "pencil")
-                    }
-                }
-
-                if effectiveContent != nil {
-                    Divider()
-                    Button(role: .destructive) {
-                        if mark.type == .note {
-                            deletingMark = mark
-                        } else {
-                            Task { await performDeleteMark(mark) }
-                        }
-                    } label: {
-                        Label(bookDockText("删除"), systemImage: "trash")
-                    }
-                }
-            }
-        }
-    }
-
     private var sessionsContent: some View {
         let preferences = model.appPreferences
         let cards = preferences.bookSummaryCardOrder.filter { preferences.enabledBookSummaryCards.contains($0) }
+        let canAddTime = !isPreview && effectiveDetail.sourceAvailable && !entry.isImported && archiveContent != nil
+        let canMutate = !isPreview && effectiveContent != nil
 
-        return VStack(alignment: .leading, spacing: 16) {
+        return VStack(alignment: .leading, spacing: 18) {
             ArchiveMetricGrid(items: cards) { card in
                 bookSummaryCard(card)
             }
@@ -1212,78 +767,45 @@ struct BookArchiveView: View {
                     .padding(.horizontal, 4)
             }
 
+            if !effectiveDetail.daily.isEmpty || !effectiveDetail.completions.isEmpty {
+                BookReadingCalendarCard(
+                    daily: effectiveDetail.daily,
+                    earliestDate: effectiveDetail.earliestDate,
+                    completions: effectiveDetail.completions,
+                    selectedDate: $selectedCalendarDate
+                )
+            }
+
             if !effectiveDetail.daily.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(bookDockText("阅读趋势"))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 4)
-
-                    bookDailyTrendCard(effectiveDetail.daily)
-                }
+                BookDailyTrendCard(items: effectiveDetail.daily, selectedDate: $selectedTrendDate)
             }
 
-            if monthHistoryGroups.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "clock")
-                        .font(.title3)
-                        .foregroundStyle(.tertiary)
-                    Text(bookDockText("暂无阅读时长记录"))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    if !isPreview, effectiveDetail.sourceAvailable, !entry.isImported, archiveContent != nil {
-                        Button(bookDockText("补录阅读时长")) {
-                            showAddTimeSheet = true
-                        }
-                        .buttonStyle(.bordered)
-                        .font(.subheadline)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 36)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            } else {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(bookDockText("阅读明细"))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 4)
-
-                    VStack(spacing: 10) {
-                        ForEach(monthHistoryGroups) { group in
-                            monthHistoryCard(group)
-                        }
-                    }
-
-                    if !isPreview, nextSessionCursor != nil {
-                        Group {
-                            if let loadMoreError {
-                                HStack(spacing: 8) {
-                                    Text(loadMoreError)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    Button(bookDockText("重试")) {
-                                        Task { await loadMoreSessions() }
-                                    }
-                                    .font(.caption.weight(.medium))
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                            } else {
-                                HStack {
-                                    Spacer()
-                                    ProgressView()
-                                    Spacer()
-                                }
-                                .padding(.vertical, 12)
-                                .onAppear {
-                                    Task { await loadMoreSessions() }
-                                }
-                            }
-                        }
-                    }
-                }
+            if !effectiveDetail.hourly.isEmpty {
+                BookHourlyDistributionCard(hourly: effectiveDetail.hourly, selectedHour: $selectedHourlyBar)
             }
+
+            BookReadingTimelineView(
+                sessions: displayedSessions,
+                daily: effectiveDetail.daily,
+                completions: effectiveDetail.completions,
+                selectedDateFilter: selectedCalendarDate,
+                onClearDateFilter: {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        selectedCalendarDate = nil
+                    }
+                },
+                canAddTime: canAddTime,
+                canMutateSessions: canMutate,
+                canMutateCompletions: canMutate,
+                hasMoreSessions: !isPreview && nextSessionCursor != nil,
+                loadMoreError: loadMoreError,
+                onAddTime: { showAddTimeSheet = true },
+                onEditSession: { editingSession = $0 },
+                onDeleteSession: { deletingSession = $0 },
+                onEditCompletion: { editingCompletion = $0 },
+                onDeleteCompletion: { deletingCompletion = $0 },
+                onLoadMore: { Task { await loadMoreSessions() } }
+            )
         }
     }
 
@@ -1402,349 +924,6 @@ struct BookArchiveView: View {
         }
     }
 
-    private func bookDailyTrendCard(_ items: [BookDockServer.ReadingDailyItem]) -> some View {
-        let grouped = Dictionary(grouping: items, by: \.date)
-        let buckets = grouped.keys.sorted().map { key in
-            BookTrendBucket(id: key, label: shortDateLabel(key),
-                            value: trendMetric.value(in: grouped[key] ?? []))
-        }
-        let rawMax = max(1, buckets.compactMap(\.value).max() ?? 1)
-        let yUpper = trendMetric == .time ? niceBookAxisUpperMinutes(rawMax) : ceil(rawMax / 3) * 3
-        let yTicks = stride(from: 0.0, through: yUpper, by: yUpper / 3).map { $0 }
-        let selectedBucket = buckets.first { $0.id == selectedTrendDate }
-        let plotWidth = max(200, (trendChartWidth > 0 ? trendChartWidth : 310) - 42)
-        let minSlotWidth: CGFloat = 28
-        let visibleDays = max(5, Int(floor(plotWidth / minSlotWidth)))
-        let isScrollable = buckets.count > visibleDays
-        let axisKeys: [String] = {
-            if isScrollable {
-                return buckets.enumerated().compactMap { idx, item in
-                    idx % 4 == 0 || idx == buckets.count - 1 ? item.id : nil
-                }
-            }
-            return buckets.count <= 3 ? buckets.map(\.id)
-                : [buckets[0].id, buckets[buckets.count / 2].id, buckets[buckets.count - 1].id]
-        }()
-
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                if let bucket = selectedBucket {
-                    Text("\(bucket.label) · \(bucket.value.map(trendMetric.format) ?? "—")")
-                        .font(.caption.weight(.medium).monospacedDigit())
-                        .foregroundStyle(ArchiveTheme.chartAccent)
-                } else {
-                    Text(trendMetric.label)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        let metrics = TrendMetric.allCases
-                        if let idx = metrics.firstIndex(of: trendMetric) {
-                            trendMetric = metrics[(idx + 1) % metrics.count]
-                        } else {
-                            trendMetric = .time
-                        }
-                        selectedTrendDate = nil
-                    }
-                } label: {
-                    Image(systemName: trendMetric.icon)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .background(Color(.tertiarySystemFill), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(bookDockText("统计项"))
-                .accessibilityValue(trendMetric.label)
-            }
-
-            if buckets.contains(where: { $0.value != nil }) {
-                Chart(buckets) { item in
-                    if let value = item.value {
-                        BarMark(
-                            x: .value("Date", item.id),
-                            y: .value("Value", value),
-                            width: isScrollable ? .fixed(16) : (buckets.count <= 5 ? .fixed(24) : .automatic)
-                        )
-                            .foregroundStyle(ArchiveTheme.chartAccent.opacity(
-                                selectedTrendDate == nil || selectedTrendDate == item.id ? 0.85 : 0.24
-                            ))
-                            .cornerRadius(3.5)
-                    }
-                }
-                .chartXScale(domain: buckets.map(\.id))
-                .modifier(ScrollableChartModifier(enabled: isScrollable, visibleLength: visibleDays, initialX: buckets.last?.id ?? ""))
-                .chartOverlay { proxy in
-                    GeometryReader { geometry in
-                        Rectangle()
-                            .fill(.clear)
-                            .contentShape(Rectangle())
-                            .onTapGesture { location in
-                                guard let plotFrame = proxy.plotFrame else {
-                                    withAnimation(.easeInOut(duration: 0.16)) { selectedTrendDate = nil }
-                                    return
-                                }
-                                let frame = geometry[plotFrame]
-                                let xInPlot = location.x - frame.origin.x
-                                if xInPlot >= 0, xInPlot <= frame.width,
-                                   let date = proxy.value(atX: xInPlot, as: String.self) {
-                                    withAnimation(.easeInOut(duration: 0.16)) {
-                                        selectedTrendDate = selectedTrendDate == date ? nil : date
-                                    }
-                                } else if selectedTrendDate != nil {
-                                    withAnimation(.easeInOut(duration: 0.16)) { selectedTrendDate = nil }
-                                }
-                            }
-                    }
-                }
-                .chartYScale(domain: 0...yUpper)
-                .chartXAxis {
-                    AxisMarks(values: axisKeys) { value in
-                        AxisValueLabel {
-                            if let key = value.as(String.self), let item = buckets.first(where: { $0.id == key }) {
-                                Text(item.label).font(.caption2.monospacedDigit())
-                            }
-                        }
-                    }
-                }
-                .chartYAxis {
-                    AxisMarks(position: .trailing, values: yTicks) { value in
-                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
-                        AxisValueLabel {
-                            if let amount = value.as(Double.self) {
-                                Text(trendMetric == .time ? formatBookAxisMinutes(amount) : trendMetric.format(amount))
-                                    .font(.caption2.monospacedDigit())
-                            }
-                        }
-                    }
-                }
-                .frame(height: 124)
-            } else {
-                Text(bookDockText("暂无统计数据"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 100)
-            }
-        }
-        .padding(16)
-        .background {
-            GeometryReader { geo in
-                Color.clear
-                    .onAppear { trendChartWidth = geo.size.width }
-                    .onChange(of: geo.size.width) { _, width in trendChartWidth = width }
-            }
-        }
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private func monthHistoryCard(_ group: MonthHistoryGroup) -> some View {
-        let isExpanded = expandedMonths.contains(group.monthKey)
-        let maxDaySeconds = max(1, group.days.map(\.durationSeconds).max() ?? 1)
-
-        return VStack(alignment: .leading, spacing: 0) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    if isExpanded {
-                        expandedMonths.remove(group.monthKey)
-                    } else {
-                        expandedMonths.insert(group.monthKey)
-                    }
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Text(group.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Spacer()
-                    Text(bookDockText("\(formatArchiveDuration(group.totalSeconds)) · \(group.days.count) 天"))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if isExpanded {
-                Divider()
-                    .padding(.horizontal, 16)
-
-                VStack(spacing: 8) {
-                    ForEach(group.days) { day in
-                        dayHistoryRow(day, maxSeconds: maxDaySeconds)
-                    }
-                }
-                .padding(14)
-            }
-        }
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private func dayHistoryRow(_ day: DayHistoryItem, maxSeconds: Int) -> some View {
-        let ratio = CGFloat(day.durationSeconds) / CGFloat(maxSeconds)
-
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                Text(formatDayOfMonth(day.date))
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(width: 34, alignment: .leading)
-
-                Text(formatArchiveDuration(day.durationSeconds))
-                    .font(.subheadline.weight(.medium).monospacedDigit())
-                    .foregroundStyle(.primary)
-
-                Spacer()
-
-                if day.sessions.count == 1, let single = day.sessions.first {
-                    HStack(spacing: 4) {
-                        Text(ReadingHistorySessionRow.summaryText(for: single))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                        if single.source == "auto" {
-                            Image(systemName: "timer")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                                .accessibilityLabel(bookDockText("自动计时"))
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color(.systemGroupedBackground))
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(ArchiveTheme.chartAccent.opacity(0.14))
-                            .frame(width: max(12, geo.size.width * ratio))
-                    }
-                }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                guard effectiveContent != nil, day.sessions.count == 1, let single = day.sessions.first,
-                      canEditSession(single) else { return }
-                editingSession = single
-            }
-            .contextMenu {
-                if effectiveContent != nil, day.sessions.count == 1, let single = day.sessions.first {
-                    sessionContextMenu(single)
-                }
-            }
-
-            if day.sessions.count > 1 {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(day.sessions) { session in
-                        Group {
-                            if effectiveContent != nil, canEditSession(session) {
-                                Button {
-                                    editingSession = session
-                                } label: {
-                                    ReadingHistorySessionRow(session: session)
-                                }
-                                .buttonStyle(.plain)
-                            } else {
-                                ReadingHistorySessionRow(session: session)
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .contextMenu {
-                            if effectiveContent != nil {
-                                sessionContextMenu(session)
-                            }
-                        }
-                    }
-                }
-                .padding(.leading, 38)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func sessionContextMenu(_ session: ReaderTime) -> some View {
-        if canEditSession(session) {
-            Button {
-                editingSession = session
-            } label: {
-                Label(bookDockText("编辑"), systemImage: "pencil")
-            }
-        }
-
-        Button(role: .destructive) {
-            deletingSession = session
-        } label: {
-            Label(bookDockText("删除"), systemImage: "trash")
-        }
-    }
-
-    private func niceBookAxisUpperMinutes(_ rawMax: Double) -> Double {
-        [3, 6, 15, 30, 60, 120, 180].first { $0 >= rawMax }
-            ?? ceil(rawMax / 180) * 180
-    }
-
-    private func formatBookAxisMinutes(_ minutes: Double) -> String {
-        let m = Int(minutes.rounded())
-        if m <= 0 { return "0" }
-        if m >= 60 {
-            if m % 60 == 0 { return bookDockText("\(m / 60)小时") }
-            return bookDockText("\(m / 60)小时\(m % 60)分")
-        }
-        return bookDockText("\(m)分")
-    }
-
-    private func markAccentColor(_ mark: ArchiveMarkItem) -> Color {
-        if mark.type == .bookmark { return Color.secondary.opacity(0.6) }
-        switch mark.color.lowercased() {
-        case "green": return Color.green.opacity(0.75)
-        case "blue": return Color.blue.opacity(0.75)
-        case "purple": return Color.purple.opacity(0.75)
-        case "red": return Color.red.opacity(0.75)
-        default: return Color.orange.opacity(0.8)
-        }
-    }
-
-    private func formatMarkDate(_ ms: Int) -> String {
-        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
-        return date.formatted(date: .abbreviated, time: .shortened)
-    }
-
-    private func shortDateLabel(_ iso: String) -> String {
-        let parts = iso.split(separator: "-")
-        guard parts.count == 3, let m = Int(parts[1]), let d = Int(parts[2]) else { return iso }
-        return "\(m)/\(d)"
-    }
-
-    private func formatMonthDayText(_ iso: String) -> String {
-        let parts = iso.split(separator: "-")
-        guard parts.count == 3, let m = Int(parts[1]), let d = Int(parts[2]) else { return iso }
-        return "\(m)月\(d)日"
-    }
-
-    private func formatDayOfMonth(_ iso: String) -> String {
-        let parts = iso.split(separator: "-")
-        guard parts.count == 3, let d = Int(parts[2]) else { return iso }
-        return bookDockText("\(d)日")
-    }
-
-    private func formatMonthTitle(_ monthKey: String, currentYear: Int) -> String {
-        let parts = monthKey.split(separator: "-")
-        guard parts.count == 2, let y = Int(parts[0]), let m = Int(parts[1]) else { return monthKey }
-        if y == currentYear {
-            return bookDockText("\(m)月")
-        }
-        return bookDockText("\(String(y))年\(m)月")
-    }
-
     private var clearAlertTitle: String {
         switch pendingClearScope {
         case .time: return bookDockText("删除本书阅读时长")
@@ -1772,26 +951,35 @@ struct BookArchiveView: View {
         }
     }
 
-    private func loadDetail() async {
+    private func loadDetail(force: Bool = false, retryOnCancel: Bool = true) async {
         guard entry.isDevice || model.server?.account == archiveAccount else { return }
         loading = true
         errorMessage = nil
         defer { loading = false }
         do {
-            let loaded = try await model.loadArchiveDetail(for: entry)
+            async let detailTask = model.loadArchiveDetail(for: entry, force: force)
+            async let chaptersTask: [ArchiveChapter]? = {
+                guard !entry.isDevice, entry.serverBookID != nil else { return nil }
+                return try? await model.loadArchiveChapters(for: entry, force: force)
+            }()
+            let loaded = try await detailTask
+            let fetchedChapters = await chaptersTask
             guard !Task.isCancelled, entry.isDevice || model.server?.account == archiveAccount else { return }
             detail = loaded
             loadedSessions = loaded.sessions
             nextSessionCursor = loaded.nextSessionCursor
             loadMoreError = nil
-            if loaded.sourceAvailable, let id = entry.serverBookID, let server = model.server {
-                if let fetched = try? await server.archiveChapters(bookID: id),
-                   model.server === server, server.account == archiveAccount, !Task.isCancelled {
-                    chapters = fetched
-                }
+            if let fetchedChapters, !fetchedChapters.isEmpty {
+                chapters = fetchedChapters
             }
         } catch {
             guard !Task.isCancelled, entry.isDevice || model.server?.account == archiveAccount else { return }
+            if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                if retryOnCancel {
+                    await loadDetail(force: true, retryOnCancel: false)
+                }
+                return
+            }
             if (error as? ServerError)?.deniesAccess == true {
                 detail = nil
                 loadedSessions = []
@@ -1803,7 +991,7 @@ struct BookArchiveView: View {
     }
 
     private func reloadAfterMutation() async {
-        await loadDetail()
+        await loadDetail(force: true)
         await model.refreshArchive()
     }
 
@@ -1822,6 +1010,24 @@ struct BookArchiveView: View {
         } catch {
             loadMoreError = BookDockServer.userFacingMessage(for: error)
         }
+    }
+
+    private func deleteReview(_ row: BookNoteRowItem) async {
+        guard !mutating else { return }
+        mutating = true
+        defer { mutating = false }
+        do {
+            switch row {
+            case .mark: return
+            case .deviceReview(let review):
+                guard let content = archiveContent else { return }
+                _ = try DeviceReadingRecords(content: content).saveReview(nil, expected: review)
+            case .instanceReview(let review):
+                guard let server = model.server else { return }
+                try await server.deleteReview(review.id)
+            }
+            await reloadAfterMutation()
+        } catch { model.showError(error) }
     }
 
     private func performDeleteMark(_ mark: ArchiveMarkItem) async {
@@ -1881,6 +1087,18 @@ struct BookArchiveView: View {
         }
     }
 
+    private func performDeleteCompletion(_ completion: ArchiveCompletionItem) async {
+        guard let content = archiveContent, !mutating else { return }
+        mutating = true
+        defer { mutating = false }
+        do {
+            try await ArchiveCommands.deleteCompletion(id: completion.id, content: content, server: model.server)
+            await reloadAfterMutation()
+        } catch {
+            model.showError(error)
+        }
+    }
+
     private func performClearArchive(_ scope: ArchiveScope) async {
         guard !mutating else { return }
         mutating = true
@@ -1896,6 +1114,38 @@ struct BookArchiveView: View {
             }
             await model.refreshArchive()
             if remaining { await loadDetail() } else { dismiss() }
+        } catch {
+            model.showError(error)
+        }
+    }
+
+    private func performRenameBookmark(_ mark: ArchiveMarkItem, name: String) async {
+        guard let content = archiveContent, !mutating else { return }
+        mutating = true
+        defer { mutating = false }
+        let updated = ReaderMark(
+            id: mark.id,
+            type: mark.type,
+            cfiRange: mark.cfiRange,
+            cfiAnchor: mark.cfiAnchor,
+            text: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            note: mark.note,
+            chapter: mark.chapter,
+            style: mark.style,
+            color: mark.color,
+            revisionId: mark.revisionID,
+            locationAvailable: mark.locationAvailable,
+            createdAt: mark.createdAt,
+            updatedAt: AutomaticReadingTimer.now,
+            visibility: mark.visibility,
+            images: mark.images,
+            contextText: mark.contextText,
+            chapterHref: mark.chapterHref,
+            importChapterIndex: mark.importChapterIndex
+        )
+        do {
+            try await ArchiveCommands.editNote(updated, content: content, server: model.server)
+            await reloadAfterMutation()
         } catch {
             model.showError(error)
         }
@@ -1950,695 +1200,13 @@ struct BookArchiveView: View {
     }
 
     private func performBatchExportNotes(format: ArchiveExportFormat) {
-        let selected = filteredMarks.filter { selectedNoteIDs.contains($0.id) }.map { item in
-            ReaderMark(
-                id: item.id,
-                type: item.type,
-                cfiRange: item.cfiRange,
-                cfiAnchor: item.cfiAnchor,
-                text: item.text,
-                note: item.note,
-                chapter: item.chapter,
-                style: item.style,
-                color: item.color,
-                revisionId: item.revisionID,
-                locationAvailable: item.locationAvailable,
-                createdAt: item.createdAt,
-                updatedAt: item.createdAt,
-                images: item.images,
-                contextText: item.contextText,
-                chapterHref: item.chapterHref
-            )
-        }
+        let selected = filteredMarks.filter { selectedNoteIDs.contains($0.id) }.map(\.asReaderMark)
         guard !selected.isEmpty else { return }
         do {
             let file = try ArchiveCommands.exportNotes(selected, bookTitle: entry.title, format: format)
-            exportedShareFile = ShareableCatalogFile(file: file)
+            exportedShareFile = BookRecordsShareFile(file: file)
         } catch {
             model.showError(error)
-        }
-    }
-}
-
-private struct ShareableCatalogFile: Identifiable {
-    let file: CatalogFile
-    var id: URL { file.url }
-}
-
-private struct ArchiveActivityShareSheet: UIViewControllerRepresentable {
-    let url: URL
-    let onDismissed: () -> Void
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        controller.completionWithItemsHandler = { _, _, _, _ in
-            onDismissed()
-        }
-        return controller
-    }
-
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
-}
-
-private struct ArchiveNoteEditSheet: View {
-    let model: AppModel
-    let content: ReadingContent
-    let mark: ArchiveMarkItem
-    let onSaved: () async -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var draftText: String
-    @State private var saving = false
-    @State private var errorMessage: String?
-
-    init(model: AppModel, content: ReadingContent, mark: ArchiveMarkItem, onSaved: @escaping () async -> Void) {
-        self.model = model
-        self.content = content
-        self.mark = mark
-        self.onSaved = onSaved
-        _draftText = State(initialValue: mark.type == .note ? (mark.note ?? "") : mark.text)
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                if mark.type == .note {
-                    let quote = mark.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !quote.isEmpty {
-                        Section(bookDockText("原文摘录")) {
-                            Text(quote)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    Section(bookDockText("想法内容")) {
-                        TextEditor(text: $draftText)
-                            .frame(minHeight: 140)
-                    }
-                } else {
-                    Section(bookDockText("书签名称")) {
-                        TextField(bookDockText("输入书签名称"), text: $draftText)
-                    }
-                    if let excerpt = mark.contextText, !excerpt.isEmpty {
-                        Section(bookDockText("原文摘录")) {
-                            Text(excerpt)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-                }
-            }
-            .navigationTitle(mark.type == .note ? bookDockText("编辑想法") : bookDockText("编辑书签"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(bookDockText("取消")) { dismiss() }
-                        .disabled(saving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(bookDockText("保存")) {
-                        Task { await save() }
-                    }
-                    .fontWeight(.semibold)
-                    .tint(.blue)
-                    .disabled(saving)
-                }
-            }
-        }
-        .tint(.primary)
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        .presentationBackground(Color(.systemGroupedBackground))
-    }
-
-    private func save() async {
-        saving = true
-        errorMessage = nil
-        defer { saving = false }
-        let updated = ReaderMark(
-            id: mark.id,
-            type: mark.type,
-            cfiRange: mark.cfiRange,
-            cfiAnchor: mark.cfiAnchor,
-            text: mark.type == .bookmark ? draftText.trimmingCharacters(in: .whitespacesAndNewlines) : mark.text,
-            note: mark.type == .note ? draftText : mark.note,
-            chapter: mark.chapter,
-            style: mark.style,
-            color: mark.color,
-            revisionId: mark.revisionID,
-            locationAvailable: mark.locationAvailable,
-            createdAt: mark.createdAt,
-            updatedAt: AutomaticReadingTimer.now,
-            images: mark.images,
-            contextText: mark.contextText,
-            chapterHref: mark.chapterHref
-        )
-        do {
-            try await ArchiveCommands.editNote(updated, content: content, server: model.server)
-            dismiss()
-            await onSaved()
-        } catch {
-            errorMessage = BookDockServer.userFacingMessage(for: error)
-        }
-    }
-}
-
-struct ArchiveTimeFormSheet: View {
-    private enum Mode {
-        case archiveCreate(model: AppModel, content: ReadingContent, onSaved: () async -> Void)
-        case archiveEdit(model: AppModel, content: ReadingContent, editing: ReaderTime, onSaved: () async -> Void)
-        case manualConfirm(session: ReaderTime, onSave: (ReaderTime) -> Void, onDiscard: () -> Void)
-    }
-
-    private struct ManualBaseline {
-        let dateStr: String
-        let hours: Int
-        let minutes: Int
-        let recordStartTime: Bool
-        let startHourMinute: String
-        let startPercentText: String
-        let endPercentText: String
-    }
-
-    private let mode: Mode
-    private let manualBaseline: ManualBaseline?
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var dateValue: Date
-    @State private var hours: Int
-    @State private var minutes: Int
-    @State private var recordStartTime: Bool
-    @State private var startPercentText: String
-    @State private var endPercentText: String
-    @State private var markFinished = false
-    @State private var conflictingIDs: [String] = []
-    @State private var replaceOverlaps = false
-    @State private var submission: (fingerprint: String, requestID: String)?
-    @State private var saving = false
-    @State private var errorMessage: String?
-
-    private let presets = [15, 30, 60, 120]
-
-    init(model: AppModel, content: ReadingContent, editing: ReaderTime?, onSaved: @escaping () async -> Void) {
-        if let editing {
-            self.mode = .archiveEdit(model: model, content: content, editing: editing, onSaved: onSaved)
-        } else {
-            self.mode = .archiveCreate(model: model, content: content, onSaved: onSaved)
-        }
-        self.manualBaseline = nil
-
-        let initialDate: Date = {
-            if let ms = editing?.startedAt {
-                return Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
-            }
-            if let editing, let parsed = Self.parseDate(editing.date) {
-                return parsed
-            }
-            return .now
-        }()
-        let totalMins = editing.map { max(1, Int((Double($0.durationSeconds) / 60.0).rounded())) } ?? 30
-        let initialHours = min(24, totalMins / 60)
-        let initialMinutes = initialHours == 24 ? 0 : totalMins % 60
-        let hasStart = editing?.startedAt != nil
-
-        _dateValue = State(initialValue: initialDate)
-        _hours = State(initialValue: initialHours)
-        _minutes = State(initialValue: initialMinutes)
-        _recordStartTime = State(initialValue: hasStart)
-        _startPercentText = State(initialValue: Self.formatPercent(editing?.startFraction))
-        _endPercentText = State(initialValue: Self.formatPercent(editing?.endFraction))
-    }
-
-    init(manualSession: ReaderTime, onSave: @escaping (ReaderTime) -> Void, onDiscard: @escaping () -> Void) {
-        self.mode = .manualConfirm(session: manualSession, onSave: onSave, onDiscard: onDiscard)
-
-        let initialDate: Date = {
-            if let ms = manualSession.startedAt {
-                return Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
-            }
-            return Self.parseDate(manualSession.date) ?? .now
-        }()
-        let totalMins = max(1, Int((Double(manualSession.durationSeconds) / 60.0).rounded()))
-        let initialHours = min(24, totalMins / 60)
-        let initialMinutes = initialHours == 24 ? 0 : totalMins % 60
-        let hasStart = manualSession.startedAt != nil
-        let initialStartPct = Self.formatPercent(manualSession.startFraction)
-        let initialEndPct = Self.formatPercent(manualSession.endFraction)
-
-        self.manualBaseline = ManualBaseline(
-            dateStr: Self.formatDate(initialDate, in: .current),
-            hours: initialHours,
-            minutes: initialMinutes,
-            recordStartTime: hasStart,
-            startHourMinute: Self.formatHourMinute(initialDate, in: .current),
-            startPercentText: initialStartPct,
-            endPercentText: initialEndPct
-        )
-
-        _dateValue = State(initialValue: initialDate)
-        _hours = State(initialValue: initialHours)
-        _minutes = State(initialValue: initialMinutes)
-        _recordStartTime = State(initialValue: hasStart)
-        _startPercentText = State(initialValue: initialStartPct)
-        _endPercentText = State(initialValue: initialEndPct)
-    }
-
-    private var totalSeconds: Int {
-        hours * 3600 + minutes * 60
-    }
-
-    private var isValidDuration: Bool {
-        (60...86_400).contains(totalSeconds)
-    }
-
-    private var isManualConfirm: Bool {
-        if case .manualConfirm = mode { return true }
-        return false
-    }
-
-    private var isArchiveCreate: Bool {
-        if case .archiveCreate = mode { return true }
-        return false
-    }
-
-    private var isUntouchedManual: Bool {
-        guard let manualBaseline else { return false }
-        let sameDate = Self.formatDate(dateValue, in: .current) == manualBaseline.dateStr
-        let sameDuration = hours == manualBaseline.hours && minutes == manualBaseline.minutes
-        let sameStartToggle = recordStartTime == manualBaseline.recordStartTime
-        let sameStartTime = !recordStartTime || Self.formatHourMinute(dateValue, in: .current) == manualBaseline.startHourMinute
-        let sameProgress = startPercentText.trimmingCharacters(in: .whitespacesAndNewlines) == manualBaseline.startPercentText
-            && endPercentText.trimmingCharacters(in: .whitespacesAndNewlines) == manualBaseline.endPercentText
-        return sameDate && sameDuration && sameStartToggle && sameStartTime && sameProgress
-    }
-
-    private var canSave: Bool {
-        isUntouchedManual || isValidDuration
-    }
-
-    private var sheetTitle: String {
-        switch mode {
-        case .archiveCreate: return bookDockText("补录阅读时长")
-        case .archiveEdit: return bookDockText("编辑阅读时长")
-        case .manualConfirm: return bookDockText("保存本次阅读")
-        }
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    VStack(spacing: 4) {
-                        HStack(spacing: 8) {
-                            ForEach(presets, id: \.self) { preset in
-                                let selected = (hours * 60 + minutes) == preset
-                                Button {
-                                    hours = preset / 60
-                                    minutes = preset % 60
-                                } label: {
-                                    Text(preset < 60 ? bookDockText("\(preset)分") : bookDockText("\(preset / 60)小时"))
-                                        .font(.subheadline.weight(.medium))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 8)
-                                        .background(
-                                            selected
-                                                ? Color.primary
-                                                : Color(.tertiarySystemFill),
-                                            in: Capsule()
-                                        )
-                                        .foregroundStyle(selected ? Color(.systemBackground) : .primary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.top, 2)
-
-                        HStack(spacing: 0) {
-                            Picker(bookDockText("小时"), selection: $hours) {
-                                ForEach(0...24, id: \.self) { value in
-                                    Text("\(value) \(bookDockText("小时"))")
-                                        .tag(value)
-                                }
-                            }
-                            .pickerStyle(.wheel)
-                            .labelsHidden()
-                            .frame(maxWidth: .infinity)
-                            .clipped()
-
-                            Picker(bookDockText("分钟"), selection: $minutes) {
-                                ForEach(0...59, id: \.self) { value in
-                                    Text("\(value) \(bookDockText("分钟"))")
-                                        .tag(value)
-                                }
-                            }
-                            .pickerStyle(.wheel)
-                            .labelsHidden()
-                            .frame(maxWidth: .infinity)
-                            .clipped()
-                        }
-                        .frame(height: 150)
-                        .mask(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .clear, location: 0),
-                                    .init(color: .black, location: 0.14),
-                                    .init(color: .black, location: 0.86),
-                                    .init(color: .clear, location: 1)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .onChange(of: hours) { _, newHours in
-                            if newHours == 24 { minutes = 0 }
-                        }
-                        .onChange(of: minutes) { _, newMinutes in
-                            if hours == 24 && newMinutes != 0 { minutes = 0 }
-                        }
-                    }
-                } header: {
-                    Text(bookDockText("阅读时长"))
-                } footer: {
-                    if case let .manualConfirm(session, _, _) = mode, isUntouchedManual, session.durationSeconds < 60 {
-                        Text(bookDockText("本次计时 \(session.durationSeconds) 秒，直接保存将保留精确秒数。"))
-                    }
-                }
-
-                Section {
-                    DatePicker(
-                        bookDockText("阅读时间"),
-                        selection: $dateValue,
-                        displayedComponents: recordStartTime ? [.date, .hourAndMinute] : .date
-                    )
-                    Toggle(bookDockText("记录开始时间"), isOn: $recordStartTime.animation(.easeInOut(duration: 0.2)))
-                        .tint(nil as Color?)
-                }
-
-                Section(bookDockText("阅读进度")) {
-                    HStack(spacing: 12) {
-                        HStack(spacing: 8) {
-                            Text(bookDockText("起始"))
-                                .font(.body)
-                                .foregroundStyle(.primary)
-                            Spacer(minLength: 4)
-                            HStack(spacing: 3) {
-                                TextField("—", text: $startPercentText)
-                                    .keyboardType(.decimalPad)
-                                    .multilineTextAlignment(.trailing)
-                                    .monospacedDigit()
-                                    .frame(width: 40)
-                                Text("%")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize()
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Color(.tertiarySystemFill), in: Capsule())
-                        }
-
-                        HStack(spacing: 8) {
-                            Text(bookDockText("结束"))
-                                .font(.body)
-                                .foregroundStyle(.primary)
-                            Spacer(minLength: 4)
-                            HStack(spacing: 3) {
-                                TextField("—", text: $endPercentText)
-                                    .keyboardType(.decimalPad)
-                                    .multilineTextAlignment(.trailing)
-                                    .monospacedDigit()
-                                    .frame(width: 40)
-                                Text("%")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize()
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Color(.tertiarySystemFill), in: Capsule())
-                        }
-                    }
-
-                    if isArchiveCreate {
-                        Toggle(bookDockText("同时标记为已读完"), isOn: $markFinished)
-                            .tint(nil as Color?)
-                    }
-                }
-
-                if !conflictingIDs.isEmpty && isArchiveCreate {
-                    Section {
-                        Toggle(bookDockText("替换重叠记录"), isOn: $replaceOverlaps)
-                            .tint(.orange)
-                    } footer: {
-                        Text(bookDockText("所选时间段与本书已有记录重叠。开启后将替换重叠记录并保存。"))
-                    }
-                }
-
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-                }
-            }
-            .navigationTitle(sheetTitle)
-            .navigationBarTitleDisplayMode(.inline)
-            .onChange(of: dateValue) { _, _ in clearConflicts() }
-            .onChange(of: hours) { _, _ in clearConflicts() }
-            .onChange(of: minutes) { _, _ in clearConflicts() }
-            .onChange(of: recordStartTime) { _, _ in clearConflicts() }
-            .onChange(of: startPercentText) { _, _ in clearConflicts() }
-            .onChange(of: endPercentText) { _, _ in clearConflicts() }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(isManualConfirm ? bookDockText("放弃") : bookDockText("取消"), role: isManualConfirm ? .destructive : nil) {
-                        if case let .manualConfirm(_, _, onDiscard) = mode {
-                            onDiscard()
-                        }
-                        dismiss()
-                    }
-                    .disabled(saving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(bookDockText("保存")) {
-                        Task { await save() }
-                    }
-                    .fontWeight(.semibold)
-                    .tint(.blue)
-                    .disabled(saving || !canSave)
-                }
-            }
-        }
-        .tint(.primary)
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        .presentationBackground(Color(.systemGroupedBackground))
-    }
-
-    private func clearConflicts() {
-        conflictingIDs = []
-        replaceOverlaps = false
-    }
-
-    private func save() async {
-        saving = true
-        errorMessage = nil
-        defer { saving = false }
-
-        let zone = TimeZone.current
-        let dateStr = Self.formatDate(dateValue, in: zone)
-        let startedAtMs: Int? = {
-            guard recordStartTime else { return nil }
-            var cal = Calendar(identifier: .gregorian)
-            cal.timeZone = zone
-            let comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: dateValue)
-            var merged = DateComponents()
-            merged.year = comps.year
-            merged.month = comps.month
-            merged.day = comps.day
-            merged.hour = comps.hour
-            merged.minute = comps.minute
-            merged.second = 0
-            return cal.date(from: merged).map { Int($0.timeIntervalSince1970 * 1000) }
-        }()
-
-        let parsedProgress: (start: Double?, end: Double?)
-        do {
-            parsedProgress = try parseProgressRange()
-        } catch let validationError as ProgressValidationError {
-            errorMessage = validationError.message
-            return
-        } catch {
-            errorMessage = BookDockServer.userFacingMessage(for: error)
-            return
-        }
-
-        switch mode {
-        case let .manualConfirm(session, onSave, _):
-            if isUntouchedManual {
-                onSave(session)
-            } else {
-                let updated = ReaderTime(
-                    id: session.id,
-                    startedAt: startedAtMs,
-                    endedAt: startedAtMs.map { $0 + totalSeconds * 1000 },
-                    durationSeconds: totalSeconds,
-                    date: dateStr,
-                    timezone: zone.identifier,
-                    source: session.source ?? "manual",
-                    revisionId: session.revisionId,
-                    startFraction: parsedProgress.start,
-                    endFraction: parsedProgress.end
-                )
-                onSave(updated)
-            }
-            dismiss()
-
-        case let .archiveEdit(model, content, editing, onSaved):
-            let input = ArchiveTimeInput(
-                date: dateStr,
-                durationSeconds: totalSeconds,
-                startedAt: startedAtMs,
-                timezone: zone.identifier,
-                replaceSessionIDs: [],
-                startFraction: parsedProgress.start,
-                endFraction: parsedProgress.end
-            )
-            do {
-                try await ArchiveCommands.editTime(input, original: editing, content: content, server: model.server)
-                dismiss()
-                await onSaved()
-            } catch {
-                if ArchiveCommands.conflictDetails(from: error) != nil {
-                    errorMessage = bookDockText("该时间段与已有阅读记录重叠，请调整开始时间或时长。")
-                } else {
-                    errorMessage = BookDockServer.userFacingMessage(for: error)
-                }
-            }
-
-        case let .archiveCreate(model, content, onSaved):
-            let replaceIDs = replaceOverlaps ? conflictingIDs : []
-            let input = ArchiveTimeInput(
-                date: dateStr,
-                durationSeconds: totalSeconds,
-                startedAt: startedAtMs,
-                timezone: zone.identifier,
-                replaceSessionIDs: replaceIDs,
-                startFraction: parsedProgress.start,
-                endFraction: parsedProgress.end,
-                finished: markFinished
-            )
-            do {
-                let startKey = parsedProgress.start.map { String(format: "%.6f", $0) } ?? "nil"
-                let endKey = parsedProgress.end.map { String(format: "%.6f", $0) } ?? "nil"
-                let fingerprint = "\(dateStr)|\(totalSeconds)|\(startedAtMs.map(String.init) ?? "nil")|\(startKey)|\(endKey)|\(markFinished)|\(replaceIDs.joined(separator: ","))"
-                let requestID: String
-                if let existing = submission, existing.fingerprint == fingerprint {
-                    requestID = existing.requestID
-                } else {
-                    requestID = UUID().uuidString
-                    submission = (fingerprint, requestID)
-                }
-                _ = try await ArchiveCommands.addTime(input, requestID: requestID, content: content, server: model.server)
-                dismiss()
-                await onSaved()
-            } catch {
-                if let conflict = ArchiveCommands.conflictDetails(from: error) {
-                    if conflict.hasUnreplaceableConflicts || conflict.conflictingSessionIds.isEmpty {
-                        conflictingIDs = []
-                        replaceOverlaps = false
-                        errorMessage = bookDockText("该时间段与已有阅读记录重叠，请调整开始时间或时长。")
-                    } else {
-                        conflictingIDs = conflict.conflictingSessionIds
-                        errorMessage = bookDockText("该时间段与已有记录重叠，可勾选下方选项替换后保存。")
-                    }
-                } else {
-                    errorMessage = BookDockServer.userFacingMessage(for: error)
-                }
-            }
-        }
-    }
-
-    private struct ProgressValidationError: Error {
-        let message: String
-    }
-
-    private func parseProgressRange() throws -> (start: Double?, end: Double?) {
-        let rawStart = startPercentText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawEnd = endPercentText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if rawStart.isEmpty && rawEnd.isEmpty { return (nil, nil) }
-        guard !rawStart.isEmpty && !rawEnd.isEmpty else {
-            throw ProgressValidationError(message: bookDockText("请同时填写起始和结束进度。"))
-        }
-        guard let startPct = Double(rawStart), let endPct = Double(rawEnd),
-              startPct.isFinite, endPct.isFinite,
-              (0...100).contains(startPct), (0...100).contains(endPct) else {
-            throw ProgressValidationError(message: bookDockText("请输入 0 到 100 之间的进度。"))
-        }
-        guard endPct >= startPct else {
-            throw ProgressValidationError(message: bookDockText("结束进度不能小于起始进度。"))
-        }
-        return (startPct / 100.0, endPct / 100.0)
-    }
-
-    private static func formatPercent(_ fraction: Double?) -> String {
-        guard let fraction, fraction.isFinite else { return "" }
-        let pct = min(100, max(0, fraction * 100))
-        let rounded = (pct * 100).rounded() / 100
-        if rounded == rounded.rounded() {
-            return String(Int(rounded))
-        }
-        return String(format: "%.2f", rounded).replacingOccurrences(of: #"0+$"#, with: "", options: .regularExpression)
-    }
-
-    private static func parseDate(_ iso: String) -> Date? {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = .current
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.date(from: iso)
-    }
-
-    private static func formatDate(_ date: Date, in zone: TimeZone) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = zone
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
-    }
-
-    private static func formatHourMinute(_ date: Date, in zone: TimeZone) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = zone
-        formatter.dateFormat = "HH:mm"
-        return formatter.string(from: date)
-    }
-}
-
-private struct ScrollableChartModifier: ViewModifier {
-    let enabled: Bool
-    let visibleLength: Int
-    let initialX: String
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content
-                .chartScrollableAxes(.horizontal)
-                .chartXVisibleDomain(length: visibleLength)
-                .chartScrollPosition(initialX: initialX)
-        } else {
-            content
         }
     }
 }
@@ -2679,9 +1247,9 @@ private extension ArchiveBookDetailData {
                 )
             ],
             sessions: [
-                ReaderTime(id: "s1", startedAt: nowMs - 7_200_000, endedAt: nowMs - 4_500_000, durationSeconds: 2_700, date: "2026-11-26", source: "auto"),
-                ReaderTime(id: "s2", startedAt: nowMs - 93_600_000, endedAt: nowMs - 90_000_000, durationSeconds: 3_600, date: "2026-11-25"),
-                ReaderTime(id: "s3", startedAt: nowMs - 180_000_000, endedAt: nowMs - 178_200_000, durationSeconds: 1_800, date: "2026-11-24")
+                ReaderTime(id: "s1", startedAt: nowMs - 7_200_000, endedAt: nowMs - 4_500_000, durationSeconds: 2_700, date: "2026-11-26", source: "auto", startFraction: 0.35, endFraction: 0.42),
+                ReaderTime(id: "s2", startedAt: nowMs - 93_600_000, endedAt: nowMs - 90_000_000, durationSeconds: 3_600, date: "2026-11-25", startFraction: 0.26, endFraction: 0.35),
+                ReaderTime(id: "s3", startedAt: nowMs - 180_000_000, endedAt: nowMs - 178_200_000, durationSeconds: 1_800, date: "2026-11-24", startFraction: 0.21, endFraction: 0.26)
             ],
             totalSeconds: 15_900,
             readingDays: 7,
@@ -2693,6 +1261,13 @@ private extension ArchiveBookDetailData {
                 .init(date: "2026-11-24", durationSeconds: 1_800, totalWordsRead: 3_700, progressDelta: 0.05),
                 .init(date: "2026-11-25", durationSeconds: 3_600, totalWordsRead: 7_400, progressDelta: 0.09),
                 .init(date: "2026-11-26", durationSeconds: 2_700, totalWordsRead: 5_600, progressDelta: 0.07),
+            ],
+            hourly: [
+                .init(hour: 8, durationSeconds: 1_800, days: 2),
+                .init(hour: 12, durationSeconds: 2_400, days: 3),
+                .init(hour: 21, durationSeconds: 5_400, days: 5),
+                .init(hour: 22, durationSeconds: 4_200, days: 4),
+                .init(hour: 23, durationSeconds: 2_100, days: 2),
             ],
             completions: [
                 ArchiveCompletionItem(id: "c1", completedAt: nowMs - 86_400_000, createdAt: nowMs - 86_400_000)

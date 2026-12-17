@@ -38,25 +38,58 @@ struct NotificationsView: View {
         let initialTab: DiscussionDetailView.Tab
     }
 
+    private var resolvedLoaded: Bool {
+        loaded || (previewEntries == nil && model.server?.cachedNotifications != nil)
+    }
+
+    private var resolvedEntries: [ReaderNotification] {
+        if loaded || previewEntries != nil { return entries }
+        return model.server?.cachedNotifications?.entries ?? entries
+    }
+
     private var hasUnread: Bool {
-        model.unreadNotificationCount > 0 || entries.contains { $0.readAt == nil }
+        model.unreadNotificationCount > 0 || resolvedEntries.contains { $0.readAt == nil }
     }
 
     var body: some View {
         Group {
-            if !loaded && errorMessage == nil {
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if loaded && entries.isEmpty && errorMessage == nil {
+            if !resolvedLoaded && errorMessage == nil {
+                DelayedLoadingView(active: true) {
+                    List {
+                        Section {
+                            ForEach(0..<6, id: \.self) { _ in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Text("读者昵称 回复了你的想法")
+                                            .font(.subheadline.weight(.medium))
+                                        Spacer()
+                                        Text("刚刚")
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    Text("这里是一条互动通知的正文内容占位文案。")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+                                .padding(.vertical, 4)
+                            }
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                    .skeletonPlaceholder()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if resolvedLoaded && resolvedEntries.isEmpty && errorMessage == nil {
                 ContentUnavailableView(
                     bookDockText("暂无消息通知"),
                     systemImage: "bell.slash"
                 )
             } else {
                 List {
-                    if !entries.isEmpty {
+                    if !resolvedEntries.isEmpty {
                         Section {
-                            ForEach(entries) { entry in
+                            ForEach(resolvedEntries) { entry in
                                 Button {
                                     openNotification(entry)
                                 } label: {

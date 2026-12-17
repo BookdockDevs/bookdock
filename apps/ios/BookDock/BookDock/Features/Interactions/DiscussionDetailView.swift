@@ -121,9 +121,49 @@ struct DiscussionDetailView: View {
                     } else if let localMark {
                         localIdeaSubjectHeader(localMark)
                     } else if loading {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 60)
+                        DelayedLoadingView(active: true) {
+                            VStack(alignment: .leading, spacing: 16) {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack(spacing: 8) {
+                                        Circle()
+                                            .fill(Color(.tertiarySystemFill))
+                                            .frame(width: 28, height: 28)
+                                        Text("读者昵称")
+                                            .font(.subheadline.weight(.medium))
+                                        Spacer()
+                                        Text("2小时前")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Text("讨论主题标题占位文案")
+                                        .font(.headline)
+                                    Text("这里是一段讨论正文占位内容，用于在首次加载讨论详情时维持稳定的卡片高度与视觉节奏。")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(3)
+                                }
+                                .padding(14)
+                                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                                ForEach(0..<3, id: \.self) { _ in
+                                    HStack(alignment: .top, spacing: 10) {
+                                        Circle()
+                                            .fill(Color(.tertiarySystemFill))
+                                            .frame(width: 24, height: 24)
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            Text("评论用户")
+                                                .font(.caption.weight(.medium))
+                                            Text("这是一条评论内容的占位文案。")
+                                                .font(.subheadline)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                    }
+                                    .padding(.vertical, 4)
+                                }
+                            }
+                            .skeletonPlaceholder()
+                        }
                     } else if let errorMessage {
                         ContentUnavailableView {
                             Label(bookDockText("加载失败"), systemImage: "exclamationmark.triangle")

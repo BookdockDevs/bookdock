@@ -142,8 +142,16 @@ struct ArchiveStatsDetailView: View {
         _period = State(initialValue: initialPeriod)
     }
 
+    private var resolvedSnapshot: ArchiveStatsSnapshot? {
+        if let previewSnapshot { return previewSnapshot }
+        if let snapshot { return snapshot }
+        let range = dateRange
+        return model.cachedArchiveStats(from: range.from, to: range.to, includeYearlyHeatmap: period == .year)
+            ?? model.cachedArchiveStats(from: range.from, to: range.to, includeYearlyHeatmap: false)
+    }
+
     private var effectiveSnapshot: ArchiveStatsSnapshot {
-        previewSnapshot ?? snapshot ?? ArchiveStatsSnapshot(
+        resolvedSnapshot ?? ArchiveStatsSnapshot(
             summary: model.readingSummary,
             daily: [],
             yearlyDaily: cachedYearlyDaily,
@@ -305,11 +313,11 @@ struct ArchiveStatsDetailView: View {
             VStack(alignment: .leading, spacing: 22) {
                 periodControlSection
 
-                if loading && snapshot == nil && previewSnapshot == nil {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 48)
-                } else if let errorMessage, snapshot == nil && previewSnapshot == nil {
+                if loading && resolvedSnapshot == nil {
+                    DelayedLoadingView(active: true) {
+                        statsLoadingPlaceholder
+                    }
+                } else if let errorMessage, resolvedSnapshot == nil {
                     VStack(spacing: 10) {
                         Text(errorMessage)
                             .font(.subheadline)
@@ -615,6 +623,21 @@ struct ArchiveStatsDetailView: View {
                         ProgressView()
                             .controlSize(.small)
                     }
+                    if selectedTrendKey != nil {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                selectedTrendKey = nil
+                            }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 28, height: 28)
+                                .background(Color(.tertiarySystemFill), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(bookDockText("取消选中"))
+                    }
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) {
                             let metrics = trendMetrics
@@ -675,7 +698,9 @@ struct ArchiveStatsDetailView: View {
                                 let frame = geometry[plotFrame]
                                 let xInPlot = location.x - frame.origin.x
                                 if xInPlot >= 0, xInPlot <= frame.width,
-                                   let key = proxy.value(atX: xInPlot, as: String.self) {
+                                   let key = proxy.value(atX: xInPlot, as: String.self),
+                                   let bucket = buckets.first(where: { $0.key == key }),
+                                   let value = bucket.value, value > 0 {
                                     withAnimation(.easeInOut(duration: 0.16)) {
                                         selectedTrendKey = selectedTrendKey == key ? nil : key
                                     }
@@ -1056,6 +1081,9 @@ struct ArchiveStatsDetailView: View {
         let series = fullHourlySeries
         let hasData = series.contains { $0.durationSeconds > 0 }
         let selectedItem = selectedHour.flatMap { h in series.first { $0.hour == h } }
+        let rawMaxMinutes = max(1.0, Double(series.map(\.durationSeconds).max() ?? 60) / 60.0)
+        let yUpper = Self.niceHourlyAxisUpperMinutes(rawMaxMinutes)
+        let yTicks = stride(from: 0.0, through: yUpper, by: yUpper / 3).map { $0 }
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
@@ -1064,9 +1092,24 @@ struct ArchiveStatsDetailView: View {
                     .foregroundStyle(.primary)
                 Spacer()
                 if let item = selectedItem {
-                    Text(String(format: "%02d:00 · %@", item.hour, formatArchiveDuration(item.durationSeconds)))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            selectedHour = nil
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(String(format: "%02d:00 · %@", item.hour, formatArchiveDuration(item.durationSeconds)))
+                                .font(.caption.weight(.medium).monospacedDigit())
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption2)
+                        }
+                        .foregroundStyle(ArchiveTheme.indigoAccent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(ArchiveTheme.indigoAccent.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(bookDockText("取消选中"))
                 } else if let peak = peakHourItem {
                     Text(bookDockText("高峰 \(String(format: "%02d:00", peak.hour))"))
                         .font(.caption.monospacedDigit())
@@ -1108,7 +1151,9 @@ struct ArchiveStatsDetailView: View {
                                 if xInPlot >= 0, xInPlot <= frame.width,
                                    let rawHour = proxy.value(atX: xInPlot, as: Double.self) {
                                     let hour = Int(rawHour.rounded())
-                                    if (0...23).contains(hour) {
+                                    if (0...23).contains(hour),
+                                       let tapped = series.first(where: { $0.hour == hour }),
+                                       tapped.durationSeconds > 0 {
                                         withAnimation(.easeInOut(duration: 0.16)) {
                                             selectedHour = selectedHour == hour ? nil : hour
                                         }
@@ -1124,6 +1169,7 @@ struct ArchiveStatsDetailView: View {
                     }
                 }
                 .chartXScale(domain: -0.5...23.5)
+                .chartYScale(domain: 0...yUpper)
                 .chartXAxis {
                     AxisMarks(values: [0, 6, 12, 18]) { value in
                         AxisValueLabel {
@@ -1135,8 +1181,19 @@ struct ArchiveStatsDetailView: View {
                         }
                     }
                 }
-                .chartYAxis(.hidden)
-                .frame(height: 120)
+                .chartYAxis {
+                    AxisMarks(position: .trailing, values: yTicks) { value in
+                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
+                        AxisValueLabel {
+                            if let minutes = value.as(Double.self) {
+                                Text(Self.formatHourlyAxisMinutes(minutes))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .frame(height: 124)
             }
         }
         .padding(18)
@@ -1149,6 +1206,21 @@ struct ArchiveStatsDetailView: View {
                 }
             }
         }
+    }
+
+    private static func niceHourlyAxisUpperMinutes(_ rawMax: Double) -> Double {
+        [3, 6, 15, 30, 60, 120, 180, 360, 720].first { $0 >= rawMax }
+            ?? ceil(rawMax / 360) * 360
+    }
+
+    private static func formatHourlyAxisMinutes(_ minutes: Double) -> String {
+        let m = Int(minutes.rounded())
+        if m <= 0 { return "0" }
+        if m >= 60 {
+            if m % 60 == 0 { return bookDockText("\(m / 60)小时") }
+            return bookDockText("\(m / 60)小时\(m % 60)分")
+        }
+        return bookDockText("\(m)分")
     }
 
     private var taxonomyCard: some View {
@@ -1550,14 +1622,58 @@ struct ArchiveStatsDetailView: View {
         return bookDockText("\(m)分")
     }
 
-    private func loadStats(includeYearly: Bool, scopeKey: String? = nil) async {
+    private var statsLoadingPlaceholder: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("总阅读时长")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Text("12 小时 30 分钟")
+                    .font(.title2.weight(.bold))
+                HStack(alignment: .bottom, spacing: 10) {
+                    ForEach([36, 62, 48, 84, 54, 72, 40], id: \.self) { h in
+                        SkeletonBlock(height: CGFloat(h), cornerRadius: 5)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(height: 96, alignment: .bottom)
+            }
+            .padding(16)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                ForEach(0..<4, id: \.self) { _ in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("阅读指标")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text("18.4 万字")
+                            .font(.headline.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+            }
+        }
+        .skeletonPlaceholder()
+    }
+
+    private func loadStats(includeYearly: Bool, scopeKey: String? = nil, force: Bool = false) async {
+        let range = dateRange
+        let resolvedScopeKey = scopeKey ?? "\(period.rawValue)-\(periodOffset)"
+        if !force, let cached = model.cachedArchiveStats(from: range.from, to: range.to, includeYearlyHeatmap: includeYearly) {
+            snapshot = cached
+            loadedScopeKey = resolvedScopeKey
+            if !cached.yearlyDaily.isEmpty {
+                cachedYearlyDaily = cached.yearlyDaily
+            }
+        }
         loading = true
         errorMessage = nil
         defer { loading = false }
-        let range = dateRange
-        let resolvedScopeKey = scopeKey ?? "\(period.rawValue)-\(periodOffset)"
         do {
-            let loaded = try await model.loadArchiveStats(from: range.from, to: range.to, includeYearlyHeatmap: includeYearly)
+            let loaded = try await model.loadArchiveStats(from: range.from, to: range.to, includeYearlyHeatmap: includeYearly, force: force)
             guard !Task.isCancelled else { return }
             snapshot = loaded
             loadedScopeKey = resolvedScopeKey

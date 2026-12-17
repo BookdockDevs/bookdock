@@ -22,6 +22,33 @@ struct BookDetailView: View {
     @State private var sharedMutation = false
     @State private var pendingSharedAction: SharedAction?
     @State private var loadingDetail = false
+
+    init(
+        model: AppModel,
+        initialBook: LibraryBookItem,
+        previewCategoryPath: [String]? = nil,
+        previewTags: [String]? = nil,
+        previewWordCount: Int? = nil,
+        previewSharedWork: BookDockServer.CatalogPage.Work? = nil
+    ) {
+        self.model = model
+        self.initialBook = initialBook
+        self.previewCategoryPath = previewCategoryPath
+        self.previewTags = previewTags
+        self.previewWordCount = previewWordCount
+        self.previewSharedWork = previewSharedWork
+
+        if let server = model.server, let serverBook = initialBook.serverBook {
+            if let libraryID = serverBook.sharedLibraryId, let workID = serverBook.sharedLibraryBookId {
+                if let cached = server.cachedSharedWork(libraryID: libraryID, workID: workID) {
+                    _sharedWork = State(initialValue: cached)
+                    _sharedWorkAccount = State(initialValue: server.account)
+                }
+            } else if let cached = server.cachedBookDetail(for: serverBook.id) {
+                _serverDetail = State(initialValue: cached)
+            }
+        }
+    }
     @State private var descriptionExpanded = false
     @State private var moreInfoExpanded = false
     @State private var showEditSheet = false
@@ -51,10 +78,23 @@ struct BookDetailView: View {
         case hideLastVersion(BookDockServer.CatalogPage.Version)
     }
 
+    private var resolvedServerDetail: ServerBookDetail? {
+        if let serverDetail { return serverDetail }
+        guard let server = model.server, let serverBook = initialBook.serverBook,
+              serverBook.sharedLibraryId == nil else { return nil }
+        return server.cachedBookDetail(for: serverBook.id)
+    }
+
     private var currentSharedWork: BookDockServer.CatalogPage.Work? {
         if let previewSharedWork { return previewSharedWork }
-        guard let sharedWorkAccount, sharedWorkAccount == model.server?.account else { return nil }
-        return sharedWork
+        if let sharedWorkAccount, sharedWorkAccount == model.server?.account, let sharedWork {
+            return sharedWork
+        }
+        guard let server = model.server,
+              let serverBook = initialBook.serverBook,
+              let libraryID = serverBook.sharedLibraryId,
+              let workID = serverBook.sharedLibraryBookId else { return nil }
+        return server.cachedSharedWork(libraryID: libraryID, workID: workID)
     }
 
     private var selectedVersion: BookDockServer.CatalogPage.Version? {
@@ -73,8 +113,8 @@ struct BookDetailView: View {
             let downloaded = model.currentBookItem(for: .server(selected, downloaded: false)).isDownloaded
             return .server(selected, downloaded: downloaded)
         }
-        if initialBook.serverBook?.sharedLibraryId == nil, let serverDetail {
-            return model.currentBookItem(for: .server(serverDetail.book, downloaded: initialBook.isDownloaded))
+        if initialBook.serverBook?.sharedLibraryId == nil, let detail = resolvedServerDetail {
+            return model.currentBookItem(for: .server(detail.book, downloaded: initialBook.isDownloaded))
         }
         return model.currentBookItem(for: initialBook)
     }
@@ -116,7 +156,7 @@ struct BookDetailView: View {
         if let device = book.deviceBook {
             return device.authors ?? device.effectiveMetadata.authors ?? []
         }
-        if let authors = isSharedBook ? book.serverBook?.sharedMetadata?.authors : serverDetail?.authors,
+        if let authors = isSharedBook ? book.serverBook?.sharedMetadata?.authors : resolvedServerDetail?.authors,
            !authors.isEmpty {
             return authors
         }
@@ -130,7 +170,7 @@ struct BookDetailView: View {
         if let device = book.deviceBook {
             return device.effectiveMetadata
         }
-        let metadata = isSharedBook ? book.serverBook?.sharedMetadata : serverDetail?.metadata
+        let metadata = isSharedBook ? book.serverBook?.sharedMetadata : resolvedServerDetail?.metadata
         return metadata ?? DeviceBookMetadata(title: book.title, authors: effectiveAuthors)
     }
 
@@ -208,7 +248,7 @@ struct BookDetailView: View {
             ))
         }
 
-        let wordCount = isSharedBook ? book.serverBook?.sharedWordCount : serverDetail?.wordCount
+        let wordCount = isSharedBook ? book.serverBook?.sharedWordCount : resolvedServerDetail?.wordCount
         if let words = wordCount ?? previewWordCount, words > 0 {
             let formatted = words >= 10_000
                 ? "\(formatWordCountInTenThousands(words))万字"
@@ -289,6 +329,11 @@ struct BookDetailView: View {
         attachAlerts(to: attachSheets(to: mainScrollContent))
     }
 
+    private var isInitialDetailLoading: Bool {
+        guard book.serverBook != nil, loadingDetail else { return false }
+        return isSharedBook ? currentSharedWork == nil : resolvedServerDetail == nil
+    }
+
     private var mainScrollContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -299,7 +344,7 @@ struct BookDetailView: View {
                         .padding(.top, 12)
                 }
                 if isSharedBook && sharedLoadingFailed {
-                    Button(bookDockText("重新加载版本")) { Task { await loadServerDetailIfNeeded() } }
+                    Button(bookDockText("重新加载版本")) { Task { await loadServerDetailIfNeeded(force: true) } }
                         .font(.footnote)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 12)
@@ -308,11 +353,22 @@ struct BookDetailView: View {
                 VStack(alignment: .leading, spacing: 22) {
                     if trimmedDescription != nil || hasTaxonomyChips {
                         contentOverviewSection
+                    } else if isInitialDetailLoading {
+                        DelayedLoadingView(active: true) {
+                            detailDescriptionPlaceholder
+                        }
                     }
 
                     if !highlightMetrics.isEmpty {
                         Divider()
                         metricsStripSection
+                    } else if isInitialDetailLoading {
+                        DelayedLoadingView(active: true) {
+                            VStack(spacing: 22) {
+                                Divider()
+                                detailMetricsPlaceholder
+                            }
+                        }
                     }
 
                     if hasMoreInfo {
@@ -402,15 +458,15 @@ struct BookDetailView: View {
                 initialMetadata: effectiveMetadata,
                 initialCategoryPath: membership.categoryPath,
                 initialTags: membership.tags,
-                rawBookmeta: serverDetail?.rawBookmeta ?? [:],
-                isCollectedShared: serverDetail?.isCollectedShared ?? false,
+                rawBookmeta: resolvedServerDetail?.rawBookmeta ?? [:],
+                isCollectedShared: resolvedServerDetail?.isCollectedShared ?? false,
                 sharedEdit: sharedEdit,
                 onSharedSaved: { result in
                     guard let context = sharedEdit else { return }
                     applySharedSave(result, libraryID: context.libraryID, connection: context.connection, account: context.account)
                 }
             ) {
-                Task { await loadServerDetailIfNeeded() }
+                Task { await loadServerDetailIfNeeded(force: true) }
             }
         }
         .sheet(item: $exportedOriginalFile) { item in
@@ -420,7 +476,7 @@ struct BookDetailView: View {
         }
         .sheet(isPresented: $showTocRebuildSheet) {
             BookTocRebuildSheet(model: model, book: book) {
-                Task { await loadServerDetailIfNeeded() }
+                Task { await loadServerDetailIfNeeded(force: true) }
             }
         }
     }
@@ -437,7 +493,7 @@ struct BookDetailView: View {
                     do {
                         let created = try await model.createShelf(name: name, forceDevice: !model.isConnected)
                         try await model.updateBookOrganization(for: book, shelfID: .set(created.id))
-                        await loadServerDetailIfNeeded()
+                        await loadServerDetailIfNeeded(force: true)
                     } catch {
                         model.showError(error)
                     }
@@ -635,7 +691,7 @@ struct BookDetailView: View {
             Button {
                 if isSharedBook {
                     Task { await openSharedEditor() }
-                } else if book.isDevice || serverDetail != nil {
+                } else if book.isDevice || resolvedServerDetail != nil {
                     showEditSheet = true
                 } else {
                     Task {
@@ -657,7 +713,7 @@ struct BookDetailView: View {
                     newShelfName = ""
                     showCreateShelfAlert = true
                 }) {
-                    Task { await loadServerDetailIfNeeded() }
+                    Task { await loadServerDetailIfNeeded(force: true) }
                 }
             }
 
@@ -1224,13 +1280,51 @@ struct BookDetailView: View {
         dismiss()
     }
 
-    private func loadServerDetailIfNeeded() async {
+    private var detailDescriptionPlaceholder: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(bookDockText("简介"))
+                .font(.headline)
+                .foregroundStyle(.primary)
+            Text("这是一段用于书籍详情初次加载的简介占位文案，用来保持页面排版稳定，避免书评区在数据返回时发生突兀跳动。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineSpacing(5)
+                .lineLimit(3)
+        }
+        .skeletonPlaceholder()
+    }
+
+    private var detailMetricsPlaceholder: some View {
+        HStack(alignment: .center, spacing: 0) {
+            ForEach(0..<3, id: \.self) { index in
+                if index > 0 {
+                    Rectangle()
+                        .fill(Color(.separator).opacity(0.6))
+                        .frame(width: 0.5, height: 34)
+                }
+                VStack(spacing: 5) {
+                    Text("指标")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text("12.4 万")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .padding(.vertical, 2)
+        .skeletonPlaceholder()
+    }
+
+    private func loadServerDetailIfNeeded(force: Bool = false) async {
         if isSharedBook {
             guard let initial = initialBook.serverBook, let libraryID = initial.sharedLibraryId,
                   let workID = initial.sharedLibraryBookId, let server = model.server, let account = server.account else { return }
             sharedLoadingFailed = false
+            loadingDetail = true
+            defer { loadingDetail = false }
             do {
-                let work = try await server.sharedWork(libraryID: libraryID, workID: workID)
+                let work = try await server.cachedSharedWork(libraryID: libraryID, workID: workID, force: force)
                 guard !Task.isCancelled, model.server === server, server.account == account else { return }
                 sharedWork = work
                 sharedWorkAccount = account
@@ -1243,7 +1337,7 @@ struct BookDetailView: View {
             }
         } else {
             guard book.serverBook != nil, model.server != nil else { return }
-            try? await loadServerDetail()
+            try? await loadServerDetail(force: force)
         }
     }
 
@@ -1291,6 +1385,7 @@ struct BookDetailView: View {
         guard model.server === connection, connection.account == account else { return }
         sharedWork = result.data
         sharedWorkAccount = account
+        connection.storeSharedWorkCache(result.data, libraryID: libraryID)
         registerSharedUndo(result.undo, connection: connection, account: account, libraryID: libraryID)
         Task { await model.refreshSharedLibraryBooks(libraryID, using: connection) }
     }
@@ -1346,7 +1441,7 @@ struct BookDetailView: View {
                 do {
                     try await connection.undoCatalogMutation(receipt)
                     await model.refreshSharedLibraryBooks(libraryID, using: connection)
-                    await loadServerDetailIfNeeded()
+                    await loadServerDetailIfNeeded(force: true)
                 } catch {
                     guard model.server === connection, connection.account == account else { return }
                     model.showError(error)
@@ -1355,11 +1450,11 @@ struct BookDetailView: View {
         }
     }
 
-    private func loadServerDetail() async throws {
+    private func loadServerDetail(force: Bool = false) async throws {
         guard let serverBook = book.serverBook else { throw ServerError.invalidResponse }
         loadingDetail = true
         defer { loadingDetail = false }
-        serverDetail = try await model.loadServerBookDetail(for: serverBook.id)
+        serverDetail = try await model.loadServerBookDetail(for: serverBook.id, force: force)
     }
 
     private func updateStatus(_ status: ReaderReadStatus) {
@@ -1369,7 +1464,7 @@ struct BookDetailView: View {
             defer { updatingStatus = false }
             do {
                 try await model.setReadStatus(status, for: book)
-                await loadServerDetailIfNeeded()
+                await loadServerDetailIfNeeded(force: true)
             } catch {
                 model.showError(error)
             }

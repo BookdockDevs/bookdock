@@ -159,15 +159,53 @@ struct ArchiveNoteChapter: Identifiable {
 
     static func groups(_ marks: [ArchiveMarkItem], chapters: [ArchiveChapter], reversed: Bool) -> [Self] {
         var order: [String: Int] = [:]
+        var baseHrefCounts: [String: Int] = [:]
+        var baseHrefFirstIndex: [String: Int] = [:]
+        var canonicalTitleByIndex: [Int: String] = [:]
         for (index, chapter) in chapters.enumerated() {
-            if let href = chapter.href, order["href:" + href] == nil { order["href:" + href] = index }
-            if order["title:" + chapter.title] == nil { order["title:" + chapter.title] = index }
+            let trimmedTitle = chapter.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            canonicalTitleByIndex[index] = trimmedTitle
+            if let href = chapter.href?.trimmingCharacters(in: .whitespacesAndNewlines), !href.isEmpty {
+                let baseHref = href.split(separator: "#", maxSplits: 1).first.map(String.init) ?? href
+                if order["href:" + href] == nil { order["href:" + href] = index }
+                baseHrefCounts[baseHref, default: 0] += 1
+                if baseHrefFirstIndex[baseHref] == nil { baseHrefFirstIndex[baseHref] = index }
+            }
+            if !trimmedTitle.isEmpty, order["title:" + trimmedTitle] == nil {
+                order["title:" + trimmedTitle] = index
+            }
         }
-        let grouped = Dictionary(grouping: marks) { mark in
-            mark.chapterHref.map { "href:" + $0 } ?? "title:" + (mark.chapter ?? "")
+        let grouped = Dictionary(grouping: marks) { mark -> String in
+            let trimmedTitle = mark.chapter?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let rawHref = mark.chapterHref?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !rawHref.isEmpty, let tocIndex = order["href:" + rawHref] {
+                return "toc:\(tocIndex)"
+            }
+            if !trimmedTitle.isEmpty, let tocIndex = order["title:" + trimmedTitle] {
+                return "toc:\(tocIndex)"
+            }
+            if !rawHref.isEmpty {
+                let baseHref = rawHref.split(separator: "#", maxSplits: 1).first.map(String.init) ?? rawHref
+                if baseHrefCounts[baseHref] == 1, let tocIndex = baseHrefFirstIndex[baseHref] {
+                    return "toc:\(tocIndex)"
+                }
+            }
+            if !trimmedTitle.isEmpty {
+                return "title:" + trimmedTitle
+            }
+            if !rawHref.isEmpty {
+                return "href:" + rawHref
+            }
+            return "title:"
         }
         let result: [Self] = grouped.map { id, items in
-            let title = items.first?.chapter ?? bookDockText("未分章节")
+            let resolvedTocIndex: Int? = {
+                if id.hasPrefix("toc:"), let idx = Int(id.dropFirst(4)) { return idx }
+                return order[id]
+            }()
+            let fallbackTitle = items.compactMap { $0.chapter?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty } ?? bookDockText("未分章节")
+            let title = resolvedTocIndex.flatMap { canonicalTitleByIndex[$0] }.flatMap { $0.isEmpty ? nil : $0 } ?? fallbackTitle
             let positioned = items.map { mark in (mark, Position(mark.cfiRange ?? mark.cfiAnchor)) }
             let ordered = positioned.sorted { lhs, rhs in
                 let comparison = compare(lhs.0, lhs.1, rhs.0, rhs.1)
@@ -175,7 +213,7 @@ struct ArchiveNoteChapter: Identifiable {
             }
             return Self(
                 id: id, title: title, items: ordered.map { $0.0 },
-                tocIndex: order[id] ?? order["title:" + title],
+                tocIndex: resolvedTocIndex,
                 sourceIndex: items.compactMap(\.importChapterIndex).min() ?? positioned.compactMap { $0.1.spine }.min()
             )
         }

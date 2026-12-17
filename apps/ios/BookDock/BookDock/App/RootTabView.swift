@@ -83,7 +83,8 @@ struct RootTabView: View {
             }) {
                 if let book = model.publication {
                     ReadingScreen(publication: book, server: model.server, remoteStore: model.remoteStore, systemColorScheme: effectiveColorScheme,
-                                  automaticTimingEnabled: model.appPreferences.automaticReadingTimer) {
+                                  automaticTimingEnabled: model.appPreferences.automaticReadingTimer,
+                                  initiallyShowingLoadingIndicator: showOpeningIndicator) {
                         model.dismissReader()
                     }
                     .id(book.id)
@@ -95,15 +96,9 @@ struct RootTabView: View {
                     ZStack {
                         fallback.ignoresSafeArea()
                         if showOpeningIndicator {
-                            VStack(spacing: 14) {
-                                Text(title).font(.headline).lineLimit(1)
-                                ProgressView(bookDockText("正在打开…"))
-                                Button(bookDockText("取消")) { model.dismissReader() }
-                                    .font(.subheadline)
+                            ReaderOpeningOverlay(title: title, status: bookDockText("正在打开…")) {
+                                model.dismissReader()
                             }
-                            .padding(20)
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .padding()
                             .transition(.opacity)
                         }
                     }

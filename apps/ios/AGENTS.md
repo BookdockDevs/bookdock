@@ -16,6 +16,7 @@ These rules supplement the repository root [AGENTS.md](../../AGENTS.md) for the 
 - For API work, trace server validation, shared schemas, Web calls, Swift encoding and decoding, and the resulting UI or persistence. Check filters, sorting, pagination, permissions, revisions, and write receipts as applicable. Preserve distinctions among omitted fields, explicit nulls, empty values, and false.
 - During feature reviews, follow the [iOS verification guide](README.md#verification) when recording Web and iOS differences.
 - Scope requests, caches, and offline operations to the relevant instance, account, book, and revision. A late response can update only its original scope. Retry writes with the original operation ID and use the matching receipt to confirm the result.
+- Default to cache-first (Stale-While-Revalidate) for remote read views: render cached data immediately on frame 0 and revalidate silently in the background, reserving skeletons and loading placeholders for true cold misses with no cached data. Do not rely solely on reading caches in `View.init`, because SwiftUI `NavigationLink` eagerly constructs and reuses destination view structs; always provide a render-time fallback computed property (`state ?? cache.cachedValue(...)`) so re-entering a screen never flashes a skeleton. Discard caches (`discard: true`) on sign-out, account switch, or `403`/`404` access denial, refresh with `force: true` after user mutations, and never surface internal cache-invalidation `CancellationError` to users while the view remains active.
 
 ## SwiftUI and Feedback
 

@@ -1,0 +1,525 @@
+import SwiftUI
+
+struct ArchiveTimeFormSheet: View {
+    private enum Mode {
+        case archiveCreate(server: BookDockServer?, content: ReadingContent, onSaved: () async -> Void)
+        case archiveEdit(server: BookDockServer?, content: ReadingContent, editing: ReaderTime, onSaved: () async -> Void)
+        case manualConfirm(session: ReaderTime, onSave: (ReaderTime) -> Void, onDiscard: () -> Void)
+    }
+
+    private struct ManualBaseline {
+        let dateStr: String
+        let hours: Int
+        let minutes: Int
+        let recordStartTime: Bool
+        let startHourMinute: String
+        let startPercentText: String
+        let endPercentText: String
+    }
+
+    private let mode: Mode
+    private let manualBaseline: ManualBaseline?
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var dateValue: Date
+    @State private var hours: Int
+    @State private var minutes: Int
+    @State private var recordStartTime: Bool
+    @State private var startPercentText: String
+    @State private var endPercentText: String
+    @State private var markFinished = false
+    @State private var conflictingIDs: [String] = []
+    @State private var replaceOverlaps = false
+    @State private var submission: (fingerprint: String, requestID: String)?
+    @State private var saving = false
+    @State private var errorMessage: String?
+
+    private let presets = [15, 30, 60, 120]
+
+    init(model: AppModel, content: ReadingContent, editing: ReaderTime?, onSaved: @escaping () async -> Void) {
+        self.init(server: model.server, content: content, editing: editing, onSaved: onSaved)
+    }
+
+    init(
+        server: BookDockServer?,
+        content: ReadingContent,
+        editing: ReaderTime?,
+        initialStartFraction: Double? = nil,
+        onSaved: @escaping () async -> Void
+    ) {
+        if let editing {
+            self.mode = .archiveEdit(server: server, content: content, editing: editing, onSaved: onSaved)
+        } else {
+            self.mode = .archiveCreate(server: server, content: content, onSaved: onSaved)
+        }
+        self.manualBaseline = nil
+
+        let initialDate: Date = {
+            if let ms = editing?.startedAt {
+                return Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
+            }
+            if let editing, let parsed = Self.parseDate(editing.date) {
+                return parsed
+            }
+            return .now
+        }()
+        let totalMins = editing.map { max(1, Int((Double($0.durationSeconds) / 60.0).rounded())) } ?? 30
+        let initialHours = min(24, totalMins / 60)
+        let initialMinutes = initialHours == 24 ? 0 : totalMins % 60
+        let hasStart = editing?.startedAt != nil
+
+        _dateValue = State(initialValue: initialDate)
+        _hours = State(initialValue: initialHours)
+        _minutes = State(initialValue: initialMinutes)
+        _recordStartTime = State(initialValue: hasStart)
+        _startPercentText = State(initialValue: Self.formatPercent(editing?.startFraction ?? initialStartFraction))
+        _endPercentText = State(initialValue: Self.formatPercent(editing?.endFraction))
+    }
+
+    init(manualSession: ReaderTime, onSave: @escaping (ReaderTime) -> Void, onDiscard: @escaping () -> Void) {
+        self.mode = .manualConfirm(session: manualSession, onSave: onSave, onDiscard: onDiscard)
+
+        let initialDate: Date = {
+            if let ms = manualSession.startedAt {
+                return Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
+            }
+            return Self.parseDate(manualSession.date) ?? .now
+        }()
+        let totalMins = max(1, Int((Double(manualSession.durationSeconds) / 60.0).rounded()))
+        let initialHours = min(24, totalMins / 60)
+        let initialMinutes = initialHours == 24 ? 0 : totalMins % 60
+        let hasStart = manualSession.startedAt != nil
+        let initialStartPct = Self.formatPercent(manualSession.startFraction)
+        let initialEndPct = Self.formatPercent(manualSession.endFraction)
+
+        self.manualBaseline = ManualBaseline(
+            dateStr: Self.formatDate(initialDate, in: .current),
+            hours: initialHours,
+            minutes: initialMinutes,
+            recordStartTime: hasStart,
+            startHourMinute: Self.formatHourMinute(initialDate, in: .current),
+            startPercentText: initialStartPct,
+            endPercentText: initialEndPct
+        )
+
+        _dateValue = State(initialValue: initialDate)
+        _hours = State(initialValue: initialHours)
+        _minutes = State(initialValue: initialMinutes)
+        _recordStartTime = State(initialValue: hasStart)
+        _startPercentText = State(initialValue: initialStartPct)
+        _endPercentText = State(initialValue: initialEndPct)
+    }
+
+    private var totalSeconds: Int {
+        hours * 3600 + minutes * 60
+    }
+
+    private var isValidDuration: Bool {
+        (60...86_400).contains(totalSeconds)
+    }
+
+    private var isManualConfirm: Bool {
+        if case .manualConfirm = mode { return true }
+        return false
+    }
+
+    private var isArchiveCreate: Bool {
+        if case .archiveCreate = mode { return true }
+        return false
+    }
+
+    private var isUntouchedManual: Bool {
+        guard let manualBaseline else { return false }
+        let sameDate = Self.formatDate(dateValue, in: .current) == manualBaseline.dateStr
+        let sameDuration = hours == manualBaseline.hours && minutes == manualBaseline.minutes
+        let sameStartToggle = recordStartTime == manualBaseline.recordStartTime
+        let sameStartTime = !recordStartTime || Self.formatHourMinute(dateValue, in: .current) == manualBaseline.startHourMinute
+        let sameProgress = startPercentText.trimmingCharacters(in: .whitespacesAndNewlines) == manualBaseline.startPercentText
+            && endPercentText.trimmingCharacters(in: .whitespacesAndNewlines) == manualBaseline.endPercentText
+        return sameDate && sameDuration && sameStartToggle && sameStartTime && sameProgress
+    }
+
+    private var canSave: Bool {
+        isUntouchedManual || isValidDuration
+    }
+
+    private var sheetTitle: String {
+        switch mode {
+        case .archiveCreate: return bookDockText("补录阅读时长")
+        case .archiveEdit: return bookDockText("编辑阅读时长")
+        case .manualConfirm: return bookDockText("保存本次阅读")
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    VStack(spacing: 4) {
+                        HStack(spacing: 8) {
+                            ForEach(presets, id: \.self) { preset in
+                                let selected = (hours * 60 + minutes) == preset
+                                Button {
+                                    hours = preset / 60
+                                    minutes = preset % 60
+                                } label: {
+                                    Text(preset < 60 ? bookDockText("\(preset)分") : bookDockText("\(preset / 60)小时"))
+                                        .font(.subheadline.weight(.medium))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(
+                                            selected
+                                                ? Color.primary
+                                                : Color(.tertiarySystemFill),
+                                            in: Capsule()
+                                        )
+                                        .foregroundStyle(selected ? Color(.systemBackground) : .primary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.top, 2)
+
+                        HStack(spacing: 0) {
+                            Picker(bookDockText("小时"), selection: $hours) {
+                                ForEach(0...24, id: \.self) { value in
+                                    Text("\(value) \(bookDockText("小时"))")
+                                        .tag(value)
+                                }
+                            }
+                            .pickerStyle(.wheel)
+                            .labelsHidden()
+                            .frame(maxWidth: .infinity)
+                            .clipped()
+
+                            Picker(bookDockText("分钟"), selection: $minutes) {
+                                ForEach(0...59, id: \.self) { value in
+                                    Text("\(value) \(bookDockText("分钟"))")
+                                        .tag(value)
+                                }
+                            }
+                            .pickerStyle(.wheel)
+                            .labelsHidden()
+                            .frame(maxWidth: .infinity)
+                            .clipped()
+                        }
+                        .frame(height: 150)
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0),
+                                    .init(color: .black, location: 0.14),
+                                    .init(color: .black, location: 0.86),
+                                    .init(color: .clear, location: 1)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .onChange(of: hours) { _, newHours in
+                            if newHours == 24 { minutes = 0 }
+                        }
+                        .onChange(of: minutes) { _, newMinutes in
+                            if hours == 24 && newMinutes != 0 { minutes = 0 }
+                        }
+                    }
+                } header: {
+                    Text(bookDockText("阅读时长"))
+                } footer: {
+                    if case let .manualConfirm(session, _, _) = mode, isUntouchedManual, session.durationSeconds < 60 {
+                        Text(bookDockText("本次计时 \(session.durationSeconds) 秒，直接保存将保留精确秒数。"))
+                    }
+                }
+
+                Section {
+                    DatePicker(
+                        bookDockText("阅读时间"),
+                        selection: $dateValue,
+                        displayedComponents: recordStartTime ? [.date, .hourAndMinute] : .date
+                    )
+                    Toggle(bookDockText("记录开始时间"), isOn: $recordStartTime.animation(.easeInOut(duration: 0.2)))
+                        .tint(nil as Color?)
+                }
+
+                Section(bookDockText("阅读进度")) {
+                    HStack(spacing: 12) {
+                        HStack(spacing: 8) {
+                            Text(bookDockText("起始"))
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 4)
+                            HStack(spacing: 3) {
+                                TextField("—", text: $startPercentText)
+                                    .keyboardType(.decimalPad)
+                                    .multilineTextAlignment(.trailing)
+                                    .monospacedDigit()
+                                    .frame(width: 40)
+                                Text("%")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize()
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color(.tertiarySystemFill), in: Capsule())
+                        }
+
+                        HStack(spacing: 8) {
+                            Text(bookDockText("结束"))
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 4)
+                            HStack(spacing: 3) {
+                                TextField("—", text: $endPercentText)
+                                    .keyboardType(.decimalPad)
+                                    .multilineTextAlignment(.trailing)
+                                    .monospacedDigit()
+                                    .frame(width: 40)
+                                Text("%")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize()
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color(.tertiarySystemFill), in: Capsule())
+                        }
+                    }
+
+                    if isArchiveCreate {
+                        Toggle(bookDockText("同时标记为已读完"), isOn: $markFinished)
+                            .tint(nil as Color?)
+                    }
+                }
+
+                if !conflictingIDs.isEmpty && isArchiveCreate {
+                    Section {
+                        Toggle(bookDockText("替换重叠记录"), isOn: $replaceOverlaps)
+                            .tint(.orange)
+                    } footer: {
+                        Text(bookDockText("所选时间段与本书已有记录重叠。开启后将替换重叠记录并保存。"))
+                    }
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle(sheetTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .onChange(of: dateValue) { _, _ in clearConflicts() }
+            .onChange(of: hours) { _, _ in clearConflicts() }
+            .onChange(of: minutes) { _, _ in clearConflicts() }
+            .onChange(of: recordStartTime) { _, _ in clearConflicts() }
+            .onChange(of: startPercentText) { _, _ in clearConflicts() }
+            .onChange(of: endPercentText) { _, _ in clearConflicts() }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(isManualConfirm ? bookDockText("放弃") : bookDockText("取消"), role: isManualConfirm ? .destructive : nil) {
+                        if case let .manualConfirm(_, _, onDiscard) = mode {
+                            onDiscard()
+                        }
+                        dismiss()
+                    }
+                    .disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(bookDockText("保存")) {
+                        Task { await save() }
+                    }
+                    .fontWeight(.semibold)
+                    .tint(.blue)
+                    .disabled(saving || !canSave)
+                }
+            }
+        }
+        .tint(.primary)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(Color(.systemGroupedBackground))
+    }
+
+    private func clearConflicts() {
+        conflictingIDs = []
+        replaceOverlaps = false
+    }
+
+    private func save() async {
+        saving = true
+        errorMessage = nil
+        defer { saving = false }
+
+        let zone = TimeZone.current
+        let dateStr = Self.formatDate(dateValue, in: zone)
+        let startedAtMs: Int? = {
+            guard recordStartTime else { return nil }
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = zone
+            let comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: dateValue)
+            var merged = DateComponents()
+            merged.year = comps.year
+            merged.month = comps.month
+            merged.day = comps.day
+            merged.hour = comps.hour
+            merged.minute = comps.minute
+            merged.second = 0
+            return cal.date(from: merged).map { Int($0.timeIntervalSince1970 * 1000) }
+        }()
+
+        let parsedProgress: (start: Double?, end: Double?)
+        do {
+            parsedProgress = try parseProgressRange()
+        } catch let validationError as ProgressValidationError {
+            errorMessage = validationError.message
+            return
+        } catch {
+            errorMessage = BookDockServer.userFacingMessage(for: error)
+            return
+        }
+
+        switch mode {
+        case let .manualConfirm(session, onSave, _):
+            if isUntouchedManual {
+                onSave(session)
+            } else {
+                let updated = ReaderTime(
+                    id: session.id,
+                    startedAt: startedAtMs,
+                    endedAt: startedAtMs.map { $0 + totalSeconds * 1000 },
+                    durationSeconds: totalSeconds,
+                    date: dateStr,
+                    timezone: zone.identifier,
+                    source: session.source ?? "manual",
+                    revisionId: session.revisionId,
+                    startFraction: parsedProgress.start,
+                    endFraction: parsedProgress.end
+                )
+                onSave(updated)
+            }
+            dismiss()
+
+        case let .archiveEdit(server, content, editing, onSaved):
+            let input = ArchiveTimeInput(
+                date: dateStr,
+                durationSeconds: totalSeconds,
+                startedAt: startedAtMs,
+                timezone: zone.identifier,
+                replaceSessionIDs: [],
+                startFraction: parsedProgress.start,
+                endFraction: parsedProgress.end
+            )
+            do {
+                try await ArchiveCommands.editTime(input, original: editing, content: content, server: server)
+                dismiss()
+                await onSaved()
+            } catch {
+                if ArchiveCommands.conflictDetails(from: error) != nil {
+                    errorMessage = bookDockText("该时间段与已有阅读记录重叠，请调整开始时间或时长。")
+                } else {
+                    errorMessage = BookDockServer.userFacingMessage(for: error)
+                }
+            }
+
+        case let .archiveCreate(server, content, onSaved):
+            let replaceIDs = replaceOverlaps ? conflictingIDs : []
+            let input = ArchiveTimeInput(
+                date: dateStr,
+                durationSeconds: totalSeconds,
+                startedAt: startedAtMs,
+                timezone: zone.identifier,
+                replaceSessionIDs: replaceIDs,
+                startFraction: parsedProgress.start,
+                endFraction: parsedProgress.end,
+                finished: markFinished
+            )
+            do {
+                let startKey = parsedProgress.start.map { String(format: "%.6f", $0) } ?? "nil"
+                let endKey = parsedProgress.end.map { String(format: "%.6f", $0) } ?? "nil"
+                let fingerprint = "\(dateStr)|\(totalSeconds)|\(startedAtMs.map(String.init) ?? "nil")|\(startKey)|\(endKey)|\(markFinished)|\(replaceIDs.joined(separator: ","))"
+                let requestID: String
+                if let existing = submission, existing.fingerprint == fingerprint {
+                    requestID = existing.requestID
+                } else {
+                    requestID = UUID().uuidString
+                    submission = (fingerprint, requestID)
+                }
+                _ = try await ArchiveCommands.addTime(input, requestID: requestID, content: content, server: server)
+                dismiss()
+                await onSaved()
+            } catch {
+                if let conflict = ArchiveCommands.conflictDetails(from: error) {
+                    if conflict.hasUnreplaceableConflicts || conflict.conflictingSessionIds.isEmpty {
+                        conflictingIDs = []
+                        replaceOverlaps = false
+                        errorMessage = bookDockText("该时间段与已有阅读记录重叠，请调整开始时间或时长。")
+                    } else {
+                        conflictingIDs = conflict.conflictingSessionIds
+                        errorMessage = bookDockText("该时间段与已有记录重叠，可勾选下方选项替换后保存。")
+                    }
+                } else {
+                    errorMessage = BookDockServer.userFacingMessage(for: error)
+                }
+            }
+        }
+    }
+
+    private struct ProgressValidationError: Error {
+        let message: String
+    }
+
+    private func parseProgressRange() throws -> (start: Double?, end: Double?) {
+        let rawStart = startPercentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawEnd = endPercentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if rawStart.isEmpty && rawEnd.isEmpty { return (nil, nil) }
+        guard !rawStart.isEmpty && !rawEnd.isEmpty else {
+            throw ProgressValidationError(message: bookDockText("请同时填写起始和结束进度。"))
+        }
+        guard let startPct = Double(rawStart), let endPct = Double(rawEnd),
+              startPct.isFinite, endPct.isFinite,
+              (0...100).contains(startPct), (0...100).contains(endPct) else {
+            throw ProgressValidationError(message: bookDockText("请输入 0 到 100 之间的进度。"))
+        }
+        guard endPct >= startPct else {
+            throw ProgressValidationError(message: bookDockText("结束进度不能小于起始进度。"))
+        }
+        return (startPct / 100.0, endPct / 100.0)
+    }
+
+    private static func formatPercent(_ fraction: Double?) -> String {
+        guard let fraction, fraction.isFinite else { return "" }
+        let pct = min(100, max(0, fraction * 100))
+        let rounded = (pct * 100).rounded() / 100
+        if rounded == rounded.rounded() {
+            return String(Int(rounded))
+        }
+        return String(format: "%.2f", rounded).replacingOccurrences(of: #"0+$"#, with: "", options: .regularExpression)
+    }
+
+    private static func parseDate(_ iso: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.date(from: iso)
+    }
+
+    private static func formatDate(_ date: Date, in zone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = zone
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+
+    private static func formatHourMinute(_ date: Date, in zone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = zone
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
+    }
+}

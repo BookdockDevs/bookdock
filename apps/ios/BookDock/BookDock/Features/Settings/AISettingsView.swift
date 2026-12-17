@@ -85,11 +85,15 @@ struct AISettingsView: View {
         account != nil && server?.account == account
     }
 
+    private var resolvedCloudConfiguration: InstanceAIConfiguration? {
+        cloudConfiguration ?? (previewState == nil && isLoggedIn ? server?.cachedAIConfiguration : nil)
+    }
+
     private var usingServerCommands: Bool { previewState?.usingServerCommands ?? isLoggedIn }
-    private var serverConnections: [InstanceAIConnection] { cloudConfiguration?.connections ?? [] }
-    private var serverModels: [InstanceAIModel] { cloudConfiguration?.models ?? [] }
-    private var serverCommands: [ReaderAICommand] { cloudConfiguration?.prompts ?? [] }
-    private var commandsLoaded: Bool { usingServerCommands ? cloudConfiguration != nil : localLoaded }
+    private var serverConnections: [InstanceAIConnection] { resolvedCloudConfiguration?.connections ?? [] }
+    private var serverModels: [InstanceAIModel] { resolvedCloudConfiguration?.models ?? [] }
+    private var serverCommands: [ReaderAICommand] { resolvedCloudConfiguration?.prompts ?? [] }
+    private var commandsLoaded: Bool { usingServerCommands ? resolvedCloudConfiguration != nil : localLoaded }
 
     private var activeCommands: [ReaderAICommand] {
         usingServerCommands ? serverCommands : deviceCommands

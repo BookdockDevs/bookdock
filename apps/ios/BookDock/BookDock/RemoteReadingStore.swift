@@ -231,7 +231,9 @@ final class RemoteReadingStore: ObservableObject {
         try require(server)
         let local = try state(book.id)
         let download = local.download
-        if let download, isOwned(download.book), download.book.revisionId == book.revisionId,
+        if let download,
+           (isOwned(download.book) || server.hasFreshSharedOpeningGrant(bookID: download.book.id, revision: download.book.revisionId)),
+           download.book.revisionId == book.revisionId,
            local.observedRevision == nil || local.observedRevision == download.book.revisionId,
            var publication = downloadedPublication(download, offline: false) {
             publication.refreshOpeningProgress = true
@@ -240,7 +242,8 @@ final class RemoteReadingStore: ObservableObject {
             return publication
         }
         if download == nil, let cached, let saved = try? JSONDecoder().decode(ServerBook.self, from: cached.book),
-           isOwned(saved), book.revisionId == nil || book.revisionId == cached.revision,
+           (isOwned(saved) || server.hasFreshSharedOpeningGrant(bookID: saved.id, revision: cached.revision)),
+           book.revisionId == nil || book.revisionId == cached.revision,
            local.observedRevision == nil || local.observedRevision == cached.revision,
            let content = try? server.readingContent(for: saved, accountID: account.id),
            let manifest = server.cachedPublicationManifest(cached.manifest, content: content) {
@@ -257,6 +260,9 @@ final class RemoteReadingStore: ObservableObject {
             if let opening { detail = opening.book }
             else { detail = try await server.detail(for: book.id) }
             let content = try server.readingContent(for: detail, accountID: account.id)
+            if !isOwned(detail) {
+                server.recordSharedOpeningGrant(bookID: detail.id, revision: content.revisionID)
+            }
             if let opening {
                 try recordOpeningProgress(opening.progress, content: content, status: detail.readStatus ?? .reading,
                                           previousVersion: local.snapshot?.progress?.updatedAt)
@@ -314,6 +320,7 @@ final class RemoteReadingStore: ObservableObject {
             }
             return publication
         } catch let error as ServerError where [401, 403, 404].contains(error.httpStatus ?? 0) {
+            server.clearSharedOpeningGrant(bookID: book.id)
             try? await removeDownload(book.id)
             server.discardPublicationEntries()
             throw error
@@ -372,6 +379,7 @@ final class RemoteReadingStore: ObservableObject {
                     return
                 }
             } catch let error as ServerError where [401, 403, 404].contains(error.httpStatus ?? 0) {
+                server.clearSharedOpeningGrant(bookID: bookID)
                 try? await removeDownload(bookID)
                 server.discardPublicationEntries()
                 throw error

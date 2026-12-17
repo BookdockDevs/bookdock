@@ -18,6 +18,7 @@ struct ReadingScreen: View {
     let remoteStore: RemoteReadingStore?
     var systemColorScheme: ColorScheme? = nil
     var automaticTimingEnabled = true
+    var initiallyShowingLoadingIndicator = false
     let onClose: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -77,6 +78,7 @@ struct ReadingScreen: View {
     @State private var timerFocusID = UUID()
     @State private var pendingReadingJump: ReaderAnchor?
     @State private var completionLedger: BookDockServer.ReadingBookOverview.Ledger?
+    @State private var bookOverview: BookDockServer.ReadingBookOverview?
     @State private var completionRequest = UUID()
     @State private var readingWordsPerMinute: Double?
     @State private var finishAfterSavingTime = false
@@ -101,7 +103,7 @@ struct ReadingScreen: View {
     }
 
     private enum Panel: String, Identifiable {
-        case contents, appearance, records, autoReading, speech, ai
+        case contents, appearance, notes, data, autoReading, speech, ai
         var id: String { rawValue }
     }
 
@@ -295,12 +297,20 @@ struct ReadingScreen: View {
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .padding()
             } else if showLoadingIndicator && (!controls.ready || controls.sectionLoading) {
-                ProgressView(controls.coverLoading ? bookDockText("正在加载封面…")
-                    : controls.sectionLoading && controls.ready ? bookDockText("正在加载章节…") : bookDockText("正在打开…"))
-                    .padding(20)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                if !controls.ready {
+                    ReaderOpeningOverlay(
+                        title: publication.title,
+                        status: controls.coverLoading ? bookDockText("正在加载封面…") : bookDockText("正在打开…"),
+                        onCancel: close
+                    )
                     .transition(.opacity)
-                    .allowsHitTesting(false)
+                } else {
+                    ProgressView(controls.coverLoading ? bookDockText("正在加载封面…") : bookDockText("正在加载章节…"))
+                        .padding(20)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                }
             }
 
             if let selection = controls.selection {
@@ -744,8 +754,12 @@ struct ReadingScreen: View {
                 }
                 return
             }
+            if !controls.ready && initiallyShowingLoadingIndicator {
+                showLoadingIndicator = true
+                return
+            }
             showLoadingIndicator = false
-            let delay: UInt64 = controls.ready ? 400_000_000 : 900_000_000
+            let delay: UInt64 = controls.ready ? 400_000_000 : 650_000_000
             try? await Task.sleep(nanoseconds: delay)
             if !Task.isCancelled && (!controls.ready || controls.sectionLoading) {
                 withAnimation(.easeIn(duration: 0.15)) {
@@ -825,7 +839,7 @@ struct ReadingScreen: View {
         }
     }
 
-    var body: some View {
+    private var readerPrimarySheets: some View {
         readerLifecycle
         .fullScreenCover(item: $mediaPlayback) { playback in
             ReaderVideoPlayer(player: playback.player)
@@ -979,6 +993,10 @@ struct ReadingScreen: View {
         .sheet(item: $shareDraft) { item in
             ReaderShareSheet(source: item.source, server: server)
         }
+    }
+
+    var body: some View {
+        readerPrimarySheets
         .alert(
             bookDockText("删除想法？"),
             isPresented: Binding(
@@ -1031,7 +1049,7 @@ struct ReadingScreen: View {
             )
         }
         .sheet(isPresented: Binding(
-            get: { pendingTime != nil && panel != .records && !busy },
+            get: { pendingTime != nil && panel != .notes && panel != .data && !busy },
             set: { presented in
                 if !presented && !busy {
                     pendingTime = nil
@@ -1119,7 +1137,8 @@ struct ReadingScreen: View {
                 ReaderBottomBar(
                     canOpenContents: controls.ready,
                     onContents: { openContents(.contents) },
-                    onRecords: { panel = .records },
+                    onNotes: { panel = .notes },
+                    onData: { panel = .data },
                     onAppearance: { panel = .appearance },
                     onAI: {
                         aiSelection = nil
@@ -1137,6 +1156,59 @@ struct ReadingScreen: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+    }
+
+    private var notesPanelView: some View {
+        ReaderNotesSheet(
+            bookTitle: publication.title,
+            records: records,
+            revisionID: publication.content.revisionID,
+            busy: busy,
+            chapters: controls.chapters,
+            content: publication.content,
+            annotationCommands: annotationCommands,
+            server: server,
+            onJump: { cfi in controls.command("chapter", cfi) },
+            onEditMark: { mark in
+                queuedDraft = MarkDraft(
+                    anchor: nil,
+                    existing: mark,
+                    text: mark.type == .note ? mark.note ?? "" : (mark.bookmarkText.title ?? "")
+                )
+                panel = nil
+            },
+            onRenameBookmark: { mark, name in
+                try editMark(mark, text: name)
+            },
+            onDeleteMark: requestDelete,
+            onShareMark: { mark in
+                queuedShareDraft = ShareDraft(source: ReaderShareSource(title: publication.title, mark: mark))
+                panel = nil
+            }
+        )
+    }
+
+    private var dataPanelView: some View {
+        ReaderDataSheet(
+            records: records,
+            revisionID: publication.content.revisionID,
+            fraction: controls.position?.fraction,
+            busy: busy,
+            content: publication.content,
+            initialOverview: bookOverview,
+            initialLedger: completionLedger,
+            server: server,
+            onOverviewUpdated: { overview in
+                bookOverview = overview
+                completionLedger = overview.ledger
+                readingWordsPerMinute = overview.stats.wordsPerMinute
+            },
+            onDataMutated: {
+                if !isRemote, let reloaded = try? deviceRecords.load() {
+                    records = reloaded
+                }
+            }
+        )
     }
 
     @ViewBuilder
@@ -1257,32 +1329,10 @@ struct ReadingScreen: View {
                     }
                 )
             )
-        case .records:
-            ReaderRecordsSheet(
-                records: records,
-                revisionID: publication.content.revisionID,
-                fraction: controls.position?.fraction,
-                busy: busy,
-                chapters: controls.chapters,
-                content: publication.content,
-                initialLedger: completionLedger,
-                annotationCommands: annotationCommands,
-                server: server,
-                onJump: { cfi in controls.command("chapter", cfi) },
-                onEditMark: { mark in
-                    queuedDraft = MarkDraft(
-                        anchor: nil,
-                        existing: mark,
-                        text: mark.type == .note ? mark.note ?? "" : mark.text
-                    )
-                    panel = nil
-                },
-                onDeleteMark: requestDelete,
-                onShareMark: { mark in
-                    queuedShareDraft = ShareDraft(source: ReaderShareSource(title: publication.title, mark: mark))
-                    panel = nil
-                }
-            )
+        case .notes:
+            notesPanelView
+        case .data:
+            dataPanelView
         case .autoReading:
             ReaderAutoReadingSheet(
                 isScrolling: resolvedScrolling,
@@ -2285,8 +2335,10 @@ struct ReadingScreen: View {
         }
         guard let server = try? connection(),
               let scope = try? server.readingScope(publication.content),
-              let overview = try? await server.readingBookOverview(bookID: scope.book, limit: 1),
+              let overview = try? await server.readingBookOverview(bookID: scope.book),
               !Task.isCancelled else { return }
+        bookOverview = overview
+        completionLedger = overview.ledger
         readingWordsPerMinute = overview.stats.wordsPerMinute
     }
 
