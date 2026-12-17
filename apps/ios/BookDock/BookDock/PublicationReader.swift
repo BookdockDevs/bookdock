@@ -431,12 +431,12 @@ final class ReaderControls: ObservableObject {
         command("search", Query(query: query, generation: searchGeneration))
     }
 
-    func jumpToSearchMatch(_ match: SearchMatch) async -> Bool {
+    func jumpToSearchMatch(_ match: SearchMatch, recordHistory: Bool = true) async -> Bool {
         guard ready, let view else { return false }
         let generation = searchGeneration
         let result = try? await view.callAsyncJavaScript(
-            "return await window.bookdockReader.searchMatch(cfi)",
-            arguments: ["cfi": match.cfi], in: nil, contentWorld: .page
+            "return await window.bookdockReader.searchMatch(cfi, recordHistory)",
+            arguments: ["cfi": match.cfi, "recordHistory": recordHistory], in: nil, contentWorld: .page
         )
         return generation == searchGeneration && (result as? Bool == true)
     }

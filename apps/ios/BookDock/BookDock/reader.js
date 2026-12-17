@@ -1043,7 +1043,7 @@ async function loadPublication() {
         && !activeInlineMedia?.webkitDisplayingFullscreen
         && activeInlineMedia?.ownerDocument.fullscreenElement !== activeInlineMedia) activeInlineMedia?.pause()
     lastRelocatePos = { chapterIndex, start, page }
-    if (loaded) historyAutoHide?.trackRelocate(movedScreens, chapterIndex)
+    if (loaded && navigationKind !== 'jump') historyAutoHide?.trackRelocate(movedScreens, chapterIndex)
     const interactive = performance.now() - gestureAt < 1800
       && ['scroll', 'container-scroll', 'snap', 'page'].includes(detail.reason)
     const jump = detail.reason === 'navigation' || (interactive && Math.abs(detail.fraction - position?.fraction) > jumpThreshold)
@@ -1310,7 +1310,7 @@ async function loadPublication() {
     jumpHistory.clear()
     sendHistory()
   })
-  async function jumpToBookLink(href, searchMatch = false) {
+  async function jumpToBookLink(href, searchMatch = false, recordHistory = true) {
     const departure = reader.lastLocation?.cfi
     const hit = searchHits.get(href)
     const generation = searchGeneration
@@ -1336,9 +1336,11 @@ async function loadPublication() {
     }
     const arrived = reader.lastLocation?.cfi
     if (result && departure && arrived && arrived !== departure) {
-      jumpHistory.push(departure)
+      if (recordHistory) {
+        jumpHistory.push(departure)
+        sendHistory()
+      }
       historyAutoHide.reset()
-      sendHistory()
     }
     return !!result
   }
@@ -1482,7 +1484,7 @@ async function loadPublication() {
       const pending = failedNavigation
       if (pending) return navigate(pending.kind, pending.operation)
     },
-    searchMatch: href => jumpToBookLink(href, true),
+    searchMatch: (href, recordHistory = true) => jumpToBookLink(href, true, recordHistory),
     fraction: value => navigate('jump', () => reader.goToFraction(value)),
     goBack: async () => {
       const target = jumpHistory.back(reader.lastLocation?.cfi ?? '')
@@ -1753,6 +1755,7 @@ async function loadPublication() {
       return clearSearch(generation)
     },
     clearSearchHistory: () => { searchHistory = [] },
+    setSearchHistory: items => { searchHistory = Array.isArray(items) ? items : [] },
     marks: async marks => {
       const previousMarks = paintedMarks
       paintedMarks = marks

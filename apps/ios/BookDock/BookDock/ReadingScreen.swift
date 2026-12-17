@@ -47,11 +47,15 @@ struct ReadingScreen: View {
     @State private var lastSubmittedQuery = ""
     @State private var selectedSearchMatchID: String?
     @State private var searchResultScrollPosition: String?
+    @State private var searchResultScrollOffset: CGFloat?
     @State private var searchNavigatorVisible = false
     @State private var searchNavigationPending = false
     @State private var contentsTab: ReaderContentsSheet.Tab = .contents
     @State private var collapsedChapters: Set<Int> = []
     @State private var chapterScrollPosition: Int?
+    @State private var chapterScrollOffset: CGFloat?
+    @State private var lastPositionedChapterIndex: Int?
+    @State private var tocReversedOrder = false
     @State private var busy = false
     @State private var draft: MarkDraft?
     @State private var viewingIdea: ReaderIdeaPopoverItem?
@@ -571,8 +575,8 @@ struct ReadingScreen: View {
                         onNext: { moveSearchMatch(from: index, by: 1) },
                         onResults: { openContents(.search) },
                         onCollapse: {
-                            searchNavigatorVisible = false
-                            chromeVisible = true
+                            query = ""
+                            invalidateSearch()
                         }
                     )
                 }
@@ -1057,7 +1061,7 @@ struct ReadingScreen: View {
             Spacer()
 
             HStack(spacing: 8) {
-                if controls.canGoBack || controls.canGoForward {
+                if !searchNavigatorVisible && (controls.canGoBack || controls.canGoForward) {
                     ReaderHistoryPill(
                         canGoBack: controls.canGoBack,
                         canGoForward: controls.canGoForward,
@@ -1107,7 +1111,7 @@ struct ReadingScreen: View {
             .padding(.horizontal, 16)
 
             if searchNavigatorVisible {
-                Color.clear.frame(height: 62)
+                Color.clear.frame(height: 50)
             } else {
                 ReaderBottomBar(
                     canOpenContents: controls.ready,
@@ -1118,14 +1122,6 @@ struct ReadingScreen: View {
                     onAI: {
                         aiSelection = nil
                         panel = .ai
-                    },
-                    searchPosition: selectedSearchResultIndex.map { "\($0 + 1)/\(controls.matches.count)" },
-                    onResumeSearch: query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : {
-                        if selectedSearchResultIndex != nil {
-                            searchNavigatorVisible = true
-                        } else {
-                            openContents(.search)
-                        }
                     }
                 )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -1201,8 +1197,12 @@ struct ReadingScreen: View {
                 currentChapterHref: controls.currentChapterHref,
                 collapsedChapters: $collapsedChapters,
                 chapterScrollPosition: $chapterScrollPosition,
+                chapterScrollOffset: $chapterScrollOffset,
+                lastPositionedChapterIndex: $lastPositionedChapterIndex,
+                reversedOrder: $tocReversedOrder,
                 tab: $contentsTab,
                 searchResultScrollPosition: $searchResultScrollPosition,
+                searchResultScrollOffset: $searchResultScrollOffset,
                 query: $query,
                 lastSubmittedQuery: lastSubmittedQuery,
                 matches: controls.matches,
@@ -1216,6 +1216,16 @@ struct ReadingScreen: View {
                     controls.searchHistory = []
                     UserDefaults.standard.removeObject(forKey: publication.searchHistoryKey)
                     controls.command("clearSearchHistory", "")
+                },
+                onDeleteSearchHistoryItem: { term in
+                    let updated = controls.searchHistory.filter { $0 != term }
+                    controls.searchHistory = updated
+                    if updated.isEmpty {
+                        UserDefaults.standard.removeObject(forKey: publication.searchHistoryKey)
+                    } else {
+                        UserDefaults.standard.set(updated, forKey: publication.searchHistoryKey)
+                    }
+                    controls.command("setSearchHistory", updated)
                 },
                 onInvalidateSearch: invalidateSearch,
                 onSearch: search,
@@ -1749,6 +1759,7 @@ struct ReadingScreen: View {
         lastSubmittedQuery = term
         selectedSearchMatchID = nil
         searchResultScrollPosition = nil
+        searchResultScrollOffset = nil
         searchNavigatorVisible = false
         controls.search(term)
     }
@@ -1757,19 +1768,27 @@ struct ReadingScreen: View {
         lastSubmittedQuery = ""
         selectedSearchMatchID = nil
         searchResultScrollPosition = nil
+        searchResultScrollOffset = nil
         searchNavigatorVisible = false
         controls.clearSearch()
     }
 
     private func selectSearchMatch(_ match: ReaderControls.SearchMatch, opensNavigator: Bool = false) {
         guard !searchNavigationPending else { return }
+        let recordHistory = !searchNavigatorVisible
         searchNavigationPending = true
         Task { @MainActor in
             defer { searchNavigationPending = false }
-            if await controls.jumpToSearchMatch(match) {
+            if await controls.jumpToSearchMatch(match, recordHistory: recordHistory) {
                 selectedSearchMatchID = match.id
                 searchResultScrollPosition = match.id
-                if opensNavigator { searchNavigatorVisible = true }
+                searchResultScrollOffset = nil
+                if opensNavigator {
+                    searchNavigatorVisible = true
+                    chromeVisible = false
+                }
+            } else {
+                showToast(bookDockText("无法定位到该搜索结果"))
             }
         }
     }

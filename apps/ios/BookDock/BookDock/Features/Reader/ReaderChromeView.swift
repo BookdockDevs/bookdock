@@ -239,8 +239,6 @@ struct ReaderBottomBar: View {
     let onData: () -> Void
     let onAppearance: () -> Void
     var onAI: (() -> Void)? = nil
-    var searchPosition: String? = nil
-    var onResumeSearch: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 0) {
@@ -282,28 +280,6 @@ struct ReaderBottomBar: View {
                 disabled: false,
                 action: onAppearance
             )
-
-            if let onResumeSearch {
-                Button(action: onResumeSearch) {
-                    ViewThatFits(in: .horizontal) {
-                        if let searchPosition {
-                            Label {
-                                Text(searchPosition).monospacedDigit()
-                            } icon: {
-                                Image(systemName: "magnifyingglass")
-                            }
-                            .font(.subheadline)
-                            .fixedSize()
-                        }
-                        Image(systemName: "magnifyingglass")
-                            .font(.title3)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .accessibilityLabel(bookDockText("继续搜索"))
-                .accessibilityValue(Text(searchPosition ?? ""))
-            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -342,38 +318,42 @@ struct ReaderSearchNavigationBar: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            button("chevron.up", label: "上一个搜索结果", action: onPrevious)
+            button("chevron.left", label: "上一个搜索结果", action: onPrevious)
                 .disabled(count < 2 || navigating)
             Button(action: onResults) {
                 Text("\(index + 1)/\(count)")
-                    .monospacedDigit()
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 44)
+                    .font(.subheadline.monospacedDigit())
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 38)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel(bookDockText("搜索结果"))
             .accessibilityValue(Text("\(index + 1)/\(count)"))
-            button("chevron.down", label: "下一个搜索结果", action: onNext)
+            button("chevron.right", label: "下一个搜索结果", action: onNext)
                 .disabled(count < 2 || navigating)
+            Divider()
+                .frame(height: 16)
+                .padding(.horizontal, 2)
             Button(action: onCollapse) {
-                Text(bookDockText("收起搜索"))
-                    .font(.subheadline)
-                    .padding(.horizontal, 8)
-                    .frame(minWidth: 44, minHeight: 44)
+                Image(systemName: "xmark")
+                    .font(.footnote.weight(.semibold))
+                    .frame(width: 34, height: 38)
                     .contentShape(Rectangle())
             }
+            .accessibilityLabel(bookDockText("关闭搜索"))
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
         .readerGlass(in: Capsule())
-        .padding(.bottom, 6)
+        .padding(.bottom, 18)
     }
 
     private func button(_ icon: String, label: String.LocalizationValue, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .frame(width: 44, height: 44)
+                .font(.subheadline.weight(.semibold))
+                .frame(width: 36, height: 38)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(bookDockText(label))

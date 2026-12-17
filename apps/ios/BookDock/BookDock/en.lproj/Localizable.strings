@@ -1338,3 +1338,11 @@
 "参考文献" = "Reference";
 "释义" = "Definition";
 "跳转" = "Jump";
+"全书搜索" = "Search Book";
+"正序排列" = "Ascending Order";
+"倒序排列" = "Reverse Order";
+"删除搜索记录" = "Delete search history item";
+"无法定位到该搜索结果" = "Couldn't jump to this search result";
+"%lld 章" = "%lld ch.";
+"已找到 %lld 条（部分结果）" = "%lld matches (partial)";
+"按键盘搜索键开始搜索" = "Tap Search on the keyboard to search";

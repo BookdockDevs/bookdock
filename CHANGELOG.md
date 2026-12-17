@@ -13,6 +13,7 @@ All notable changes to Bookdock are documented here.
 ### Fixed
 
 - Fixed Web read-aloud word highlighting when several sentences share a text node or the text contains skipped links. With automatic page turning enabled, word highlights can now follow a sentence across pages.
+- Reduced flicker and unexpected scroll shifts when jumping between chapters in the Web reader’s scrolling mode.
 
 ## [0.8.17] - 2026-12-17
 
@@ -1698,6 +1699,7 @@ All notable changes to Bookdock are documented here.
 #### 修复
 
 - 修复 Web 朗读时多句共用同一文本节点或正文中有跳过不读的链接时，逐词高亮错位或缺失的问题。开启自动翻页后，逐词高亮可跟随跨页长句切换到下一页。
+- 减少 Web 阅读器在滚动模式下跨章节跳转时的闪屏和画面抖动。
 
 ### [0.8.17] - 2026-12-17
 

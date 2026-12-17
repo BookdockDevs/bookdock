@@ -4448,7 +4448,7 @@ export class Paginator extends HTMLElement {
     }
     async #display(promise, generation) {
         const isCurrent = () => generation === this.#displayGeneration
-        const stage = this.nativePageSurfaces && !this.scrolled && this.#views.size > 0
+        const stage = (this.nativePageSurfaces || this.scrolled) && this.#views.size > 0
         const blank = !stage && (!this.scrolled || this.noContinuousScroll)
         // Layout and scroll callbacks may still see the outgoing chapter
         // while the destination iframe is loading.
@@ -4465,7 +4465,11 @@ export class Paginator extends HTMLElement {
             const hasFocus = this.#primaryView?.document?.hasFocus()
             if (src) {
                 const view = this.#createView(index)
-                if (stage) Object.assign(view.element.style, { position: 'absolute', visibility: 'hidden' })
+                if (stage) {
+                    Object.assign(view.element.style, this.scrolled
+                        ? { position: 'absolute', insetInline: '0', top: '0', opacity: '0', pointerEvents: 'none' }
+                        : { position: 'absolute', visibility: 'hidden' })
+                }
                 const afterLoad = doc => {
                     if (!isCurrent()) return false
                     if (doc.head) {
@@ -4495,7 +4499,11 @@ export class Paginator extends HTMLElement {
                     if (this.#views.get(index) === view) this.#destroyView(index)
                     return
                 }
-                if (stage) Object.assign(view.element.style, { position: 'relative', visibility: '' })
+                if (stage) {
+                    Object.assign(view.element.style, this.scrolled
+                        ? { position: 'relative', insetInline: '', top: '', opacity: '', pointerEvents: '' }
+                        : { position: 'relative', visibility: '' })
+                }
                 // Cache direction for future preload boundary checks
                 if (view.document) {
                     const dir = getDirection(view.document)
@@ -4972,7 +4980,7 @@ export class Paginator extends HTMLElement {
             if (this.scrolled) this.#replaceBackground()
                 this.#syncA11y()
                 if (this.#usesPageBuffer) this.#trimPageBuffer()
-                else this.#trimDistantViews()
+                else if (!this.scrolled) this.#trimDistantViews()
                 // Same stale-view fix as #display below: the target may
                 // already be loaded while older or newer views surround it,
                 // and a section-start anchor (absolute 0) would then land on
@@ -5011,6 +5019,7 @@ export class Paginator extends HTMLElement {
                 if (!isCurrent()) return
                 await this.scrollToAnchor(resolvedAnchor, select)
                 if (!isCurrent()) return
+                if (this.scrolled && !this.#usesPageBuffer) this.#trimDistantViews()
                 this.#container.style.opacity = '1'
                 if (hasFocus) this.focusView()
                 // Load remaining adjacent sections progressively;
