@@ -166,6 +166,7 @@ struct BookMetadataEditSheet: View {
                         save()
                     }
                     .fontWeight(.semibold)
+                    .tint(.blue)
                     .disabled(!canSave)
                 }
             }
@@ -453,7 +454,7 @@ struct BookMetadataEditSheet: View {
             previewCoverImage = image
             coverChange = .set(url)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -508,7 +509,7 @@ struct BookMetadataEditSheet: View {
             onSaved()
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -574,7 +575,7 @@ struct BookMetadataEditSheet: View {
                 onSaved()
                 dismiss()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
@@ -1017,7 +1018,7 @@ struct BookMetadataLookupSheet: View {
             }
             searched = true
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -1242,7 +1243,7 @@ private struct MetadataLookupDetailView: View {
                     coverData = try await DeviceMetadataLookup.shared.cover(for: deviceCandidate)
                 }
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
                 return
             }
         }

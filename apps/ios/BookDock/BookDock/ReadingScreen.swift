@@ -28,7 +28,8 @@ struct ReadingScreen: View {
     @State private var initialized = false
     @State private var showLoadingIndicator = false
     @State private var failure: String?
-    @State private var notice: String?
+    @State private var toast: ToastMessage?
+    @State private var toastTask: Task<Void, Never>?
     @State private var navigationFailed = false
     @State private var panel: Panel?
     @State private var chromeVisible = false
@@ -84,6 +85,7 @@ struct ReadingScreen: View {
     @State private var dismissedEndOfBook = false
 
     private let timerLog = Logger(subsystem: "BookDock", category: "ReadingTimer")
+    private let readerLog = Logger(subsystem: "BookDock", category: "Reader")
 
     private var speechPlaying: Bool { speechState == .playing || speechState == .preparing }
 
@@ -99,7 +101,7 @@ struct ReadingScreen: View {
     }
 
     private enum Panel: String, Identifiable {
-        case contents, appearance, records, autoReading, replacements, speech, ai
+        case contents, appearance, records, autoReading, speech, ai
         var id: String { rawValue }
     }
 
@@ -251,7 +253,7 @@ struct ReadingScreen: View {
                     },
                     onTapZone: handleTapZone,
                     onNavigationFailure: { navigationFailed = true },
-                    onInlineMediaFailure: { notice = String(localized: "无法播放此音频或视频。") },
+                    onInlineMediaFailure: { showToast(bookDockText("无法播放此音频或视频。"), style: .warning) },
                     onPlayMedia: { item in
                         pauseAutomatic()
                         controls.pauseAutoReading()
@@ -278,7 +280,7 @@ struct ReadingScreen: View {
 
             if let failure {
                 ContentUnavailableView {
-                    Label(String(localized: "无法打开书籍"), systemImage: "exclamationmark.triangle")
+                    Label(bookDockText("无法打开书籍"), systemImage: "exclamationmark.triangle")
                 } description: {
                     Text(failure)
                 } actions: {
@@ -287,7 +289,7 @@ struct ReadingScreen: View {
                         self.failure = nil
                         replacementVersion += 1
                     }
-                    Button(String(localized: "关闭"), action: close)
+                    Button(bookDockText("关闭"), action: close)
                 }
                 .padding()
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -317,7 +319,7 @@ struct ReadingScreen: View {
                             do {
                                 controls.selectedMarkID = try addMark(.highlight, at: selection, style: style.rawValue, color: color.rawValue)
                                 controls.deselectNativeSelection()
-                            } catch { notice = error.localizedDescription }
+                            } catch { showToast(BookDockServer.userFacingMessage(for: error), style: .error) }
                         }
                     },
                     onDelete: existingMark.map { mark in
@@ -356,6 +358,7 @@ struct ReadingScreen: View {
                     onCopy: {
                         UIPasteboard.general.string = selection.text
                         controls.clearSelection()
+                        showToast(bookDockText("已复制"), style: .success)
                     },
                     onSearch: controls.ready && !selectedSearchText.isEmpty ? {
                         controls.clearSelection()
@@ -363,11 +366,16 @@ struct ReadingScreen: View {
                         search(selectedSearchText)
                         openContents(.search)
                     } : nil,
-                    onDictionary: { dictionaryDraft = SelectionDraft(selection: selection) },
+                    onDictionary: {
+                        controls.clearSelection()
+                        dictionaryDraft = SelectionDraft(selection: selection)
+                    },
                     onTranslate: {
+                        controls.clearSelection()
                         translationDraft = SelectionDraft(selection: selection)
                     },
                     onAskAI: {
+                        controls.clearSelection()
                         aiSelection = selection
                         panel = .ai
                     },
@@ -381,6 +389,7 @@ struct ReadingScreen: View {
                         }
                     } : nil,
                     onReplace: {
+                        controls.clearSelection()
                         selectionReplacementDraft = SelectionReplacementDraft(selection: selection)
                     },
                     onShare: {
@@ -485,7 +494,8 @@ struct ReadingScreen: View {
                 Spacer()
             }
 
-            if let autoState = controls.autoReadingState,
+            if chromeVisible,
+               let autoState = controls.autoReadingState,
                autoState.status == .running || autoState.status == .paused {
                 VStack {
                     Spacer()
@@ -499,12 +509,13 @@ struct ReadingScreen: View {
                         )
                     }
                     .padding(.trailing, 16)
-                    .padding(.bottom, chromeVisible ? 118 : (searchNavigatorVisible ? 70 : 16))
+                    .padding(.bottom, 118)
                 }
                 .transition(.opacity)
             }
 
-            if speechState != .idle && (speechState != .failed || controls.autoReadingState?.status != .running
+            if chromeVisible,
+               speechState != .idle && (speechState != .failed || controls.autoReadingState?.status != .running
                 && controls.autoReadingState?.status != .paused) {
                 VStack {
                     Spacer()
@@ -526,7 +537,7 @@ struct ReadingScreen: View {
                         )
                     }
                     .padding(.trailing, 16)
-                    .padding(.bottom, chromeVisible ? 118 : (searchNavigatorVisible ? 70 : 16))
+                    .padding(.bottom, 118)
                 }
                 .transition(.opacity)
             }
@@ -604,6 +615,16 @@ struct ReadingScreen: View {
                     )
                 }
             }
+
+            if let toast {
+                VStack {
+                    ToastBanner(message: toast)
+                        .padding(.top, chromeVisible ? 58 : 12)
+                        .allowsHitTesting(false)
+                    Spacer()
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
         }
     }
 
@@ -650,7 +671,7 @@ struct ReadingScreen: View {
             ReaderPreferencesStore.saveAutoReadingPreferences(preferences)
         }
         .onChange(of: controls.autoReadingState?.errorMessage) { _, error in
-            if let error, panel != .autoReading { notice = error }
+            if let error, panel != .autoReading { showToast(error, style: .warning) }
         }
         .onReceive(controls.readingActivity) { anchor, activity in
             if automaticTimingEnabled && scenePhase == .active && panel != nil && activity == .jump {
@@ -680,8 +701,8 @@ struct ReadingScreen: View {
             if isRemote && !publication.usingDownload && !revisionAlreadySeen {
                 Task { @MainActor in
                     do { try await connection().acknowledgeReadRevision(publication.content) }
-                    catch where BookDockServer.isTransportFailure(error) {}
-                    catch { notice = error.localizedDescription }
+                    catch where BookDockServer.isTransportFailure(error) || error is CancellationError {}
+                    catch { readerLog.debug("Background revision ack skipped: \(error.localizedDescription, privacy: .public)") }
                 }
             }
         }
@@ -698,7 +719,7 @@ struct ReadingScreen: View {
                 } else {
                     records = try deviceRecords.apply(.position(value.fraction))
                 }
-            } catch { notice = error.localizedDescription }
+            } catch { readerLog.debug("Position checkpoint skipped: \(error.localizedDescription, privacy: .public)") }
         }
         .onReceive(remoteStore?.$changeCount.dropFirst().eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { _ in
             if initialized && isRemote { try? loadRemoteSnapshot() }
@@ -1010,9 +1031,9 @@ struct ReadingScreen: View {
             )
         }
         .sheet(isPresented: Binding(
-            get: { pendingTime != nil && panel != .records && !busy && notice == nil },
+            get: { pendingTime != nil && panel != .records && !busy },
             set: { presented in
-                if !presented && !busy && notice == nil {
+                if !presented && !busy {
                     pendingTime = nil
                     finishAfterSavingTime = false
                 }
@@ -1031,9 +1052,6 @@ struct ReadingScreen: View {
                 )
             }
         }
-        .alert(bookDockText("书坞"), isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
-            Button(String(localized: "好"), role: .cancel) { notice = nil }
-        } message: { Text(notice ?? "") }
         .alert(bookDockText("无法读取此章节，请重试。"), isPresented: $navigationFailed) {
             Button(bookDockText("重试")) { controls.command("retryNavigation", "") }
             Button(bookDockText("取消"), role: .cancel) {}
@@ -1218,8 +1236,26 @@ struct ReadingScreen: View {
                 onSavePalette: savePalette,
                 onSaveCssCard: saveCssCard,
                 onDeleteThemeCard: deleteThemeCard,
-                replacementRuleCount: effectiveReplacementCount,
-                onOpenReplacements: { panel = .replacements }
+                replacements: ReaderBookReplacementsContext(
+                    bookID: publication.content.bookKey,
+                    rules: currentReplacementRules,
+                    canEditBookRules: !isRemote || server?.account != nil,
+                    onToggleOverride: { rule, enabled in
+                        try await setReplacementOverride(id: rule.id, enabled: enabled)
+                    },
+                    onToggleBookRule: { rule, enabled in
+                        try await toggleBookReplacementRule(rule, enabled: enabled)
+                    },
+                    onSaveBookRule: { draft, isNew in
+                        try await saveBookReplacementRule(draft, isNew: isNew)
+                    },
+                    onDeleteBookRule: { rule in
+                        try await deleteBookReplacementRule(rule)
+                    },
+                    onJumpToPoint: { href in
+                        controls.command("chapter", href)
+                    }
+                )
             )
         case .records:
             ReaderRecordsSheet(
@@ -1264,27 +1300,6 @@ struct ReadingScreen: View {
                     guard let status = controls.autoReadingState?.status,
                           status == .running || status == .paused else { return }
                     controls.configureAutoReading(mode: mode, speed: speed)
-                }
-            )
-        case .replacements:
-            ReaderBookReplacementsSheet(
-                bookID: publication.content.bookKey,
-                rules: currentReplacementRules,
-                canEditBookRules: !isRemote || server?.account != nil,
-                onToggleOverride: { rule, enabled in
-                    try await setReplacementOverride(id: rule.id, enabled: enabled)
-                },
-                onToggleBookRule: { rule, enabled in
-                    try await toggleBookReplacementRule(rule, enabled: enabled)
-                },
-                onSaveBookRule: { draft, isNew in
-                    try await saveBookReplacementRule(draft, isNew: isNew)
-                },
-                onDeleteBookRule: { rule in
-                    try await deleteBookReplacementRule(rule)
-                },
-                onJumpToPoint: { href in
-                    controls.command("chapter", href)
                 }
             )
         case .speech:
@@ -1371,7 +1386,7 @@ struct ReadingScreen: View {
                     book.removeValue(forKey: "editingBook")
                     book["theme"] = fields
                     try saveLocalBookSettings(book)
-                } catch { notice = error.localizedDescription }
+                } catch { showToast(BookDockServer.userFacingMessage(for: error), style: .error) }
             } else {
                 editReaderDefaults(fields)
             }
@@ -1381,7 +1396,7 @@ struct ReadingScreen: View {
     private func editReaderDefaults(_ fields: [String: Any]) {
         do {
             try editDeviceReaderConfig { ReaderTheme.editDefaults(fields, in: &$0) }
-        } catch { notice = error.localizedDescription }
+        } catch { showToast(BookDockServer.userFacingMessage(for: error), style: .error) }
     }
 
     private func editDeviceReaderConfig(_ edit: (inout [String: Any]) throws -> Void) throws {
@@ -1418,7 +1433,7 @@ struct ReadingScreen: View {
             } else {
                 editReaderDefaults(fields)
             }
-        } catch { notice = error.localizedDescription }
+        } catch { showToast(BookDockServer.userFacingMessage(for: error), style: .error) }
     }
 
     private func activatePreset(_ id: String?) {
@@ -1462,11 +1477,11 @@ struct ReadingScreen: View {
                 } catch {
                     if version == presetWriteVersion, server.account == account {
                         theme?.readingConfig = server.cachedReaderTheme(for: publication.content)?.readingConfig
-                        notice = error.localizedDescription
+                        showToast(BookDockServer.userFacingMessage(for: error), style: .error)
                     }
                 }
             }
-        } catch { notice = error.localizedDescription }
+        } catch { showToast(BookDockServer.userFacingMessage(for: error), style: .error) }
     }
 
     private func saveLocalBookSettings(_ fields: [String: Any]) throws {
@@ -1486,13 +1501,13 @@ struct ReadingScreen: View {
                 book.removeValue(forKey: group.rawValue)
             }
             try saveLocalBookSettings(book)
-        } catch { notice = error.localizedDescription }
+        } catch { showToast(BookDockServer.userFacingMessage(for: error), style: .error) }
     }
 
     private func resetAllBookOverrides() {
         do {
             try saveLocalBookSettings([:])
-        } catch { notice = error.localizedDescription }
+        } catch { showToast(BookDockServer.userFacingMessage(for: error), style: .error) }
     }
 
     private func refreshReaderTheme(remote: Bool) async {
@@ -1610,7 +1625,7 @@ struct ReadingScreen: View {
                 automaticTimer.draft = records.automaticDraft
             }
         } catch {
-            notice = error.localizedDescription
+            readerLog.debug("Initial records load fallback: \(error.localizedDescription, privacy: .public)")
         }
         if !isRemote {
             replacementRules = ReadingRules.cachedDeviceReplacements(for: publication.content, server: server)
@@ -1627,12 +1642,12 @@ struct ReadingScreen: View {
                     failure = error.localizedDescription
                     return
                 } catch PublicationError.revision {
-                    notice = bookDockText("书籍已有新版本，下次打开时将使用新版本。")
+                    showToast(bookDockText("书籍已有新版本，下次打开时将使用新版本。"), style: .info)
                     return
                 } catch where BookDockServer.isTransportFailure(error) || error is CancellationError {
                     return
                 } catch {
-                    notice = error.localizedDescription
+                    readerLog.debug("Background opening revalidation skipped: \(error.localizedDescription, privacy: .public)")
                 }
             }
             let initialTheme = theme
@@ -1653,7 +1668,7 @@ struct ReadingScreen: View {
                     try await remoteStore?.refreshRecords(publication.content, from: server)
                 } catch where BookDockServer.isTransportFailure(error) || error is CancellationError {
                 } catch {
-                    notice = error.localizedDescription
+                    readerLog.debug("Background records refresh skipped: \(error.localizedDescription, privacy: .public)")
                 }
             }
             if let refreshed = await refreshTheme, !Task.isCancelled, theme == initialTheme,
@@ -1897,7 +1912,7 @@ struct ReadingScreen: View {
         try annotationCommands.saveMark(mark, creating: creating, images: images)
         // A refresh failure must not prompt a second write of an already saved mark.
         do { try refreshAnnotations() }
-        catch { notice = error.localizedDescription }
+        catch { readerLog.debug("Annotation refresh skipped: \(error.localizedDescription, privacy: .public)") }
     }
 
     private func requestDelete(_ mark: ReaderMark) {
@@ -1922,7 +1937,7 @@ struct ReadingScreen: View {
                         try commands.undo(deletion)
                         if readerVisible { try refreshAnnotations() }
                     } catch {
-                        if readerVisible { notice = error.localizedDescription }
+                        if readerVisible { showToast(BookDockServer.userFacingMessage(for: error), style: .error) }
                     }
                 }
             }
@@ -1959,12 +1974,6 @@ struct ReadingScreen: View {
 
     private var currentReplacementRules: [ReaderReplacementRule] {
         replacementRules ?? publication.replacements
-    }
-
-    private var effectiveReplacementCount: Int {
-        currentReplacementRules.filter { rule in
-            (rule.effectiveEnabled ?? rule.enabled) && (rule.matchType != "point" || rule.locationAvailable != false)
-        }.count
     }
 
     private func toggleBookReplacementRule(_ rule: ReaderReplacementRule, enabled: Bool) async throws {
@@ -2364,7 +2373,7 @@ struct ReadingScreen: View {
 
     private var automaticBodyVisible: Bool {
         automaticTimingEnabled && !speechPlaying && readerVisible && scenePhase == .active && controls.ready && failure == nil &&
-            panel == nil && mediaPlayback == nil && draft == nil && timerStart == nil && pendingTime == nil && notice == nil
+            panel == nil && mediaPlayback == nil && draft == nil && timerStart == nil && pendingTime == nil
     }
 
     private func close() {
@@ -2498,7 +2507,21 @@ struct ReadingScreen: View {
         Task { @MainActor in
             defer { busy = false }
             do { try await operation() }
-            catch { notice = error.localizedDescription }
+            catch { showToast(BookDockServer.userFacingMessage(for: error), style: .error) }
+        }
+    }
+
+    private func showToast(_ text: String, style: ToastMessage.Style = .info) {
+        toastTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.2)) {
+            toast = ToastMessage(style: style, text: text)
+        }
+        toastTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.6))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                toast = nil
+            }
         }
     }
 }

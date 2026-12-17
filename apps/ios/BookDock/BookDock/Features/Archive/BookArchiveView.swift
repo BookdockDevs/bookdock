@@ -884,7 +884,7 @@ struct BookArchiveView: View {
                                 editingReview = ReviewEdit(mode: .server(
                                     bookVersionID: bookID, composer: context.composer, existing: review, server: server
                                 ))
-                            } catch { model.alertMessage = error.localizedDescription }
+                            } catch { model.showError(error) }
                         }
                     }
                 }
@@ -928,7 +928,7 @@ struct BookArchiveView: View {
                 try await server.deleteReview(review.id)
             }
             await reloadAfterMutation()
-        } catch { model.alertMessage = error.localizedDescription }
+        } catch { model.showError(error) }
     }
 
     private func noteFilterChip(title: String, active: Bool, action: @escaping () -> Void) -> some View {
@@ -1798,7 +1798,7 @@ struct BookArchiveView: View {
                 nextSessionCursor = nil
                 chapters = []
             }
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -1820,7 +1820,7 @@ struct BookArchiveView: View {
             loadedSessions.append(contentsOf: appended)
             nextSessionCursor = page.nextCursor
         } catch {
-            loadMoreError = error.localizedDescription
+            loadMoreError = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -1842,7 +1842,7 @@ struct BookArchiveView: View {
                                 targetModel.showToast(.info, bookDockText("已撤销删除"))
                                 await self.reloadAfterMutation()
                             } catch {
-                                targetModel.alertMessage = error.localizedDescription
+                                targetModel.showError(error)
                             }
                         }
                     }
@@ -1857,7 +1857,7 @@ struct BookArchiveView: View {
                             targetModel.showToast(.info, bookDockText("已撤销删除"))
                             await self.reloadAfterMutation()
                         } catch {
-                            targetModel.alertMessage = error.localizedDescription
+                            targetModel.showError(error)
                         }
                     }
                 }
@@ -1865,7 +1865,7 @@ struct BookArchiveView: View {
             }
             await reloadAfterMutation()
         } catch {
-            model.alertMessage = error.localizedDescription
+            model.showError(error)
         }
     }
 
@@ -1877,7 +1877,7 @@ struct BookArchiveView: View {
             try await ArchiveCommands.deleteTime(session.id, content: content, server: model.server)
             await reloadAfterMutation()
         } catch {
-            model.alertMessage = error.localizedDescription
+            model.showError(error)
         }
     }
 
@@ -1897,7 +1897,7 @@ struct BookArchiveView: View {
             await model.refreshArchive()
             if remaining { await loadDetail() } else { dismiss() }
         } catch {
-            model.alertMessage = error.localizedDescription
+            model.showError(error)
         }
     }
 
@@ -1917,7 +1917,7 @@ struct BookArchiveView: View {
                             targetModel.showToast(.info, bookDockText("已撤销删除"))
                             await self.reloadAfterMutation()
                         } catch {
-                            targetModel.alertMessage = error.localizedDescription
+                            targetModel.showError(error)
                         }
                     }
                 }
@@ -1930,7 +1930,7 @@ struct BookArchiveView: View {
                             targetModel.showToast(.info, bookDockText("已撤销删除"))
                             await self.reloadAfterMutation()
                         } catch {
-                            targetModel.alertMessage = error.localizedDescription
+                            targetModel.showError(error)
                         }
                     }
                 }
@@ -1938,14 +1938,14 @@ struct BookArchiveView: View {
             }
 
             if let failed = receipt.instance?.failed, failed > 0 {
-                model.alertMessage = bookDockText("部分笔记删除失败")
+                model.showToast(.error, bookDockText("部分笔记删除失败"))
             } else {
                 selectedNoteIDs.removeAll()
                 selectingNotes = false
             }
             await reloadAfterMutation()
         } catch {
-            model.alertMessage = error.localizedDescription
+            model.showError(error)
         }
     }
 
@@ -1975,7 +1975,7 @@ struct BookArchiveView: View {
             let file = try ArchiveCommands.exportNotes(selected, bookTitle: entry.title, format: format)
             exportedShareFile = ShareableCatalogFile(file: file)
         } catch {
-            model.alertMessage = error.localizedDescription
+            model.showError(error)
         }
     }
 }
@@ -2068,11 +2068,15 @@ private struct ArchiveNoteEditSheet: View {
                     Button(bookDockText("保存")) {
                         Task { await save() }
                     }
+                    .fontWeight(.semibold)
+                    .tint(.blue)
                     .disabled(saving)
                 }
             }
         }
+        .tint(.primary)
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
         .presentationBackground(Color(.systemGroupedBackground))
     }
 
@@ -2103,7 +2107,7 @@ private struct ArchiveNoteEditSheet: View {
             dismiss()
             await onSaved()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 }
@@ -2430,11 +2434,14 @@ struct ArchiveTimeFormSheet: View {
                         Task { await save() }
                     }
                     .fontWeight(.semibold)
+                    .tint(.blue)
                     .disabled(saving || !canSave)
                 }
             }
         }
+        .tint(.primary)
         .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
         .presentationBackground(Color(.systemGroupedBackground))
     }
 
@@ -2472,7 +2479,7 @@ struct ArchiveTimeFormSheet: View {
             errorMessage = validationError.message
             return
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
             return
         }
 
@@ -2515,7 +2522,7 @@ struct ArchiveTimeFormSheet: View {
                 if ArchiveCommands.conflictDetails(from: error) != nil {
                     errorMessage = bookDockText("该时间段与已有阅读记录重叠，请调整开始时间或时长。")
                 } else {
-                    errorMessage = error.localizedDescription
+                    errorMessage = BookDockServer.userFacingMessage(for: error)
                 }
             }
 
@@ -2556,7 +2563,7 @@ struct ArchiveTimeFormSheet: View {
                         errorMessage = bookDockText("该时间段与已有记录重叠，可勾选下方选项替换后保存。")
                     }
                 } else {
-                    errorMessage = error.localizedDescription
+                    errorMessage = BookDockServer.userFacingMessage(for: error)
                 }
             }
         }

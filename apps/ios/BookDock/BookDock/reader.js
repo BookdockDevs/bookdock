@@ -178,9 +178,11 @@ let paintedMarks = []
 let focusedIdeaMark = null
 let speechActive = false
 let speechGeneration = 0
+let activeSpeechCfi = null
 function stopSpeech(notify = true) {
   speechActive = false
   speechGeneration++
+  activeSpeechCfi = null
   void reader.initTTS(true)
   if (notify) void send('speech-interrupted').catch(() => {})
 }
@@ -394,15 +396,16 @@ function createFootnoteOverlay(onJumpToHref) {
   const header = document.createElement('div')
   header.style.cssText = 'height:42px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 10px;border-bottom:1px solid rgba(128,128,128,0.18);font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:14px;font-weight:600;'
 
+  const labels = window.readerLabels || {}
   const leftGroup = document.createElement('div')
   leftGroup.style.cssText = 'display:flex;align-items:center;gap:4px;'
   const backBtn = document.createElement('button')
   backBtn.type = 'button'
   backBtn.textContent = '‹'
-  backBtn.setAttribute('aria-label', 'Back')
+  backBtn.setAttribute('aria-label', labels.back || 'Back')
   backBtn.style.cssText = 'display:none;border:0;background:transparent;color:inherit;font-size:20px;line-height:1;padding:4px 8px;cursor:pointer;'
   const titleEl = document.createElement('span')
-  titleEl.textContent = '注释'
+  titleEl.textContent = labels.note || '注释'
   leftGroup.append(backBtn, titleEl)
 
   const rightGroup = document.createElement('div')
@@ -410,16 +413,16 @@ function createFootnoteOverlay(onJumpToHref) {
   const btnStyle = 'border:0;background:transparent;color:inherit;font-size:13px;padding:5px 8px;border-radius:6px;cursor:pointer;'
   const copyBtn = document.createElement('button')
   copyBtn.type = 'button'
-  copyBtn.textContent = '复制'
+  copyBtn.textContent = labels.copy || '复制'
   copyBtn.style.cssText = btnStyle
   const jumpBtn = document.createElement('button')
   jumpBtn.type = 'button'
-  jumpBtn.textContent = '跳转'
+  jumpBtn.textContent = labels.jump || '跳转'
   jumpBtn.style.cssText = btnStyle
   const closeBtn = document.createElement('button')
   closeBtn.type = 'button'
   closeBtn.textContent = '✕'
-  closeBtn.setAttribute('aria-label', 'Close')
+  closeBtn.setAttribute('aria-label', labels.close || 'Close')
   closeBtn.style.cssText = btnStyle + 'font-size:15px;'
   rightGroup.append(copyBtn, jumpBtn, closeBtn)
 
@@ -461,8 +464,14 @@ function createFootnoteOverlay(onJumpToHref) {
     applyTheme()
     backdrop.style.display = 'flex'
     backBtn.style.display = entries.length > 1 ? 'inline-block' : 'none'
-    const labelMap = { footnote: '脚注', endnote: '尾注', biblioentry: '参考文献', definition: '释义', note: '注释' }
-    titleEl.textContent = labelMap[top.type] || '注释'
+    const labelMap = {
+      footnote: labels.footnote || '脚注',
+      endnote: labels.endnote || '尾注',
+      biblioentry: labels.biblioentry || '参考文献',
+      definition: labels.definition || '释义',
+      note: labels.note || '注释',
+    }
+    titleEl.textContent = labelMap[top.type] || labels.note || '注释'
     jumpBtn.style.display = top.href ? 'inline-block' : 'none'
     for (let i = 0; i < entries.length; i++) {
       entries[i].container.style.display = i === entries.length - 1 ? 'block' : 'none'
@@ -517,8 +526,8 @@ function createFootnoteOverlay(onJumpToHref) {
       // Fallback via native pasteboard if clipboard API is restricted
       void send('copy-text', { text }).catch(() => {})
     }
-    copyBtn.textContent = '已复制'
-    setTimeout(() => { copyBtn.textContent = '复制' }, 1200)
+    copyBtn.textContent = labels.copied || '已复制'
+    setTimeout(() => { copyBtn.textContent = labels.copy || '复制' }, 1200)
   })
   jumpBtn.addEventListener('click', () => {
     const top = entries[entries.length - 1]
@@ -1533,6 +1542,7 @@ async function loadPublication() {
         return null
       }
       if (action === 'reveal') {
+        activeSpeechCfi = segment.cfi
         const { index, anchor } = reader.resolveCFI(segment.cfi)
         const { doc } = reader.renderer.getContents().find(item => item.index === index) ?? {}
         const line = doc && anchor(doc)?.getClientRects()[0]
@@ -1540,11 +1550,13 @@ async function loadPublication() {
         const visible = line && frame && line.top + frame.top >= 0 && line.bottom + frame.top <= window.innerHeight
           && line.left + frame.left >= 0 && line.right + frame.left <= window.innerWidth
         if (!visible) await navigate('passive', () => reader.goTo(segment.cfi))
-        if (generation !== speechGeneration) return null
+        if (generation !== speechGeneration || activeSpeechCfi !== segment.cfi) return null
         const tts = await reader.initTTS(false) ?? reader.tts
-        if (generation !== speechGeneration) return null
+        if (generation !== speechGeneration || activeSpeechCfi !== segment.cfi) return null
+        tts?.clearWordHighlight?.()
         tts?.highlightCfi(segment.cfi)
       } else if (action === 'boundary' && reader.tts) {
+        if (activeSpeechCfi && segment.cfi !== activeSpeechCfi) return null
         const { index, anchor } = reader.resolveCFI(segment.cfi)
         const { doc } = reader.renderer.getContents().find(item => item.index === index) ?? {}
         if (doc && doc === reader.tts.doc) {

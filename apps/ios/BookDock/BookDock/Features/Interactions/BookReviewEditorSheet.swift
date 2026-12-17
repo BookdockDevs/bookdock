@@ -153,6 +153,8 @@ struct BookReviewEditorSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(bookDockText("保存")) { save() }
+                        .fontWeight(.semibold)
+                        .tint(.blue)
                         .disabled(!canSubmit || saving)
                 }
                 ToolbarItemGroup(placement: .keyboard) {
@@ -168,6 +170,8 @@ struct BookReviewEditorSheet: View {
                 }
             }
         }
+        .tint(.primary)
+        .interactiveDismissDisabled(saving)
     }
 
     private func save() {
@@ -208,7 +212,7 @@ struct BookReviewEditorSheet: View {
                 await onSaved()
                 dismiss()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }

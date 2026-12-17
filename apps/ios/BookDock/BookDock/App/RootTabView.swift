@@ -13,10 +13,14 @@ struct RootTabView: View {
         self.isPreview = isPreview
     }
 
+    private var effectiveColorScheme: ColorScheme {
+        model.appPreferences.appearance.colorScheme ?? systemColorScheme
+    }
+
     var body: some View {
         tabContent
             .environment(\.locale, model.appPreferences.language.locale)
-            .environment(\.colorScheme, model.appPreferences.appearance.colorScheme ?? systemColorScheme)
+            .environment(\.colorScheme, effectiveColorScheme)
             .overlay(alignment: .top) {
                 if let toast = model.toast {
                     ToastBanner(message: toast)
@@ -78,13 +82,13 @@ struct RootTabView: View {
                 model.closeReader()
             }) {
                 if let book = model.publication {
-                    ReadingScreen(publication: book, server: model.server, remoteStore: model.remoteStore, systemColorScheme: systemColorScheme,
+                    ReadingScreen(publication: book, server: model.server, remoteStore: model.remoteStore, systemColorScheme: effectiveColorScheme,
                                   automaticTimingEnabled: model.appPreferences.automaticReadingTimer) {
                         model.dismissReader()
                     }
                     .id(book.id)
                 } else if let title = model.openingBookTitle {
-                    let isDark = systemColorScheme == .dark
+                    let isDark = effectiveColorScheme == .dark
                     let bgKey = "bookdock.reader.lastGlobalBg.\(isDark ? "dark" : "light")"
                     let fallback = UserDefaults.standard.string(forKey: bgKey).flatMap(ReaderControls.Layout.color)
                         ?? (isDark ? ReaderAppearance.Palette.night.swatchColor : ReaderAppearance.Palette.paper.swatchColor)

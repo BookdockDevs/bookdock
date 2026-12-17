@@ -59,6 +59,7 @@ struct ServerConnectSheet: View {
                             Spacer()
                         }
                     }
+                    .tint(.blue)
                     .disabled(!canSubmit)
                 }
             }
@@ -75,6 +76,7 @@ struct ServerConnectSheet: View {
                 }
             }
         }
+        .tint(.primary)
     }
 
     private func submitLogin() {

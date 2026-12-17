@@ -259,7 +259,7 @@ struct BookContextMenuContent: View {
                     do {
                         try await model.restoreFromTrash(book)
                     } catch {
-                        model.alertMessage = error.localizedDescription
+                        model.showError(error)
                     }
                 }
             } label: {
@@ -301,7 +301,7 @@ struct BookContextMenuContent: View {
                         do {
                             try await model.updateBookVisibility(book, pinned: nextPinned)
                         } catch {
-                            model.alertMessage = error.localizedDescription
+                            model.showError(error)
                         }
                     }
                 } label: {
@@ -314,7 +314,7 @@ struct BookContextMenuContent: View {
                         do {
                             try await model.updateBookVisibility(book, hidden: nextHidden)
                         } catch {
-                            model.alertMessage = error.localizedDescription
+                            model.showError(error)
                         }
                     }
                 } label: {
@@ -354,7 +354,7 @@ struct BookContextMenuContent: View {
                         do {
                             try await model.moveToTrash(book, undoManager: undoManager)
                         } catch {
-                            model.alertMessage = error.localizedDescription
+                            model.showError(error)
                         }
                     }
                 } label: {

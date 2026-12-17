@@ -61,6 +61,7 @@ struct DirectoryManagementSheet: View {
                         ProgressView()
                     } else if ordersItems {
                         Button(bookDockText("保存"), action: saveOrder)
+                            .tint(.blue)
                             .disabled(!changedOrder)
                     } else {
                         batchMenu
@@ -82,7 +83,7 @@ struct DirectoryManagementSheet: View {
             }
             .task { reload() }
         }
-        .tint(.blue)
+        .tint(.primary)
         .interactiveDismissDisabled(saving)
     }
 
@@ -137,7 +138,7 @@ struct DirectoryManagementSheet: View {
             if ordersItems { groups = try model.directoryOrderGroups(kind) }
             else { rows = try model.directoryManagementRows(kind) }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -155,7 +156,7 @@ struct DirectoryManagementSheet: View {
             } catch {
                 reload()
                 selected.formIntersection(Set(rows.map(\.id)))
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
@@ -170,7 +171,7 @@ struct DirectoryManagementSheet: View {
             } catch is CancellationError {
                 dismiss()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }

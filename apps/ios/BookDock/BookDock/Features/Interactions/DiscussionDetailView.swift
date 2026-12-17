@@ -678,7 +678,7 @@ struct DiscussionDetailView: View {
                 return
             }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -706,7 +706,7 @@ struct DiscussionDetailView: View {
                 try await server.setLiked(!isLiked, in: discussionTarget)
                 await reload()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
@@ -720,7 +720,7 @@ struct DiscussionDetailView: View {
                 try await server.setLiked(!comment.liked, in: discussionTarget, commentID: comment.id)
                 await reload()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
@@ -749,7 +749,7 @@ struct DiscussionDetailView: View {
                 inputText = ""
                 await reload()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
@@ -763,7 +763,7 @@ struct DiscussionDetailView: View {
                 try await server.deleteComment(comment.id, in: discussionTarget)
                 await reload()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }

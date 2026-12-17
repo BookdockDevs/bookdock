@@ -194,6 +194,7 @@ struct ReaderAIChatSheet: View {
             NavigationStack {
                 AISettingsView(server: server)
                     .id(server.map(ObjectIdentifier.init))
+                    .navigationTitle(bookDockText("AI 设置"))
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button(bookDockText("完成")) {

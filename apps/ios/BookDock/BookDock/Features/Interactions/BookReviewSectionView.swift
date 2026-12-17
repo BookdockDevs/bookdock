@@ -374,7 +374,7 @@ struct BookReviewSectionView: View {
         do {
             serverContext = try await server.reviewContext(bookVersionID: serverBook.id)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -384,7 +384,7 @@ struct BookReviewSectionView: View {
             _ = try DeviceReadingRecords(content: deviceBook.content).saveReview(nil, expected: deviceReview)
             deviceReview = nil
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -395,7 +395,7 @@ struct BookReviewSectionView: View {
                 try await server.deleteReview(review.id)
                 await reload()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
@@ -407,7 +407,7 @@ struct BookReviewSectionView: View {
                 try await server.setLiked(!review.liked, in: .review(review.id))
                 await reload()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }

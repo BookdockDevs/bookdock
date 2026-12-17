@@ -176,7 +176,7 @@ struct DictionaryRuleEditor: View {
             let value = try JSONSerialization.jsonObject(with: Data(json.utf8))
             json = String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .withoutEscapingSlashes]), as: UTF8.self)
             error = nil
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = BookDockServer.userFacingMessage(for: error) }
     }
 
     private func submit(preview: Bool) {
@@ -224,7 +224,7 @@ struct DictionaryRuleEditor: View {
                     try store.check()
                     dismiss()
                 }
-            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            } catch { if !Task.isCancelled { self.error = BookDockServer.userFacingMessage(for: error) } }
         }
     }
 }

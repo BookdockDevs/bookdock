@@ -218,7 +218,7 @@ struct NotificationsView: View {
                 loaded = false
                 hasMore = false
             }
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -235,7 +235,7 @@ struct NotificationsView: View {
             hasMore = result.hasMore
         } catch {
             guard reloadID == id, model.server === server, !Task.isCancelled else { return }
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -279,7 +279,7 @@ struct NotificationsView: View {
                     initialTab: tab
                 )
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
@@ -294,7 +294,7 @@ struct NotificationsView: View {
                 guard model.server === server else { return }
                 await reload()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
@@ -310,7 +310,7 @@ struct NotificationsView: View {
                 entries.removeAll { $0.id == entry.id }
                 await model.refreshUnreadNotifications()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
@@ -325,7 +325,7 @@ struct NotificationsView: View {
                 guard model.server === server else { return }
                 await reload()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }

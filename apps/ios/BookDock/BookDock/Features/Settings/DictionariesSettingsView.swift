@@ -155,7 +155,7 @@ struct DictionariesSettingsView: View {
         }
         .task {
             guard preview == nil else { return }
-            do { try await reload() } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            do { try await reload() } catch { if !Task.isCancelled { self.error = BookDockServer.userFacingMessage(for: error) } }
         }
         .onDisappear { action?.cancel() }
     }
@@ -363,7 +363,7 @@ struct DictionariesSettingsView: View {
         action = Task {
             defer { busy = false }
             do { try await work() }
-            catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            catch { if !Task.isCancelled { self.error = BookDockServer.userFacingMessage(for: error) } }
         }
     }
 }

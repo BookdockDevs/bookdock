@@ -33,6 +33,7 @@ struct ToastBanner: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(.primary.opacity(0.08), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
         .padding(.horizontal, 16)
     }
@@ -43,6 +44,17 @@ struct ToastBanner: View {
         ToastBanner(message: ToastMessage(style: .success, text: "已下载《三体》供离线阅读"))
         ToastBanner(message: ToastMessage(style: .info, text: "服务器已有相同文件：长安的荔枝"))
         ToastBanner(message: ToastMessage(style: .warning, text: "网络不可用，已保留离线内容"))
+        ToastBanner(message: ToastMessage(style: .error, text: "同步失败，请稍后重试"))
     }
     .padding()
+}
+
+#Preview("Toast 提示（暗色）") {
+    VStack(spacing: 16) {
+        ToastBanner(message: ToastMessage(style: .success, text: "已下载《三体》供离线阅读"))
+        ToastBanner(message: ToastMessage(style: .warning, text: "网络不可用，已保留离线内容"))
+        ToastBanner(message: ToastMessage(style: .error, text: "同步失败，请稍后重试"))
+    }
+    .padding()
+    .preferredColorScheme(.dark)
 }

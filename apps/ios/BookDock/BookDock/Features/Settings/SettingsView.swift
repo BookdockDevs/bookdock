@@ -203,7 +203,7 @@ struct SettingsView: View {
                             do {
                                 try await model.setNormalizeTitle(enabled)
                             } catch {
-                                model.alertMessage = error.localizedDescription
+                                model.showError(error)
                             }
                         }
                     }
@@ -219,7 +219,7 @@ struct SettingsView: View {
                             do {
                                 try await model.setTrashAutoCleanDays(days)
                             } catch {
-                                model.alertMessage = error.localizedDescription
+                                model.showError(error)
                             }
                         }
                     }
@@ -355,7 +355,7 @@ struct SettingsView: View {
         } catch where BookDockServer.isTransportFailure(error) {
             model.showToast(.warning, bookDockText("网络不可用，待同步记录已保留"))
         } catch {
-            model.alertMessage = error.localizedDescription
+            model.showError(error)
         }
     }
 
@@ -469,7 +469,7 @@ struct ThirdPartyServicesSettingsView: View {
             ) { updated in
                 config = updated
             }
-            .presentationDetents([.medium])
+            .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
         .alert(bookDockText("从 GitHub 安装"), isPresented: $showGitHubInstall) {
@@ -671,7 +671,7 @@ struct ThirdPartyServicesSettingsView: View {
                 sourceIcons = [:]
                 sourcesLoaded = false
             }
-            sourcesLoadError = error.localizedDescription
+            sourcesLoadError = BookDockServer.userFacingMessage(for: error)
         }
         do {
             let configuration = try await cfg
@@ -679,7 +679,7 @@ struct ThirdPartyServicesSettingsView: View {
         } catch {
             guard model.server === server, !Task.isCancelled else { return }
             if (error as? ServerError)?.deniesAccess == true { config = nil }
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -700,7 +700,7 @@ struct ThirdPartyServicesSettingsView: View {
                 sourceIcons[installed.sourceId] = image
             }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -710,7 +710,7 @@ struct ThirdPartyServicesSettingsView: View {
         do {
             fileURL = try result.get()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
             return
         }
         let access = fileURL.startAccessingSecurityScopedResource()
@@ -727,7 +727,7 @@ struct ThirdPartyServicesSettingsView: View {
                 sourceIcons[installed.sourceId] = image
             }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -738,7 +738,7 @@ struct ThirdPartyServicesSettingsView: View {
             personalSources.removeAll { $0.sourceId == source.sourceId }
             sourceIcons.removeValue(forKey: source.sourceId)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 }
@@ -850,6 +850,7 @@ private struct ServiceAPIKeySheet: View {
                         Task { await saveKey(trimmed) }
                     }
                     .fontWeight(.semibold)
+                    .tint(.blue)
                     .disabled(saving || testing || apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
@@ -859,6 +860,7 @@ private struct ServiceAPIKeySheet: View {
                 Text(errorMessage ?? "")
             }
         }
+        .tint(.primary)
     }
 
     private func testConnection() async {
@@ -870,7 +872,7 @@ private struct ServiceAPIKeySheet: View {
             let ok = try await server.testMetadataConnection(provider: service.id, key: trimmed.isEmpty ? nil : trimmed)
             testFeedback = (ok, bookDockText(ok ? "连接成功" : "连接失败"))
         } catch {
-            testFeedback = (false, error.localizedDescription)
+            testFeedback = (false, BookDockServer.userFacingMessage(for: error))
         }
     }
 
@@ -883,7 +885,7 @@ private struct ServiceAPIKeySheet: View {
             onUpdated(updated)
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 }

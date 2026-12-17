@@ -439,7 +439,7 @@ struct BookDetailView: View {
                         try await model.updateBookOrganization(for: book, shelfID: .set(created.id))
                         await loadServerDetailIfNeeded()
                     } catch {
-                        model.alertMessage = error.localizedDescription
+                        model.showError(error)
                     }
                 }
             }
@@ -477,7 +477,7 @@ struct BookDetailView: View {
                         try await model.moveToTrash(book, undoManager: undoManager)
                         dismiss()
                     } catch {
-                        model.alertMessage = error.localizedDescription
+                        model.showError(error)
                     }
                 }
             }
@@ -643,7 +643,7 @@ struct BookDetailView: View {
                             try await loadServerDetail()
                             showEditSheet = true
                         } catch {
-                            model.alertMessage = error.localizedDescription
+                            model.showError(error)
                         }
                     }
                 }
@@ -802,12 +802,6 @@ struct BookDetailView: View {
                         }
                         .buttonStyle(.plain)
                         .padding(.top, 2)
-                    }
-
-                    if loadingDetail {
-                        ProgressView()
-                            .controlSize(.small)
-                            .padding(.top, 4)
                     }
                 }
                 .padding(.top, 20)
@@ -1166,7 +1160,7 @@ struct BookDetailView: View {
                 let file = try await CatalogCommands.exportOriginal(book, server: model.server)
                 exportedOriginalFile = ExportedOriginalFile(file: file)
             } catch {
-                model.alertMessage = error.localizedDescription
+                model.showError(error)
             }
         }
     }
@@ -1187,7 +1181,7 @@ struct BookDetailView: View {
             } catch let error as ServerError where error.code == "BOOK_DUPLICATE" {
                 confirmingDuplicateCleanup = true
             } catch {
-                model.alertMessage = error.localizedDescription
+                model.showError(error)
             }
         }
     }
@@ -1200,7 +1194,7 @@ struct BookDetailView: View {
                 model.showToast(.success, bookDockText("已删除本机副本"))
                 dismiss()
             } catch {
-                model.alertMessage = error.localizedDescription
+                model.showError(error)
             }
         }
     }
@@ -1269,7 +1263,7 @@ struct BookDetailView: View {
             showEditSheet = true
         } catch {
             guard model.server === connection, connection.account == account else { return }
-            model.alertMessage = error.localizedDescription
+            model.showError(error)
         }
     }
 
@@ -1287,7 +1281,7 @@ struct BookDetailView: View {
                 applySharedSave(result, libraryID: libraryID, connection: connection, account: account)
             } catch {
                 guard model.server === connection, connection.account == account else { return }
-                model.alertMessage = error.localizedDescription
+                model.showError(error)
             }
         }
     }
@@ -1339,7 +1333,7 @@ struct BookDetailView: View {
                 await model.refreshSharedLibraryBooks(libraryID, using: connection)
             } catch {
                 guard model.server === connection, connection.account == account else { return }
-                model.alertMessage = error.localizedDescription
+                model.showError(error)
             }
         }
     }
@@ -1355,7 +1349,7 @@ struct BookDetailView: View {
                     await loadServerDetailIfNeeded()
                 } catch {
                     guard model.server === connection, connection.account == account else { return }
-                    model.alertMessage = error.localizedDescription
+                    model.showError(error)
                 }
             }
         }
@@ -1377,7 +1371,7 @@ struct BookDetailView: View {
                 try await model.setReadStatus(status, for: book)
                 await loadServerDetailIfNeeded()
             } catch {
-                model.alertMessage = error.localizedDescription
+                model.showError(error)
             }
         }
     }
@@ -1392,7 +1386,7 @@ struct BookDetailView: View {
                 if let versionID = serverBook.sharedVersionLinkId { collectedVersionIDs.insert(versionID) }
                 model.showToast(.success, alreadyExists ? bookDockText("已在个人书库中") : bookDockText("已加入个人书库"))
             } catch {
-                model.alertMessage = error.localizedDescription
+                model.showError(error)
             }
         }
     }

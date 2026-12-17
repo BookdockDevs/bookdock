@@ -410,7 +410,8 @@ struct ReaderPaletteEditorSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
     }
 
     private func applySmartPalette() {
@@ -440,7 +441,7 @@ struct ReaderPaletteEditorSheet: View {
                 try await onSave(draft)
                 dismiss()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
@@ -554,6 +555,7 @@ struct ReaderCssEditorSheet: View {
             }
         }
         .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
     }
 
     private func save() {
@@ -571,7 +573,7 @@ struct ReaderCssEditorSheet: View {
                 try await onSave(draft)
                 dismiss()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }

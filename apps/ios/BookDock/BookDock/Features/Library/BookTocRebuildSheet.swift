@@ -131,6 +131,7 @@ struct BookTocRebuildSheet: View {
                                     .foregroundStyle(.tertiary)
                             }
                         }
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -200,8 +201,6 @@ struct BookTocRebuildSheet: View {
                             .textCase(nil)
                         }
                     }
-                } footer: {
-                    Text(bookDockText("应用后将重新生成章节，并重置阅读器精确定位"))
                 }
 
                 if let errorMessage {
@@ -225,10 +224,12 @@ struct BookTocRebuildSheet: View {
                         Task { await applyRebuild() }
                     }
                     .fontWeight(.semibold)
+                    .tint(.blue)
                     .disabled(!canApply)
                 }
             }
         }
+        .tint(.primary)
         .sheet(isPresented: $showingCustomEditor) {
             TocRuleEditorSheet(
                 initialPatterns: customPatterns,
@@ -407,7 +408,7 @@ struct BookTocRebuildSheet: View {
             }
             previewReady = true
         } catch {
-            if previewRequestID == requestID, !Task.isCancelled { errorMessage = error.localizedDescription }
+            if previewRequestID == requestID, !Task.isCancelled { errorMessage = BookDockServer.userFacingMessage(for: error) }
         }
     }
 
@@ -438,7 +439,7 @@ struct BookTocRebuildSheet: View {
             onApplied()
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 

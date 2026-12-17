@@ -56,7 +56,7 @@ struct BookShelfMenu: View {
                 try await model.updateBookOrganization(for: book, shelfID: .set(shelf.id))
                 onUpdated?()
             } catch {
-                model.alertMessage = error.localizedDescription
+                model.showError(error)
             }
         }
     }
@@ -67,7 +67,7 @@ struct BookShelfMenu: View {
                 try await model.updateBookOrganization(for: book, shelfID: .set(nil))
                 onUpdated?()
             } catch {
-                model.alertMessage = error.localizedDescription
+                model.showError(error)
             }
         }
     }

@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct ReaderBookReplacementsSheet: View {
+struct ReaderBookReplacementsContext {
     let bookID: String
     let rules: [ReaderReplacementRule]
     let canEditBookRules: Bool
@@ -10,7 +10,23 @@ struct ReaderBookReplacementsSheet: View {
     let onDeleteBookRule: (ReaderReplacementRule) async throws -> Void
     let onJumpToPoint: (String) -> Void
 
-    @Environment(\.dismiss) private var dismiss
+    var effectiveCount: Int {
+        rules.filter { rule in
+            (rule.effectiveEnabled ?? rule.enabled) && (rule.matchType != "point" || rule.locationAvailable != false)
+        }.count
+    }
+}
+
+struct ReaderBookReplacementsView: View {
+    let bookID: String
+    let rules: [ReaderReplacementRule]
+    let canEditBookRules: Bool
+    let onToggleOverride: (ReaderReplacementRule, Bool) async throws -> Void
+    let onToggleBookRule: (ReaderReplacementRule, Bool) async throws -> Void
+    let onSaveBookRule: (ReaderReplacementRule, Bool) async throws -> Void
+    let onDeleteBookRule: (ReaderReplacementRule) async throws -> Void
+    let onJumpToPoint: (String) -> Void
+
     @State private var busy = false
     @State private var creatingNew = false
     @State private var editingRule: ReaderReplacementRule?
@@ -30,63 +46,55 @@ struct ReaderBookReplacementsSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                if rules.isEmpty {
-                    ContentUnavailableView(
-                        bookDockText("暂无替换规则"),
-                        systemImage: "arrow.left.arrow.right"
-                    )
-                } else {
-                    if !bookRules.isEmpty {
-                        Section(bookDockText("本书规则")) {
-                            ForEach(bookRules) { rule in
-                                bookRuleRow(rule)
-                            }
+        List {
+            if rules.isEmpty {
+                ContentUnavailableView(
+                    bookDockText("暂无替换规则"),
+                    systemImage: "arrow.left.arrow.right"
+                )
+            } else {
+                if !bookRules.isEmpty {
+                    Section(bookDockText("本书规则")) {
+                        ForEach(bookRules) { rule in
+                            bookRuleRow(rule)
                         }
                     }
+                }
 
-                    if !pointRules.isEmpty {
-                        Section(bookDockText("定点替换")) {
-                            ForEach(pointRules) { rule in
-                                pointRuleRow(rule)
-                            }
+                if !pointRules.isEmpty {
+                    Section(bookDockText("定点替换")) {
+                        ForEach(pointRules) { rule in
+                            pointRuleRow(rule)
                         }
                     }
+                }
 
-                    if !globalRules.isEmpty {
-                        Section(bookDockText("全局规则")) {
-                            ForEach(globalRules) { rule in
-                                globalRuleRow(rule)
-                            }
+                if !globalRules.isEmpty {
+                    Section(bookDockText("全局规则")) {
+                        ForEach(globalRules) { rule in
+                            globalRuleRow(rule)
                         }
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle(bookDockText("文本替换"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(bookDockText("关闭")) {
-                        dismiss()
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(bookDockText("文本替换"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if busy {
+                    ProgressView()
+                }
+                if canEditBookRules {
+                    Button {
+                        creatingNew = true
+                    } label: {
+                        Image(systemName: "plus")
                     }
                     .tint(.primary)
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if busy {
-                        ProgressView()
-                    }
-                    if canEditBookRules {
-                        Button {
-                            creatingNew = true
-                        } label: {
-                            Image(systemName: "plus")
-                        }
-                        .tint(.primary)
-                        .disabled(busy)
-                        .accessibilityLabel(bookDockText("新建规则"))
-                    }
+                    .disabled(busy)
+                    .accessibilityLabel(bookDockText("新建规则"))
                 }
             }
         }
@@ -179,7 +187,6 @@ struct ReaderBookReplacementsSheet: View {
         HStack(spacing: 12) {
             Button {
                 if let href = rule.spineHref, !href.isEmpty {
-                    dismiss()
                     onJumpToPoint(href)
                 }
             } label: {
@@ -255,13 +262,14 @@ struct ReaderBookReplacementsSheet: View {
         busy = true
         Task { @MainActor in
             defer { busy = false }
-            do { try await work() } catch { errorMessage = error.localizedDescription }
+            do { try await work() } catch { errorMessage = BookDockServer.userFacingMessage(for: error) }
         }
     }
 }
 
 #Preview("Book Replacements") {
-    ReaderBookReplacementsSheet(
+    NavigationStack {
+        ReaderBookReplacementsView(
         bookID: "book-1",
         rules: [
             ReaderReplacementRule(
@@ -310,6 +318,7 @@ struct ReaderBookReplacementsSheet: View {
         onDeleteBookRule: { _ in },
         onJumpToPoint: { _ in }
     )
+    }
 }
 
 enum ReaderSelectionReplacementMode: String, CaseIterable, Identifiable {

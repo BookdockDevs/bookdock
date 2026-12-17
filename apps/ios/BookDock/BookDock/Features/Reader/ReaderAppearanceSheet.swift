@@ -96,7 +96,7 @@ enum ReaderPageTurnStyle: String, CaseIterable, Identifiable {
 }
 
 private enum ReaderAppearanceRoute: Hashable {
-    case font, layout, display, theme, presets
+    case font, layout, display, theme, presets, replacements
 }
 
 enum ReaderCssMode: String, Equatable {
@@ -391,8 +391,7 @@ struct ReaderAppearanceSheet: View {
     var onSavePalette: (ReaderPaletteDraft) async throws -> Void = { _ in }
     var onSaveCssCard: (ReaderCssCardDraft) async throws -> Void = { _ in }
     var onDeleteThemeCard: (String, String, ReaderThemeResourceScope) async throws -> Void = { _, _, _ in }
-    var replacementRuleCount: Int = 0
-    var onOpenReplacements: (() -> Void)? = nil
+    var replacements: ReaderBookReplacementsContext? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -495,8 +494,8 @@ struct ReaderAppearanceSheet: View {
                     themeGallery
                     detailGrid
                     bookOverrideCard
-                    if let onOpenReplacements {
-                        replacementsEntryCard(onOpenReplacements: onOpenReplacements)
+                    if let replacements {
+                        replacementsEntryCard(effectiveCount: replacements.effectiveCount)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -586,9 +585,26 @@ struct ReaderAppearanceSheet: View {
                         onSelectPreset: selectPreset,
                         onDeletePreset: onDeletePreset
                     )
+                case .replacements:
+                    if let replacements {
+                        ReaderBookReplacementsView(
+                            bookID: replacements.bookID,
+                            rules: replacements.rules,
+                            canEditBookRules: replacements.canEditBookRules,
+                            onToggleOverride: replacements.onToggleOverride,
+                            onToggleBookRule: replacements.onToggleBookRule,
+                            onSaveBookRule: replacements.onSaveBookRule,
+                            onDeleteBookRule: replacements.onDeleteBookRule,
+                            onJumpToPoint: { href in
+                                dismiss()
+                                replacements.onJumpToPoint(href)
+                            }
+                        )
+                    }
                 }
             }
         }
+        .tint(.primary)
         .presentationDetents(activeDetents)
         .presentationDragIndicator(.visible)
         .presentationBackgroundInteraction(.enabled(upThrough: .fraction(0.50)))
@@ -1063,11 +1079,8 @@ struct ReaderAppearanceSheet: View {
         .menuActionDismissBehavior(.disabled)
     }
 
-    private func replacementsEntryCard(onOpenReplacements: @escaping () -> Void) -> some View {
-        Button {
-            dismiss()
-            onOpenReplacements()
-        } label: {
+    private func replacementsEntryCard(effectiveCount: Int) -> some View {
+        NavigationLink(value: ReaderAppearanceRoute.replacements) {
             HStack(spacing: 10) {
                 Image(systemName: "arrow.left.arrow.right")
                     .font(.subheadline.weight(.medium))
@@ -1076,8 +1089,8 @@ struct ReaderAppearanceSheet: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
                 Spacer(minLength: 8)
-                Text(replacementRuleCount > 0
-                     ? String(format: bookDockText("生效 %lld 条"), replacementRuleCount)
+                Text(effectiveCount > 0
+                     ? String(format: bookDockText("生效 %lld 条"), effectiveCount)
                      : bookDockText("管理"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -1283,7 +1296,7 @@ private struct ReaderFontSettingsView: View {
             do {
                 try await operation()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
@@ -2159,7 +2172,7 @@ private struct ReaderThemeSettingsView: View {
             do {
                 try await operation()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
@@ -2375,8 +2388,16 @@ private struct ReaderAppearancePreviewHost: View {
                     if enabled { bookOverrideGroups.insert(group) } else { bookOverrideGroups.remove(group) }
                 },
                 onResetAllBookOverrides: { bookOverrideGroups.removeAll() },
-                replacementRuleCount: 2,
-                onOpenReplacements: {}
+                replacements: ReaderBookReplacementsContext(
+                    bookID: "preview",
+                    rules: [],
+                    canEditBookRules: true,
+                    onToggleOverride: { _, _ in },
+                    onToggleBookRule: { _, _ in },
+                    onSaveBookRule: { _, _ in },
+                    onDeleteBookRule: { _ in },
+                    onJumpToPoint: { _ in }
+                )
             )
         }
     }

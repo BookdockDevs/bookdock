@@ -251,7 +251,7 @@ struct ReaderAutoReadingSheet: View {
             }
         }
         .tint(.primary)
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
 

@@ -364,7 +364,7 @@ struct ReaderRecordsSheet: View {
                                             Button(bookDockText("编辑")) {
                                                 onEditMark(mark)
                                             }
-                                            .tint(.accentColor)
+                                            .tint(.blue)
                                         }
                                     }
                             }

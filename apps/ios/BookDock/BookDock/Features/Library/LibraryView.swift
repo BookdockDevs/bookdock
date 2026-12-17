@@ -105,7 +105,7 @@ struct LibraryView: View {
                     importing = false
                     guard let file else { return }
                     guard ["epub", "txt"].contains(file.pathExtension.lowercased()) else {
-                        model.alertMessage = bookDockText("仅支持导入 EPUB 或 TXT 文件。")
+                        model.showToast(.warning, bookDockText("仅支持导入 EPUB 或 TXT 文件。"))
                         return
                     }
                     model.importBook(file, to: shouldUpload ? .server : .device)
@@ -137,7 +137,7 @@ struct LibraryView: View {
                             let created = try await model.createShelf(name: name, forceDevice: !model.isConnected)
                             try await model.updateBookOrganization(for: book, shelfID: .set(created.id))
                         } catch {
-                            model.alertMessage = error.localizedDescription
+                            model.showError(error)
                         }
                     }
                 }
@@ -157,7 +157,7 @@ struct LibraryView: View {
                         do {
                             try await model.restoreFromTrash(book)
                         } catch {
-                            model.alertMessage = error.localizedDescription
+                            model.showError(error)
                         }
                     }
                 }
@@ -186,7 +186,7 @@ struct LibraryView: View {
                         do {
                             try await model.permanentlyDeleteFromTrash(book)
                         } catch {
-                            model.alertMessage = error.localizedDescription
+                            model.showError(error)
                         }
                     }
                 }
@@ -796,7 +796,7 @@ struct LibraryView: View {
                     do {
                         try model.setShowsHiddenBooks(!model.showsHiddenBooks)
                     } catch {
-                        model.alertMessage = error.localizedDescription
+                        model.showError(error)
                     }
                 } label: {
                     HStack {
@@ -977,7 +977,7 @@ struct LibraryView: View {
         } catch let error as ServerError where error.code == "BOOK_DUPLICATE" {
             duplicateCleanupBook = book
         } catch {
-            model.alertMessage = error.localizedDescription
+            model.showError(error)
         }
     }
 
@@ -987,7 +987,7 @@ struct LibraryView: View {
             try await model.purgeDuplicateDeviceBook(deviceBook.id)
             model.showToast(.success, bookDockText("已删除本机副本"))
         } catch {
-            model.alertMessage = error.localizedDescription
+            model.showError(error)
         }
     }
 }
@@ -1220,7 +1220,7 @@ private struct BatchOrganizeBooksSheet: View {
         )
 
         if !receipt.issues.isEmpty {
-            model.alertMessage = bookDockText("部分书籍整理失败")
+            model.showToast(.error, bookDockText("部分书籍整理失败"))
         }
         onApplied()
         dismiss()

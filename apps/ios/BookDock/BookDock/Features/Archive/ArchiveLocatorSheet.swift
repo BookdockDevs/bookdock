@@ -95,6 +95,7 @@ struct ArchiveLocatorSheet: View {
                 }
             }
         }
+        .tint(.primary)
         .interactiveDismissDisabled(mounting)
     }
 
@@ -142,6 +143,8 @@ struct ArchiveLocatorSheet: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button(bookDockText("确认关联")) { confirming = true }
+                    .fontWeight(.semibold)
+                    .tint(.blue)
                     .disabled(report?.targetBookVersionId != target.id || loading || mounting)
             }
         }
@@ -167,7 +170,7 @@ struct ArchiveLocatorSheet: View {
                 guard !Task.isCancelled, self.target?.id == target.id else { return }
                 report = found
             } catch {
-                if !Task.isCancelled { self.error = error.localizedDescription }
+                if !Task.isCancelled { self.error = BookDockServer.userFacingMessage(for: error) }
             }
         }
     }
@@ -193,7 +196,7 @@ struct ArchiveLocatorSheet: View {
             guard !Task.isCancelled, server.account == account, target == nil else { return }
             books = result.filter { $0.id != archiveID }
         } catch {
-            if !Task.isCancelled { self.error = error.localizedDescription }
+            if !Task.isCancelled { self.error = BookDockServer.userFacingMessage(for: error) }
         }
     }
 
@@ -212,7 +215,7 @@ struct ArchiveLocatorSheet: View {
             dismiss()
             await onMounted()
         } catch {
-            self.error = error.localizedDescription
+            self.error = BookDockServer.userFacingMessage(for: error)
         }
     }
 }

@@ -295,7 +295,7 @@ struct AccountProfileView: View {
                 savedUsername = finalName
                 savedBio = finalBio
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
@@ -333,7 +333,7 @@ struct AccountProfileView: View {
                 AccountAvatarCache.shared.store(decoded, for: cacheKey)
             }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -352,7 +352,7 @@ struct AccountProfileView: View {
                 avatarKey = updated.avatarKey
                 avatarImage = nil
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
@@ -435,7 +435,7 @@ private struct ChangePasswordSheet: View {
                 model.showToast(.success, bookDockText("密码已修改，请重新登录"))
                 dismiss()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }

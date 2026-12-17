@@ -396,6 +396,7 @@ final class AppModel {
     private var archiveDailyWeek: String?
     private var archiveRemoteDaily: [BookDockServer.ReadingDailyItem] = []
     private var archiveRefreshID: UUID?
+    private(set) var archiveRefreshing = false
     private(set) var archiveOfflineFallback = false
     private(set) var archiveRevision = 0
     private(set) var recentlyDeleted: [LibraryBookItem] = []
@@ -1036,6 +1037,10 @@ final class AppModel {
         return ordered.filter(pinned) + ordered.filter { !pinned($0) }
     }
 
+    func showError(_ error: Error) {
+        showToast(.error, BookDockServer.userFacingMessage(for: error))
+    }
+
     func showToast(_ style: ToastMessage.Style, _ text: String) {
         toastTask?.cancel()
         withAnimation(.snappy) {
@@ -1066,7 +1071,7 @@ final class AppModel {
             try reloadDeviceCatalog()
             try refreshReadingSummary()
         } catch {
-            alertMessage = error.localizedDescription
+            showError(error)
         }
     }
 
@@ -1357,7 +1362,13 @@ final class AppModel {
     func refreshArchive() async {
         let requestID = UUID()
         archiveRefreshID = requestID
-        defer { if archiveRefreshID == requestID { archiveRevision += 1 } }
+        archiveRefreshing = true
+        defer {
+            if archiveRefreshID == requestID {
+                archiveRefreshing = false
+                archiveRevision += 1
+            }
+        }
         try? refreshReadingSummary()
         let weekRange = Self.currentWeekRange()
         let localDaily = localDailyReading(from: weekRange.from, to: weekRange.to)
@@ -2123,7 +2134,7 @@ final class AppModel {
             } catch is CancellationError {
             } catch {
                 guard self.server === connection else { return }
-                self.alertMessage = error.localizedDescription
+                self.showError(error)
             }
         }
     }
@@ -2222,6 +2233,7 @@ final class AppModel {
         self.serverReadingSummary = nil
         self.serverArchiveBooks = []
         self.archiveRefreshID = nil
+        self.archiveRefreshing = false
         self.archiveDailyWeek = nil
         self.archiveRemoteDaily = []
         self.recentDailyReading = []
@@ -2443,7 +2455,7 @@ final class AppModel {
             } catch where BookDockServer.isTransportFailure(error) {
                 showToast(.warning, bookDockText("网络不可用，显示本地与已离线书籍"))
             } catch {
-                alertMessage = error.localizedDescription
+                showError(error)
             }
         }
     }
@@ -2476,8 +2488,10 @@ final class AppModel {
         filterTask = Task {
             do {
                 try await reloadActiveContext()
+            } catch where BookDockServer.isTransportFailure(error) {
+                showToast(.warning, bookDockText("网络不可用，显示本地与已离线书籍"))
             } catch {
-                alertMessage = error.localizedDescription
+                showError(error)
             }
         }
     }
@@ -2496,8 +2510,10 @@ final class AppModel {
             defer { refreshing = false }
             do {
                 try await refreshRecentlyDeleted()
+            } catch where BookDockServer.isTransportFailure(error) {
+                showToast(.warning, bookDockText("网络不可用，显示本地与已离线书籍"))
             } catch {
-                alertMessage = error.localizedDescription
+                showError(error)
             }
         }
     }
@@ -2578,7 +2594,7 @@ final class AppModel {
                     presented = true
                 } catch {
                     if !Task.isCancelled && self.server === server && !(error is CancellationError) {
-                        alertMessage = error.localizedDescription
+                        showError(error)
                     }
                 }
             }
@@ -2665,7 +2681,7 @@ final class AppModel {
         do {
             _ = try await Task.detached(priority: .userInitiated) { try IncomingBookImport.receive(url) }.value
             try reloadIncomingBooks()
-        } catch { alertMessage = error.localizedDescription }
+        } catch { showError(error) }
     }
 
     func reloadIncomingBooks() throws { incomingBooks = try IncomingBookImport.list() }
@@ -2735,7 +2751,7 @@ final class AppModel {
                         try DeviceLibrary.restore(book.id, expectedDeletedAt: deletedAt)
                         model.reloadDeviceBooks()
                         try model.refreshDeviceTrash()
-                    } catch { model.alertMessage = error.localizedDescription }
+                    } catch { model.showError(error) }
                 }
             }
             reloadDeviceBooks()
@@ -2753,7 +2769,7 @@ final class AppModel {
                             try await connection.undoCatalogMutation(receipt)
                             try await model.reloadActiveContext(using: connection)
                             try await model.refreshRecentlyDeleted()
-                        } catch { model.alertMessage = error.localizedDescription }
+                        } catch { model.showError(error) }
                     }
                 }
             }
@@ -2941,7 +2957,7 @@ final class AppModel {
         busy = true
         defer { busy = false }
         do { try await operation() }
-        catch { alertMessage = error.localizedDescription }
+        catch { alertMessage = BookDockServer.userFacingMessage(for: error) }
     }
 }
 
@@ -3624,7 +3640,7 @@ extension AppModel {
                     }
                     model.showToast(.info, bookDockText(deletion ? "已撤销删除" : "已撤销操作"))
                 } catch {
-                    model.alertMessage = error.localizedDescription
+                    model.showError(error)
                 }
             }
         }

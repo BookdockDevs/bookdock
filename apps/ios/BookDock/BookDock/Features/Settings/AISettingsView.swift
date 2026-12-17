@@ -476,7 +476,7 @@ struct AISettingsView: View {
             localLoaded = true
             localLoadError = nil
         } catch {
-            localLoadError = error.localizedDescription
+            localLoadError = BookDockServer.userFacingMessage(for: error)
         }
 
         guard let server, isLoggedIn else { return }
@@ -488,7 +488,7 @@ struct AISettingsView: View {
         } catch {
             guard loadID == requestID, isLoggedIn, !Task.isCancelled, !(error is CancellationError) else { return }
             if (error as? ServerError)?.deniesAccess == true { cloudConfiguration = nil }
-            cloudLoadError = error.localizedDescription
+            cloudLoadError = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -497,7 +497,7 @@ struct AISettingsView: View {
         busy = true
         Task { @MainActor in
             defer { busy = false }
-            do { try await work() } catch { errorMessage = error.localizedDescription }
+            do { try await work() } catch { errorMessage = BookDockServer.userFacingMessage(for: error) }
         }
     }
 
@@ -674,7 +674,7 @@ struct AIConnectionCreateSheet: View {
                 await onSaved()
                 onDismiss?()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
@@ -1150,7 +1150,7 @@ struct AIConnectionDetailView: View {
         busy = true
         Task { @MainActor in
             defer { busy = false }
-            do { try await work() } catch { errorMessage = error.localizedDescription }
+            do { try await work() } catch { errorMessage = BookDockServer.userFacingMessage(for: error) }
         }
     }
 }
@@ -1233,7 +1233,7 @@ struct AIManualModelSheet: View {
                 await onSaved()
                 onDismiss?()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
@@ -1380,7 +1380,7 @@ struct AICommandEditorSheet: View {
                 await onSaved()
                 onDismiss?()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }

@@ -327,19 +327,26 @@ struct ArchiveView: View {
             }
 
             if previewEntries.isEmpty {
-                VStack(spacing: 8) {
-                    Text(bookDockText("暂无阅读记录"))
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    Text(bookDockText("开始阅读或添加笔记后，你的阅读档案会在这里自动积累。"))
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                        .multilineTextAlignment(.center)
+                if model.archiveRefreshing && model.isConnected {
+                    Color.clear
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 88)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                } else {
+                    VStack(spacing: 8) {
+                        Text(bookDockText("暂无阅读记录"))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Text(bookDockText("开始阅读或添加笔记后，你的阅读档案会在这里自动积累。"))
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 28)
+                    .padding(.horizontal, 16)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 28)
-                .padding(.horizontal, 16)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(previewEntries.enumerated()), id: \.element.id) { index, entry in
@@ -733,7 +740,7 @@ struct ArchiveDataExportSheet: View {
             }
             exportedFile = ExportedFile(file: file)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 }
@@ -992,7 +999,7 @@ struct ArchiveImportSheet: View {
         do {
             pickedURL = try result.get()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
             return
         }
         let access = pickedURL.startAccessingSecurityScopedResource()
@@ -1010,7 +1017,7 @@ struct ArchiveImportSheet: View {
             legadoFileSize = (attrs?[.size] as? NSNumber)?.int64Value
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -1061,7 +1068,7 @@ struct ArchiveImportSheet: View {
                 )
             }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 }
@@ -1201,7 +1208,7 @@ private struct WeReadWebLoginSection: View {
             sessionStatus = WeReadSessionStatus(configured: false, vid: nil, updatedAt: nil, valid: false)
             statusMessage = bookDockText("已解除微信读书网页登录态。")
         } catch {
-            statusMessage = error.localizedDescription
+            statusMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -1218,7 +1225,7 @@ private struct WeReadWebLoginSection: View {
             qrImage = makeQRCodeImage(from: started.confirmUrl.absoluteString)
             startPolling(id: started.id)
         } catch {
-            statusMessage = error.localizedDescription
+            statusMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -1252,7 +1259,7 @@ private struct WeReadWebLoginSection: View {
                     }
                 } catch {
                     if !Task.isCancelled {
-                        statusMessage = error.localizedDescription
+                        statusMessage = BookDockServer.userFacingMessage(for: error)
                     }
                     return
                 }
@@ -1716,7 +1723,7 @@ private struct ArchiveImportPreviewView: View {
             serverPreview = try await server.previewLegadoImport(fileURL, scope: scope)
             selectedKeys.removeAll()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -1756,7 +1763,7 @@ private struct ArchiveImportPreviewView: View {
                 showConflicts = true
             }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -1770,7 +1777,7 @@ private struct ArchiveImportPreviewView: View {
             await model.refreshArchive()
             onCompleted()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 }

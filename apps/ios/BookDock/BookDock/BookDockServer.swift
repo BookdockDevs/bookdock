@@ -2350,7 +2350,17 @@ final class BookDockServer {
         guard let error = error as? URLError else { return false }
         return [.notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost,
                 .cannotFindHost, .dnsLookupFailed, .timedOut, .internationalRoamingOff,
-                .dataNotAllowed].contains(error.code)
+                .dataNotAllowed, .cannotLoadFromNetwork, .secureConnectionFailed,
+                .serverCertificateHasBadDate, .serverCertificateUntrusted,
+                .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
+                .clientCertificateRejected, .clientCertificateRequired].contains(error.code)
+    }
+
+    static func userFacingMessage(for error: Error) -> String {
+        if isTransportFailure(error) {
+            return bookDockText("网络连接异常，请检查网络或服务器设置后重试。")
+        }
+        return error.localizedDescription
     }
 
     private final class RedirectGuard: NSObject, URLSessionTaskDelegate {

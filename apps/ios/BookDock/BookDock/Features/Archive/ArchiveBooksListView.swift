@@ -133,7 +133,7 @@ struct ArchiveBooksListView: View {
         } catch {
             guard !Task.isCancelled, request == active else { return }
             entries = local.sorted(by: active.query.precedes)
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
         loadedRequest = active
     }

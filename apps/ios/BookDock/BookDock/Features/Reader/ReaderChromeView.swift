@@ -217,6 +217,7 @@ struct ReaderHistoryPill: View {
 
             Divider()
                 .frame(height: 16)
+                .opacity(0.3)
 
             Button(action: onGoForward) {
                 Image(systemName: "chevron.forward")
@@ -591,9 +592,10 @@ struct ReaderSelectionBubble: View {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(.primary)
-                        .frame(width: 34, height: 34)
-                        .contentShape(Circle())
+                    .frame(width: 34, height: 34)
+                    .contentShape(Circle())
                 }
+                .tint(.primary)
                 .disabled(busy)
                 .accessibilityLabel(bookDockText("更多操作"))
             }

@@ -693,6 +693,24 @@ struct PublicationReader: UIViewRepresentable {
                 injectionTime: .atDocumentStart, forMainFrameOnly: true
             ))
         }
+        let readerLabels: [String: String] = [
+            "note": bookDockText("注释"),
+            "footnote": bookDockText("脚注"),
+            "endnote": bookDockText("尾注"),
+            "biblioentry": bookDockText("参考文献"),
+            "definition": bookDockText("释义"),
+            "copy": bookDockText("复制"),
+            "copied": bookDockText("已复制"),
+            "jump": bookDockText("跳转"),
+            "back": bookDockText("返回"),
+            "close": bookDockText("关闭"),
+        ]
+        if let data = try? JSONEncoder().encode(readerLabels), let json = String(data: data, encoding: .utf8) {
+            configuration.userContentController.addUserScript(WKUserScript(
+                source: "window.readerLabels = \(json)",
+                injectionTime: .atDocumentStart, forMainFrameOnly: true
+            ))
+        }
 
         let frame = coordinator.importDirectory == nil ? .zero : CGRect(x: 0, y: 0, width: 390, height: 844)
         let view = ReaderWKWebView(frame: frame, configuration: configuration)

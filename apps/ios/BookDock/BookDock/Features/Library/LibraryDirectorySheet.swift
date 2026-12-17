@@ -1,8 +1,7 @@
 import SwiftUI
 
 struct LibraryDirectorySheet: View {
-    private struct PersonalLibraryRename: Identifiable {
-        let id = UUID()
+    private struct PersonalLibraryRename {
         let name: String
         let connection: BookDockServer?
     }
@@ -26,6 +25,7 @@ struct LibraryDirectorySheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var personalLibraryRename: PersonalLibraryRename?
+    @State private var renamePersonalLibraryName = ""
     @State private var showCreateShelfAlert = false
     @State private var newShelfName = ""
     @State private var renamingShelf: ServerShelf?
@@ -163,11 +163,6 @@ struct LibraryDirectorySheet: View {
                     }
                 }
             }
-            .sheet(item: $personalLibraryRename) { rename in
-                PersonalLibraryRenameSheet(name: rename.name) { name in
-                    try await model.renamePersonalLibrary(to: name, using: rename.connection)
-                }
-            }
             .sheet(item: $management) { request in
                 DirectoryManagementSheet(model: model, kind: request.kind, title: kindTitle(request.kind),
                                          ordersItems: request.ordersItems, scope: request.scope)
@@ -204,10 +199,35 @@ struct LibraryDirectorySheet: View {
                         do {
                             _ = try await model.createShelf(name: name, forceDevice: model.createShelfOnDevice)
                         } catch {
-                            shelfError = error.localizedDescription
+                            shelfError = BookDockServer.userFacingMessage(for: error)
                         }
                     }
                 }
+                Button(bookDockText("取消"), role: .cancel) {}
+            }
+            .alert(
+                bookDockText("重命名个人书库"),
+                isPresented: Binding(get: { personalLibraryRename != nil }, set: { if !$0 { personalLibraryRename = nil } }),
+                presenting: personalLibraryRename
+            ) { rename in
+                let name = renamePersonalLibraryName.trimmingCharacters(in: .whitespacesAndNewlines)
+                TextField(bookDockText("书库名称"), text: $renamePersonalLibraryName)
+                Button(bookDockText("保存")) {
+                    if name.utf16.count > 64 {
+                        shelfError = bookDockText("书库名称最多 64 个字符。")
+                        return
+                    }
+                    Task {
+                        do {
+                            try await model.renamePersonalLibrary(to: name, using: rename.connection)
+                        } catch is CancellationError {
+                            return
+                        } catch {
+                            shelfError = BookDockServer.userFacingMessage(for: error)
+                        }
+                    }
+                }
+                .disabled(name.isEmpty || name == rename.name)
                 Button(bookDockText("取消"), role: .cancel) {}
             }
             .alert(
@@ -223,7 +243,7 @@ struct LibraryDirectorySheet: View {
                         do {
                             try await model.renameShelf(shelf, to: name)
                         } catch {
-                            shelfError = error.localizedDescription
+                            shelfError = BookDockServer.userFacingMessage(for: error)
                         }
                     }
                 }
@@ -239,7 +259,7 @@ struct LibraryDirectorySheet: View {
                         do {
                             try await model.deleteShelf(shelf)
                         } catch {
-                            shelfError = error.localizedDescription
+                            shelfError = BookDockServer.userFacingMessage(for: error)
                         }
                     }
                 }
@@ -283,6 +303,7 @@ struct LibraryDirectorySheet: View {
                 .contextMenu {
                     if model.canRenamePersonalLibrary {
                         Button {
+                            renamePersonalLibraryName = model.personalLibraryTitle
                             personalLibraryRename = PersonalLibraryRename(name: model.personalLibraryTitle, connection: model.server)
                         } label: {
                             Label(bookDockText("重命名"), systemImage: "pencil")
@@ -365,7 +386,7 @@ struct LibraryDirectorySheet: View {
                             do {
                                 try await model.updateShelfVisibility(shelf, pinned: nextPinned)
                             } catch {
-                                shelfError = error.localizedDescription
+                                shelfError = BookDockServer.userFacingMessage(for: error)
                             }
                         }
                     } label: {
@@ -377,7 +398,7 @@ struct LibraryDirectorySheet: View {
                             do {
                                 try await model.updateShelfVisibility(shelf, hidden: nextHidden)
                             } catch {
-                                shelfError = error.localizedDescription
+                                shelfError = BookDockServer.userFacingMessage(for: error)
                             }
                         }
                     } label: {
@@ -575,7 +596,7 @@ struct LibraryDirectorySheet: View {
                     parent = category.path.count == 2 ? Array(category.path.prefix(1)) : nil
                 }
             } catch {
-                shelfError = error.localizedDescription
+                shelfError = BookDockServer.userFacingMessage(for: error)
                 return
             }
         }
@@ -588,7 +609,7 @@ struct LibraryDirectorySheet: View {
             defer { changingClassification = false }
             do { try await model.changeDirectoryRows([row], change: change, scope: scope) }
             catch is CancellationError {}
-            catch { shelfError = error.localizedDescription }
+            catch { shelfError = BookDockServer.userFacingMessage(for: error) }
         }
     }
 

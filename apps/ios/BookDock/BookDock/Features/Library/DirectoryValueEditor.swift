@@ -61,12 +61,13 @@ struct DirectoryValueEditor: View {
                         ProgressView()
                     } else {
                         Button(bookDockText(indicatesSave ? "保存" : "选择"), action: submit)
+                            .tint(.blue)
                             .disabled(!canSave)
                     }
                 }
             }
         }
-        .tint(.blue)
+        .tint(.primary)
         .interactiveDismissDisabled(saving)
     }
 
@@ -84,7 +85,7 @@ struct DirectoryValueEditor: View {
             } catch is CancellationError {
                 dismiss()
             } catch {
-                self.error = error.localizedDescription
+                self.error = BookDockServer.userFacingMessage(for: error)
             }
         }
     }

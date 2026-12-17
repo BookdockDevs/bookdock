@@ -1564,10 +1564,8 @@ struct ArchiveStatsDetailView: View {
             if !loaded.yearlyDaily.isEmpty {
                 cachedYearlyDaily = loaded.yearlyDaily
             }
-        } catch let error as DecodingError {
-            errorMessage = "\(error.localizedDescription) [\(Self.decodingErrorSummary(error))]"
         } catch {
-            if !Task.isCancelled { errorMessage = error.localizedDescription }
+            if !Task.isCancelled { errorMessage = BookDockServer.userFacingMessage(for: error) }
         }
     }
 
@@ -1578,20 +1576,7 @@ struct ArchiveStatsDetailView: View {
             daySnapshot = loaded
             loadedDayKey = day
         } catch {
-            if !Task.isCancelled { errorMessage = error.localizedDescription }
-        }
-    }
-
-    private static func decodingErrorSummary(_ error: DecodingError) -> String {
-        switch error {
-        case .keyNotFound(let key, let context):
-            let path = (context.codingPath + [key]).map(\.stringValue).joined(separator: ".")
-            return path.isEmpty ? key.stringValue : path
-        case .valueNotFound(_, let context), .typeMismatch(_, let context), .dataCorrupted(let context):
-            let path = context.codingPath.map(\.stringValue).joined(separator: ".")
-            return path.isEmpty ? context.debugDescription : path
-        @unknown default:
-            return "unknown"
+            if !Task.isCancelled { errorMessage = BookDockServer.userFacingMessage(for: error) }
         }
     }
 

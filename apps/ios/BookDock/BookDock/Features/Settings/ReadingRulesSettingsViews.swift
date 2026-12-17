@@ -184,7 +184,7 @@ struct TocRulesSettingsView: View {
             allowsMultipleSelection: false
         ) { result in
             guard case .success(let urls) = result, let url = urls.first else {
-                if case .failure(let error) = result { errorMessage = error.localizedDescription }
+                if case .failure(let error) = result { errorMessage = BookDockServer.userFacingMessage(for: error) }
                 return
             }
             runBusy {
@@ -243,7 +243,7 @@ struct TocRulesSettingsView: View {
                 }
             } catch {
                 guard !Task.isCancelled, model.server === server, server?.account == account else { return }
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
             guard !Task.isCancelled, model.server === server, server?.account == account else { return }
             let local = ReadingRules.deduplicatedLocalToc(device.toc, remote: remoteRules).map {
@@ -256,7 +256,7 @@ struct TocRulesSettingsView: View {
                                                   account: account, id: \.id)
             rules = ReadingRules.orderedRules(merged, resource: .toc, account: account, id: \.id)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -398,7 +398,7 @@ struct TocRulesSettingsView: View {
         busy = true
         Task { @MainActor in
             defer { busy = false }
-            do { try await work() } catch { errorMessage = error.localizedDescription }
+            do { try await work() } catch { errorMessage = BookDockServer.userFacingMessage(for: error) }
         }
     }
 }
@@ -637,7 +637,7 @@ struct TocRuleEditorSheet: View {
             do {
                 previewChapters = try await onTestPatterns(patterns)
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
@@ -657,7 +657,7 @@ struct TocRuleEditorSheet: View {
                 try await onSaveRule(needsName ? trimmedName : nil, patterns, saveAsGlobal)
                 onDismiss?()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
@@ -820,7 +820,7 @@ struct ReplacementsSettingsView: View {
             allowsMultipleSelection: false
         ) { result in
             guard case .success(let urls) = result, let url = urls.first else {
-                if case .failure(let error) = result { errorMessage = error.localizedDescription }
+                if case .failure(let error) = result { errorMessage = BookDockServer.userFacingMessage(for: error) }
                 return
             }
             runBusy {
@@ -897,14 +897,14 @@ struct ReplacementsSettingsView: View {
                 }
             } catch {
                 guard !Task.isCancelled, model.server === server, server?.account == account else { return }
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
             guard !Task.isCancelled, model.server === server, server?.account == account else { return }
             let merged = ReadingRules.mergedRules(device: local, accountRules: remote, uploads: device.uploadedReplacements,
                                                   account: account, id: \.id)
             rules = ReadingRules.orderedRules(merged, resource: .replacements, account: account, id: \.id)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -1028,7 +1028,7 @@ struct ReplacementsSettingsView: View {
         busy = true
         Task { @MainActor in
             defer { busy = false }
-            do { try await work() } catch { errorMessage = error.localizedDescription }
+            do { try await work() } catch { errorMessage = BookDockServer.userFacingMessage(for: error) }
         }
     }
 }
@@ -1170,7 +1170,7 @@ struct ReplacementRuleEditorSheet: View {
                 try await onSave(rule)
                 onDismiss?()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
