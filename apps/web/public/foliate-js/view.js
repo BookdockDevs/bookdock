@@ -1009,8 +1009,16 @@ export class View extends HTMLElement {
                 }
                 const value = `${isWord ? 'tts-word:' : 'tts:'}${getCfi(range)}`
                 obj.overlayer.add(value, range, Overlayer.highlight, isWord
-                    ? { color: 'var(--bd-tts-word-highlight)', fillOpacity: 0.62 }
-                    : { color: 'var(--bd-tts-highlight)' })
+                    ? {
+                        color: 'var(--bd-tts-word-highlight)',
+                        fillOpacity: 'var(--bd-tts-word-highlight-opacity, 0.62)',
+                        blendMode: 'var(--bd-tts-highlight-blend-mode, var(--overlayer-highlight-blend-mode, normal))',
+                    }
+                    : {
+                        color: 'var(--bd-tts-highlight)',
+                        fillOpacity: 'var(--bd-tts-highlight-opacity, var(--overlayer-highlight-opacity, .3))',
+                        blendMode: 'var(--bd-tts-highlight-blend-mode, var(--overlayer-highlight-blend-mode, normal))',
+                    })
                 if (isWord) this.#ttsWordValue = value
                 else this.#ttsValue = value
                 return value

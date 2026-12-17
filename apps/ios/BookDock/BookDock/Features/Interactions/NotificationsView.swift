@@ -226,7 +226,12 @@ struct NotificationsView: View {
 
     private func formatTimestamp(_ ms: Int) -> String {
         let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
-        return date.formatted(.dateTime.month().day().hour().minute())
+        var components = Locale.Components(locale: .current)
+        components.hourCycle = .zeroToTwentyThree
+        return date.formatted(
+            Date.FormatStyle(locale: Locale(components: components))
+                .month().day().hour(.twoDigits(amPM: .omitted)).minute()
+        )
     }
 
     private func reload(force: Bool = false) async {

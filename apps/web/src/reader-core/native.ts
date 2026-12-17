@@ -12,6 +12,13 @@ export { getChineseConverter } from '../lib/chinese'
 export { convertPublicationText } from './native-chinese'
 export { AutoReadingController } from '../features/reader/lib/auto-reading'
 export { ttsBoundaryRange } from '../features/reader/lib/tts-text-range'
+export {
+  TTS_PREFETCH_MAX_SEGMENTS,
+  pickVisibleTtsStartIndex,
+  resolveTtsHighlightStyle,
+  selectTtsPrefetchWindow,
+  shouldRevealTtsSegment,
+} from './tts-helpers'
 export { applyReplacementsWithWorker, applyTitleReplacementsWithWorker } from '../features/reader/lib/text-replacements'
 export { builtInReadingThemes } from './reading-palettes'
 export { resolveNativeAppearancePatch, resolveNativeReadingTheme } from './native-appearance'

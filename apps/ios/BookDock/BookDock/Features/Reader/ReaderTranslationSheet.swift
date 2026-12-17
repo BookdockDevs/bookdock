@@ -313,17 +313,48 @@ struct ReaderTranslationSheet: View {
                 }
             }
         }
-        engines = list
-        if selectedEngine == nil, let local = list.first(where: { $0.id == savedID }) {
+        let baseList = list
+        engines = baseList
+        if selectedEngine == nil, let local = baseList.first(where: { $0.id == savedID }) {
             selectedEngine = local
             triggerTranslation()
         }
 
         guard let server, let account = server.account else { return }
-        let status = try? await server.aiStatus()
+        if let cachedStatus = server.cachedAIStatus {
+            applyInstanceTranslationOptions(
+                status: cachedStatus,
+                preferences: nil,
+                baseList: baseList,
+                savedID: savedID,
+                account: account
+            )
+        }
+
+        let status = try? await server.readerAIStatus(force: true)
         guard !Task.isCancelled, server.account == account else { return }
         instanceStatusFailed = status == nil
         guard let status else { return }
+        let preferences = try? await server.translationPreferences()
+        guard !Task.isCancelled, server.account == account else { return }
+        instanceStatusFailed = preferences == nil && savedID.hasPrefix("instance:")
+        applyInstanceTranslationOptions(
+            status: status,
+            preferences: preferences,
+            baseList: baseList,
+            savedID: savedID,
+            account: account
+        )
+    }
+
+    private func applyInstanceTranslationOptions(
+        status: InstanceAIStatus,
+        preferences: InstanceTranslationPreferences?,
+        baseList: [TranslationEngineChoice],
+        savedID: String,
+        account: ServerAccount
+    ) {
+        var list = baseList
         let models = status.models.filter { $0.enabled && $0.capabilities?.embedding != true }
         if !models.isEmpty { list.append(.instanceDefault) }
         for model in models {
@@ -333,8 +364,6 @@ struct ReaderTranslationSheet: View {
         }
         loadedAccount = account
         engines = list
-        let preferences = try? await server.translationPreferences()
-        guard !Task.isCancelled, server.account == account else { return }
 
         if let selectedEngine, selectedEngine.isInstance, !list.contains(selectedEngine) {
             self.selectedEngine = nil
@@ -343,16 +372,17 @@ struct ReaderTranslationSheet: View {
             cancelTranslation()
             return
         }
+        guard let preferences else { return }
         if selectedEngine == nil, savedID.hasPrefix("instance:") {
             let preferredID: String
-            if savedID == TranslationEngineChoice.instanceDefault.id, let modelID = preferences?.channel.modelId {
+            if savedID == TranslationEngineChoice.instanceDefault.id, let modelID = preferences.channel.modelId {
                 preferredID = "instance:\(modelID)"
             } else {
                 preferredID = savedID
             }
             if let preferred = list.first(where: { $0.id == preferredID }) {
                 selectedEngine = preferred
-                if let code = preferences?.targetLang, let language = ReaderTranslation.Language(storedCode: code) {
+                if let language = ReaderTranslation.Language(storedCode: preferences.targetLang) {
                     targetLang = language
                 }
                 triggerTranslation()

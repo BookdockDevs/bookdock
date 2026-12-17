@@ -588,7 +588,6 @@
 "该时间段与已有阅读记录重叠，请调整开始时间或时长。" = "This time range overlaps existing reading records. Adjust the start time or duration.";
 "该时间段与已有记录重叠，可勾选下方选项替换后保存。" = "This time range overlaps existing records. Enable the option below to replace them.";
 "放弃" = "Discard";
-"本次计时 %lld 秒，直接保存将保留精确秒数。" = "Timed %lld seconds; saving without edits keeps the exact duration.";
 "已撤销删除" = "Deletion undone";
 "选择笔记" = "Select Notes";
 "全选" = "Select All";

@@ -46,6 +46,7 @@ import type { HighlightRuleDef } from '@bookdock/shared'
 import { markEpubChapterTitle } from '../lib/chapter-title'
 import { transformEpubMarkup, transformEpubStylesheet, type EpubStylesheetTransformOptions } from '@/reader-core/epub-styles'
 import { createEpubChapterMetrics } from '@/reader-core/epub-chapter-metrics'
+import { pickVisibleTtsStartIndex, resolveTtsHighlightStyle, shouldRevealTtsSegment, type ViewportRect } from '@/reader-core/tts-helpers'
 
 export { sanitizeCleanReadingMarkup, shouldSkipCleanReadingResource } from '../lib/clean-reading'
 export { transformEpubMarkup, transformEpubStylesheet, type EpubStylesheetTransformOptions } from '@/reader-core/epub-styles'
@@ -78,7 +79,7 @@ import {
   type SearchMatch,
 } from '../lib/book-search'
 import { convertChinese } from '@/lib/chinese'
-import { isDark, isLightCssColor, mix } from '@/lib/color'
+import { isDark, isLightCssColor } from '@/lib/color'
 import { getContentAccountScope, getSessionEpoch, onSessionScopeChange } from '@/lib/session-scope'
 import { forwardReaderShortcut, readReaderShortcuts } from '../lib/reader-shortcuts'
 
@@ -126,11 +127,21 @@ function normalizeBookHref(value: string): string {
 }
 
 export function ttsHighlightColor(theme: { bg: string; text: string; primary?: string }): string {
-  return mix(theme.primary ?? theme.text, theme.bg, 0.25)
+  return resolveTtsHighlightStyle({ bg: theme.bg, fg: theme.text, primary: theme.primary }).sentenceColor
 }
 
 export function ttsWordHighlightColor(theme: { bg: string; text: string; primary?: string }): string {
-  return mix(theme.primary ?? theme.text, theme.bg, 0.08)
+  return resolveTtsHighlightStyle({ bg: theme.bg, fg: theme.text, primary: theme.primary }).wordColor
+}
+
+function ttsHighlightCssVars(theme: { bg: string; text: string; primary?: string }): string {
+  const style = resolveTtsHighlightStyle({ bg: theme.bg, fg: theme.text, primary: theme.primary })
+  return `
+        --bd-tts-highlight: ${style.sentenceColor} !important;
+        --bd-tts-word-highlight: ${style.wordColor} !important;
+        --bd-tts-highlight-opacity: ${style.sentenceOpacity} !important;
+        --bd-tts-word-highlight-opacity: ${style.wordOpacity} !important;
+        --bd-tts-highlight-blend-mode: ${style.blendMode} !important;`
 }
 
 export function searchHighlightColor(theme: { bg: string; text: string; primary?: string }): string {
@@ -257,8 +268,6 @@ export function scrollForwardSign(scrollProp: string): 1 | -1 {
 }
 
 export type TtsViewportAction = 'stay' | 'advance' | 'return'
-
-const TTS_START_VIEWPORT_INSET = 8
 
 // Use the sentence's first line as the page-turn trigger. A sentence may span
 // several lines, so using its bounding box would turn too early and scroll its
@@ -2198,9 +2207,7 @@ export class FoliateReader implements BookReader {
         line-height: ${noteLineHeight} !important;
         font-weight: ${this.font.fontWeight} !important;
         letter-spacing: ${this.paragraph.letterSpacing}px !important;
-        color: ${this.theme.text} !important;
-        --bd-tts-highlight: ${ttsHighlightColor(this.theme)} !important;
-        --bd-tts-word-highlight: ${ttsWordHighlightColor(this.theme)} !important;
+        color: ${this.theme.text} !important;${ttsHighlightCssVars(this.theme)}
         --bd-search-highlight: ${searchHighlightColor(this.theme)} !important;
         --bd-search-active-highlight: ${searchActiveHighlightColor(this.theme)} !important;
         --bd-search-active-border: ${searchActiveBorderColor(this.theme)} !important;
@@ -3574,8 +3581,16 @@ export class FoliateReader implements BookReader {
     this.theme = theme
     this.emit('readingSettingsChanged')
     if (!this.view?.renderer) return
-    this.view.renderer.style.setProperty('--bd-tts-highlight', ttsHighlightColor(theme))
-    this.view.renderer.style.setProperty('--bd-tts-word-highlight', ttsWordHighlightColor(theme))
+    const ttsStyle = resolveTtsHighlightStyle({
+      bg: this.readingMode === 'scroll' ? (theme.scrolled?.page ?? theme.bg) : theme.bg,
+      fg: theme.text,
+      primary: theme.primary,
+    })
+    this.view.renderer.style.setProperty('--bd-tts-highlight', ttsStyle.sentenceColor)
+    this.view.renderer.style.setProperty('--bd-tts-word-highlight', ttsStyle.wordColor)
+    this.view.renderer.style.setProperty('--bd-tts-highlight-opacity', String(ttsStyle.sentenceOpacity))
+    this.view.renderer.style.setProperty('--bd-tts-word-highlight-opacity', String(ttsStyle.wordOpacity))
+    this.view.renderer.style.setProperty('--bd-tts-highlight-blend-mode', ttsStyle.blendMode)
     this.view.renderer.style.setProperty('--bd-search-highlight', searchHighlightColor(theme))
     this.view.renderer.style.setProperty('--bd-search-active-highlight', searchActiveHighlightColor(theme))
     this.view.renderer.style.setProperty('--bd-search-active-border', searchActiveBorderColor(theme))
@@ -4199,19 +4214,26 @@ export class FoliateReader implements BookReader {
     }
   }
 
-  private ttsSegmentBounds(segment: TtsSegment): { top: number; bottom: number } | null {
-    const range = this.rangeForTtsCfi(segment.cfi)
-    const doc = range?.startContainer.ownerDocument
-    if (!range || !doc) return null
-    let top = Number.POSITIVE_INFINITY
-    let bottom = Number.NEGATIVE_INFINITY
+  private rangeViewportRects(doc: Document, range: Range): ViewportRect[] {
+    const rects: ViewportRect[] = []
     for (const rect of Array.from(range.getClientRects())) {
       const mapped = this.popupRect(doc, range, rect)
-      if (!mapped || mapped.height <= 0) continue
-      top = Math.min(top, mapped.top)
-      bottom = Math.max(bottom, mapped.top + mapped.height)
+      if (!mapped || mapped.width <= 0 || mapped.height <= 0) continue
+      rects.push({
+        left: mapped.left,
+        top: mapped.top,
+        right: mapped.left + mapped.width,
+        bottom: mapped.top + mapped.height,
+      })
     }
-    return Number.isFinite(top) && Number.isFinite(bottom) ? { top, bottom } : null
+    return rects
+  }
+
+  private ttsSegmentViewportRects(segment: TtsSegment): ViewportRect[] {
+    const range = this.rangeForTtsCfi(segment.cfi)
+    const doc = range?.startContainer.ownerDocument
+    if (!range || !doc) return []
+    return this.rangeViewportRects(doc, range)
   }
 
   async getTtsSegment(startCfi?: string): Promise<TtsSegment | null> {
@@ -4235,22 +4257,24 @@ export class FoliateReader implements BookReader {
         const currentDetail = tts.currentDetail?.()
         const viewport = this.container?.getBoundingClientRect()
         const details = tts.collectDetails?.(24, { includeCurrent: true, offset: 1 }) ?? (currentDetail ? [currentDetail] : [])
-        let fallbackDetail = currentDetail
-        for (const candidate of details) {
-          const segment = this.ttsDetailToSegment(candidate)
-          if (!segment) continue
-          fallbackDetail ??= candidate
-          if (!viewport || viewport.height <= 0) {
-            detail = candidate
-            break
+        if (details.length > 1 && viewport && viewport.width > 0 && viewport.height > 0) {
+          const candidateRects = details.map((candidate: any) => {
+            const segment = this.ttsDetailToSegment(candidate)
+            return segment ? this.ttsSegmentViewportRects(segment) : []
+          })
+          const chosenIndex = pickVisibleTtsStartIndex(candidateRects, {
+            left: viewport.left,
+            top: viewport.top,
+            right: viewport.right,
+            bottom: viewport.bottom,
+          })
+          for (let step = 0; step < chosenIndex; step++) {
+            if (!tts.next?.()) break
           }
-          const bounds = this.ttsSegmentBounds(segment)
-          if (bounds && bounds.top >= viewport.top + TTS_START_VIEWPORT_INSET && bounds.bottom <= viewport.bottom - TTS_START_VIEWPORT_INSET) {
-            detail = candidate
-            break
-          }
+          detail = details[chosenIndex] ?? currentDetail
+        } else {
+          detail = currentDetail
         }
-        detail ??= fallbackDetail
       } catch { /* stale iframe range */ }
     }
     detail ??= tts.currentDetail?.()
@@ -4355,14 +4379,33 @@ export class FoliateReader implements BookReader {
     tts?.highlightCfi?.(segment.cfi)
   }
 
-  async highlightTtsBoundary(segment: TtsSegment, start: number, length: number): Promise<boolean> {
+  async highlightTtsBoundary(segment: TtsSegment, start: number, length: number, autoNext: boolean): Promise<boolean> {
     const base = this.rangeForTtsCfi(segment.cfi)
     if (!base) return false
     const range = ttsBoundaryRange(base, segment.text, start, length)
     if (!range) return false
     try {
       const tts = await this.ensureTts()
-      if (tts?.doc !== range.startContainer.ownerDocument) return false
+      const doc = range.startContainer.ownerDocument
+      if (!doc || tts?.doc !== doc) return false
+      const viewport = autoNext && !this.ttsNavigation ? this.container?.getBoundingClientRect() : undefined
+      if (viewport && viewport.width > 0 && viewport.height > 0) {
+        const wordRects = this.rangeViewportRects(doc, range)
+        if (wordRects.length > 0 && shouldRevealTtsSegment(wordRects, {
+          left: viewport.left,
+          top: viewport.top,
+          right: viewport.right,
+          bottom: viewport.bottom,
+        })) {
+          const resolved = this.book?.resolveCFI?.(segment.cfi)
+          const sectionIndex = typeof resolved?.index === 'number' ? resolved.index : this.currentSectionIndex
+          const wordCfi = this.view?.getCFI?.(sectionIndex, range)
+          if (wordCfi) {
+            this.ttsNavigation = true
+            try { await this.view?.goTo(wordCfi) } finally { this.ttsNavigation = false }
+          }
+        }
+      }
       return Boolean(tts.highlightRange?.(range))
     } catch {
       return false
@@ -6453,9 +6496,7 @@ export class FoliateReader implements BookReader {
       html, body {
         ${fontDeclarations}
         ${layoutDeclarations}
-        color: ${this.theme.text} !important;
-        --bd-tts-highlight: ${ttsHighlightColor(this.theme)} !important;
-        --bd-tts-word-highlight: ${ttsWordHighlightColor(this.theme)} !important;
+        color: ${this.theme.text} !important;${ttsHighlightCssVars(this.theme)}
         --bd-search-highlight: ${searchHighlightColor(this.theme)} !important;
         --bd-search-active-highlight: ${searchActiveHighlightColor(this.theme)} !important;
         --bd-search-active-border: ${searchActiveBorderColor(this.theme)} !important;

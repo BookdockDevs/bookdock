@@ -51,10 +51,18 @@ struct ReaderDataSheet: View {
         self.server = server
         self.onOverviewUpdated = onOverviewUpdated
         self.onDataMutated = onDataMutated
-        _overview = State(initialValue: initialOverview)
-        _ledger = State(initialValue: initialOverview?.ledger ?? initialLedger)
-        _loadedSessions = State(initialValue: initialOverview?.sessions.items ?? records.sessions)
-        _nextSessionCursor = State(initialValue: initialOverview?.sessions.nextCursor)
+        let cachedOverview: BookDockServer.ReadingBookOverview?
+        if let initialOverview {
+            cachedOverview = initialOverview
+        } else if let content, let server, let scope = try? server.readingScope(content) {
+            cachedOverview = server.cachedReadingBookOverview(bookID: scope.book)
+        } else {
+            cachedOverview = nil
+        }
+        _overview = State(initialValue: cachedOverview)
+        _ledger = State(initialValue: cachedOverview?.ledger ?? initialLedger)
+        _loadedSessions = State(initialValue: cachedOverview?.sessions.items ?? records.sessions)
+        _nextSessionCursor = State(initialValue: cachedOverview?.sessions.nextCursor)
     }
 
     private var isRemote: Bool {
@@ -430,7 +438,7 @@ struct ReaderDataSheet: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    private func loadOverview() async {
+    private func loadOverview(force: Bool = false) async {
         if case let .device(bookID, revID) = content {
             guard let book = try? DeviceLibrary.book(bookID), book.content.revisionID == revID else { return }
             let cached = await DeviceReadingStatistics.cacheEpubWordCount(book)
@@ -438,9 +446,15 @@ struct ReaderDataSheet: View {
             return
         }
         guard let content, let server, let scope = try? server.readingScope(content) else { return }
+        if overview == nil, let cached = server.cachedReadingBookOverview(bookID: scope.book) {
+            overview = cached
+            ledger = cached.ledger
+            loadedSessions = cached.sessions.items
+            nextSessionCursor = cached.sessions.nextCursor
+        }
         if overview == nil { loadingInitial = true }
         defer { loadingInitial = false }
-        if let fetched = try? await server.readingBookOverview(bookID: scope.book), !Task.isCancelled {
+        if let fetched = try? await server.readingBookOverview(bookID: scope.book, force: force), !Task.isCancelled {
             overview = fetched
             ledger = fetched.ledger
             loadedSessions = fetched.sessions.items
@@ -453,7 +467,7 @@ struct ReaderDataSheet: View {
     }
 
     private func reloadAfterMutation() async {
-        await loadOverview()
+        await loadOverview(force: true)
         await onDataMutated?()
     }
 

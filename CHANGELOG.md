@@ -8,6 +8,11 @@ All notable changes to Bookdock are documented here.
 
 - The server now loads revision and cover palette data in batches for the Web bookshelf, reducing repeated database lookups.
 - The Web reading archive now reuses cached covers for books whose source is no longer available, reducing repeat downloads.
+- Web read-aloud now prefers sentences that start on the visible page, adapts sentence and word highlights to the reading theme, and buffers more short sentences during online playback.
+
+### Fixed
+
+- Fixed Web read-aloud word highlighting when several sentences share a text node or the text contains skipped links. With automatic page turning enabled, word highlights can now follow a sentence across pages.
 
 ## [0.8.17] - 2026-12-17
 
@@ -1688,6 +1693,11 @@ All notable changes to Bookdock are documented here.
 
 - 加载 Web 书架时，服务端批量读取书籍修订信息和封面配色，减少重复查询。
 - 对于原书已不可用的书籍，Web 阅读档案会复用浏览器缓存的封面，减少重复下载。
+- Web 朗读优先从当前页能看到句首的句子开始，整句和逐词高亮配色随阅读主题调整。在线朗读遇到连续短句时会提前缓冲更多句子。
+
+#### 修复
+
+- 修复 Web 朗读时多句共用同一文本节点或正文中有跳过不读的链接时，逐词高亮错位或缺失的问题。开启自动翻页后，逐词高亮可跟随跨页长句切换到下一页。
 
 ### [0.8.17] - 2026-12-17
 

@@ -157,7 +157,7 @@ describe('TtsController', () => {
     controller.dispose()
   })
 
-  it('routes buffered boundaries only to the playing segment and ignores them after pause or stop', async () => {
+  it.each([false, true])('forwards autoNext=%s for word highlights and ignores boundaries after pause or stop', async (autoNext) => {
     const segment = { id: 's1', text: 'hello world', cfi: 'epubcfi(/6/2)', chapterIndex: 0 }
     const fake = fakeRenderer([segment])
     let playbackEvents: TtsPlaybackEvents | undefined
@@ -176,12 +176,12 @@ describe('TtsController', () => {
       resume: vi.fn(async () => true),
       stop: vi.fn(async () => undefined),
     }
-    const controller = new TtsController(fake.renderer, { engine: 'edge', voiceId: '', rate: 1, autoNext: false, highlight: true }, client)
+    const controller = new TtsController(fake.renderer, { engine: 'edge', voiceId: '', rate: 1, autoNext, highlight: true }, client)
     const start = controller.start()
     await vi.waitFor(() => expect(playbackEvents).toBeDefined())
 
     playbackEvents?.onWordBoundary(0, 5)
-    expect(fake.renderer.highlightTtsBoundary).toHaveBeenCalledWith(segment, 0, 5)
+    expect(fake.renderer.highlightTtsBoundary).toHaveBeenCalledWith(segment, 0, 5, autoNext)
     await controller.pause()
     playbackEvents?.onWordBoundary(6, 5)
     expect(fake.renderer.highlightTtsBoundary).toHaveBeenCalledTimes(1)

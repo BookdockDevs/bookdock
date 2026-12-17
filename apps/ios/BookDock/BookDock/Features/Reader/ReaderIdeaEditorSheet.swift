@@ -306,6 +306,12 @@ struct ReaderIdeaComposerSheet: View {
         }
         .task {
             guard isNote && isRemote, let server else { return }
+            if let cached = server.cachedIdeaComposer(for: commands.content) {
+                visibilityEligible = cached.eligible
+                if !hasInitialVisibility && !userChangedVisibility {
+                    visibility = cached.defaultVisibility
+                }
+            }
             if let composer = try? await server.ideaComposer(for: commands.content) {
                 visibilityEligible = composer.eligible
                 if !hasInitialVisibility && !userChangedVisibility {
@@ -617,6 +623,12 @@ struct ReaderIdeaEditorSheet: View {
             }
             .task {
                 guard isNote && isRemote, let server else { return }
+                if let cached = server.cachedIdeaComposer(for: commands.content) {
+                    visibilityEligible = cached.eligible
+                    if !hasInitialVisibility && !userChangedVisibility {
+                        visibility = cached.defaultVisibility
+                    }
+                }
                 if let composer = try? await server.ideaComposer(for: commands.content) {
                     visibilityEligible = composer.eligible
                     if !hasInitialVisibility && !userChangedVisibility {

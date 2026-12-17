@@ -180,65 +180,35 @@ struct ArchiveTimeFormSheet: View {
                         }
                         .padding(.top, 2)
 
-                        HStack(spacing: 0) {
-                            Picker(bookDockText("小时"), selection: $hours) {
-                                ForEach(0...24, id: \.self) { value in
-                                    Text("\(value) \(bookDockText("小时"))")
-                                        .tag(value)
-                                }
+                        DurationWheelPicker(hours: $hours, minutes: $minutes)
+                            .frame(height: 150)
+                            .onChange(of: hours) { _, newHours in
+                                if newHours == 24 { minutes = 0 }
                             }
-                            .pickerStyle(.wheel)
-                            .labelsHidden()
-                            .frame(maxWidth: .infinity)
-                            .clipped()
-
-                            Picker(bookDockText("分钟"), selection: $minutes) {
-                                ForEach(0...59, id: \.self) { value in
-                                    Text("\(value) \(bookDockText("分钟"))")
-                                        .tag(value)
-                                }
+                            .onChange(of: minutes) { _, newMinutes in
+                                if hours == 24 && newMinutes != 0 { minutes = 0 }
                             }
-                            .pickerStyle(.wheel)
-                            .labelsHidden()
-                            .frame(maxWidth: .infinity)
-                            .clipped()
-                        }
-                        .frame(height: 150)
-                        .mask(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .clear, location: 0),
-                                    .init(color: .black, location: 0.14),
-                                    .init(color: .black, location: 0.86),
-                                    .init(color: .clear, location: 1)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .onChange(of: hours) { _, newHours in
-                            if newHours == 24 { minutes = 0 }
-                        }
-                        .onChange(of: minutes) { _, newMinutes in
-                            if hours == 24 && newMinutes != 0 { minutes = 0 }
-                        }
                     }
                 } header: {
                     Text(bookDockText("阅读时长"))
-                } footer: {
-                    if case let .manualConfirm(session, _, _) = mode, isUntouchedManual, session.durationSeconds < 60 {
-                        Text(bookDockText("本次计时 \(session.durationSeconds) 秒，直接保存将保留精确秒数。"))
-                    }
                 }
 
                 Section {
-                    DatePicker(
-                        bookDockText("阅读时间"),
-                        selection: $dateValue,
-                        displayedComponents: recordStartTime ? [.date, .hourAndMinute] : .date
-                    )
                     Toggle(bookDockText("记录开始时间"), isOn: $recordStartTime.animation(.easeInOut(duration: 0.2)))
                         .tint(nil as Color?)
+                    DatePicker(
+                        bookDockText("日期"),
+                        selection: $dateValue,
+                        displayedComponents: .date
+                    )
+                    if recordStartTime {
+                        DatePicker(
+                            bookDockText("开始时间"),
+                            selection: $dateValue,
+                            displayedComponents: .hourAndMinute
+                        )
+                        .environment(\.locale, Self.twentyFourHourLocale)
+                    }
                 }
 
                 Section(bookDockText("阅读进度")) {
@@ -499,6 +469,12 @@ struct ArchiveTimeFormSheet: View {
         return String(format: "%.2f", rounded).replacingOccurrences(of: #"0+$"#, with: "", options: .regularExpression)
     }
 
+    private static var twentyFourHourLocale: Locale {
+        var components = Locale.Components(locale: .current)
+        components.hourCycle = .zeroToTwentyThree
+        return Locale(components: components)
+    }
+
     private static func parseDate(_ iso: String) -> Date? {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -521,5 +497,77 @@ struct ArchiveTimeFormSheet: View {
         formatter.timeZone = zone
         formatter.dateFormat = "HH:mm"
         return formatter.string(from: date)
+    }
+}
+
+private struct DurationWheelPicker: UIViewRepresentable {
+    @Binding var hours: Int
+    @Binding var minutes: Int
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(hours: $hours, minutes: $minutes)
+    }
+
+    func makeUIView(context: Context) -> UIPickerView {
+        let picker = UIPickerView()
+        picker.dataSource = context.coordinator
+        picker.delegate = context.coordinator
+        picker.selectRow(min(24, max(0, hours)), inComponent: 0, animated: false)
+        picker.selectRow(min(59, max(0, minutes)), inComponent: 1, animated: false)
+        return picker
+    }
+
+    func updateUIView(_ picker: UIPickerView, context: Context) {
+        context.coordinator.hours = $hours
+        context.coordinator.minutes = $minutes
+        let targetHour = min(24, max(0, hours))
+        let targetMinute = targetHour == 24 ? 0 : min(59, max(0, minutes))
+        if picker.selectedRow(inComponent: 0) != targetHour {
+            picker.selectRow(targetHour, inComponent: 0, animated: true)
+        }
+        if picker.selectedRow(inComponent: 1) != targetMinute {
+            picker.selectRow(targetMinute, inComponent: 1, animated: true)
+        }
+    }
+
+    final class Coordinator: NSObject, UIPickerViewDataSource, UIPickerViewDelegate {
+        var hours: Binding<Int>
+        var minutes: Binding<Int>
+
+        init(hours: Binding<Int>, minutes: Binding<Int>) {
+            self.hours = hours
+            self.minutes = minutes
+        }
+
+        func numberOfComponents(in pickerView: UIPickerView) -> Int { 2 }
+
+        func pickerView(_ pickerView: UIPickerView, numberOfRowsInComponent component: Int) -> Int {
+            component == 0 ? 25 : 60
+        }
+
+        func pickerView(_ pickerView: UIPickerView, widthForComponent component: Int) -> CGFloat {
+            max(110, (pickerView.bounds.width - 32) / 2)
+        }
+
+        func pickerView(_ pickerView: UIPickerView, titleForRow row: Int, forComponent component: Int) -> String? {
+            component == 0 ? "\(row) \(bookDockText("小时"))" : "\(row) \(bookDockText("分钟"))"
+        }
+
+        func pickerView(_ pickerView: UIPickerView, didSelectRow row: Int, inComponent component: Int) {
+            if component == 0 {
+                hours.wrappedValue = row
+                if row == 24 && minutes.wrappedValue != 0 {
+                    minutes.wrappedValue = 0
+                    pickerView.selectRow(0, inComponent: 1, animated: true)
+                }
+            } else {
+                if hours.wrappedValue == 24 && row != 0 {
+                    minutes.wrappedValue = 0
+                    pickerView.selectRow(0, inComponent: 1, animated: true)
+                } else {
+                    minutes.wrappedValue = row
+                }
+            }
+        }
     }
 }

@@ -4,7 +4,7 @@ import { AutoReadingController, buildTxtFileMetadataSource, convertPublicationTe
 import { bookmarkContext, BOOKMARK_CONTEXT_MAX_LENGTH, defaultBookmarkTitle, findCurrentBookmark } from './reader-core.js'
 import { createReaderAppearance } from './reader-appearance.js'
 import { createEpubChapterMetrics } from './reader-core.js'
-import { ttsBoundaryRange } from './reader-core.js'
+import { TTS_PREFETCH_MAX_SEGMENTS, pickVisibleTtsStartIndex, resolveTtsHighlightStyle, selectTtsPrefetchWindow, shouldRevealTtsSegment, ttsBoundaryRange } from './reader-core.js'
 import { applyReplacementsWithWorker, applyTitleReplacementsWithWorker } from './reader-core.js'
 import { transformEpubMarkup, transformEpubStylesheet, sanitizeCleanReadingMarkup, shouldSkipCleanReadingResource } from './reader-core.js'
 import { READER_SEARCH_RESULT_LIMIT, createExcerptBuilder, findMatches, findUniqueQuoteRange, prepareSearchDocument, pushSearchTerm, readerSearchEventSchema, readerSearchRequestSchema } from './reader-core.js'
@@ -178,10 +178,12 @@ let paintedMarks = []
 let focusedIdeaMark = null
 let speechActive = false
 let speechGeneration = 0
+let speechBoundaryGeneration = 0
 let activeSpeechCfi = null
 function stopSpeech(notify = true) {
   speechActive = false
   speechGeneration++
+  speechBoundaryGeneration++
   activeSpeechCfi = null
   void reader.initTTS(true)
   if (notify) void send('speech-interrupted').catch(() => {})
@@ -192,14 +194,61 @@ function speechDetail(tts) {
   const root = tts.doc.documentElement
   return { ...detail, language: root.getAttribute('lang') || root.getAttribute('xml:lang') || '' }
 }
+function speechViewport() {
+  return { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }
+}
+function rangeViewportRects(doc, range) {
+  if (!doc || !range?.getClientRects) return []
+  const frame = doc.defaultView?.frameElement?.getBoundingClientRect()
+  if (!frame) return []
+  const rects = []
+  for (const rect of Array.from(range.getClientRects())) {
+    if (rect.width <= 0 || rect.height <= 0) continue
+    rects.push({
+      left: rect.left + frame.left,
+      top: rect.top + frame.top,
+      right: rect.right + frame.left,
+      bottom: rect.bottom + frame.top,
+    })
+  }
+  return rects
+}
+function cfiViewportRects(cfi) {
+  if (!cfi) return []
+  const resolved = reader.resolveCFI(cfi)
+  if (!resolved?.anchor) return []
+  const { doc } = reader.renderer.getContents().find(item => item.index === resolved.index) ?? {}
+  if (!doc) return []
+  let range
+  try {
+    range = resolved.anchor(doc)
+  } catch {
+    return []
+  }
+  return rangeViewportRects(doc, range)
+}
+let ttsHighlightStyle = resolveTtsHighlightStyle({ bg: '#F4F4F4', fg: '#1c1917', primary: '#57534e' })
+function applyTtsHighlightVars(element) {
+  if (!element?.style) return
+  element.style.setProperty('--bd-tts-highlight', ttsHighlightStyle.sentenceColor)
+  element.style.setProperty('--bd-tts-word-highlight', ttsHighlightStyle.wordColor)
+  element.style.setProperty('--bd-tts-highlight-opacity', String(ttsHighlightStyle.sentenceOpacity))
+  element.style.setProperty('--bd-tts-word-highlight-opacity', String(ttsHighlightStyle.wordOpacity))
+  element.style.setProperty('--bd-tts-highlight-blend-mode', ttsHighlightStyle.blendMode)
+}
 let darkAnnotationTheme = false
 let searchGeneration = 0
 const searchHits = new Map()
 const searchHitsBySection = new Map()
 const paintedSearchHits = new Map()
 
-const appearance = createReaderAppearance(reader, send, window.publicationInput.theme, bg => {
-  const dark = !isLightCssColor(bg)
+const appearance = createReaderAppearance(reader, send, window.publicationInput.theme, themeColors => {
+  ttsHighlightStyle = resolveTtsHighlightStyle(themeColors)
+  applyTtsHighlightVars(reader.renderer)
+  for (const { doc } of reader.renderer?.getContents?.() ?? []) {
+    applyTtsHighlightVars(doc?.documentElement)
+  }
+  const dark = !isLightCssColor(themeColors.bg)
   if (dark === darkAnnotationTheme) return
   darkAnnotationTheme = dark
   for (const mark of paintedMarks) {
@@ -879,12 +928,43 @@ async function loadPublication() {
     void send('bookmark-state', state).catch(() => {})
   }
   let gestureAt = -Infinity
+  let touchOrigin = null
   const autoEvents = new EventTarget()
   const publishAutoEvent = (event, detail) => autoEvents.dispatchEvent(new CustomEvent(event, { detail }))
   const observeGesture = event => {
     if (!event.isTrusted) return
-    gestureAt = performance.now()
-    publishAutoEvent('userInteraction')
+    if (event.type === 'wheel') {
+      gestureAt = performance.now()
+      publishAutoEvent('userInteraction')
+      return
+    }
+    if (event.type === 'touchstart') {
+      const touch = event.touches?.[0]
+      touchOrigin = touch ? { x: touch.screenX, y: touch.screenY, dragged: false } : null
+      return
+    }
+    if (event.type === 'touchmove') {
+      const touch = event.touches?.[0]
+      if (!touch) return
+      if (!touchOrigin) {
+        touchOrigin = { x: touch.screenX, y: touch.screenY, dragged: false }
+        return
+      }
+      if (!touchOrigin.dragged && Math.hypot(touch.screenX - touchOrigin.x, touch.screenY - touchOrigin.y) < 10) {
+        return
+      }
+      touchOrigin.dragged = true
+      gestureAt = performance.now()
+      publishAutoEvent('userInteraction')
+      return
+    }
+    if (event.type === 'touchend' || event.type === 'touchcancel') {
+      const dragged = Boolean(touchOrigin?.dragged)
+      touchOrigin = null
+      if (!dragged) return
+      gestureAt = performance.now()
+      publishAutoEvent('userInteractionEnd')
+    }
   }
   const jumpThreshold = Math.min(0.02, 2 / Math.max(1, book.sections.length))
   let lastRelocatePos
@@ -1042,8 +1122,7 @@ async function loadPublication() {
     void send('selection', { cfi, text, chapter: position?.chapter, rect, spineHref, textOffset }).catch(() => {})
   }
   reader.addEventListener('load', ({ detail: { doc, index } }) => {
-    doc?.documentElement.style.setProperty('--bd-tts-highlight', '#86b7ee')
-    doc?.documentElement.style.setProperty('--bd-tts-word-highlight', '#4282cf')
+    applyTtsHighlightVars(doc?.documentElement)
     if (doc && !reader.isFixedLayout) {
       if (window.publicationInput.format === 'txt') {
         doc.body?.querySelector(':scope > h1:first-child')?.setAttribute('data-bd-chapter-title', '')
@@ -1069,7 +1148,7 @@ async function loadPublication() {
       })
     }
     prepareInlineMedia(doc, book.sections[index], index, remote?.nativeMediaTarget)
-    for (const name of ['touchmove', 'touchend', 'wheel']) {
+    for (const name of ['touchstart', 'touchmove', 'touchend', 'touchcancel', 'wheel']) {
       doc?.addEventListener(name, observeGesture, { passive: true, capture: true })
     }
   })
@@ -1267,7 +1346,7 @@ async function loadPublication() {
   reader.addEventListener('link', footnoteOverlay.onLink)
   await reader.open(book)
   reader.renderer.setAttribute('native-inline-media', '')
-  for (const name of ['touchmove', 'touchend', 'wheel']) {
+  for (const name of ['touchstart', 'touchmove', 'touchend', 'touchcancel', 'wheel']) {
     reader.renderer.addEventListener(name, observeGesture, { passive: true, capture: true })
   }
   reader.renderer.setAttribute('max-column-count', '1')
@@ -1277,8 +1356,7 @@ async function loadPublication() {
       void send('native-gutter-limit', { limit }).catch(() => {})
     })
   }
-  reader.renderer.style.setProperty('--bd-tts-highlight', '#86b7ee')
-  reader.renderer.style.setProperty('--bd-tts-word-highlight', '#4282cf')
+  applyTtsHighlightVars(reader.renderer)
   const layout = await appearance.apply(window.publicationInput.appearance, false)
   if (layout) await send('appearance-layout', { layout })
   reader.renderer.setPageBufferActive?.(prefetchActive && !document.hidden)
@@ -1512,6 +1590,18 @@ async function loadPublication() {
         const range = retryRange ?? reader.lastLocation?.range
         if (tts && range?.startContainer.ownerDocument === tts.doc) tts.from(range, { highlight: false })
         if (tts && !tts.currentDetail()) tts.start({ highlight: false })
+        if (!retryRange && tts?.collectDetails) {
+          const candidates = tts.collectDetails(24, { includeCurrent: true, offset: 1 })
+          if (candidates.length > 1) {
+            const chosenIndex = pickVisibleTtsStartIndex(
+              candidates.map(item => cfiViewportRects(item.cfi)),
+              speechViewport(),
+            )
+            for (let step = 0; step < chosenIndex; step++) {
+              if (!tts.next()) break
+            }
+          }
+        }
         if (generation !== speechGeneration) {
           if (!speechActive) await reader.initTTS(true)
           return null
@@ -1522,6 +1612,35 @@ async function loadPublication() {
       }
       if (!speechActive) return null
       const generation = speechGeneration
+      if (action === 'peek') {
+        const tts = await reader.initTTS(false) ?? reader.tts
+        if (generation !== speechGeneration || !tts?.collectDetails) return []
+        const root = tts.doc.documentElement
+        const language = root.getAttribute('lang') || root.getAttribute('xml:lang') || ''
+        const candidates = tts.collectDetails(TTS_PREFETCH_MAX_SEGMENTS, { offset: 1 })
+          .filter(item => item?.cfi && item?.text)
+        return selectTtsPrefetchWindow(candidates).map(item => ({
+          text: item.text,
+          cfi: item.cfi,
+          language,
+        }))
+      }
+      if (action === 'prevChapter' || action === 'nextChapter') {
+        const move = action === 'prevChapter'
+          ? () => reader.renderer.prevSection?.()
+          : () => reader.renderer.nextSection?.()
+        while (generation === speechGeneration) {
+          const before = reader.renderer.primaryIndex
+          await navigate('passive', move)
+          if (generation !== speechGeneration || before === reader.renderer.primaryIndex) break
+          const tts = await reader.initTTS(false) ?? reader.tts
+          if (generation !== speechGeneration) return null
+          tts?.start({ highlight: false })
+          const detail = speechDetail(tts)
+          if (detail?.cfi) return detail
+        }
+        return null
+      }
       if (action === 'next') {
         let tts = await reader.initTTS(false) ?? reader.tts
         if (generation !== speechGeneration) return null
@@ -1543,13 +1662,10 @@ async function loadPublication() {
       }
       if (action === 'reveal') {
         activeSpeechCfi = segment.cfi
-        const { index, anchor } = reader.resolveCFI(segment.cfi)
-        const { doc } = reader.renderer.getContents().find(item => item.index === index) ?? {}
-        const line = doc && anchor(doc)?.getClientRects()[0]
-        const frame = doc?.defaultView?.frameElement?.getBoundingClientRect()
-        const visible = line && frame && line.top + frame.top >= 0 && line.bottom + frame.top <= window.innerHeight
-          && line.left + frame.left >= 0 && line.right + frame.left <= window.innerWidth
-        if (!visible) await navigate('passive', () => reader.goTo(segment.cfi))
+        speechBoundaryGeneration++
+        if (shouldRevealTtsSegment(cfiViewportRects(segment.cfi), speechViewport())) {
+          await navigate('passive', () => reader.goTo(segment.cfi))
+        }
         if (generation !== speechGeneration || activeSpeechCfi !== segment.cfi) return null
         const tts = await reader.initTTS(false) ?? reader.tts
         if (generation !== speechGeneration || activeSpeechCfi !== segment.cfi) return null
@@ -1557,12 +1673,20 @@ async function loadPublication() {
         tts?.highlightCfi(segment.cfi)
       } else if (action === 'boundary' && reader.tts) {
         if (activeSpeechCfi && segment.cfi !== activeSpeechCfi) return null
+        const boundaryGen = ++speechBoundaryGeneration
         const { index, anchor } = reader.resolveCFI(segment.cfi)
         const { doc } = reader.renderer.getContents().find(item => item.index === index) ?? {}
         if (doc && doc === reader.tts.doc) {
           const base = anchor(doc)
           const range = base && ttsBoundaryRange(base, segment.text, start, length)
-          if (range) reader.tts.highlightRange(range)
+          if (range) {
+            if (!navigationKind && shouldRevealTtsSegment(rangeViewportRects(doc, range), speechViewport())) {
+              const wordCfi = reader.getCFI(index, range)
+              if (wordCfi) await navigate('passive', () => reader.goTo(wordCfi))
+              if (generation !== speechGeneration || activeSpeechCfi !== segment.cfi || boundaryGen !== speechBoundaryGeneration) return null
+            }
+            reader.tts?.highlightRange(range)
+          }
         }
       }
       return null

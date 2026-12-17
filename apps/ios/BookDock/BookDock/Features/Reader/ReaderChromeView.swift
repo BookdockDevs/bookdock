@@ -78,17 +78,14 @@ struct ReaderTopBar: View {
     private var autoReadingAction: (title: String, icon: String) {
         switch autoReadingStatus {
         case .idle: (bookDockText("自动阅读"), "play.circle")
-        case .running: (bookDockText("暂停自动阅读"), "pause.circle.fill")
-        case .paused: (bookDockText("继续自动阅读"), "play.circle.fill")
+        case .running, .paused: (bookDockText("停止自动阅读"), "stop.circle")
         }
     }
 
     private var speechAction: (title: String, icon: String) {
         switch speechState {
         case .idle: (bookDockText("朗读"), "speaker.wave.2")
-        case .preparing: (bookDockText("准备中…"), "speaker.wave.2.fill")
-        case .playing: (bookDockText("暂停朗读"), "pause.fill")
-        case .paused: (bookDockText("继续朗读"), "play.fill")
+        case .preparing, .playing, .paused: (bookDockText("停止朗读"), "stop.circle")
         case .failed: (bookDockText("重试朗读"), "arrow.clockwise")
         }
     }
@@ -123,7 +120,6 @@ struct ReaderTopBar: View {
                         Button(action: onSpeech) {
                             Label(speechAction.title, systemImage: speechAction.icon)
                         }
-                        .disabled(speechState == .preparing)
                     }
 
                     Button(action: onAutoReading) {

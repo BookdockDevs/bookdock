@@ -643,6 +643,12 @@ struct ReaderIdeaPopoverContent: View {
         inlineEditingID = item.id
         inlineFieldFocused = true
         if isRemote, let server {
+            if let cached = server.cachedIdeaComposer(for: commands.content) {
+                editVisibilityEligible = cached.eligible
+                if item.mark.visibility == nil && !editUserChangedVisibility {
+                    editVisibility = cached.defaultVisibility
+                }
+            }
             Task {
                 if let composer = try? await server.ideaComposer(for: commands.content) {
                     editVisibilityEligible = composer.eligible

@@ -1,6 +1,7 @@
 import AVFoundation
 import Combine
 import MediaPlayer
+import UIKit
 
 @MainActor
 final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
@@ -14,6 +15,19 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         case system(voiceID: String?)
         case edge(server: BookDockServer, account: ServerAccount, voice: String?)
         case instance(server: BookDockServer, account: ServerAccount, serviceID: String, voice: String?)
+
+        func matches(_ other: Engine) -> Bool {
+            switch (self, other) {
+            case let (.system(lhs), .system(rhs)):
+                return lhs == rhs
+            case let (.edge(lServer, lAccount, lVoice), .edge(rServer, rAccount, rVoice)):
+                return lServer === rServer && lAccount == rAccount && lVoice == rVoice
+            case let (.instance(lServer, lAccount, lService, lVoice), .instance(rServer, rAccount, rService, rVoice)):
+                return lServer === rServer && lAccount == rAccount && lService == rService && lVoice == rVoice
+            default:
+                return false
+            }
+        }
     }
 
     enum State: Equatable { case idle, preparing, playing, paused, failed }
@@ -35,12 +49,25 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     private(set) var error: Error?
     private weak var controls: ReaderControls?
     private let synthesizer = AVSpeechSynthesizer()
+    private static let maxConcurrentPrefetches = 3
+    private static let maxPrefetchCacheEntries = 10
+
     private var task: Task<Void, Never>?
+    private var boundaryTask: Task<Void, Never>?
+    private var peekTask: Task<Void, Never>?
+    private var prefetchQueue: [Segment] = []
+    private var prefetchTasks: [String: Task<InstanceSpeechAudio, Error>] = [:]
+    private var prefetchOrder: [String] = []
+    private var inFlightPrefetches = 0
     private var player: AVAudioPlayer?
     private var utterance: AVSpeechUtterance?
     private var generation = 0
     private var failedPosition: (segment: Segment, anchor: ReaderAnchor?)?
+    private var activeEngine: Engine?
+    private var activeRate: Double = 1
+    private var pendingRestart: (engine: Engine, rate: Double, cfi: String?)?
     private var bookTitle: String?
+    private var artworkImage: UIImage?
     private var remoteTargets: [Any] = []
 
     init(controls: ReaderControls) {
@@ -51,15 +78,50 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
 
     static func systemVoices() -> [AVSpeechSynthesisVoice] { AVSpeechSynthesisVoice.speechVoices() }
 
-    func start(engine: Engine = .system(voiceID: nil), rate: Double = 1, title: String? = nil, fromCFI: String? = nil) {
+    func updateArtwork(_ image: UIImage?) {
+        artworkImage = image
+        if state == .playing || state == .paused || state == .preparing {
+            updateNowPlaying(playing: state != .paused)
+        }
+    }
+
+    func skipNextChapter() {
+        skip(action: "nextChapter")
+    }
+
+    func skipPreviousChapter() {
+        skip(action: "prevChapter")
+    }
+
+    private func skip(action: String) {
+        guard let controls, let engine = activeEngine,
+              state == .playing || state == .paused || state == .preparing else { return }
+        let current = generation
+        let title = bookTitle
+        let artwork = artworkImage
+        let rate = activeRate
+        Task { @MainActor [weak self, weak controls] in
+            guard let self, let controls, generation == current else { return }
+            guard let target = try? await controls.speechCommand(action),
+                  generation == current else { return }
+            self.start(engine: engine, rate: rate, title: title, artwork: artwork, fromCFI: target.cfi)
+        }
+    }
+
+    func start(engine: Engine = .system(voiceID: nil), rate: Double = 1, title: String? = nil,
+               artwork: UIImage? = nil, fromCFI: String? = nil) {
         guard let controls, controls.ready, rate.isFinite, (0.5...2).contains(rate) else {
             fail(PlaybackError.unavailable)
             return
         }
         let initialSegment = fromCFI.map { Segment(text: "", cfi: $0, language: nil) }
             ?? (failedPosition?.anchor == controls.position ? failedPosition?.segment : nil)
+        let retainedArtwork = artwork ?? artworkImage
         stop()
+        activeEngine = engine
+        activeRate = rate
         bookTitle = title
+        artworkImage = retainedArtwork
         let current = generation
         error = nil
         state = .preparing
@@ -82,13 +144,14 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
                     try Task.checkCancellation()
                     switch engine {
                     case let .system(voiceID):
-                        try await playSystem(currentSegment, voiceID: voiceID, rate: rate)
+                        try await playSystem(currentSegment, voiceID: voiceID, rate: activeRate)
                     case let .edge(server, account, voice):
-                        try await playInstance(currentSegment, server: server, account: account, serviceID: nil, voice: voice, rate: rate)
+                        schedulePrefetch(engine: engine, controls: controls)
+                        try await playInstance(currentSegment, server: server, account: account, serviceID: nil, voice: voice, rate: activeRate)
                     case let .instance(server, account, serviceID, voice):
-                        try await playInstance(currentSegment, server: server, account: account, serviceID: serviceID, voice: voice, rate: rate)
+                        schedulePrefetch(engine: engine, controls: controls)
+                        try await playInstance(currentSegment, server: server, account: account, serviceID: serviceID, voice: voice, rate: activeRate)
                     }
-                    state = .preparing
                     candidate = try await controls.speechCommand("next")
                 }
                 if current == generation { stop() }
@@ -113,9 +176,42 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         updateNowPlaying(playing: false)
     }
 
+    func updateConfiguration(engine: Engine, rate: Double) {
+        guard state == .preparing || state == .playing || state == .paused,
+              rate.isFinite, (0.5...2).contains(rate) else { return }
+        let sameEngine = activeEngine?.matches(engine) ?? false
+        let sameRate = abs(activeRate - rate) < 0.001
+        guard !sameEngine || !sameRate else { return }
+
+        activeRate = rate
+        if sameEngine, let player {
+            player.rate = Float(rate)
+            if let pending = pendingRestart {
+                pendingRestart = (pending.engine, rate, pending.cfi)
+            }
+            return
+        }
+
+        let currentTitle = bookTitle
+        let currentCFI = segment?.cfi
+        if state == .paused {
+            activeEngine = engine
+            pendingRestart = (engine, rate, currentCFI)
+            return
+        }
+        start(engine: engine, rate: rate, title: currentTitle, fromCFI: currentCFI)
+    }
+
     func resume() {
         guard state == .paused else { return }
+        if let pending = pendingRestart {
+            let currentTitle = bookTitle
+            pendingRestart = nil
+            start(engine: pending.engine, rate: pending.rate, title: currentTitle, fromCFI: pending.cfi)
+            return
+        }
         if let player {
+            player.rate = Float(activeRate)
             guard player.play() else {
                 fail(PlaybackError.audio)
                 return
@@ -137,6 +233,9 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         let wasActive = task != nil
         task?.cancel()
         task = nil
+        boundaryTask?.cancel()
+        boundaryTask = nil
+        cancelPrefetch()
         if wasActive && clearReader { controls?.command("speech", ["action": "stop"]) }
         utterance = nil
         synthesizer.stopSpeaking(at: .immediate)
@@ -145,7 +244,10 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         segment = nil
         error = nil
         failedPosition = nil
+        activeEngine = nil
+        pendingRestart = nil
         bookTitle = nil
+        artworkImage = nil
         state = .idle
         clearRemoteCommands()
         if wasActive { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
@@ -170,7 +272,15 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
             }
             return .success
         }
-        remoteTargets = [playToken, pauseToken, toggleToken]
+        let nextToken = center.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.skipNextChapter() }
+            return .success
+        }
+        let prevToken = center.previousTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.skipPreviousChapter() }
+            return .success
+        }
+        remoteTargets = [playToken, pauseToken, toggleToken, nextToken, prevToken]
     }
 
     private func clearRemoteCommands() {
@@ -179,6 +289,8 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
             center.playCommand.removeTarget(token)
             center.pauseCommand.removeTarget(token)
             center.togglePlayPauseCommand.removeTarget(token)
+            center.nextTrackCommand.removeTarget(token)
+            center.previousTrackCommand.removeTarget(token)
         }
         remoteTargets.removeAll()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -187,19 +299,25 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
 
     private func updateNowPlaying(playing: Bool) {
         let center = MPNowPlayingInfoCenter.default()
+        let chapter = controls?.position?.chapter?.trimmingCharacters(in: .whitespacesAndNewlines)
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: bookTitle ?? bookDockText("正在朗读"),
-            MPMediaItemPropertyArtist: "BookDock",
+            MPMediaItemPropertyArtist: (chapter?.isEmpty == false ? chapter! : "BookDock"),
             MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0
         ]
         if let text = segment?.text.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
             info[MPMediaItemPropertyAlbumTitle] = String(text.prefix(80))
+        }
+        if let image = artworkImage {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
         }
         center.nowPlayingInfo = info
         center.playbackState = playing ? .playing : .paused
     }
 
     private func playSystem(_ segment: Segment, voiceID: String?, rate: Double) async throws {
+        while state == .paused { try await Task.sleep(for: .milliseconds(50)) }
+        try Task.checkCancellation()
         let utterance = AVSpeechUtterance(string: segment.text)
         if let voiceID {
             guard let voice = AVSpeechSynthesisVoice(identifier: voiceID) else { throw PlaybackError.unavailable }
@@ -208,7 +326,7 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
             utterance.voice = AVSpeechSynthesisVoice(language: language)
         }
         utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate,
-                            AVSpeechUtteranceDefaultSpeechRate * Float(rate)))
+                            AVSpeechUtteranceDefaultSpeechRate * Float(activeRate)))
         self.utterance = utterance
         state = .playing
         synthesizer.speak(utterance)
@@ -220,12 +338,14 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     private func playInstance(_ segment: Segment, server: BookDockServer, account: ServerAccount, serviceID: String?,
                               voice: String?, rate: Double) async throws {
         guard server.account == account else { throw PlaybackError.unavailable }
-        let audio = try await server.speech(text: segment.text, serviceID: serviceID, voice: voice, rate: 1)
+        let audio = try await fetchInstanceAudio(segment, server: server, account: account, serviceID: serviceID, voice: voice)
+        try Task.checkCancellation()
+        while state == .paused { try await Task.sleep(for: .milliseconds(50)) }
         try Task.checkCancellation()
         guard server.account == account else { throw PlaybackError.unavailable }
         guard let player = try? AVAudioPlayer(data: audio.data) else { throw PlaybackError.audio }
         player.enableRate = true
-        player.rate = Float(rate)
+        player.rate = Float(activeRate)
         guard player.play() else { throw PlaybackError.audio }
         self.player = player
         state = .playing
@@ -278,11 +398,100 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         }
     }
 
+    private func prefetchKey(for segment: Segment) -> String {
+        "\(segment.cfi)::\(segment.text)"
+    }
+
+    private func cancelPrefetch() {
+        peekTask?.cancel()
+        peekTask = nil
+        prefetchQueue.removeAll()
+        for task in prefetchTasks.values { task.cancel() }
+        prefetchTasks.removeAll()
+        prefetchOrder.removeAll()
+        inFlightPrefetches = 0
+    }
+
+    private func schedulePrefetch(engine: Engine, controls: ReaderControls) {
+        let current = generation
+        peekTask?.cancel()
+        peekTask = Task { @MainActor [weak self, weak controls] in
+            guard let self, let controls, !Task.isCancelled, generation == current else { return }
+            let upcoming = await controls.speechPeek()
+            guard !Task.isCancelled, generation == current else { return }
+            let queuedKeys = Set(prefetchQueue.map(prefetchKey(for:)))
+            for item in upcoming {
+                let key = prefetchKey(for: item)
+                if prefetchTasks[key] == nil && !queuedKeys.contains(key) {
+                    prefetchQueue.append(item)
+                }
+            }
+            pumpPrefetch(engine: engine, generation: current)
+        }
+    }
+
+    private func pumpPrefetch(engine: Engine, generation targetGeneration: Int) {
+        guard generation == targetGeneration else { return }
+        while inFlightPrefetches < Self.maxConcurrentPrefetches, !prefetchQueue.isEmpty {
+            let next = prefetchQueue.removeFirst()
+            let key = prefetchKey(for: next)
+            guard prefetchTasks[key] == nil else { continue }
+            let server: BookDockServer
+            let account: ServerAccount
+            let serviceID: String?
+            let voice: String?
+            switch engine {
+            case .system:
+                return
+            case let .edge(s, a, v):
+                server = s; account = a; serviceID = nil; voice = v
+            case let .instance(s, a, id, v):
+                server = s; account = a; serviceID = id; voice = v
+            }
+            guard server.account == account else {
+                cancelPrefetch()
+                return
+            }
+            inFlightPrefetches += 1
+            let fetchTask = Task { () throws -> InstanceSpeechAudio in
+                try await server.speech(text: next.text, serviceID: serviceID, voice: voice, rate: 1, for: account)
+            }
+            prefetchTasks[key] = fetchTask
+            prefetchOrder.append(key)
+            while prefetchOrder.count > Self.maxPrefetchCacheEntries {
+                let evicted = prefetchOrder.removeFirst()
+                prefetchTasks.removeValue(forKey: evicted)?.cancel()
+            }
+            Task { @MainActor [weak self] in
+                _ = try? await fetchTask.value
+                guard let self, self.generation == targetGeneration else { return }
+                self.inFlightPrefetches = max(0, self.inFlightPrefetches - 1)
+                self.pumpPrefetch(engine: engine, generation: targetGeneration)
+            }
+        }
+    }
+
+    private func fetchInstanceAudio(_ segment: Segment, server: BookDockServer, account: ServerAccount,
+                                    serviceID: String?, voice: String?) async throws -> InstanceSpeechAudio {
+        let key = prefetchKey(for: segment)
+        prefetchQueue.removeAll { prefetchKey(for: $0) == key }
+        if let prefetched = prefetchTasks.removeValue(forKey: key) {
+            prefetchOrder.removeAll { $0 == key }
+            if let audio = try? await prefetched.value {
+                return audio
+            }
+            try Task.checkCancellation()
+        }
+        guard server.account == account else { throw PlaybackError.unavailable }
+        return try await server.speech(text: segment.text, serviceID: serviceID, voice: voice, rate: 1, for: account)
+    }
+
     private func highlight(_ range: NSRange) {
         guard let segment else { return }
         let current = generation
-        Task { [weak self] in
-            guard let self, generation == current else { return }
+        boundaryTask?.cancel()
+        boundaryTask = Task { [weak self] in
+            guard let self, !Task.isCancelled, generation == current else { return }
             _ = try? await controls?.speechCommand("boundary", segment: segment, range: range)
         }
     }

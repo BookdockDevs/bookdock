@@ -285,6 +285,29 @@ final class ReaderControls: ObservableObject {
         return ReaderSpeech.Segment(text: text, cfi: cfi, language: payload["language"])
     }
 
+    func speechPeek() async -> [ReaderSpeech.Segment] {
+        guard ready, let view else { return [] }
+        do {
+            let result: Any = try await withCheckedThrowingContinuation { continuation in
+                view.callAsyncJavaScript(
+                    "return await window.bookdockReader.speech(request)",
+                    arguments: ["request": ["action": "peek"]],
+                    in: nil,
+                    in: .page,
+                    completionHandler: { continuation.resume(with: $0) }
+                )
+            }
+            guard self.view === view, let items = result as? [[String: String]] else { return [] }
+            return items.compactMap { payload in
+                guard let text = payload["text"], let cfi = payload["cfi"], cfi.hasPrefix("epubcfi("),
+                      !text.isEmpty, text.utf16.count <= 20_000 else { return nil }
+                return ReaderSpeech.Segment(text: text, cfi: cfi, language: payload["language"])
+            }
+        } catch {
+            return []
+        }
+    }
+
     func aiContext(selection: ReaderAnchor?, includeChapter: Bool) async throws -> ReaderAIContext {
         struct Context: Decodable {
             let index: Int

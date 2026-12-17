@@ -68,6 +68,7 @@ struct ReaderAutoReadingPill: View {
                         .font(.caption.weight(.semibold))
                     Text(isRunning ? bookDockText("自动阅读中") : bookDockText("已暂停"))
                         .font(.caption.weight(.medium))
+                        .lineLimit(1)
                 }
                 .padding(.leading, 12)
                 .padding(.trailing, 8)
@@ -128,6 +129,10 @@ struct ReaderAutoReadingSheet: View {
         isScrolling ? preferences.mode : .timed
     }
 
+    private var showsProgressBarToggle: Bool {
+        !(isScrolling && effectiveMode == .smooth)
+    }
+
     private var primaryTitle: String {
         switch status {
         case .running: return bookDockText("暂停")
@@ -140,45 +145,17 @@ struct ReaderAutoReadingSheet: View {
         status == .running ? "pause.fill" : "play.fill"
     }
 
+    private var fittedDetentHeight: CGFloat {
+        var height: CGFloat = 256
+        if isScrolling { height += 52 }
+        if showsProgressBarToggle { height += 44 }
+        if state?.errorMessage != nil { height += 36 }
+        return height
+    }
+
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    HStack(spacing: 10) {
-                        Button {
-                            handlePrimaryAction()
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: primaryIcon)
-                                    .font(.subheadline.weight(.semibold))
-                                Text(primaryTitle)
-                                    .font(.subheadline.weight(.semibold))
-                            }
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 44)
-                            .foregroundStyle(Color(.systemBackground))
-                            .background(Color.primary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-
-                        if isActive {
-                            Button {
-                                onStop()
-                            } label: {
-                                Image(systemName: "stop.fill")
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(width: 48, height: 44)
-                                    .foregroundStyle(.primary)
-                                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(bookDockText("停止"))
-                        }
-                    }
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                    .listRowBackground(Color.clear)
-                }
-
+            Form {
                 Section {
                     if isScrolling {
                         Picker(bookDockText("模式"), selection: Binding(
@@ -194,7 +171,7 @@ struct ReaderAutoReadingSheet: View {
                         .pickerStyle(.segmented)
                     }
 
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text(bookDockText("速度"))
                             Spacer()
@@ -202,44 +179,58 @@ struct ReaderAutoReadingSheet: View {
                                 .font(.subheadline.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
-                        Slider(
-                            value: Binding(
-                                get: { Double(preferences.speed) },
-                                set: { next in
-                                    let speed = min(100, max(1, Int(next.rounded())))
-                                    guard speed != preferences.speed else { return }
-                                    preferences.speed = speed
-                                    onConfigure(effectiveMode, speed)
-                                }
-                            ),
-                            in: 1...100,
-                            step: 1
-                        )
+                        HStack(spacing: 10) {
+                            Button {
+                                adjustSpeed(by: -5)
+                            } label: {
+                                Image(systemName: "minus.circle")
+                                    .font(.title3)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(preferences.speed <= 1)
+                            .accessibilityLabel(bookDockText("减慢速度"))
+
+                            Slider(
+                                value: Binding(
+                                    get: { Double(preferences.speed) },
+                                    set: { next in setSpeed(Int(next.rounded())) }
+                                ),
+                                in: 1...100,
+                                step: 1
+                            )
+
+                            Button {
+                                adjustSpeed(by: 5)
+                            } label: {
+                                Image(systemName: "plus.circle")
+                                    .font(.title3)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(preferences.speed >= 100)
+                            .accessibilityLabel(bookDockText("加快速度"))
+                        }
                     }
                     .padding(.vertical, 2)
-                }
 
-                if !(isScrolling && effectiveMode == .smooth) {
-                    Section {
+                    if showsProgressBarToggle {
                         Toggle(bookDockText("显示翻页进度条"), isOn: Binding(
                             get: { preferences.showProgressBar },
                             set: { next in
                                 preferences.showProgressBar = next
                             }
                         ))
-                        .tint(nil as Color?)
                     }
-                }
-
-                if let error = state?.errorMessage {
-                    Section {
+                } footer: {
+                    if let error = state?.errorMessage {
                         Text(error)
-                            .font(.footnote)
                             .foregroundStyle(.red)
                     }
                 }
             }
-            .listStyle(.insetGrouped)
+            .scrollBounceBehavior(.basedOnSize)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                transportBar
+            }
             .navigationTitle(bookDockText("自动阅读"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -250,9 +241,54 @@ struct ReaderAutoReadingSheet: View {
                 }
             }
         }
-        .tint(.primary)
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.height(fittedDetentHeight), .large])
         .presentationDragIndicator(.visible)
+        .presentationBackgroundInteraction(.enabled(upThrough: .height(fittedDetentHeight)))
+    }
+
+    private var transportBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                handlePrimaryAction()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: primaryIcon)
+                    Text(primaryTitle)
+                }
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+
+            if isActive {
+                Button {
+                    onStop()
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minWidth: 24)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .accessibilityLabel(bookDockText("停止"))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 12)
+        .background(Color(.systemGroupedBackground))
+    }
+
+    private func setSpeed(_ next: Int) {
+        let clamped = min(100, max(1, next))
+        guard clamped != preferences.speed else { return }
+        preferences.speed = clamped
+        onConfigure(effectiveMode, clamped)
+    }
+
+    private func adjustSpeed(by delta: Int) {
+        setSpeed(preferences.speed + delta)
     }
 
     private func handlePrimaryAction() {
@@ -361,7 +397,7 @@ private struct AutoReadingPreviewPage: View {
                 onClose: {},
                 onBookmark: {},
                 onToggleTimer: {},
-                onAutoReading: { status = status == .running ? .paused : .running }
+                onAutoReading: { status = status == .idle ? .running : .idle }
             )
             Spacer()
             if status != .idle {

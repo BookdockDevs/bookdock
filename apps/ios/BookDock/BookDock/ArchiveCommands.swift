@@ -88,6 +88,7 @@ extension BookDockServer {
         let receipt: Receipt = try await readingMutation("POST", ["reading-records"], body,
             query: [URLQueryItem(name: "receipt", value: "session")])
         if receipt.skipped == true { return nil }
+        invalidateReadingBookOverview(for: content)
         guard let id = receipt.id else { throw ServerError.invalidResponse }
         return entry.localSession(id: id, revision: scope.revision, source: receipt.source ?? "retroactive")
     }
@@ -96,27 +97,35 @@ extension BookDockServer {
         _ = try readingScope(content)
         var body = try entry.payload()
         body.removeValue(forKey: "finished")
-        return try await readingMutation("PUT", ["reading-records", "sessions", sessionID], body)
+        let updated: ReaderTime = try await readingMutation("PUT", ["reading-records", "sessions", sessionID], body)
+        invalidateReadingBookOverview(for: content)
+        return updated
     }
 
     func deleteArchiveTime(_ sessionID: String, for content: ReadingContent) async throws {
         _ = try readingScope(content)
         try await bookLifecycle("DELETE", ["reading-records", "sessions", sessionID])
+        invalidateReadingBookOverview(for: content)
     }
 
     func addArchiveCompletion(completedAt: Int, for content: ReadingContent) async throws -> ReadingBookOverview.Completion {
         let scope = try readingScope(content)
-        return try await readingMutation("POST", ["reading-records", "book", scope.book, "completions"], ["completedAt": completedAt])
+        let completion: ReadingBookOverview.Completion = try await readingMutation("POST", ["reading-records", "book", scope.book, "completions"], ["completedAt": completedAt])
+        invalidateReadingBookOverview(for: content)
+        return completion
     }
 
     func updateArchiveCompletion(id: String, completedAt: Int, for content: ReadingContent) async throws -> ReadingBookOverview.Completion {
         _ = try readingScope(content)
-        return try await readingMutation("PUT", ["reading-records", "completions", id], ["completedAt": completedAt])
+        let completion: ReadingBookOverview.Completion = try await readingMutation("PUT", ["reading-records", "completions", id], ["completedAt": completedAt])
+        invalidateReadingBookOverview(for: content)
+        return completion
     }
 
     func deleteArchiveCompletion(id: String, for content: ReadingContent) async throws {
         _ = try readingScope(content)
         try await bookLifecycle("DELETE", ["reading-records", "completions", id])
+        invalidateReadingBookOverview(for: content)
     }
 
     func clearArchive(_ scope: ArchiveScope, for content: ReadingContent) async throws -> Bool {
@@ -125,6 +134,7 @@ extension BookDockServer {
         let receipt: Receipt = try await readingMutation("DELETE", ["archive", "books", book], [:],
             query: [URLQueryItem(name: "scope", value: scope.rawValue)])
         _ = try readingScope(content)
+        invalidateReadingBookOverview(for: content)
         return receipt.remaining
     }
 }

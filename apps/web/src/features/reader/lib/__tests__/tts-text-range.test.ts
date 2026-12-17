@@ -42,6 +42,29 @@ describe('ttsBoundaryRange', () => {
     base.selectNodeContents(text)
     expect(ttsBoundaryRange(base, 'single', 0, 6)?.toString()).toBe('single')
   })
+
+  it('excludes the character at base.endOffset for non-final sentences in one text node', () => {
+    const doc = new DOMParser().parseFromString('<p>第一句。第二句。第三句。</p>', 'text/html')
+    const text = doc.querySelector('p')!.firstChild!
+    const sentences = [
+      { start: 0, end: 4, text: '第一句。', word: '第一' },
+      { start: 4, end: 8, text: '第二句。', word: '第二' },
+      { start: 8, end: 12, text: '第三句。', word: '第三' },
+    ]
+    for (const sentence of sentences) {
+      const base = doc.createRange()
+      base.setStart(text, sentence.start)
+      base.setEnd(text, sentence.end)
+      expect(ttsBoundaryRange(base, sentence.text, 0, 2)?.toString()).toBe(sentence.word)
+    }
+  })
+
+  it('skips non-spoken local footnote links inside a sentence', () => {
+    const doc = new DOMParser().parseFromString('<p>正文内容<a href="#note">[1]</a>继续朗读。</p>', 'text/html')
+    const base = doc.createRange()
+    base.selectNodeContents(doc.querySelector('p')!)
+    expect(ttsBoundaryRange(base, '正文内容继续朗读。', 4, 2)?.toString()).toBe('继续')
+  })
 })
 
 describe('mapTtsBoundaryTexts', () => {

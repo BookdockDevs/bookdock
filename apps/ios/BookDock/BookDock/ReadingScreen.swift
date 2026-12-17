@@ -504,54 +504,6 @@ struct ReadingScreen: View {
                 Spacer()
             }
 
-            if chromeVisible,
-               let autoState = controls.autoReadingState,
-               autoState.status == .running || autoState.status == .paused {
-                VStack {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        ReaderAutoReadingPill(
-                            state: autoState,
-                            onTogglePause: performAutoReadingAction,
-                            onOpenSettings: { panel = .autoReading },
-                            onStop: { controls.stopAutoReading() }
-                        )
-                    }
-                    .padding(.trailing, 16)
-                    .padding(.bottom, 118)
-                }
-                .transition(.opacity)
-            }
-
-            if chromeVisible,
-               speechState != .idle && (speechState != .failed || controls.autoReadingState?.status != .running
-                && controls.autoReadingState?.status != .paused) {
-                VStack {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        ReaderSpeechPill(
-                            state: speechState,
-                            onTogglePause: {
-                                if speechState == .playing {
-                                    controls.speech.pause()
-                                } else if speechState == .paused {
-                                    controls.speech.resume()
-                                } else if speechState == .failed {
-                                    panel = .speech
-                                }
-                            },
-                            onOpenSettings: { panel = .speech },
-                            onStop: { controls.speech.stop() }
-                        )
-                    }
-                    .padding(.trailing, 16)
-                    .padding(.bottom, 118)
-                }
-                .transition(.opacity)
-            }
-
             if controls.ready, !speechPlaying,
                controls.mediaOverlayAvailable || (chromeVisible && (controls.mediaOverlayPlaying || controls.mediaOverlayPaused)) {
                 VStack {
@@ -1097,14 +1049,14 @@ struct ReadingScreen: View {
                         startTimer()
                     }
                 },
-                onAutoReading: performAutoReadingAction,
-                onSpeech: performSpeechAction
+                onAutoReading: toggleAutoReadingFromMenu,
+                onSpeech: toggleSpeechFromMenu
             )
             .transition(.move(edge: .top).combined(with: .opacity))
 
             Spacer()
 
-            HStack {
+            HStack(spacing: 8) {
                 if controls.canGoBack || controls.canGoForward {
                     ReaderHistoryPill(
                         canGoBack: controls.canGoBack,
@@ -1113,9 +1065,32 @@ struct ReadingScreen: View {
                         onGoBack: { controls.goBack() },
                         onGoForward: { controls.goForward() }
                     )
-                    .padding(.leading, 16)
                 }
-                Spacer()
+                Spacer(minLength: 0)
+                if let autoState = controls.autoReadingState,
+                   autoState.status == .running || autoState.status == .paused {
+                    ReaderAutoReadingPill(
+                        state: autoState,
+                        onTogglePause: performAutoReadingAction,
+                        onOpenSettings: { panel = .autoReading },
+                        onStop: { controls.stopAutoReading() }
+                    )
+                } else if speechState != .idle {
+                    ReaderSpeechPill(
+                        state: speechState,
+                        onTogglePause: {
+                            if speechState == .playing {
+                                controls.speech.pause()
+                            } else if speechState == .paused {
+                                controls.speech.resume()
+                            } else if speechState == .failed {
+                                panel = .speech
+                            }
+                        },
+                        onOpenSettings: { panel = .speech },
+                        onStop: { controls.speech.stop() }
+                    )
+                }
                 ReaderTimerPill(
                     timerRunning: timerStart != nil,
                     timerStart: timerStart,
@@ -1128,8 +1103,8 @@ struct ReadingScreen: View {
                         }
                     }
                 )
-                .padding(.trailing, 16)
             }
+            .padding(.horizontal, 16)
 
             if searchNavigatorVisible {
                 Color.clear.frame(height: 62)
@@ -1369,6 +1344,9 @@ struct ReadingScreen: View {
                 },
                 onStop: {
                     controls.speech.stop()
+                },
+                onConfigure: {
+                    reconfigureSpeechIfActive()
                 }
             )
         case .ai:
@@ -2198,6 +2176,14 @@ struct ReadingScreen: View {
         replacementVersion += 1
     }
 
+    private func toggleAutoReadingFromMenu() {
+        if let status = controls.autoReadingState?.status, status == .running || status == .paused {
+            controls.stopAutoReading()
+        } else {
+            beginAutoReading()
+        }
+    }
+
     private func performAutoReadingAction() {
         if controls.autoReadingState?.status == .running {
             controls.pauseAutoReading()
@@ -2214,18 +2200,34 @@ struct ReadingScreen: View {
         chromeVisible = false
     }
 
-    private func performSpeechAction() {
+    private func toggleSpeechFromMenu() {
         switch controls.speech.state {
         case .idle, .failed:
             beginSpeech()
-        case .playing:
-            controls.speech.pause()
-        case .paused:
-            controls.speech.resume()
-            chromeVisible = false
-        case .preparing:
-            break
+        case .preparing, .playing, .paused:
+            controls.speech.stop()
         }
+    }
+
+    private func resolveSpeechEngine() -> ReaderSpeech.Engine? {
+        switch speechPrefs.engine {
+        case .system:
+            return .system(voiceID: speechPrefs.voiceID)
+        case .edge:
+            guard let server, let account = server.account else { return nil }
+            return .edge(server: server, account: account, voice: speechPrefs.voiceID)
+        case .service:
+            guard let server, let account = server.account, let serviceID = speechPrefs.serviceID, !serviceID.isEmpty else {
+                return nil
+            }
+            return .instance(server: server, account: account, serviceID: serviceID, voice: speechPrefs.voiceID)
+        }
+    }
+
+    private func reconfigureSpeechIfActive() {
+        guard controls.speech.state == .preparing || controls.speech.state == .playing || controls.speech.state == .paused,
+              let engine = resolveSpeechEngine() else { return }
+        controls.speech.updateConfiguration(engine: engine, rate: speechPrefs.rate)
     }
 
     private func beginSpeech() {
@@ -2238,29 +2240,38 @@ struct ReadingScreen: View {
     }
 
     private func startSpeech(fromCFI: String? = nil) -> Bool {
-        guard controls.ready else {
+        guard controls.ready, let engine = resolveSpeechEngine() else {
             controls.speech.fail(ReaderSpeech.PlaybackError.unavailable)
             return false
         }
-        let engine: ReaderSpeech.Engine
-        switch speechPrefs.engine {
-        case .system:
-            engine = .system(voiceID: speechPrefs.voiceID)
-        case .edge:
-            guard let server, let account = server.account else {
-                controls.speech.fail(ReaderSpeech.PlaybackError.unavailable)
-                return false
+        if case let .instance(server, _, serviceID, _) = engine {
+            Task { @MainActor in
+                _ = try? await server.speechServices()
+                _ = try? await server.speechVoices(serviceID: serviceID)
             }
-            engine = .edge(server: server, account: account, voice: speechPrefs.voiceID)
-        case .service:
-            guard let server, let account = server.account, let serviceID = speechPrefs.serviceID, !serviceID.isEmpty else {
-                controls.speech.fail(ReaderSpeech.PlaybackError.unavailable)
-                return false
+        } else if case let .edge(server, _, _) = engine {
+            Task { @MainActor in
+                _ = try? await server.speechServices()
             }
-            engine = .instance(server: server, account: account, serviceID: serviceID, voice: speechPrefs.voiceID)
         }
         controls.stopAutoReading()
         controls.speech.start(engine: engine, rate: speechPrefs.rate, title: publication.title, fromCFI: fromCFI)
+        if controls.speech.state == .preparing {
+            let content = publication.content
+            let currentServer = server
+            Task { @MainActor in
+                let data: Data?
+                switch content {
+                case let .device(bookID, _):
+                    data = try? DeviceLibrary.coverData(bookID)
+                case let .server(_, _, bookVersionID, _):
+                    data = await currentServer?.coverData(for: bookVersionID)
+                }
+                if let data, let image = UIImage(data: data) {
+                    controls.speech.updateArtwork(image)
+                }
+            }
+        }
         return controls.speech.state == .preparing
     }
 

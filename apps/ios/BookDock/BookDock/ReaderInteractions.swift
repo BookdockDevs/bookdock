@@ -121,9 +121,23 @@ extension BookDockServer {
         guard self.account == account else { throw CancellationError() }
     }
 
-    func ideaComposer(for content: ReadingContent) async throws -> IdeaComposer {
+    @MainActor
+    func cachedIdeaComposer(for content: ReadingContent) -> IdeaComposer? {
+        guard account != nil, let scope = try? readingScope(content) else { return nil }
+        return ideaComposerCache.cachedValue(for: scope.book)
+    }
+
+    @MainActor
+    func ideaComposer(for content: ReadingContent, force: Bool = false) async throws -> IdeaComposer {
+        guard let account else { throw ServerError.status(401) }
         let scope = try readingScope(content)
-        return try await interactionRead(["ideas", "book", scope.book, "composer"])
+        let result = try await ideaComposerCache.read(for: scope.book, force: force) {
+            let result: IdeaComposer = try await self.interactionRead(["ideas", "book", scope.book, "composer"])
+            guard self.account == account else { throw CancellationError() }
+            return result
+        }
+        guard self.account == account, !Task.isCancelled else { throw CancellationError() }
+        return result
     }
 
     func readerIdeas(for content: ReadingContent, libraryID: String, listingID: String) async throws -> [ReaderIdea] {

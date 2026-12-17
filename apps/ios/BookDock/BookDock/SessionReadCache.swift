@@ -23,6 +23,12 @@ final class SessionReadCache<Value: Sendable> {
         if discard { value = nil }
     }
 
+    func store(_ value: Value) {
+        invalidate()
+        self.value = value
+        updatedAt = .now
+    }
+
     func read(force: Bool = false, fetch: @escaping @MainActor () async throws -> Value) async throws -> Value {
         if pending == nil, !force, let value, let updatedAt, updatedAt.duration(to: .now) < maxAge {
             return value

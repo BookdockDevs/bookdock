@@ -1,5 +1,7 @@
 import type { TtsEngine, TtsServiceRes } from '@bookdock/shared'
 
+import { TTS_PREFETCH_MAX_SEGMENTS, selectTtsPrefetchWindow } from '@/reader-core/tts-helpers'
+
 import type { BookReader, TtsSegment } from '../types'
 import type { PlaybackClaim } from './playback-coordinator'
 import { EdgeSpeechClient, ServiceAudioClient, SystemSpeechClient, type TtsClient, type TtsPreparedAudio, type TtsVoice } from './tts-client'
@@ -44,7 +46,6 @@ type ScheduledTtsClient = BufferedTtsClient & {
 
 type Listener = () => void
 
-const TTS_LOOKAHEAD = 4
 const MAX_PREPARATIONS = 3
 const MAX_PREPARED_CACHE = 12
 const SENTENCE_GAP_SEC = 0.15
@@ -339,7 +340,7 @@ export class TtsController {
     if (!this.preferences.highlight || generation !== this.generation || signal.aborted || this.state.status !== 'playing' || this.state.segment?.id !== segment.id) return
     if (!Number.isInteger(start) || start < 0 || !Number.isInteger(length) || length <= 0 || start + length > segment.text.length) return
     this.wordBoundaryGeneration = generation
-    void this.renderer.highlightTtsBoundary?.(segment, start, length)
+    void this.renderer.highlightTtsBoundary?.(segment, start, length, this.preferences.autoNext)
   }
 
   private preparedCacheKey(segment: TtsSegment) {
@@ -418,8 +419,9 @@ export class TtsController {
 
   private async extendBufferedQueue(generation: number) {
     try {
-      const segments = await this.renderer.peekTtsSegments(TTS_LOOKAHEAD)
+      const candidates = await this.renderer.peekTtsSegments(TTS_PREFETCH_MAX_SEGMENTS)
       if (generation !== this.generation) return
+      const segments = selectTtsPrefetchWindow(candidates)
       const known = new Set(this.bufferedQueue.map((entry) => entry.segment.id))
       for (const segment of segments) {
         if (known.has(segment.id)) continue

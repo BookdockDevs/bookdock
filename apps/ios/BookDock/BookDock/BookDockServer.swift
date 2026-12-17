@@ -1007,6 +1007,12 @@ final class BookDockServer {
     private let aiConfigCache = SessionReadCache<InstanceAIConfiguration>(maxAge: .seconds(60))
     private let aiStatusCache = SessionReadCache<InstanceAIStatus>(maxAge: .seconds(30))
     private let aiProvidersCache = SessionReadCache<[InstanceReaderServiceProvider]>(maxAge: .seconds(300))
+    private let speechServicesCache = SessionReadCache<[InstanceSpeechService]>(maxAge: .seconds(120))
+    private let speechVoicesCache = KeyedSessionCache<String, [InstanceSpeechVoice]>(maxAge: .seconds(300), limit: 16)
+    private let translationPrefsCache = SessionReadCache<InstanceTranslationPreferences>(maxAge: .seconds(120))
+    let ideaComposerCache = KeyedSessionCache<String, IdeaComposer>(maxAge: .seconds(120), limit: 16)
+    private let bookOverviewCache = KeyedSessionCache<String, ReadingBookOverview>(maxAge: .seconds(60), limit: 16)
+    private var bookOverviewTimezone = TimeZone.current
     private let notificationsCache = SessionReadCache<InteractionPage<ReaderNotification>>(maxAge: .seconds(30))
     private let bookDetailCache = KeyedSessionCache<String, ServerBookDetail>(maxAge: .seconds(60), limit: 32)
     private let sharedWorkCache = KeyedSessionCache<String, CatalogPage.Work>(maxAge: .seconds(60), limit: 32)
@@ -1186,8 +1192,32 @@ final class BookDockServer {
         return try await get(["reading-records", "by-tag"], query: query)
     }
 
-    func readingBookOverview(bookID: String, limit: Int = 50, scope: ArchiveDateScope = .init()) async throws -> ReadingBookOverview {
-        try await get(["reading-records", "book", bookID, "overview"], query: scope.queryItems + [URLQueryItem(name: "limit", value: String(limit))])
+    @MainActor
+    func cachedReadingBookOverview(bookID: String) -> ReadingBookOverview? {
+        guard account != nil, bookOverviewTimezone == .current else { return nil }
+        return bookOverviewCache.cachedValue(for: bookID)
+    }
+
+    @MainActor
+    func invalidateReadingBookOverview(for content: ReadingContent) {
+        guard let scope = try? readingScope(content) else { return }
+        bookOverviewCache.invalidate(for: scope.book, discard: true)
+    }
+
+    @MainActor
+    func readingBookOverview(bookID: String, limit: Int = 50, scope: ArchiveDateScope = .init(), force: Bool = false) async throws -> ReadingBookOverview {
+        let route = ["reading-records", "book", bookID, "overview"]
+        let query = scope.queryItems + [URLQueryItem(name: "limit", value: String(limit))]
+        guard limit == 50, !scope.isBounded, scope.timezone == .current else {
+            return try await get(route, query: query)
+        }
+        if bookOverviewTimezone != scope.timezone {
+            bookOverviewCache.invalidateAll(discard: true)
+            bookOverviewTimezone = scope.timezone
+        }
+        return try await keyedSessionRead(bookOverviewCache, key: bookID, force: force) {
+            try await self.get(route, query: query)
+        }
     }
 
     func readingCompletionLedger(for content: ReadingContent) async throws -> ReadingBookOverview.Ledger {
@@ -2198,6 +2228,7 @@ final class BookDockServer {
         body["startCfi"] = time.startCfi
         body["endCfi"] = time.endCfi
         let _: Receipt = try await readingMutation("POST", ["reading-records"], body)
+        invalidateReadingBookOverview(for: content)
     }
 
     func addAutomaticReadingTime(_ time: ReaderTime, deviceID: String, content: ReadingContent) async throws -> ReaderTime? {
@@ -2228,6 +2259,7 @@ final class BookDockServer {
         switch receipt {
         case .skipped: return nil
         case .accepted(let accepted):
+            invalidateReadingBookOverview(for: content)
             guard accepted.source == "auto", accepted.fragments != nil else { throw ServerError.syncUnsupported }
             return accepted
         }
@@ -2422,8 +2454,11 @@ enum ServerError: LocalizedError {
 }
 
 extension BookDockServer {
-    func translationPreferences() async throws -> InstanceTranslationPreferences {
-        try await get(["translation", "config"])
+    @MainActor
+    func translationPreferences(force: Bool = false) async throws -> InstanceTranslationPreferences {
+        try await sessionRead(translationPrefsCache, force: force) {
+            try await self.get(["translation", "config"])
+        }
     }
 
     func saveTranslationPreferences(_ preferences: InstanceTranslationPreferences, for account: ServerAccount) async throws -> InstanceTranslationPreferences {
@@ -2435,6 +2470,7 @@ extension BookDockServer {
             guard self.account == account else { throw CancellationError() }
             let saved: InstanceTranslationPreferences = try await readingMutation("PUT", ["translation", "config"], payload)
             guard self.account == account else { throw CancellationError() }
+            self.translationPrefsCache.store(saved)
             return saved
         }
         translationPreferenceWrite = write
@@ -2500,17 +2536,41 @@ extension BookDockServer {
         throw ServerError.invalidResponse
     }
 
-    func speechServices() async throws -> [InstanceSpeechService] { try await get(["tts", "services"]) }
+    @MainActor
+    var cachedSpeechServices: [InstanceSpeechService]? {
+        account != nil ? speechServicesCache.value : nil
+    }
+
+    @MainActor
+    func cachedSpeechVoices(serviceID: String) -> [InstanceSpeechVoice]? {
+        account != nil ? speechVoicesCache.cachedValue(for: serviceID) : nil
+    }
+
+    @MainActor
+    func speechServices(force: Bool = false) async throws -> [InstanceSpeechService] {
+        try await sessionRead(speechServicesCache, force: force) {
+            try await self.get(["tts", "services"])
+        }
+    }
 
     func speechProviders() async throws -> [InstanceReaderServiceProvider] { try await get(["tts", "providers"]) }
 
-    func speechVoices(serviceID: String) async throws -> [InstanceSpeechVoice] {
-        try await get(["tts", "services", serviceID, "voices"])
+    @MainActor
+    func speechVoices(serviceID: String, force: Bool = false) async throws -> [InstanceSpeechVoice] {
+        guard let account else { throw ServerError.status(401) }
+        let result = try await speechVoicesCache.read(for: serviceID, force: force) {
+            let result: [InstanceSpeechVoice] = try await self.get(["tts", "services", serviceID, "voices"])
+            guard self.account == account else { throw CancellationError() }
+            return result
+        }
+        guard self.account == account, !Task.isCancelled else { throw CancellationError() }
+        return result
     }
 
-    func speech(text: String, serviceID: String?, voice: String?, rate: Double) async throws -> InstanceSpeechAudio {
+    func speech(text: String, serviceID: String?, voice: String?, rate: Double, for account: ServerAccount) async throws -> InstanceSpeechAudio {
         struct EdgeResponse: Decodable { let audioBase64: String; let boundaries: [InstanceSpeechAudio.Boundary] }
-        guard let account else { throw ServerError.status(401) }
+        try Task.checkCancellation()
+        guard self.account == account else { throw CancellationError() }
         var body: [String: Any] = ["text": text, "rate": rate]
         body["voice"] = voice
         if let serviceID {
@@ -2668,6 +2728,10 @@ extension BookDockServer {
         Task { await requestScheduler.cancelAll() }
         invalidateAIReads(discard: true)
         aiProvidersCache.invalidate(discard: true)
+        invalidateSpeechReads(discard: true)
+        translationPrefsCache.invalidate(discard: true)
+        ideaComposerCache.invalidateAll(discard: true)
+        bookOverviewCache.invalidateAll(discard: true)
         invalidateNotificationInbox()
         bookDetailCache.invalidateAll(discard: true)
         sharedWorkCache.invalidateAll(discard: true)
@@ -2683,6 +2747,12 @@ extension BookDockServer {
     private func invalidateAIReads(discard: Bool = false) {
         aiConfigCache.invalidate(discard: discard)
         aiStatusCache.invalidate(discard: discard)
+    }
+
+    @MainActor
+    private func invalidateSpeechReads(discard: Bool = false) {
+        speechServicesCache.invalidate(discard: discard)
+        speechVoicesCache.invalidateAll(discard: discard)
     }
 
     @MainActor
@@ -2772,7 +2842,8 @@ extension BookDockServer {
         switch resource {
         case .aiConnections, .aiModels, .aiConnectionModels, .aiPrompts:
             if method != "GET" { invalidateAIReads() }
-        default: break
+        case .speechServices:
+            if method != "GET" { invalidateSpeechReads() }
         }
         return value
     }
@@ -2832,7 +2903,9 @@ extension BookDockServer {
     }
 
     func reorderSpeechServices(_ ids: [String]) async throws -> [InstanceSpeechService] {
-        try await readingMutation("PUT", ["tts", "services", "order"], ["ids": ids])
+        let updated: [InstanceSpeechService] = try await readingMutation("PUT", ["tts", "services", "order"], ["ids": ids])
+        await MainActor.run { invalidateSpeechReads() }
+        return updated
     }
 
     private struct SpeechTest: Decodable { let ok: Bool }
