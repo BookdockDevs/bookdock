@@ -5,7 +5,7 @@ import { bookmarkContext, BOOKMARK_CONTEXT_MAX_LENGTH, defaultBookmarkTitle, fin
 import { createReaderAppearance } from './reader-appearance.js'
 import { createEpubChapterMetrics } from './reader-core.js'
 import { TTS_PREFETCH_MAX_SEGMENTS, pickVisibleTtsStartIndex, resolveTtsHighlightStyle, selectTtsPrefetchWindow, shouldRevealTtsSegment, ttsBoundaryRange } from './reader-core.js'
-import { applyReplacementsWithWorker, applyTitleReplacementsWithWorker } from './reader-core.js'
+import { applyReplacementsWithWorker, applyTitleReplacementsWithWorker, countPatternMatches, textContentRangeNearOffset } from './reader-core.js'
 import { transformEpubMarkup, transformEpubStylesheet, sanitizeCleanReadingMarkup, shouldSkipCleanReadingResource } from './reader-core.js'
 import { READER_SEARCH_RESULT_LIMIT, createExcerptBuilder, findMatches, findUniqueQuoteRange, prepareSearchDocument, pushSearchTerm, readerSearchEventSchema, readerSearchRequestSchema } from './reader-core.js'
 import { createTextCache } from './reader-core.js'
@@ -428,6 +428,7 @@ async function search({ query, generation }) {
 
 let zip
 let book
+let publicationSource
 let nextSection
 let prefetchActive = true
 let autoReading
@@ -805,6 +806,7 @@ async function loadPublication() {
   prefetchActive = active
   const remote = online ? await openNativeReaderContent(fetch, openOversizedArchive) : null
   const { source, sourceMetadata, conversionOnly } = remote ? { source: remote } : await openArchive()
+  publicationSource = source
   if (conversionOnly) {
     await send('validated', { metadata: {} })
     return
@@ -1420,6 +1422,53 @@ async function loadPublication() {
     }
     return !!result
   }
+  async function jumpToReplacement(href, textOffset, replacement) {
+    if (typeof textOffset !== 'number' || !Number.isFinite(textOffset) || textOffset < 0) {
+      return jumpToBookLink(href)
+    }
+    const resolved = book?.resolveHref?.(href)
+    const sectionIndex = resolved?.index ?? (book?.sections ?? []).findIndex(section => section?.id === href)
+    if (sectionIndex < 0) return jumpToBookLink(href)
+    const departure = reader.lastLocation?.cfi
+    const result = await navigate('jump', async () => {
+      await reader.renderer.goTo({
+        index: sectionIndex,
+        anchor: doc => textContentRangeNearOffset(doc, replacement ?? '', textOffset) ?? 0,
+      })
+      return true
+    })
+    const arrived = reader.lastLocation?.cfi
+    if (result && departure && arrived && arrived !== departure) {
+      jumpHistory.push(departure)
+      sendHistory()
+      historyAutoHide.reset()
+    }
+    return !!result
+  }
+  async function countReplacements(rules) {
+    if (!book || !publicationSource?.loadText) return { counts: {}, complete: false }
+    const patternRules = (rules ?? []).filter(rule => rule && rule.id && rule.pattern)
+    if (!patternRules.length) return { counts: {}, complete: true }
+    const counts = Object.fromEntries(patternRules.map(rule => [rule.id, 0]))
+    const sections = (book.sections ?? []).filter(section => section?.id && section.linear !== 'no')
+    let incomplete = false
+    for (const section of sections) {
+      let markup
+      try {
+        markup = await publicationSource.loadText(section.id)
+      } catch {
+        incomplete = true
+        continue
+      }
+      if (typeof markup !== 'string') {
+        incomplete = true
+        continue
+      }
+      const per = countPatternMatches(markup, patternRules, 'application/xhtml+xml')
+      for (const [id, n] of Object.entries(per)) counts[id] = (counts[id] ?? 0) + n
+    }
+    return { counts, complete: !incomplete }
+  }
   footnoteOverlay = createFootnoteOverlay(jumpToBookLink)
   reader.addEventListener('link', footnoteOverlay.onLink)
   await reader.open(book)
@@ -1556,6 +1605,8 @@ async function loadPublication() {
       }
     },
     chapter: href => jumpToBookLink(href),
+    jumpToReplacement: (href, textOffset, replacement) => jumpToReplacement(href, textOffset, replacement),
+    countReplacements: rules => countReplacements(rules),
     retryNavigation: () => {
       const pending = failedNavigation
       if (pending) return navigate(pending.kind, pending.operation)

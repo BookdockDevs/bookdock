@@ -590,15 +590,20 @@ struct ReaderAppearanceSheet: View {
                         ReaderBookReplacementsView(
                             bookID: replacements.bookID,
                             rules: replacements.rules,
+                            chapters: replacements.chapters,
+                            matchCounts: replacements.matchCounts,
+                            readerReady: replacements.readerReady,
                             canEditBookRules: replacements.canEditBookRules,
+                            canPublishToInstance: replacements.canPublishToInstance,
                             onToggleOverride: replacements.onToggleOverride,
                             onToggleBookRule: replacements.onToggleBookRule,
-                            onSaveBookRule: replacements.onSaveBookRule,
-                            onDeleteBookRule: replacements.onDeleteBookRule,
-                            onJumpToPoint: { href in
+                            onSaveRule: replacements.onSaveRule,
+                            onDeleteRule: replacements.onDeleteRule,
+                            onJumpToPoint: { href, textOffset, replacement in
                                 dismiss()
-                                replacements.onJumpToPoint(href)
-                            }
+                                replacements.onJumpToPoint(href, textOffset, replacement)
+                            },
+                            onAppearLoadCounts: replacements.onAppearLoadCounts
                         )
                     }
                 }
@@ -2391,12 +2396,16 @@ private struct ReaderAppearancePreviewHost: View {
                 replacements: ReaderBookReplacementsContext(
                     bookID: "preview",
                     rules: [],
+                    chapters: [],
+                    matchCounts: [:],
                     canEditBookRules: true,
+                    canPublishToInstance: false,
                     onToggleOverride: { _, _ in },
                     onToggleBookRule: { _, _ in },
-                    onSaveBookRule: { _, _ in },
-                    onDeleteBookRule: { _ in },
-                    onJumpToPoint: { _ in }
+                    onSaveRule: { _ in },
+                    onDeleteRule: { _ in },
+                    onJumpToPoint: { _, _, _ in },
+                    onAppearLoadCounts: {}
                 )
             )
         }

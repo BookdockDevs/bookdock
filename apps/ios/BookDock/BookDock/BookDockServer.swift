@@ -1727,6 +1727,56 @@ final class BookDockServer {
         let revisionId: String
     }
 
+    struct PublicationReplacementCountResult: Sendable {
+        let counts: [String: Int]
+        let complete: Bool
+    }
+
+    private struct PublicationReplacementCountEvent: Decodable {
+        let type: String
+        let revisionId: String
+        let status: String?
+        let counts: [String: Int]?
+    }
+
+    /// Streams per-rule replacement match counts from the server.
+    /// Returns `nil` only when the endpoint is absent (older server), signaling local fallback.
+    func countReplacementMatches(
+        content: ReadingContent,
+        rules: [[String: Any]]
+    ) async throws -> PublicationReplacementCountResult? {
+        let scope = try readingScope(content)
+        let parameters: [String: Any] = [
+            "revisionId": scope.revision,
+            "rules": rules,
+        ]
+        var request = try request(["books", scope.book, "reader", "replacement-counts"])
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: parameters)
+        let (bytes, response) = try await session.bytes(for: request)
+        defer { bytes.task.cancel() }
+        if let http = response as? HTTPURLResponse, http.statusCode == 404,
+           http.mimeType != "application/json" { return nil }
+        try check(response)
+        var result: PublicationReplacementCountResult?
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            guard !line.isEmpty else { continue }
+            let event = try JSONDecoder().decode(PublicationReplacementCountEvent.self, from: Data(line.utf8))
+            guard event.revisionId == scope.revision else { throw PublicationError.revision }
+            if event.type == "progress" { continue }
+            guard event.type == "terminal", result == nil else { throw ServerError.invalidResponse }
+            if event.status == "canceled" { throw CancellationError() }
+            let complete = event.status == "complete"
+            result = PublicationReplacementCountResult(counts: complete ? (event.counts ?? [:]) : [:], complete: complete)
+            break
+        }
+        _ = try readingScope(content)
+        guard let result else { throw ServerError.invalidResponse }
+        return result
+    }
+
     private final class CachedPublicationEntry {
         let data: Data
         let mime: String

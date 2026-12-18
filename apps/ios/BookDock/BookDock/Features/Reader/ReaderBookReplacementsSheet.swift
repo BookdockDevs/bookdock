@@ -3,16 +3,21 @@ import SwiftUI
 struct ReaderBookReplacementsContext {
     let bookID: String
     let rules: [ReaderReplacementRule]
+    let chapters: [ReaderControls.Chapter]
+    let matchCounts: [String: Int]
+    var readerReady = true
     let canEditBookRules: Bool
-    let onToggleOverride: (ReaderReplacementRule, Bool) async throws -> Void
+    let canPublishToInstance: Bool
+    let onToggleOverride: (ReaderReplacementRule, Bool?) async throws -> Void
     let onToggleBookRule: (ReaderReplacementRule, Bool) async throws -> Void
-    let onSaveBookRule: (ReaderReplacementRule, Bool) async throws -> Void
-    let onDeleteBookRule: (ReaderReplacementRule) async throws -> Void
-    let onJumpToPoint: (String) -> Void
+    let onSaveRule: (ReplacementRuleDraft) async throws -> Void
+    let onDeleteRule: (ReaderReplacementRule) async throws -> Void
+    let onJumpToPoint: (String, Int?, String?) -> Void
+    let onAppearLoadCounts: () async -> Void
 
     var effectiveCount: Int {
         rules.filter { rule in
-            (rule.effectiveEnabled ?? rule.enabled) && (rule.matchType != "point" || rule.locationAvailable != false)
+            rule.isEffectivelyEnabled && (rule.matchType != "point" || rule.locationAvailable != false)
         }.count
     }
 }
@@ -20,12 +25,17 @@ struct ReaderBookReplacementsContext {
 struct ReaderBookReplacementsView: View {
     let bookID: String
     let rules: [ReaderReplacementRule]
+    let chapters: [ReaderControls.Chapter]
+    let matchCounts: [String: Int]
+    var readerReady = true
     let canEditBookRules: Bool
-    let onToggleOverride: (ReaderReplacementRule, Bool) async throws -> Void
+    let canPublishToInstance: Bool
+    let onToggleOverride: (ReaderReplacementRule, Bool?) async throws -> Void
     let onToggleBookRule: (ReaderReplacementRule, Bool) async throws -> Void
-    let onSaveBookRule: (ReaderReplacementRule, Bool) async throws -> Void
-    let onDeleteBookRule: (ReaderReplacementRule) async throws -> Void
-    let onJumpToPoint: (String) -> Void
+    let onSaveRule: (ReplacementRuleDraft) async throws -> Void
+    let onDeleteRule: (ReaderReplacementRule) async throws -> Void
+    let onJumpToPoint: (String, Int?, String?) -> Void
+    let onAppearLoadCounts: () async -> Void
 
     @State private var busy = false
     @State private var creatingNew = false
@@ -33,38 +43,71 @@ struct ReaderBookReplacementsView: View {
     @State private var pendingDelete: ReaderReplacementRule?
     @State private var errorMessage: String?
 
+    private var chapterIndexByHref: [String: Int] {
+        var map: [String: Int] = [:]
+        for (index, chapter) in chapters.enumerated() where map[chapter.href] == nil {
+            map[chapter.href] = index
+        }
+        return map
+    }
+
+    private func chapterTitle(for href: String?) -> String? {
+        guard let href, !href.isEmpty else { return nil }
+        return chapters.first(where: { $0.href == href })?.title
+    }
+
     private var bookRules: [ReaderReplacementRule] {
         rules.filter { $0.matchType == "pattern" && $0.bookId != nil }
     }
 
     private var pointRules: [ReaderReplacementRule] {
-        rules.filter { $0.matchType == "point" }
+        let indexMap = chapterIndexByHref
+        return rules
+            .filter { $0.matchType == "point" }
+            .sorted { lhs, rhs in
+                let leftIdx = lhs.spineHref.flatMap { indexMap[$0] } ?? Int.max
+                let rightIdx = rhs.spineHref.flatMap { indexMap[$0] } ?? Int.max
+                if leftIdx != rightIdx { return leftIdx < rightIdx }
+                return (lhs.createdAt ?? 0) < (rhs.createdAt ?? 0)
+            }
     }
 
     private var globalRules: [ReaderReplacementRule] {
         rules.filter { $0.matchType == "pattern" && $0.bookId == nil }
     }
 
+    private var existingGroups: [String] {
+        Array(Set(globalRules.compactMap { $0.group?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }))
+            .sorted { $0.localizedCompare($1) == .orderedAscending }
+    }
+
+    private var effectiveCount: Int {
+        rules.filter { rule in
+            rule.isEffectivelyEnabled && (rule.matchType != "point" || rule.locationAvailable != false)
+        }.count
+    }
+
+    private var countSignature: String {
+        rules
+            .filter { $0.matchType == "pattern" && !($0.pattern?.isEmpty ?? true) }
+            .map { "\($0.id)|\($0.pattern ?? "")|\($0.isRegex)|\($0.applyTo)" }
+            .sorted()
+            .joined(separator: "\n")
+    }
+
     var body: some View {
         List {
             if rules.isEmpty {
-                ContentUnavailableView(
-                    bookDockText("暂无替换规则"),
-                    systemImage: "arrow.left.arrow.right"
-                )
+                ContentUnavailableView {
+                    Label(bookDockText("暂无替换规则"), systemImage: "arrow.left.arrow.right")
+                } description: {
+                    Text(bookDockText("阅读时选中正文，用工具栏的「替换」即可创建"))
+                }
             } else {
                 if !bookRules.isEmpty {
                     Section(bookDockText("本书规则")) {
                         ForEach(bookRules) { rule in
                             bookRuleRow(rule)
-                        }
-                    }
-                }
-
-                if !pointRules.isEmpty {
-                    Section(bookDockText("定点替换")) {
-                        ForEach(pointRules) { rule in
-                            pointRuleRow(rule)
                         }
                     }
                 }
@@ -76,12 +119,33 @@ struct ReaderBookReplacementsView: View {
                         }
                     }
                 }
+
+                if !pointRules.isEmpty {
+                    Section(bookDockText("定点替换")) {
+                        ForEach(pointRules) { rule in
+                            pointRuleRow(rule)
+                        }
+                    }
+                }
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle(bookDockText("文本替换"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 6) {
+                    Text(bookDockText("文本替换"))
+                        .font(.headline)
+                    if effectiveCount > 0 {
+                        Text("\(effectiveCount)")
+                            .font(.caption2.weight(.medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color(.tertiarySystemFill), in: Capsule())
+                    }
+                }
+            }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if busy {
                     ProgressView()
@@ -98,23 +162,31 @@ struct ReaderBookReplacementsView: View {
                 }
             }
         }
+        .task(id: readerReady ? countSignature : nil) {
+            guard readerReady else { return }
+            await onAppearLoadCounts()
+        }
         .sheet(isPresented: $creatingNew) {
             ReplacementRuleEditorSheet(
                 initial: nil,
                 bookID: bookID,
+                existingGroups: existingGroups,
+                canPublishToInstance: canPublishToInstance,
                 onDismiss: { creatingNew = false },
                 onSave: { draft in
-                    try await onSaveBookRule(draft, true)
+                    try await onSaveRule(draft)
                 }
             )
         }
         .sheet(item: $editingRule) { rule in
             ReplacementRuleEditorSheet(
                 initial: rule,
-                bookID: bookID,
+                bookID: rule.deviceBookAccount == nil ? bookID : nil,
+                existingGroups: existingGroups,
+                canPublishToInstance: canPublishToInstance && (rule.deviceBookAccount != nil || rule.mine != nil),
                 onDismiss: { editingRule = nil },
                 onSave: { draft in
-                    try await onSaveBookRule(draft, false)
+                    try await onSaveRule(draft)
                 }
             )
         }
@@ -126,7 +198,7 @@ struct ReaderBookReplacementsView: View {
             if let target = pendingDelete {
                 Button(bookDockText("删除"), role: .destructive) {
                     pendingDelete = nil
-                    runBusy { try await onDeleteBookRule(target) }
+                    runBusy { try await onDeleteRule(target) }
                 }
             }
             Button(bookDockText("取消"), role: .cancel) {
@@ -147,27 +219,54 @@ struct ReaderBookReplacementsView: View {
     }
 
     private func bookRuleRow(_ rule: ReaderReplacementRule) -> some View {
-        HStack(spacing: 12) {
+        let effective = rule.isEffectivelyEnabled
+        let count = effective ? matchCounts[rule.id] : nil
+        let title = trimmedName(for: rule)
+        return HStack(spacing: 12) {
             Button {
                 guard canEditBookRules else { return }
                 editingRule = rule
             } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(displayTitle(for: rule))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Text(summaryText(for: rule))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                VStack(alignment: .leading, spacing: 5) {
+                    if let title {
+                        HStack(spacing: 6) {
+                            Text(title)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            if let count {
+                                matchCountBadge(count)
+                                    .fixedSize()
+                            }
+                        }
+                        ReplacementRuleMatchPreview(
+                            original: rule.pattern ?? "",
+                            replacement: rule.replacement,
+                            effective: effective,
+                            monospaced: true,
+                            prominent: false
+                        )
+                    } else {
+                        ReplacementRuleMatchPreview(
+                            original: rule.pattern ?? "",
+                            replacement: rule.replacement,
+                            effective: effective,
+                            monospaced: true,
+                            prominent: true
+                        )
+                        if let count {
+                            matchCountBadge(count)
+                        }
+                    }
                 }
+                .opacity(effective ? 1 : 0.55)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
             Toggle("", isOn: Binding(
-                get: { rule.effectiveEnabled ?? rule.enabled },
+                get: { effective },
                 set: { next in runBusy { try await onToggleBookRule(rule, next) } }
             ))
             .labelsHidden()
@@ -184,32 +283,66 @@ struct ReaderBookReplacementsView: View {
     }
 
     private func pointRuleRow(_ rule: ReaderReplacementRule) -> some View {
-        HStack(spacing: 12) {
-            Button {
-                if let href = rule.spineHref, !href.isEmpty {
-                    onJumpToPoint(href)
+        let unresolved = rule.locationAvailable == false
+        let effective = rule.enabled && !unresolved
+        let chapter = chapterTitle(for: rule.spineHref)
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    guard canEditBookRules else { return }
+                    editingRule = rule
+                } label: {
+                    ReplacementRuleMatchPreview(
+                        original: rule.originalText ?? "",
+                        replacement: rule.replacement,
+                        effective: effective,
+                        monospaced: false,
+                        prominent: true
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-            } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(rule.originalText ?? "")
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    let target = rule.replacement ?? ""
-                    Text(target.isEmpty ? bookDockText("删除匹配") : "→ \(target)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+                .buttonStyle(.plain)
 
-            if rule.locationAvailable == false {
-                Text(bookDockText("位置失效"))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                if chapter != nil || unresolved {
+                    HStack(spacing: 6) {
+                        if let chapter, let href = rule.spineHref, !href.isEmpty, !unresolved {
+                            Button {
+                                onJumpToPoint(href, rule.textOffset, rule.replacement)
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text(chapter)
+                                        .lineLimit(1)
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.system(size: 9, weight: .semibold))
+                                }
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color(.tertiarySystemFill), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        } else if let chapter {
+                            ReplacementRuleBadge(chapter)
+                        }
+
+                        if unresolved {
+                            ReplacementRuleBadge(bookDockText("失效"), tone: .danger)
+                        }
+                    }
+                }
             }
+            .opacity(effective ? 1 : 0.55)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Toggle("", isOn: Binding(
+                get: { effective },
+                set: { next in runBusy { try await onToggleBookRule(rule, next) } }
+            ))
+            .labelsHidden()
+            .tint(nil as Color?)
+            .disabled(!canEditBookRules || unresolved || busy)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if canEditBookRules {
@@ -221,40 +354,116 @@ struct ReaderBookReplacementsView: View {
     }
 
     private func globalRuleRow(_ rule: ReaderReplacementRule) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(displayTitle(for: rule))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text(summaryText(for: rule))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        let effective = rule.isEffectivelyEnabled
+        let isMine = rule.mine != false
+        let isShared = rule.availability == "instance" || !isMine
+        let count = effective ? matchCounts[rule.id] : nil
+        let title = trimmedName(for: rule)
+        return HStack(spacing: 12) {
+            Button {
+                guard canEditBookRules && isMine else { return }
+                editingRule = rule
+            } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    if let title {
+                        HStack(spacing: 6) {
+                            Text(title)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            globalRuleBadges(rule: rule, count: count, isShared: isShared)
+                                .fixedSize()
+                        }
+                        ReplacementRuleMatchPreview(
+                            original: rule.pattern ?? "",
+                            replacement: rule.replacement,
+                            effective: effective,
+                            monospaced: true,
+                            prominent: false
+                        )
+                    } else {
+                        ReplacementRuleMatchPreview(
+                            original: rule.pattern ?? "",
+                            replacement: rule.replacement,
+                            effective: effective,
+                            monospaced: true,
+                            prominent: true
+                        )
+                        globalRuleBadges(rule: rule, count: count, isShared: isShared)
+                    }
+                }
+                .opacity(effective ? 1 : 0.55)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .buttonStyle(.plain)
 
             Toggle("", isOn: Binding(
-                get: { rule.effectiveEnabled ?? rule.enabled },
-                set: { next in runBusy { try await onToggleOverride(rule, next) } }
+                get: { effective },
+                set: { next in
+                    runBusy {
+                        try await onToggleOverride(rule, rule.nextOverrideValue(for: next))
+                    }
+                }
             ))
             .labelsHidden()
             .tint(nil as Color?)
             .disabled(busy)
         }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if canEditBookRules && isMine {
+                Button(bookDockText("删除"), role: .destructive) {
+                    pendingDelete = rule
+                }
+            }
+        }
+    }
+
+    private func globalRuleBadges(rule: ReaderReplacementRule, count: Int?, isShared: Bool) -> some View {
+        HStack(spacing: 5) {
+            overrideStatusBadge(for: rule)
+            if let count {
+                matchCountBadge(count)
+            }
+            if isShared {
+                ReplacementRuleBadge(bookDockText("实例共享"))
+            }
+        }
+    }
+
+    private func overrideStatusBadge(for rule: ReaderReplacementRule) -> some View {
+        let effective = rule.isEffectivelyEnabled
+        let hasOverride = rule.hasOverride == true
+        let label: String
+        if hasOverride {
+            label = effective ? bookDockText("本书开") : bookDockText("本书关")
+        } else {
+            label = effective ? bookDockText("全局开") : bookDockText("全局关")
+        }
+        return ReplacementRuleBadge(label, tone: (hasOverride && effective) ? .emphasis : .neutral)
+    }
+
+    private func matchCountBadge(_ count: Int) -> some View {
+        Text(String(format: bookDockText("%lld 处"), count))
+            .font(.caption2.weight(count > 0 ? .medium : .regular).monospacedDigit())
+            .foregroundStyle(count > 0 ? .secondary : .tertiary)
+            .padding(.horizontal, count > 0 ? 6 : 2)
+            .padding(.vertical, 2)
+            .background(
+                count > 0 ? Color(.tertiarySystemFill) : Color.clear,
+                in: Capsule()
+            )
+    }
+
+    private func trimmedName(for rule: ReaderReplacementRule) -> String? {
+        guard let name = rule.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+            return nil
+        }
+        return name
     }
 
     private func displayTitle(for rule: ReaderReplacementRule) -> String {
-        if let name = rule.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
-            return name
-        }
-        return rule.pattern ?? rule.originalText ?? ""
-    }
-
-    private func summaryText(for rule: ReaderReplacementRule) -> String {
-        let from = rule.pattern ?? ""
-        let to = rule.replacement ?? ""
-        let arrow = to.isEmpty ? bookDockText("删除匹配") : "→ \(to)"
-        return "\(from) \(arrow)"
+        trimmedName(for: rule) ?? rule.pattern ?? rule.originalText ?? ""
     }
 
     private func runBusy(_ work: @escaping () async throws -> Void) {
@@ -270,210 +479,86 @@ struct ReaderBookReplacementsView: View {
 #Preview("Book Replacements") {
     NavigationStack {
         ReaderBookReplacementsView(
-        bookID: "book-1",
-        rules: [
-            ReaderReplacementRule(
-                id: "b1",
-                matchType: "pattern",
-                pattern: "错别字",
-                replacement: "正字",
-                isRegex: false,
-                applyTo: "content",
-                enabled: true,
-                effectiveEnabled: true,
-                bookId: "book-1",
-                name: "修正错字"
-            ),
-            ReaderReplacementRule(
-                id: "p1",
-                matchType: "point",
-                replacement: "科学边界",
-                isRegex: false,
-                applyTo: "content",
-                enabled: true,
-                effectiveEnabled: true,
-                spineHref: "chapter1.xhtml",
-                textOffset: 120,
-                originalText: "科学边介",
-                bookId: "book-1",
-                locationAvailable: true
-            ),
-            ReaderReplacementRule(
-                id: "g1",
-                matchType: "pattern",
-                pattern: "“([^”]+)”",
-                replacement: "「$1」",
-                isRegex: true,
-                applyTo: "content",
-                enabled: true,
-                effectiveEnabled: false,
-                bookId: nil,
-                name: "直角引号"
-            ),
-        ],
-        canEditBookRules: true,
-        onToggleOverride: { _, _ in },
-        onToggleBookRule: { _, _ in },
-        onSaveBookRule: { _, _ in },
-        onDeleteBookRule: { _ in },
-        onJumpToPoint: { _ in }
-    )
+            bookID: "book-1",
+            rules: [
+                ReaderReplacementRule(
+                    id: "b1",
+                    matchType: "pattern",
+                    pattern: "错别字",
+                    replacement: "正字",
+                    isRegex: false,
+                    applyTo: "content",
+                    enabled: true,
+                    effectiveEnabled: true,
+                    bookId: "book-1",
+                    name: "修正错字"
+                ),
+                ReaderReplacementRule(
+                    id: "b2",
+                    matchType: "pattern",
+                    pattern: "广告水印",
+                    replacement: nil,
+                    isRegex: false,
+                    applyTo: "content",
+                    enabled: true,
+                    effectiveEnabled: true,
+                    bookId: "book-1"
+                ),
+                ReaderReplacementRule(
+                    id: "p1",
+                    matchType: "point",
+                    replacement: "科学边界",
+                    isRegex: false,
+                    applyTo: "content",
+                    enabled: true,
+                    effectiveEnabled: true,
+                    spineHref: "chapter1.xhtml",
+                    textOffset: 120,
+                    originalText: "科学边介",
+                    bookId: "book-1",
+                    locationAvailable: true
+                ),
+                ReaderReplacementRule(
+                    id: "p2",
+                    matchType: "point",
+                    replacement: nil,
+                    isRegex: false,
+                    applyTo: "content",
+                    enabled: true,
+                    effectiveEnabled: true,
+                    spineHref: "chapter2.xhtml",
+                    textOffset: 80,
+                    originalText: "多余插句",
+                    bookId: "book-1",
+                    locationAvailable: false
+                ),
+                ReaderReplacementRule(
+                    id: "g1",
+                    matchType: "pattern",
+                    pattern: "“([^”]+)”",
+                    replacement: "「$1」",
+                    isRegex: true,
+                    applyTo: "content",
+                    enabled: true,
+                    effectiveEnabled: false,
+                    bookId: nil,
+                    name: "直角引号",
+                    hasOverride: true
+                ),
+            ],
+            chapters: [
+                ReaderControls.Chapter(title: "第一章 科学边界", href: "chapter1.xhtml", depth: 0),
+                ReaderControls.Chapter(title: "第二章 台球", href: "chapter2.xhtml", depth: 0),
+            ],
+            matchCounts: ["b1": 12, "b2": 0],
+            canEditBookRules: true,
+            canPublishToInstance: true,
+            onToggleOverride: { _, _ in },
+            onToggleBookRule: { _, _ in },
+            onSaveRule: { _ in },
+            onDeleteRule: { _ in },
+            onJumpToPoint: { _, _, _ in },
+            onAppearLoadCounts: {}
+        )
     }
-}
-
-enum ReaderSelectionReplacementMode: String, CaseIterable, Identifiable {
-    case point, book, global
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .point: return bookDockText("仅替换此处")
-        case .book: return bookDockText("替换本书")
-        case .global: return bookDockText("替换全局")
-        }
-    }
-}
-
-struct ReaderSelectionReplacementSheet: View {
-    let selection: ReaderAnchor
-    let canCreatePoint: Bool
-    let onSave: (ReaderSelectionReplacementMode, String, String, Bool, String) async throws -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var mode: ReaderSelectionReplacementMode
-    @State private var pattern: String
-    @State private var replacement = ""
-    @State private var isRegex = false
-    @State private var applyTo = "content"
-    @State private var saving = false
-    @State private var errorMessage: String?
-
-    init(
-        selection: ReaderAnchor,
-        canCreatePoint: Bool,
-        onSave: @escaping (ReaderSelectionReplacementMode, String, String, Bool, String) async throws -> Void
-    ) {
-        self.selection = selection
-        self.canCreatePoint = canCreatePoint
-        self.onSave = onSave
-        _mode = State(initialValue: canCreatePoint ? .point : .book)
-        _pattern = State(initialValue: selection.text ?? "")
-    }
-
-    private var availableModes: [ReaderSelectionReplacementMode] {
-        canCreatePoint ? ReaderSelectionReplacementMode.allCases : [.book, .global]
-    }
-
-    private var canSave: Bool {
-        if mode == .point {
-            return !(selection.text ?? "").isEmpty && !saving
-        }
-        return !pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !saving
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Picker(bookDockText("替换范围"), selection: $mode) {
-                        ForEach(availableModes) { item in
-                            Text(item.label).tag(item)
-                        }
-                    }
-                }
-
-                Section(bookDockText("匹配与替换")) {
-                    if mode == .point {
-                        LabeledContent(bookDockText("原文内容")) {
-                            Text(selection.text ?? "")
-                                .foregroundStyle(.secondary)
-                                .lineLimit(3)
-                        }
-                    } else {
-                        TextField(bookDockText("查找内容"), text: $pattern)
-                            .font(.system(.subheadline, design: isRegex ? .monospaced : .default))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    }
-
-                    TextField(bookDockText("替换为（留空表示删除）"), text: $replacement)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-
-                    if mode != .point {
-                        Toggle(bookDockText("使用正则表达式"), isOn: $isRegex)
-                            .tint(nil as Color?)
-                        Picker(bookDockText("作用范围"), selection: $applyTo) {
-                            Text(bookDockText("正文")).tag("content")
-                            Text(bookDockText("标题")).tag("title")
-                            Text(bookDockText("正文和标题")).tag("both")
-                        }
-                    }
-                }
-
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
-                }
-            }
-            .navigationTitle(bookDockText("新建替换规则"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(bookDockText("取消")) { dismiss() }
-                        .disabled(saving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(bookDockText("保存")) { save() }
-                        .disabled(!canSave)
-                }
-            }
-        }
-        .tint(.primary)
-    }
-
-    private func save() {
-        let matchText = mode == .point ? (selection.text ?? "") : pattern.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !matchText.isEmpty else {
-            errorMessage = bookDockText("请输入查找内容")
-            return
-        }
-        if mode != .point && isRegex {
-            do {
-                _ = try NSRegularExpression(pattern: matchText)
-            } catch {
-                errorMessage = bookDockText("正则表达式无效")
-                return
-            }
-        }
-        saving = true
-        errorMessage = nil
-        Task { @MainActor in
-            defer { saving = false }
-            do {
-                try await onSave(mode, matchText, replacement, isRegex, applyTo)
-                dismiss()
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
-}
-
-#Preview("Selection Replacement") {
-    ReaderSelectionReplacementSheet(
-        selection: ReaderAnchor(
-            cfi: "epubcfi(/6/2!/4/2/1:0)",
-            text: "科学边介",
-            chapter: "第一章",
-            spineHref: "chapter1.xhtml",
-            textOffset: 42
-        ),
-        canCreatePoint: true,
-        onSave: { _, _, _, _, _ in }
-    )
 }

@@ -19,7 +19,7 @@ export {
   selectTtsPrefetchWindow,
   shouldRevealTtsSegment,
 } from './tts-helpers'
-export { applyReplacementsWithWorker, applyTitleReplacementsWithWorker } from '../features/reader/lib/text-replacements'
+export { applyReplacementsWithWorker, applyTitleReplacementsWithWorker, countPatternMatches, textContentRangeNearOffset } from '../features/reader/lib/text-replacements'
 export { builtInReadingThemes } from './reading-palettes'
 export { resolveNativeAppearancePatch, resolveNativeReadingTheme } from './native-appearance'
 export { collectCssAssetRefs, collectThemeFontRefs, rewriteThemeFontRefs, validateContentCss } from '../lib/theme-css-guard'

@@ -69,6 +69,8 @@ struct ReadingScreen: View {
     @State private var manualStartAnchor: ReaderAnchor?
     @State private var replacementRules: [ReaderReplacementRule]?
     @State private var replacementVersion = 0
+    @State private var replacementCounts: [String: Int] = [:]
+    @State private var replacementCountsKey: String?
     @State private var recoveredContentProcess = false
     @State private var speechState: ReaderSpeech.State = .idle
     @State private var pendingTime: ReaderTime?
@@ -974,21 +976,15 @@ struct ReadingScreen: View {
             Text(bookDockText("删除后将同时移除相关图片与讨论，且无法撤销。"))
         }
         .sheet(item: $selectionReplacementDraft) { item in
-            let canCreatePoint = item.selection.spineHref?.isEmpty == false
-                && (item.selection.textOffset ?? -1) >= 0
-                && item.selection.text?.isEmpty == false
-            ReaderSelectionReplacementSheet(
+            ReplacementRuleEditorSheet(
+                initial: nil,
+                bookID: publication.content.bookKey,
                 selection: item.selection,
-                canCreatePoint: canCreatePoint,
-                onSave: { mode, matchText, replacement, isRegex, applyTo in
-                    try await saveSelectionReplacement(
-                        selection: item.selection,
-                        mode: mode,
-                        matchText: matchText,
-                        replacement: replacement,
-                        isRegex: isRegex,
-                        applyTo: applyTo
-                    )
+                existingGroups: replacementExistingGroups,
+                canPublishToInstance: server?.accountInfo?.role == "owner",
+                onDismiss: { selectionReplacementDraft = nil },
+                onSave: { draft in
+                    try await saveReplacementDraft(draft, selection: item.selection)
                 }
             )
         }
@@ -1297,21 +1293,28 @@ struct ReadingScreen: View {
                 replacements: ReaderBookReplacementsContext(
                     bookID: publication.content.bookKey,
                     rules: currentReplacementRules,
+                    chapters: controls.chapters,
+                    matchCounts: replacementCounts,
+                    readerReady: controls.ready,
                     canEditBookRules: !isRemote || server?.account != nil,
+                    canPublishToInstance: server?.accountInfo?.role == "owner",
                     onToggleOverride: { rule, enabled in
                         try await setReplacementOverride(id: rule.id, enabled: enabled)
                     },
                     onToggleBookRule: { rule, enabled in
                         try await toggleBookReplacementRule(rule, enabled: enabled)
                     },
-                    onSaveBookRule: { draft, isNew in
-                        try await saveBookReplacementRule(draft, isNew: isNew)
+                    onSaveRule: { draft in
+                        try await saveReplacementDraft(draft, selection: nil)
                     },
-                    onDeleteBookRule: { rule in
+                    onDeleteRule: { rule in
                         try await deleteBookReplacementRule(rule)
                     },
-                    onJumpToPoint: { href in
-                        controls.command("chapter", href)
+                    onJumpToPoint: { href, textOffset, replacement in
+                        controls.jumpToReplacement(href: href, textOffset: textOffset, replacement: replacement)
+                    },
+                    onAppearLoadCounts: {
+                        await loadReplacementMatchCounts()
                     }
                 )
             )
@@ -2024,6 +2027,15 @@ struct ReadingScreen: View {
         replacementRules ?? publication.replacements
     }
 
+    private var replacementExistingGroups: [String] {
+        Array(Set(
+            currentReplacementRules
+                .filter { $0.matchType == "pattern" && $0.bookId == nil }
+                .compactMap { $0.group?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )).sorted { $0.localizedCompare($1) == .orderedAscending }
+    }
+
     private func toggleBookReplacementRule(_ rule: ReaderReplacementRule, enabled: Bool) async throws {
         if isRemote {
             let server = try connection()
@@ -2038,43 +2050,196 @@ struct ReadingScreen: View {
         try await refreshReplacementRules()
     }
 
-    private func saveBookReplacementRule(_ draft: ReaderReplacementRule, isNew: Bool) async throws {
+    private func replacementServer(for rule: ReaderReplacementRule) throws -> BookDockServer? {
         if isRemote {
             let server = try connection()
-            let bookID = try server.readingScope(publication.content).book
-            var fields: [String: ServiceJSON] = [
-                "pattern": .string(draft.pattern ?? ""),
-                "replacement": draft.replacement.map(ServiceJSON.string) ?? .null,
-                "isRegex": .boolean(draft.isRegex),
-                "applyTo": .string(draft.applyTo),
-                "enabled": .boolean(draft.enabled),
-                "name": draft.name.map(ServiceJSON.string) ?? .null,
-            ]
-            if isNew {
-                fields["matchType"] = .string("pattern")
-                fields["bookId"] = .string(bookID)
-                _ = try await server.editReadingRule(.replacements, method: "POST", fields: fields)
+            _ = try server.readingScope(publication.content)
+            return server
+        }
+        guard let account = rule.deviceBookAccount else { return nil }
+        guard let server, server.account == account else { throw ServerError.status(403) }
+        return server
+    }
+
+    private func saveReplacementDraft(_ draft: ReplacementRuleDraft, selection: ReaderAnchor?) async throws {
+        if let initial = draft.initial {
+            if let server = try replacementServer(for: initial) {
+                var fields: [String: ServiceJSON] = [
+                    "name": draft.name.map(ServiceJSON.string) ?? .null,
+                    "group": draft.group.map(ServiceJSON.string) ?? .null,
+                    "replacement": draft.replacement.map(ServiceJSON.string) ?? .null,
+                    "enabled": .boolean(draft.enabled),
+                ]
+                if draft.scope == .point {
+                    fields["originalText"] = .string(draft.pattern)
+                } else {
+                    fields["pattern"] = .string(draft.pattern)
+                    fields["isRegex"] = .boolean(draft.isRegex)
+                    fields["applyTo"] = .string(draft.applyTo)
+                    if draft.scope == .global, let availability = draft.availability {
+                        fields["availability"] = .string(availability)
+                    }
+                    if initial.matchType == "point" {
+                        fields["matchType"] = .string("pattern")
+                        if draft.scope == .global {
+                            fields["bookId"] = .null
+                        }
+                    } else if draft.scope == .global && initial.bookId != nil {
+                        fields["bookId"] = .null
+                    } else if draft.scope == .book && initial.bookId == nil {
+                        let bookID = try server.readingScope(publication.content).book
+                        fields["bookId"] = .string(bookID)
+                    }
+                }
+                _ = try await server.editReadingRule(.replacements, method: "PUT", path: [initial.id], fields: fields)
             } else {
-                _ = try await server.editReadingRule(.replacements, method: "PUT", path: [draft.id], fields: fields)
-            }
-        } else {
-            guard case .device(let deviceID, _) = publication.content else { throw ReaderServiceError.unavailable }
-            try ReadingRules.editDeviceRules { rules in
-                var saved = draft
-                saved.bookId = deviceID.uuidString
-                if isNew {
-                    rules.replacements.append(saved)
-                } else if let idx = rules.replacements.firstIndex(where: { $0.id == saved.id }) {
-                    rules.replacements[idx] = saved
+                guard case .device(let deviceID, _) = publication.content else { throw ReaderServiceError.unavailable }
+                try ReadingRules.editDeviceRules { rules in
+                    guard let idx = rules.replacements.firstIndex(where: { $0.id == initial.id }) else {
+                        throw ReaderServiceError.unavailable
+                    }
+                    if draft.scope == .point {
+                        rules.replacements[idx].originalText = draft.pattern
+                        rules.replacements[idx].replacement = draft.replacement
+                        rules.replacements[idx].enabled = draft.enabled
+                        rules.replacements[idx].name = nil
+                        rules.replacements[idx].group = nil
+                    } else {
+                        rules.replacements[idx].matchType = "pattern"
+                        rules.replacements[idx].pattern = draft.pattern
+                        rules.replacements[idx].replacement = draft.replacement
+                        rules.replacements[idx].isRegex = draft.isRegex
+                        rules.replacements[idx].applyTo = draft.applyTo
+                        rules.replacements[idx].enabled = draft.enabled
+                        rules.replacements[idx].name = draft.name
+                        rules.replacements[idx].group = draft.group
+                        rules.replacements[idx].bookId = draft.scope == .book ? deviceID.uuidString : nil
+                        rules.replacements[idx].spineHref = nil
+                        rules.replacements[idx].textOffset = nil
+                        rules.replacements[idx].originalText = nil
+                        rules.replacements[idx].revisionId = nil
+                        rules.replacements[idx].locationAvailable = nil
+                    }
                 }
             }
+        } else {
+            switch draft.scope {
+            case .point:
+                guard let selection,
+                      let spineHref = selection.spineHref, !spineHref.isEmpty,
+                      let textOffset = selection.textOffset, textOffset >= 0 else {
+                    throw ReaderServiceError.invalidInput
+                }
+                if isRemote {
+                    let server = try connection()
+                    let bookID = try server.readingScope(publication.content).book
+                    let fields: [String: ServiceJSON] = [
+                        "matchType": .string("point"),
+                        "bookId": .string(bookID),
+                        "spineHref": .string(spineHref),
+                        "textOffset": .number(Double(textOffset)),
+                        "originalText": .string(draft.pattern),
+                        "replacement": draft.replacement.map(ServiceJSON.string) ?? .null,
+                        "revisionId": .string(publication.content.revisionID),
+                        "enabled": .boolean(draft.enabled),
+                    ]
+                    _ = try await server.editReadingRule(.replacements, method: "POST", fields: fields)
+                } else {
+                    guard case .device(let deviceID, _) = publication.content else { throw ReaderServiceError.unavailable }
+                    let rule = ReaderReplacementRule(
+                        id: UUID().uuidString,
+                        matchType: "point",
+                        pattern: nil,
+                        replacement: draft.replacement,
+                        isRegex: false,
+                        applyTo: "content",
+                        enabled: draft.enabled,
+                        spineHref: spineHref,
+                        textOffset: textOffset,
+                        originalText: draft.pattern,
+                        revisionId: publication.content.revisionID,
+                        bookId: deviceID.uuidString,
+                        locationAvailable: true
+                    )
+                    try ReadingRules.editDeviceRules { rules in
+                        rules.replacements.append(rule)
+                    }
+                }
+            case .book:
+                if isRemote {
+                    let server = try connection()
+                    let bookID = try server.readingScope(publication.content).book
+                    let fields: [String: ServiceJSON] = [
+                        "matchType": .string("pattern"),
+                        "bookId": .string(bookID),
+                        "pattern": .string(draft.pattern),
+                        "replacement": draft.replacement.map(ServiceJSON.string) ?? .null,
+                        "isRegex": .boolean(draft.isRegex),
+                        "applyTo": .string(draft.applyTo),
+                        "enabled": .boolean(draft.enabled),
+                        "name": draft.name.map(ServiceJSON.string) ?? .null,
+                    ]
+                    _ = try await server.editReadingRule(.replacements, method: "POST", fields: fields)
+                } else {
+                    guard case .device(let deviceID, _) = publication.content else { throw ReaderServiceError.unavailable }
+                    let rule = ReaderReplacementRule(
+                        id: UUID().uuidString,
+                        matchType: "pattern",
+                        pattern: draft.pattern,
+                        replacement: draft.replacement,
+                        isRegex: draft.isRegex,
+                        applyTo: draft.applyTo,
+                        enabled: draft.enabled,
+                        bookId: deviceID.uuidString,
+                        name: draft.name
+                    )
+                    try ReadingRules.editDeviceRules { rules in
+                        rules.replacements.append(rule)
+                    }
+                }
+            case .global:
+                if let server {
+                    var fields: [String: ServiceJSON] = [
+                        "matchType": .string("pattern"),
+                        "pattern": .string(draft.pattern),
+                        "replacement": draft.replacement.map(ServiceJSON.string) ?? .null,
+                        "isRegex": .boolean(draft.isRegex),
+                        "applyTo": .string(draft.applyTo),
+                        "enabled": .boolean(draft.enabled),
+                        "name": draft.name.map(ServiceJSON.string) ?? .null,
+                        "group": draft.group.map(ServiceJSON.string) ?? .null,
+                    ]
+                    if let availability = draft.availability {
+                        fields["availability"] = .string(availability)
+                    }
+                    _ = try await server.editReadingRule(.replacements, method: "POST", fields: fields)
+                } else {
+                    let rule = ReaderReplacementRule(
+                        id: UUID().uuidString,
+                        matchType: "pattern",
+                        pattern: draft.pattern,
+                        replacement: draft.replacement,
+                        isRegex: draft.isRegex,
+                        applyTo: draft.applyTo,
+                        enabled: draft.enabled,
+                        bookId: nil,
+                        name: draft.name,
+                        group: draft.group
+                    )
+                    try ReadingRules.editDeviceRules { rules in
+                        rules.replacements.append(rule)
+                    }
+                }
+            }
+        }
+        if selection != nil {
+            controls.clearSelection()
         }
         try await refreshReplacementRules()
     }
 
     private func deleteBookReplacementRule(_ rule: ReaderReplacementRule) async throws {
-        if isRemote {
-            let server = try connection()
+        if let server = try replacementServer(for: rule) {
             try await server.deleteReplacement(rule.id)
         } else {
             try ReadingRules.editDeviceRules { rules in
@@ -2084,99 +2249,59 @@ struct ReadingScreen: View {
         try await refreshReplacementRules()
     }
 
-    private func saveSelectionReplacement(
-        selection: ReaderAnchor,
-        mode: ReaderSelectionReplacementMode,
-        matchText: String,
-        replacement: String,
-        isRegex: Bool,
-        applyTo: String
-    ) async throws {
-        let replacementValue: String? = replacement.isEmpty ? nil : replacement
-        switch mode {
-        case .point:
-            guard let spineHref = selection.spineHref, !spineHref.isEmpty,
-                  let textOffset = selection.textOffset, textOffset >= 0 else {
-                throw ReaderServiceError.invalidInput
-            }
-            if isRemote {
-                let server = try connection()
-                let bookID = try server.readingScope(publication.content).book
-                let fields: [String: ServiceJSON] = [
-                    "matchType": .string("point"),
-                    "bookId": .string(bookID),
-                    "spineHref": .string(spineHref),
-                    "textOffset": .number(Double(textOffset)),
-                    "originalText": .string(matchText),
-                    "replacement": replacementValue.map(ServiceJSON.string) ?? .null,
-                    "revisionId": .string(publication.content.revisionID),
-                    "enabled": .boolean(true),
-                ]
-                _ = try await server.editReadingRule(.replacements, method: "POST", fields: fields)
-            } else {
-                guard case .device(let deviceID, _) = publication.content else { throw ReaderServiceError.unavailable }
-                let rule = ReaderReplacementRule(
-                    id: UUID().uuidString,
-                    matchType: "point",
-                    pattern: nil,
-                    replacement: replacementValue,
-                    isRegex: false,
-                    applyTo: "content",
-                    enabled: true,
-                    effectiveEnabled: true,
-                    spineHref: spineHref,
-                    textOffset: textOffset,
-                    originalText: matchText,
-                    revisionId: publication.content.revisionID,
-                    bookId: deviceID.uuidString,
-                    locationAvailable: true
-                )
-                try ReadingRules.editDeviceRules { rules in
-                    rules.replacements.append(rule)
-                }
-            }
-        case .book:
-            let rule = ReaderReplacementRule(
-                id: UUID().uuidString,
-                matchType: "pattern",
-                pattern: matchText,
-                replacement: replacementValue,
-                isRegex: isRegex,
-                applyTo: applyTo,
-                enabled: true
-            )
-            try await saveBookReplacementRule(rule, isNew: true)
-            controls.clearSelection()
+    private func loadReplacementMatchCounts() async {
+        let patternRules = currentReplacementRules.filter {
+            $0.matchType == "pattern" && !($0.pattern?.isEmpty ?? true)
+        }
+        let signature = ([publication.content.bookKey, publication.content.revisionID] + patternRules
+            .map { "\($0.id)|\($0.pattern ?? "")|\($0.isRegex)|\($0.applyTo)" }
+            .sorted())
+            .joined(separator: "\n")
+        if signature == replacementCountsKey { return }
+        replacementCounts = [:]
+        replacementCountsKey = nil
+        guard !patternRules.isEmpty else {
+            replacementCountsKey = signature
             return
-        case .global:
-            if let server {
-                let fields: [String: ServiceJSON] = [
-                    "matchType": .string("pattern"),
-                    "pattern": .string(matchText),
-                    "replacement": replacementValue.map(ServiceJSON.string) ?? .null,
-                    "isRegex": .boolean(isRegex),
-                    "applyTo": .string(applyTo),
-                    "enabled": .boolean(true),
-                ]
-                _ = try await server.editReadingRule(.replacements, method: "POST", fields: fields)
-            } else {
-                let rule = ReaderReplacementRule(
-                    id: UUID().uuidString,
-                    matchType: "pattern",
-                    pattern: matchText,
-                    replacement: replacementValue,
-                    isRegex: isRegex,
-                    applyTo: applyTo,
-                    enabled: true,
-                    bookId: nil
-                )
-                try ReadingRules.editDeviceRules { rules in
-                    rules.replacements.append(rule)
+        }
+        let payloads: [[String: Any]] = patternRules.map { rule in
+            [
+                "id": rule.id,
+                "pattern": rule.pattern ?? "",
+                "isRegex": rule.isRegex,
+                "applyTo": rule.applyTo,
+            ]
+        }
+        if isRemote && !publication.usingDownload, let server {
+            do {
+                if let result = try await server.countReplacementMatches(content: publication.content, rules: payloads) {
+                    guard !Task.isCancelled, readerVisible else { return }
+                    if result.complete {
+                        replacementCounts = result.counts
+                        replacementCountsKey = signature
+                    }
+                    return
                 }
+            } catch {
+                // Only a missing endpoint (nil result above) falls back to local scanning;
+                // network/busy/cancellation errors stop here without pulling the book.
+                return
             }
         }
-        controls.clearSelection()
-        try await refreshReplacementRules()
+        let localPayloads: [[String: Any]] = patternRules.map { rule in
+            [
+                "id": rule.id,
+                "matchType": "pattern",
+                "pattern": rule.pattern ?? "",
+                "isRegex": rule.isRegex,
+                "applyTo": rule.applyTo,
+            ]
+        }
+        if let result = await controls.countReplacementMatches(rules: localPayloads),
+           !Task.isCancelled, readerVisible, result.complete {
+            replacementCounts = result.counts
+            replacementCountsKey = signature
+        }
     }
 
     func refreshReplacementRules() async throws {

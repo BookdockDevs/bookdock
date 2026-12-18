@@ -479,6 +479,44 @@ final class ReaderControls: ObservableObject {
         if cancelWork { command("clearSearch", searchGeneration) }
     }
 
+    func jumpToReplacement(href: String, textOffset: Int?, replacement: String?) {
+        guard ready, let view else { return }
+        var args: [String: Any] = ["href": href]
+        args["textOffset"] = textOffset ?? NSNull()
+        args["replacement"] = replacement ?? NSNull()
+        Task { @MainActor in
+            _ = try? await view.callAsyncJavaScript(
+                "return await window.bookdockReader.jumpToReplacement(href, textOffset, replacement)",
+                arguments: args,
+                in: nil,
+                contentWorld: .page
+            )
+        }
+    }
+
+    func countReplacementMatches(rules: [[String: Any]]) async -> BookDockServer.PublicationReplacementCountResult? {
+        guard ready, let view else { return nil }
+        guard let raw = try? await view.callAsyncJavaScript(
+            "return await window.bookdockReader.countReplacements(rules)",
+            arguments: ["rules": rules],
+            in: nil,
+            contentWorld: .page
+        ) as? [String: Any] else {
+            return nil
+        }
+        let complete = (raw["complete"] as? Bool) ?? false
+        let rawCounts = raw["counts"] as? [String: Any] ?? [:]
+        var counts: [String: Int] = [:]
+        for (id, value) in rawCounts {
+            if let intVal = value as? Int {
+                counts[id] = intVal
+            } else if let numVal = value as? NSNumber {
+                counts[id] = numVal.intValue
+            }
+        }
+        return BookDockServer.PublicationReplacementCountResult(counts: counts, complete: complete)
+    }
+
 }
 
 private final class ReaderWKWebView: WKWebView {
@@ -696,7 +734,10 @@ struct PublicationReader: UIViewRepresentable {
                           chineseConversion: coordinator.importDirectory == nil ? controls.chineseConversion : .off,
                           cleanReading: coordinator.importDirectory == nil ? controls.cleanReading : false,
                           active: active,
-                          tocRule: publication.tocRule, replacements: replacementRules ?? publication.replacements,
+                          tocRule: publication.tocRule,
+                          replacements: (replacementRules ?? publication.replacements).filter {
+                              $0.matchType != "point" || $0.locationAvailable != false
+                          },
                           conversionOnly: publication.conversionOnly,
                           wordCountOnly: publication.wordCountOnly,
                           localArchiveSize: localArchiveSize)

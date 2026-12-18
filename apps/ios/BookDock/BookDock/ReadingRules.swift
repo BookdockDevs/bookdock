@@ -52,6 +52,27 @@ struct ReaderReplacementRule: Codable, Equatable, Identifiable, Sendable {
     var name: String? = nil
     var group: String? = nil
     var mine: Bool? = nil
+    var hasOverride: Bool? = nil
+    var availability: String? = nil
+    var createdAt: Int? = nil
+
+    // Only the device reader merges account globals with rules stored on this device.
+    var deviceBookAccount: ServerAccount? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case id, matchType, pattern, replacement, isRegex, applyTo, enabled, effectiveEnabled
+        case spineHref, textOffset, originalText, revisionId, bookId, locationAvailable
+        case name, group, mine, hasOverride, availability, createdAt
+    }
+
+    var isEffectivelyEnabled: Bool {
+        effectiveEnabled ?? enabled
+    }
+
+    func nextOverrideValue(for desired: Bool) -> Bool? {
+        if hasOverride == true && desired == enabled { return nil }
+        return desired
+    }
 }
 
 struct DeviceTxtChapter: Decodable {
@@ -209,8 +230,7 @@ enum ReadingRules {
     static func cachedReplacements(for content: ReadingContent, server: BookDockServer) -> [ReaderReplacementRule] {
         guard let account = server.account, (try? server.readingScope(content)) != nil else { return [] }
         let cache = replacementCache(for: content, account: account)
-        let rules = (try? JSONDecoder().decode([ReaderReplacementRule].self, from: Data(contentsOf: cache))) ?? []
-        return rules.filter { $0.matchType != "point" || $0.locationAvailable != false }
+        return (try? JSONDecoder().decode([ReaderReplacementRule].self, from: Data(contentsOf: cache))) ?? []
     }
 
     static func replacements(for content: ReadingContent, server: BookDockServer?) async -> [ReaderReplacementRule] {
@@ -230,9 +250,7 @@ enum ReadingRules {
                 return cachedReplacements(for: content, server: server)
             } catch { accountRules = [] }
         } else { accountRules = [] }
-        guard case .device = content else {
-            return accountRules.filter { $0.matchType != "point" || $0.locationAvailable != false }
-        }
+        guard case .device = content else { return accountRules }
         return deviceReplacements(for: content, accountRules: accountRules, account: account)
     }
 
@@ -250,13 +268,23 @@ enum ReadingRules {
                 return true
             }
             return rule.bookId?.lowercased() == id.uuidString.lowercased()
-                && (rule.matchType != "point" || rule.revisionId == content.revisionID)
         }
-        let merged = mergedRules(device: local, accountRules: accountRules.filter { $0.matchType == "pattern" && $0.bookId == nil },
+        let globals = accountRules.filter { $0.matchType == "pattern" && $0.bookId == nil }.map { rule in
+            var result = rule
+            result.deviceBookAccount = account
+            return result
+        }
+        let merged = mergedRules(device: local, accountRules: globals,
                                  uploads: device.uploadedReplacements, account: account, id: \.id)
         return orderedRules(merged, resource: .replacements, account: account, id: \.id).map { rule in
             var result = rule
-            if let enabled = overrides[rule.id] { result.effectiveEnabled = enabled }
+            // Older device rules may contain a snapshot of enabled from creation.
+            let isGlobal = rule.matchType == "pattern" && rule.bookId == nil
+            result.effectiveEnabled = isGlobal ? overrides[rule.id] : nil
+            result.hasOverride = isGlobal && result.effectiveEnabled != nil
+            if rule.matchType == "point" && rule.revisionId != content.revisionID {
+                result.locationAvailable = false
+            }
             return result
         }
     }

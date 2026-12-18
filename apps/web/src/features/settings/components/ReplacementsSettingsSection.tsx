@@ -402,7 +402,6 @@ function ReplacementRow({ rule, editing, disabled, toggling = false, editable, s
           {/* Badges stay read-only: the toggle carries on/off, and group is a
               label that never re-sorts. */}
           {rule.availability === 'instance' && <Badge>{_('settings.resourceScopeInstance')}</Badge>}
-          {rule.isRegex && <Badge>{_('settings.replacementsRegex')}</Badge>}
           {rule.group?.trim() && <Badge>{rule.group.trim()}</Badge>}
           <div className="flex shrink-0 items-center gap-1">
             <Toggle

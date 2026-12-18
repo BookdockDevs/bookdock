@@ -682,6 +682,15 @@ struct ReplacementsSettingsView: View {
     @State private var pendingDelete: DisplayRule?
     @State private var errorMessage: String?
 
+    private var existingGroups: [String] {
+        Array(Set(rules.compactMap { $0.rule.group?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }))
+            .sorted { $0.localizedCompare($1) == .orderedAscending }
+    }
+
+    private var canPublishToInstance: Bool {
+        model.server?.accountInfo?.role == "owner"
+    }
+
     var body: some View {
         List {
             if loading && rules.isEmpty {
@@ -696,30 +705,61 @@ struct ReplacementsSettingsView: View {
                 ForEach(rules) { row in
                     let rule = row.rule
                     let isMine = rule.mine != false
+                    let isShared = rule.availability == "instance" || !isMine
+                    let title = trimmedName(for: rule)
+                    let groupName = rule.group?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     HStack(spacing: 12) {
                         Button {
                             guard isMine else { return }
                             editingRule = row
                         } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(displayTitle(for: rule))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    if !isMine {
-                                        Text(bookDockText("实例共享"))
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Color(.tertiarySystemFill), in: Capsule())
+                            VStack(alignment: .leading, spacing: 5) {
+                                if let title {
+                                    HStack(spacing: 6) {
+                                        Text(title)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        if isShared || !groupName.isEmpty {
+                                            HStack(spacing: 5) {
+                                                if isShared {
+                                                    ReplacementRuleBadge(bookDockText("实例共享"))
+                                                }
+                                                if !groupName.isEmpty {
+                                                    ReplacementRuleBadge(groupName)
+                                                }
+                                            }
+                                            .fixedSize()
+                                        }
+                                    }
+                                    ReplacementRuleMatchPreview(
+                                        original: rule.pattern ?? "",
+                                        replacement: rule.replacement,
+                                        effective: rule.enabled,
+                                        monospaced: true,
+                                        prominent: false
+                                    )
+                                } else {
+                                    ReplacementRuleMatchPreview(
+                                        original: rule.pattern ?? "",
+                                        replacement: rule.replacement,
+                                        effective: rule.enabled,
+                                        monospaced: true,
+                                        prominent: true
+                                    )
+                                    if isShared || !groupName.isEmpty {
+                                        HStack(spacing: 5) {
+                                            if isShared {
+                                                ReplacementRuleBadge(bookDockText("实例共享"))
+                                            }
+                                            if !groupName.isEmpty {
+                                                ReplacementRuleBadge(groupName)
+                                            }
+                                        }
                                     }
                                 }
-                                Text(summaryText(for: rule))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
                             }
+                            .opacity(rule.enabled ? 1 : 0.55)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                         }
@@ -802,16 +842,20 @@ struct ReplacementsSettingsView: View {
             ReplacementRuleEditorSheet(
                 initial: nil,
                 bookID: nil,
+                existingGroups: existingGroups,
+                canPublishToInstance: canPublishToInstance,
                 onDismiss: { creatingNew = false },
-                onSave: { draft in try await saveRule(draft, isNew: true, account: model.server?.account) }
+                onSave: { draft in try await saveRule(draft, account: model.server?.account) }
             )
         }
         .sheet(item: $editingRule) { rule in
             ReplacementRuleEditorSheet(
                 initial: rule.rule,
                 bookID: nil,
+                existingGroups: existingGroups,
+                canPublishToInstance: canPublishToInstance && rule.account != nil,
                 onDismiss: { editingRule = nil },
-                onSave: { draft in try await saveRule(draft, isNew: false, account: rule.account) }
+                onSave: { draft in try await saveRule(draft, account: rule.account) }
             )
         }
         .fileImporter(
@@ -865,18 +909,15 @@ struct ReplacementsSettingsView: View {
         .tint(.primary)
     }
 
-    private func displayTitle(for rule: ReaderReplacementRule) -> String {
-        if let name = rule.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
-            return name
+    private func trimmedName(for rule: ReaderReplacementRule) -> String? {
+        guard let name = rule.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+            return nil
         }
-        return rule.pattern ?? ""
+        return name
     }
 
-    private func summaryText(for rule: ReaderReplacementRule) -> String {
-        let from = rule.pattern ?? ""
-        let to = rule.replacement ?? ""
-        let arrow = to.isEmpty ? bookDockText("删除匹配") : "→ \(to)"
-        return "\(from) \(arrow)"
+    private func displayTitle(for rule: ReaderReplacementRule) -> String {
+        trimmedName(for: rule) ?? rule.pattern ?? ""
     }
 
     private func loadRules() async {
@@ -923,10 +964,11 @@ struct ReplacementsSettingsView: View {
         }
     }
 
-    private func saveRule(_ draft: ReaderReplacementRule, isNew: Bool, account: ServerAccount?) async throws {
+    private func saveRule(_ draft: ReplacementRuleDraft, account: ServerAccount?) async throws {
+        let isNew = draft.initial == nil
         if let server = try ruleConnection(model.server, for: account) {
             var fields: [String: ServiceJSON] = [
-                "pattern": .string(draft.pattern ?? ""),
+                "pattern": .string(draft.pattern),
                 "replacement": draft.replacement.map(ServiceJSON.string) ?? .null,
                 "isRegex": .boolean(draft.isRegex),
                 "applyTo": .string(draft.applyTo),
@@ -934,18 +976,43 @@ struct ReplacementsSettingsView: View {
                 "name": draft.name.map(ServiceJSON.string) ?? .null,
                 "group": draft.group.map(ServiceJSON.string) ?? .null,
             ]
+            if let availability = draft.availability {
+                fields["availability"] = .string(availability)
+            }
             if isNew {
                 fields["matchType"] = .string("pattern")
                 _ = try await server.editReadingRule(.replacements, method: "POST", fields: fields)
-            } else {
-                _ = try await server.editReadingRule(.replacements, method: "PUT", path: [draft.id], fields: fields)
+            } else if let id = draft.initial?.id {
+                _ = try await server.editReadingRule(.replacements, method: "PUT", path: [id], fields: fields)
             }
         } else {
+            let saved = ReaderReplacementRule(
+                id: draft.initial?.id ?? UUID().uuidString,
+                matchType: "pattern",
+                pattern: draft.pattern,
+                replacement: draft.replacement,
+                isRegex: draft.isRegex,
+                applyTo: draft.applyTo,
+                enabled: draft.enabled,
+                effectiveEnabled: draft.initial?.effectiveEnabled,
+                spineHref: nil,
+                textOffset: nil,
+                originalText: nil,
+                revisionId: nil,
+                bookId: nil,
+                locationAvailable: nil,
+                name: draft.name,
+                group: draft.group,
+                mine: draft.initial?.mine,
+                hasOverride: draft.initial?.hasOverride,
+                availability: draft.availability ?? draft.initial?.availability,
+                createdAt: draft.initial?.createdAt
+            )
             try ReadingRules.editDeviceRules { device in
                 if isNew {
-                    device.replacements.append(draft)
-                } else if let idx = device.replacements.firstIndex(where: { $0.id == draft.id }) {
-                    device.replacements[idx] = draft
+                    device.replacements.append(saved)
+                } else if let idx = device.replacements.firstIndex(where: { $0.id == saved.id }) {
+                    device.replacements[idx] = saved
                 }
             }
         }
@@ -1033,39 +1100,214 @@ struct ReplacementsSettingsView: View {
     }
 }
 
+enum ReplacementRuleScope: String, CaseIterable, Identifiable {
+    case point, book, global
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .point: return bookDockText("仅此一处")
+        case .book: return bookDockText("本书所有匹配处")
+        case .global: return bookDockText("所有匹配处")
+        }
+    }
+}
+
+struct ReplacementRuleDraft {
+    let initial: ReaderReplacementRule?
+    let scope: ReplacementRuleScope
+    let name: String?
+    let group: String?
+    /// For `.point`: edited `originalText`; for `.book`/`.global`: `pattern`.
+    let pattern: String
+    /// `nil` when empty (means delete matched text).
+    let replacement: String?
+    let isRegex: Bool
+    let applyTo: String
+    let enabled: Bool
+    let availability: String?
+}
+
+struct ReplacementRuleBadge: View {
+    enum Tone {
+        case neutral
+        case emphasis
+        case danger
+    }
+
+    let title: String
+    var tone: Tone = .neutral
+
+    init(_ title: String, tone: Tone = .neutral) {
+        self.title = title
+        self.tone = tone
+    }
+
+    var body: some View {
+        Text(title)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(foregroundColor)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(backgroundColor, in: Capsule())
+    }
+
+    private var foregroundColor: Color {
+        switch tone {
+        case .neutral: return .secondary
+        case .emphasis: return .primary
+        case .danger: return .red
+        }
+    }
+
+    private var backgroundColor: Color {
+        switch tone {
+        case .neutral: return Color(.tertiarySystemFill)
+        case .emphasis: return Color(.secondarySystemFill)
+        case .danger: return Color.red.opacity(0.14)
+        }
+    }
+}
+
+/// Shared visual representation of a replacement rule's match → replacement pair:
+/// empty replacement renders the original with strikethrough (purification/deletion)
+/// instead of a literal "delete" label; non-empty replacement highlights the target pill.
+struct ReplacementRuleMatchPreview: View {
+    let original: String
+    let replacement: String?
+    let effective: Bool
+    var monospaced: Bool = false
+    var prominent: Bool = false
+
+    private var trimmedReplacement: String {
+        replacement?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private var textFont: Font {
+        let base: Font = prominent ? .subheadline.weight(.medium) : .caption
+        return monospaced ? base.monospaced() : base
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(original)
+                .font(textFont)
+                .strikethrough(trimmedReplacement.isEmpty, color: .secondary)
+                .foregroundStyle(trimmedReplacement.isEmpty ? .secondary : .primary)
+                .lineLimit(1)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1.5)
+                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+
+            if !trimmedReplacement.isEmpty {
+                Text("→")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                Text(trimmedReplacement)
+                    .font(textFont.weight(.medium))
+                    .foregroundStyle(effective ? Color.green : Color.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(
+                        effective ? Color.green.opacity(0.14) : Color(.tertiarySystemFill),
+                        in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    )
+            }
+        }
+    }
+}
+
 struct ReplacementRuleEditorSheet: View {
     let initial: ReaderReplacementRule?
     let bookID: String?
+    let selection: ReaderAnchor?
+    let existingGroups: [String]
+    let canPublishToInstance: Bool
     let onDismiss: (() -> Void)?
-    let onSave: (ReaderReplacementRule) async throws -> Void
+    let onSave: (ReplacementRuleDraft) async throws -> Void
 
+    @Environment(\.dismiss) private var dismiss
+    @State private var scope: ReplacementRuleScope
     @State private var name: String
     @State private var group: String
     @State private var pattern: String
     @State private var replacement: String
     @State private var isRegex: Bool
     @State private var applyTo: String
-    @State private var enabled: Bool
+    @State private var availability: String
     @State private var saving = false
     @State private var errorMessage: String?
+
+    private let pointAvailable: Bool
 
     init(
         initial: ReaderReplacementRule?,
         bookID: String?,
+        selection: ReaderAnchor? = nil,
+        existingGroups: [String] = [],
+        canPublishToInstance: Bool = false,
         onDismiss: (() -> Void)? = nil,
-        onSave: @escaping (ReaderReplacementRule) async throws -> Void
+        onSave: @escaping (ReplacementRuleDraft) async throws -> Void
     ) {
         self.initial = initial
         self.bookID = bookID
+        self.selection = selection
+        self.existingGroups = existingGroups
+        self.canPublishToInstance = canPublishToInstance
         self.onDismiss = onDismiss
         self.onSave = onSave
+
+        let selectionText = selection?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let canPoint: Bool
+        if let selection {
+            canPoint = selection.spineHref?.isEmpty == false
+                && (selection.textOffset ?? -1) >= 0
+                && !selectionText.isEmpty
+        } else {
+            canPoint = initial?.matchType == "point"
+        }
+        self.pointAvailable = canPoint
+
+        let defaultScope: ReplacementRuleScope
+        if selection != nil {
+            defaultScope = canPoint ? .point : .book
+        } else if let initial {
+            if initial.matchType == "point" {
+                defaultScope = .point
+            } else {
+                defaultScope = initial.bookId != nil ? .book : .global
+            }
+        } else {
+            defaultScope = bookID != nil ? .book : .global
+        }
+
+        _scope = State(initialValue: defaultScope)
         _name = State(initialValue: initial?.name ?? "")
         _group = State(initialValue: initial?.group ?? "")
-        _pattern = State(initialValue: initial?.pattern ?? initial?.originalText ?? "")
+        _pattern = State(initialValue: !selectionText.isEmpty ? selectionText : (initial?.pattern ?? initial?.originalText ?? ""))
         _replacement = State(initialValue: initial?.replacement ?? "")
         _isRegex = State(initialValue: initial?.isRegex ?? false)
         _applyTo = State(initialValue: initial?.applyTo ?? "content")
-        _enabled = State(initialValue: initial?.enabled ?? true)
+        _availability = State(initialValue: initial?.availability ?? "user")
+    }
+
+    private var showScope: Bool {
+        bookID != nil || selection != nil || initial?.matchType == "point"
+    }
+
+    private var availableScopes: [ReplacementRuleScope] {
+        var scopes: [ReplacementRuleScope] = []
+        if pointAvailable { scopes.append(.point) }
+        if bookID != nil || initial?.bookId != nil { scopes.append(.book) }
+        scopes.append(.global)
+        return scopes
+    }
+
+    private var isPoint: Bool {
+        scope == .point
     }
 
     private var canSave: Bool {
@@ -1075,33 +1317,99 @@ struct ReplacementRuleEditorSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    TextField(bookDockText("规则名称（可选）"), text: $name)
-                    if bookID == nil {
-                        TextField(bookDockText("分组（可选）"), text: $group)
+                if showScope && availableScopes.count > 1 {
+                    Section {
+                        Picker(bookDockText("生效范围"), selection: $scope) {
+                            ForEach(availableScopes) { item in
+                                Text(item.label).tag(item)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .disabled(saving)
+                    } footer: {
+                        if selection != nil && !pointAvailable {
+                            Text(bookDockText("当前选区无法精确定位，已切换为本书匹配"))
+                        }
                     }
                 }
 
-                Section(bookDockText("匹配与替换")) {
-                    TextField(bookDockText("查找内容"), text: $pattern)
-                        .font(.system(.subheadline, design: isRegex ? .monospaced : .default))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField(bookDockText("替换为（留空表示删除）"), text: $replacement)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Toggle(bookDockText("使用正则表达式"), isOn: $isRegex)
-                        .tint(nil as Color?)
-                    Picker(bookDockText("作用范围"), selection: $applyTo) {
-                        Text(bookDockText("正文")).tag("content")
-                        Text(bookDockText("标题")).tag("title")
-                        Text(bookDockText("正文和标题")).tag("both")
+                if !isPoint {
+                    Section {
+                        TextField(bookDockText("规则名称（可选）"), text: $name)
+                        if scope == .global {
+                            HStack(spacing: 8) {
+                                TextField(bookDockText("分组（可选）"), text: $group)
+                                if !existingGroups.isEmpty {
+                                    Menu {
+                                        ForEach(existingGroups, id: \.self) { existing in
+                                            Button(existing) {
+                                                group = existing
+                                            }
+                                        }
+                                    } label: {
+                                        Image(systemName: "chevron.up.chevron.down")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .accessibilityLabel(bookDockText("选择已有分组"))
+                                }
+                            }
+                        }
                     }
                 }
 
                 Section {
-                    Toggle(bookDockText("启用规则"), isOn: $enabled)
-                        .tint(nil as Color?)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(bookDockText("匹配内容"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField(
+                            isPoint
+                                ? bookDockText("匹配内容")
+                                : (isRegex ? bookDockText("输入正则表达式") : bookDockText("匹配内容")),
+                            text: $pattern,
+                            axis: .vertical
+                        )
+                        .lineLimit(2...5)
+                        .font(.system(.subheadline, design: (!isPoint && isRegex) ? .monospaced : .default))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .disabled(saving)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(bookDockText("替换为"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField(bookDockText("留空即删除匹配内容"), text: $replacement, axis: .vertical)
+                            .lineLimit(2...5)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .disabled(saving)
+                    }
+
+                    if !isPoint {
+                        Toggle(bookDockText("正则表达式"), isOn: $isRegex)
+                            .tint(nil as Color?)
+                            .disabled(saving)
+                        Picker(bookDockText("匹配范围"), selection: $applyTo) {
+                            Text(bookDockText("正文")).tag("content")
+                            Text(bookDockText("标题")).tag("title")
+                            Text(bookDockText("正文和标题")).tag("both")
+                        }
+                        .disabled(saving)
+                    }
+                }
+
+                if scope == .global && canPublishToInstance {
+                    Section(bookDockText("共享范围")) {
+                        Picker(bookDockText("共享范围"), selection: $availability) {
+                            Text(bookDockText("仅自己")).tag("user")
+                            Text(bookDockText("实例共享")).tag("instance")
+                        }
+                        .pickerStyle(.segmented)
+                        .disabled(saving)
+                    }
                 }
 
                 if let errorMessage {
@@ -1116,7 +1424,7 @@ struct ReplacementRuleEditorSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(bookDockText("取消")) { onDismiss?() }
+                    Button(bookDockText("取消")) { closeSheet() }
                         .disabled(saving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -1128,13 +1436,21 @@ struct ReplacementRuleEditorSheet: View {
         .tint(.primary)
     }
 
+    private func closeSheet() {
+        if let onDismiss {
+            onDismiss()
+        } else {
+            dismiss()
+        }
+    }
+
     private func save() {
         let trimmedPattern = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPattern.isEmpty else {
-            errorMessage = bookDockText("请输入查找内容")
+            errorMessage = bookDockText("匹配内容不能为空")
             return
         }
-        if isRegex {
+        if !isPoint && isRegex {
             do {
                 _ = try NSRegularExpression(pattern: trimmedPattern)
             } catch {
@@ -1144,31 +1460,25 @@ struct ReplacementRuleEditorSheet: View {
         }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedGroup = group.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rule = ReaderReplacementRule(
-            id: initial?.id ?? UUID().uuidString,
-            matchType: initial?.matchType ?? "pattern",
+        let draft = ReplacementRuleDraft(
+            initial: initial,
+            scope: scope,
+            name: isPoint ? nil : (trimmedName.isEmpty ? nil : trimmedName),
+            group: scope == .global ? (trimmedGroup.isEmpty ? nil : trimmedGroup) : nil,
             pattern: trimmedPattern,
             replacement: replacement.isEmpty ? nil : replacement,
-            isRegex: isRegex,
-            applyTo: applyTo,
-            enabled: enabled,
-            effectiveEnabled: initial?.effectiveEnabled,
-            spineHref: initial?.spineHref,
-            textOffset: initial?.textOffset,
-            originalText: initial?.originalText,
-            revisionId: initial?.revisionId,
-            bookId: initial?.bookId ?? bookID,
-            locationAvailable: initial?.locationAvailable,
-            name: trimmedName.isEmpty ? nil : trimmedName,
-            group: trimmedGroup.isEmpty ? nil : trimmedGroup
+            isRegex: isPoint ? false : isRegex,
+            applyTo: isPoint ? "content" : applyTo,
+            enabled: initial?.enabled ?? true,
+            availability: (scope == .global && canPublishToInstance) ? availability : nil
         )
         saving = true
         errorMessage = nil
         Task { @MainActor in
             defer { saving = false }
             do {
-                try await onSave(rule)
-                onDismiss?()
+                try await onSave(draft)
+                closeSheet()
             } catch {
                 errorMessage = BookDockServer.userFacingMessage(for: error)
             }
@@ -1186,10 +1496,27 @@ struct ReplacementRuleEditorSheet: View {
     )
 }
 
-#Preview("Replacement Rule Editor") {
+#Preview("Replacement Rule Editor · Global") {
     ReplacementRuleEditorSheet(
         initial: nil,
         bookID: nil,
+        existingGroups: ["标点修复", "人名统一"],
+        canPublishToInstance: true,
+        onSave: { _ in }
+    )
+}
+
+#Preview("Replacement Rule Editor · Point Selection") {
+    ReplacementRuleEditorSheet(
+        initial: nil,
+        bookID: "book-1",
+        selection: ReaderAnchor(
+            cfi: "epubcfi(/6/2!/4/2/1:0)",
+            text: "科学边介",
+            chapter: "第一章",
+            spineHref: "chapter1.xhtml",
+            textOffset: 42
+        ),
         onSave: { _ in }
     )
 }
