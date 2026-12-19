@@ -1,38 +1,218 @@
+import CryptoKit
+import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
-enum ReaderThemeResourceScope: String, CaseIterable, Identifiable {
-    case device
-    case account
+struct ReaderImagePicker: View {
+    let scope: ReaderThemeResourceScope
+    var wallpaper: ReaderImageRef? = nil
+    var imageData: (String) async throws -> Data = { _ in throw PublicationError.invalid }
+    var onRemove: (() -> Void)? = nil
+    let onPick: (ReaderImageRef) -> Void
+    @State private var photo: PhotosPickerItem?
+    @State private var showingPhotos = false
+    @State private var files = false
+    @State private var failure: String?
 
-    var id: String { rawValue }
+    var body: some View {
+        Menu {
+            Button {
+                photo = nil
+                showingPhotos = true
+            } label: { Label(bookDockText("照片"), systemImage: "photo") }
+            Button { files = true } label: { Label(bookDockText("文件"), systemImage: "folder") }
+            if wallpaper != nil, let onRemove {
+                Divider()
+                Button(role: .destructive) {
+                    photo = nil
+                    failure = nil
+                    onRemove()
+                } label: { Label(bookDockText("移除壁纸"), systemImage: "trash") }
+            }
+        } label: {
+            if let wallpaper {
+                HStack(spacing: 10) {
+                    ReaderWallpaper(id: wallpaper.id, data: wallpaper.data, load: imageData, maxPixelSize: 120)
+                        .frame(width: 40, height: 40)
+                        .background(Color(.secondarySystemGroupedBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .accessibilityHidden(true)
+                    Text(wallpaper.name).lineLimit(1).foregroundStyle(.primary)
+                    Spacer(minLength: 8)
+                    Label(bookDockText("更换壁纸"), systemImage: "arrow.left.arrow.right")
+                        .labelStyle(.iconOnly)
+                }
+                .contentShape(Rectangle())
+            } else {
+                Label(bookDockText("选择图片"), systemImage: "photo.badge.plus")
+            }
+        }
+        .photosPicker(isPresented: $showingPhotos, selection: $photo, matching: .images)
+        .fileImporter(isPresented: $files, allowedContentTypes: [.image]) { result in
+            Task {
+                do {
+                    let url = try result.get()
+                    let image = try await Task.detached {
+                        let access = url.startAccessingSecurityScopedResource()
+                        defer { if access { url.stopAccessingSecurityScopedResource() } }
+                        guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) <= 20 * 1024 * 1024 else { throw PublicationError.size }
+                        return try ReaderImageRef.prepare(Data(contentsOf: url), name: url.lastPathComponent)
+                    }.value
+                    accept(image)
+                } catch { failure = error.localizedDescription }
+            }
+        }
+        .task(id: photo) {
+            guard let photo else { return }
+            do {
+                guard let bytes = try await photo.loadTransferable(type: Data.self) else { throw PublicationError.invalid }
+                let image = try await Task.detached { try ReaderImageRef.prepare(bytes, name: "photo") }.value
+                if !Task.isCancelled { accept(image) }
+            } catch { if !Task.isCancelled { failure = error.localizedDescription } }
+        }
+        if let failure { Text(failure).font(.footnote).foregroundStyle(.red) }
+    }
 
-    var label: String {
-        switch self {
-        case .device: return bookDockText("本机")
-        case .account: return bookDockText("账号")
+    private func accept(_ image: ReaderImageRef) {
+        failure = nil
+        onPick(ReaderImageRef(id: scope == .device ? "device-" + image.id : UUID().uuidString.lowercased(), name: image.name, data: image.data))
+    }
+}
+
+struct ReaderImageRef: Identifiable, Sendable {
+    nonisolated static func prepare(_ data: Data, name: String) throws -> Self {
+        guard data.count <= 20 * 1024 * 1024 else { throw PublicationError.size }
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = info[kCGImagePropertyPixelWidth] as? Int, let height = info[kCGImagePropertyPixelHeight] as? Int,
+              max(width, height) <= 8192, let identifier = CGImageSourceGetType(source),
+              let type = UTType(identifier as String), type.conforms(to: .image) else { throw PublicationError.invalid }
+        var bytes = data
+        var suffix = type.preferredFilenameExtension ?? "jpg"
+        if ![UTType.jpeg, .png, .webP].contains(type) {
+            guard let image = UIImage(data: data), let jpeg = image.jpegData(compressionQuality: 0.9),
+                  jpeg.count <= 20 * 1024 * 1024 else { throw PublicationError.invalid }
+            bytes = jpeg
+            suffix = "jpg"
+        }
+        let base = String((name as NSString).deletingPathExtension.prefix(80))
+        let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        return Self(id: hash, name: base + "." + suffix, data: bytes)
+    }
+
+    let id: String
+    let name: String
+    var data: Data? = nil
+
+    nonisolated init(id: String, name: String, data: Data? = nil) {
+        self.id = id
+        self.name = name
+        self.data = data
+    }
+
+    init?(_ fields: [String: String]) {
+        guard let id = fields["id"] else { return nil }
+        self.init(id: id, name: fields["name"] ?? id)
+    }
+}
+
+enum ReaderThemeResourceScope: String, CaseIterable {
+    case device, account, instance
+}
+
+extension EnvironmentValues {
+    @Entry var canPublishReaderResources = false
+}
+
+struct ThemeAvailability: View {
+    @Environment(\.canPublishReaderResources) private var owner
+    @Binding var scope: ReaderThemeResourceScope
+    let builtin: Bool
+    var inSection = false
+    var withDivider = false
+
+    var body: some View {
+        // Never expose instance sharing for local-only (.device) resources.
+        if owner && !builtin && scope != .device {
+            let toggle = ResourceSharingToggle(isShared: Binding(
+                get: { scope == .instance },
+                set: { scope = $0 ? .instance : .account }
+            ))
+            if inSection {
+                Section {
+                    toggle
+                } footer: {
+                    Text(bookDockText("开启后，当前服务器的所有成员均可使用。"))
+                }
+            } else {
+                VStack(spacing: 0) {
+                    if withDivider { Divider() }
+                    toggle
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                }
+            }
         }
     }
 }
 
+struct ReaderResourceKey: Hashable {
+    let kind: String
+    let id: String
+    let scope: ReaderThemeResourceScope
+}
+
+struct ReaderThemeSelectionIndex {
+    private var sources: [String: [String: ReaderThemeResourceScope]] = [:]
+
+    init(device: String?, account: String?, ownedInstance: String?) {
+        for (scope, raw) in [(ReaderThemeResourceScope.instance, ownedInstance), (.account, account), (.device, device)] {
+            guard let raw, let library = try? ReadingResources.themeLibraryObject(raw) else { continue }
+            for kind in ["themes", "palettes", "css", "highlights"] {
+                for item in library[kind] as? [[String: Any]] ?? [] {
+                    guard let id = item["id"] as? String else { continue }
+                    if (kind == "themes" || kind == "palettes") && ReaderThemeLibraryHelper.builtInPaletteIDs.contains(id) { continue }
+                    sources[kind, default: [:]][id] = scope
+                }
+            }
+        }
+    }
+
+    func editableScope(_ kind: String, _ id: String) -> ReaderThemeResourceScope? {
+        sources[kind]?[id]
+    }
+
+    func key(_ kind: String, _ id: String) -> ReaderResourceKey? {
+        sources[kind]?[id].map { ReaderResourceKey(kind: kind, id: id, scope: $0) }
+    }
+}
+
 struct ReaderPaletteDraft: Identifiable {
-    let id: String?
+    var id: String?
     var name: String
     var backgroundHex: String
     var foregroundHex: String
     var accentHex: String
     var scope: ReaderThemeResourceScope
+    var outsideHex: String? = nil
+    var wallpaper: ReaderImageRef? = nil
+    var opacity: Double? = nil
+    var blur: Double? = nil
 
-    var previewID: String { id ?? "new" }
+    var newID = UUID().uuidString.lowercased()
+    var resourceID: String { id ?? newID }
 }
 
 struct ReaderCssCardDraft: Identifiable {
-    let id: String?
+    var id: String?
     var name: String
+    var assets: [ReaderImageRef] = []
     var contentCss: String
     var scope: ReaderThemeResourceScope
 
-    var previewID: String { id ?? "new" }
+    var newID = UUID().uuidString.lowercased()
+    var resourceID: String { id ?? newID }
 }
 
 enum ReaderThemeLibraryHelper {
@@ -66,109 +246,8 @@ enum ReaderThemeLibraryHelper {
         )
     }
 
-    static func smartPalette(forBackgroundHex backgroundHex: String) -> (foregroundHex: String, accentHex: String) {
-        guard let rgb = parseHexRGB(backgroundHex) else {
-            return ("#1C1917", "#57534E")
-        }
-        let dark = isDark(rgb)
-        let hsl = rgbToHsl(rgb)
-
-        if dark {
-            let fg = mixRGB(parseHexRGB("#E4E4E7")!, rgb, weight: 0.1)
-            let accent: String
-            if hsl.s > 0.15 {
-                accent = hslToHex(h: (hsl.h + 30).truncatingRemainder(dividingBy: 360), s: min(0.7, hsl.s * 1.5 + 0.2), l: 0.65)
-            } else {
-                accent = "#9CA3AF"
-            }
-            return (toHex(fg), accent)
-        } else {
-            let fg = mixRGB(parseHexRGB("#18181B")!, rgb, weight: 0.15)
-            let accent: String
-            if hsl.s > 0.08 {
-                if hsl.h >= 20 && hsl.h < 65 {
-                    accent = "#8A7A5F"
-                } else if hsl.h >= 65 && hsl.h < 170 {
-                    accent = "#4A7A5F"
-                } else {
-                    accent = hslToHex(h: hsl.h, s: min(0.6, hsl.s + 0.2), l: 0.42)
-                }
-            } else {
-                accent = "#57534E"
-            }
-            return (toHex(fg), accent)
-        }
-    }
-
-    private static func parseHexRGB(_ hex: String) -> (r: Double, g: Double, b: Double)? {
-        let trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count == 7, trimmed.first == "#",
-              let value = UInt32(trimmed.dropFirst(), radix: 16) else { return nil }
-        return (
-            Double((value >> 16) & 255),
-            Double((value >> 8) & 255),
-            Double(value & 255)
-        )
-    }
-
-    private static func toHex(_ rgb: (r: Double, g: Double, b: Double)) -> String {
-        let clamp = { (v: Double) -> Int in min(255, max(0, Int(v.rounded()))) }
-        return String(format: "#%02X%02X%02X", clamp(rgb.r), clamp(rgb.g), clamp(rgb.b))
-    }
-
-    private static func mixRGB(_ a: (r: Double, g: Double, b: Double), _ b: (r: Double, g: Double, b: Double), weight: Double) -> (r: Double, g: Double, b: Double) {
-        let w = min(1, max(0, weight))
-        return (a.r + (b.r - a.r) * w, a.g + (b.g - a.g) * w, a.b + (b.b - a.b) * w)
-    }
-
-    private static func isDark(_ rgb: (r: Double, g: Double, b: Double)) -> Bool {
-        let linear = { (channel: Double) -> Double in
-            let s = channel / 255.0
-            return s <= 0.03928 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4)
-        }
-        let luminance = 0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
-        return luminance < 0.5
-    }
-
-    private static func rgbToHsl(_ rgb: (r: Double, g: Double, b: Double)) -> (h: Double, s: Double, l: Double) {
-        let r = rgb.r / 255.0
-        let g = rgb.g / 255.0
-        let b = rgb.b / 255.0
-        let maxC = max(r, g, b)
-        let minC = min(r, g, b)
-        let l = (maxC + minC) / 2.0
-        guard maxC != minC else { return (0, 0, l) }
-        let d = maxC - minC
-        let s = l > 0.5 ? d / (2.0 - maxC - minC) : d / (maxC + minC)
-        let h: Double
-        if maxC == r {
-            h = (g - b) / d + (g < b ? 6.0 : 0.0)
-        } else if maxC == g {
-            h = (b - r) / d + 2.0
-        } else {
-            h = (r - g) / d + 4.0
-        }
-        return (h * 60.0, s, l)
-    }
-
-    private static func hslToHex(h: Double, s: Double, l: Double) -> String {
-        let hue = ((h.truncatingRemainder(dividingBy: 360.0) + 360.0).truncatingRemainder(dividingBy: 360.0)) / 60.0
-        let c = (1.0 - abs(2.0 * l - 1.0)) * s
-        let x = c * (1.0 - abs(hue.truncatingRemainder(dividingBy: 2.0) - 1.0))
-        let m = l - c / 2.0
-        let rgb: (Double, Double, Double)
-        if hue < 1 { rgb = (c, x, 0) }
-        else if hue < 2 { rgb = (x, c, 0) }
-        else if hue < 3 { rgb = (0, c, x) }
-        else if hue < 4 { rgb = (0, x, c) }
-        else if hue < 5 { rgb = (x, 0, c) }
-        else { rgb = (c, 0, x) }
-        return toHex(((rgb.0 + m) * 255.0, (rgb.1 + m) * 255.0, (rgb.2 + m) * 255.0))
-    }
-
     static func findPalette(id: String, in raw: String?) -> ReaderPaletteDraft? {
-        guard !builtInPaletteIDs.contains(id),
-              let object = try? ReadingResources.themeLibraryObject(raw),
+        guard let object = try? ReadingResources.themeLibraryObject(raw),
               let palettes = object["palettes"] as? [[String: Any]],
               let item = palettes.first(where: { $0["id"] as? String == id }),
               let name = item["name"] as? String else {
@@ -176,6 +255,7 @@ enum ReaderThemeLibraryHelper {
         }
         let colors = item["colors"] as? [String: Any]
         let bg = (colors?["pageBg"] as? String) ?? (colors?["bg"] as? String) ?? "#F4F4F4"
+        let outside = colors?["outsideBg"] as? String ?? colors?["bg"] as? String
         let fg = (colors?["fg"] as? String) ?? "#1C1917"
         let accent = (colors?["primary"] as? String) ?? (colors?["accent"] as? String) ?? "#57534E"
         return ReaderPaletteDraft(
@@ -184,7 +264,11 @@ enum ReaderThemeLibraryHelper {
             backgroundHex: bg,
             foregroundHex: fg,
             accentHex: accent,
-            scope: .device
+            scope: .device,
+            outsideHex: outside?.caseInsensitiveCompare(bg) == .orderedSame ? nil : outside,
+            wallpaper: (item["wallpaperAssetId"] as? String).map { ReaderImageRef(id: $0, name: item["wallpaperFileName"] as? String ?? $0) },
+            opacity: item["wallpaperOpacity"] as? Double,
+            blur: item["wallpaperBlur"] as? Double
         )
     }
 
@@ -198,6 +282,7 @@ enum ReaderThemeLibraryHelper {
         return ReaderCssCardDraft(
             id: id,
             name: name,
+            assets: (item["assets"] as? [[String: String]] ?? []).compactMap(ReaderImageRef.init),
             contentCss: item["contentCss"] as? String ?? "",
             scope: .device
         )
@@ -209,84 +294,142 @@ enum ReaderThemeLibraryHelper {
         deviceRaw: String?,
         accountRaw: String?
     ) -> ReaderThemeResourceScope? {
-        if kind == "palettes", builtInPaletteIDs.contains(id) {
-            return nil
-        }
-        if let accountObject = try? ReadingResources.themeLibraryObject(accountRaw),
-           let list = accountObject[kind] as? [[String: Any]],
-           list.contains(where: { $0["id"] as? String == id }) {
-            return .account
-        }
-        if let deviceObject = try? ReadingResources.themeLibraryObject(deviceRaw),
-           let list = deviceObject[kind] as? [[String: Any]],
-           list.contains(where: { $0["id"] as? String == id }) {
-            return .device
+        if (kind == "palettes" || kind == "themes") && builtInPaletteIDs.contains(id) { return nil }
+        for (scope, raw) in [(ReaderThemeResourceScope.device, deviceRaw), (.account, accountRaw)] {
+            if let library = try? ReadingResources.themeLibraryObject(raw),
+               let list = library[kind] as? [[String: Any]], list.contains(where: { $0["id"] as? String == id }) {
+                return scope
+            }
         }
         return nil
     }
 
-    static func upsertPalette(_ draft: ReaderPaletteDraft, in library: inout [String: Any]) {
-        let id = draft.id ?? ("palette-" + UUID().uuidString.lowercased())
-        let trimmedName = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let entry: [String: Any] = [
-            "id": id,
-            "name": trimmedName,
-            "colors": [
-                "bg": draft.backgroundHex,
-                "pageBg": draft.backgroundHex,
-                "fg": draft.foregroundHex,
-                "primary": draft.accentHex,
-            ],
-        ]
-        var list = library["palettes"] as? [[String: Any]] ?? []
-        if let index = list.firstIndex(where: { $0["id"] as? String == id }) {
-            list[index] = entry
+    static func upsert(_ kind: String, id: String?, newID: String, fields: [String: Any], in library: inout [String: Any]) throws {
+        var list = library[kind] as? [[String: Any]] ?? []
+        if let id, let index = list.firstIndex(where: { $0["id"] as? String == id }) {
+            if kind == "highlights" {
+                for key in ["style", "groups"] { list[index].removeValue(forKey: key) }
+            }
+            list[index].merge(fields) { _, value in value }
+            if kind == "palettes", fields["wallpaperAssetId"] == nil {
+                for key in ["wallpaperAssetId", "wallpaperFileName", "wallpaperOpacity", "wallpaperBlur"] {
+                    list[index].removeValue(forKey: key)
+                }
+            }
         } else {
+            if let id, !(["themes", "palettes"].contains(kind) && builtInPaletteIDs.contains(id)) {
+                throw ServerError.status(409)
+            }
+            let newID = id ?? newID
+            var entry = fields
+            guard !list.contains(where: { $0["id"] as? String == newID }) else { throw ServerError.status(409) }
+            entry["id"] = newID
             list.append(entry)
         }
-        library["palettes"] = list
+        library[kind] = list
     }
 
-    static func upsertCssCard(_ draft: ReaderCssCardDraft, in library: inout [String: Any]) {
-        let id = draft.id ?? ("css-" + UUID().uuidString.lowercased())
-        let trimmedName = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let entry: [String: Any] = [
-            "id": id,
-            "name": trimmedName,
-            "contentCss": draft.contentCss,
-            "uiCss": "",
-            "assets": [[String: Any]](),
+    static func upsertPalette(_ draft: ReaderPaletteDraft, in library: inout [String: Any]) throws {
+        let outside = draft.outsideHex ?? draft.backgroundHex
+        var entry: [String: Any] = [
+            "name": draft.name,
+            "colors": ["bg": outside, "outsideBg": outside, "pageBg": draft.backgroundHex,
+                       "fg": draft.foregroundHex, "primary": draft.accentHex],
         ]
-        var list = library["css"] as? [[String: Any]] ?? []
-        if let index = list.firstIndex(where: { $0["id"] as? String == id }) {
-            list[index] = entry
-        } else {
-            list.append(entry)
+        if let wallpaper = draft.wallpaper {
+            entry["wallpaperAssetId"] = wallpaper.id
+            entry["wallpaperFileName"] = wallpaper.name
+            entry["wallpaperOpacity"] = draft.opacity
+            entry["wallpaperBlur"] = draft.blur
         }
-        library["css"] = list
+        try upsert("palettes", id: draft.id, newID: draft.newID, fields: entry, in: &library)
     }
 
-    static func removeCard(kind: String, id: String, from library: inout [String: Any]) {
-        let list = library[kind] as? [[String: Any]] ?? []
-        library[kind] = list.filter { $0["id"] as? String != id }
+    static func upsertCssCard(_ draft: ReaderCssCardDraft, in library: inout [String: Any]) throws {
+        try upsert("css", id: draft.id, newID: draft.newID, fields: [
+            "name": draft.name, "contentCss": draft.contentCss, "uiCss": "",
+            "assets": draft.assets.map { ["id": $0.id, "name": $0.name] },
+        ], in: &library)
+    }
 
+    @discardableResult
+    static func removeCards(_ keys: Set<ReaderResourceKey>, from library: inout [String: Any]) -> (affected: Int, removed: Int) {
+        let ids = Dictionary(grouping: keys, by: \.kind).mapValues { Set($0.map(\.id)) }
+        for (kind, selected) in ids {
+            let items = library[kind] as? [[String: Any]] ?? []
+            library[kind] = items.filter { !selected.contains($0["id"] as? String ?? "") }
+        }
         let themes = library["themes"] as? [[String: Any]] ?? []
+        var affected = 0
+        var removed = 0
         library["themes"] = themes.compactMap { theme -> [String: Any]? in
             guard var cards = theme["cards"] as? [String: Any] else { return theme }
-            if kind == "palettes", cards["paletteId"] as? String == id {
+            var changed = false
+            if let id = cards["paletteId"] as? String, ids["palettes"]?.contains(id) == true {
                 cards.removeValue(forKey: "paletteId")
-            } else if kind == "css", cards["cssId"] as? String == id {
-                cards["cssId"] = NSNull()
-            } else if kind == "highlights", let ids = cards["highlightIds"] as? [String] {
-                cards["highlightIds"] = ids.filter { $0 != id }
+                changed = true
             }
-            let hasPalette = cards["paletteId"] is String
-            let hasCss = cards["cssId"] is String
-            let hasHighlights = (cards["highlightIds"] as? [String])?.isEmpty == false
-            guard hasPalette || hasCss || hasHighlights else { return nil }
+            if let id = cards["cssId"] as? String, ids["css"]?.contains(id) == true {
+                cards["cssId"] = NSNull()
+                changed = true
+            }
+            if let highlights = cards["highlightIds"] as? [String], let deleted = ids["highlights"],
+               !deleted.isDisjoint(with: highlights) {
+                cards["highlightIds"] = highlights.filter { !deleted.contains($0) }
+                changed = true
+            }
+            guard changed else { return theme }
+            affected += 1
+            guard cards["paletteId"] is String || cards["cssId"] is String ||
+                    (cards["highlightIds"] as? [String])?.isEmpty == false else {
+                removed += 1
+                return nil
+            }
             var updated = theme
             updated["cards"] = cards
             return updated
+        }
+        return (affected, removed)
+    }
+}
+
+struct ReaderWallpaper: View {
+    let id: String
+    var data: Data? = nil
+    let load: (String) async throws -> Data
+    var maxPixelSize = 320
+    @State private var image: UIImage?
+    @State private var missing = false
+
+    var body: some View {
+        GeometryReader { proxy in
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+                    .frame(width: proxy.size.width, height: proxy.size.height).clipped()
+            } else if missing {
+                Image(systemName: "photo.badge.exclamationmark").accessibilityLabel(bookDockText("图片不可用"))
+            }
+        }
+        .task(id: id) {
+            missing = false
+            image = nil
+            let bytes: Data?
+            if let data { bytes = data } else { bytes = try? await load(id) }
+            guard !Task.isCancelled else { return }
+            let size = maxPixelSize
+            let thumbnail = await Task.detached(priority: .utility) { () -> CGImage? in
+                guard let bytes, let source = CGImageSourceCreateWithData(bytes as CFData, nil) else { return nil }
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: size,
+                    kCGImageSourceShouldCacheImmediately: true,
+                ]
+                return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            }.value
+            guard !Task.isCancelled else { return }
+            image = thumbnail.map { UIImage(cgImage: $0) }
+            missing = image == nil
         }
     }
 }
@@ -296,7 +439,13 @@ struct ReaderPaletteEditorSheet: View {
     let onSave: (ReaderPaletteDraft) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.startReaderTrial) private var startTrial
+    @State private var scope: ReaderThemeResourceScope
     @State private var name: String
+    @State private var wallpaper: ReaderImageRef?
+    @State private var opacity: Double
+    @State private var blur: Double
+    var imageData: (String) async throws -> Data = { _ in throw PublicationError.invalid }
     @State private var backgroundColor: Color
     @State private var foregroundColor: Color
     @State private var accentColorValue: Color
@@ -305,11 +454,17 @@ struct ReaderPaletteEditorSheet: View {
 
     init(
         initial: ReaderPaletteDraft,
+        imageData: @escaping (String) async throws -> Data = { _ in throw PublicationError.invalid },
         onSave: @escaping (ReaderPaletteDraft) async throws -> Void
     ) {
         self.initial = initial
         self.onSave = onSave
+        _scope = State(initialValue: initial.scope)
         _name = State(initialValue: initial.name)
+        self.imageData = imageData
+        _wallpaper = State(initialValue: initial.wallpaper)
+        _opacity = State(initialValue: initial.opacity ?? 1)
+        _blur = State(initialValue: initial.blur ?? 0)
         _backgroundColor = State(initialValue: ReaderThemeLibraryHelper.color(fromHex: initial.backgroundHex) ?? ReaderAppearance.Palette.paper.swatchColor)
         _foregroundColor = State(initialValue: ReaderThemeLibraryHelper.color(fromHex: initial.foregroundHex) ?? ReaderAppearance.Palette.paper.inkColor)
         _accentColorValue = State(initialValue: ReaderThemeLibraryHelper.color(fromHex: initial.accentHex) ?? .secondary)
@@ -317,18 +472,6 @@ struct ReaderPaletteEditorSheet: View {
 
     private var canSave: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !saving
-    }
-
-    private var smartPaletteMatch: (foregroundHex: String, accentHex: String) {
-        let bgHex = ReaderThemeLibraryHelper.hexString(from: backgroundColor)
-        return ReaderThemeLibraryHelper.smartPalette(forBackgroundHex: bgHex)
-    }
-
-    private var matchesSmartPalette: Bool {
-        let currentFg = ReaderThemeLibraryHelper.hexString(from: foregroundColor).uppercased()
-        let currentAccent = ReaderThemeLibraryHelper.hexString(from: accentColorValue).uppercased()
-        return currentFg == smartPaletteMatch.foregroundHex.uppercased()
-            && currentAccent == smartPaletteMatch.accentHex.uppercased()
     }
 
     var body: some View {
@@ -352,12 +495,20 @@ struct ReaderPaletteEditorSheet: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(16)
-                    .background(backgroundColor, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .background {
+                        backgroundColor.overlay {
+                            if let wallpaper {
+                                ReaderWallpaper(id: wallpaper.id, data: wallpaper.data, load: imageData, maxPixelSize: 1200)
+                                    .opacity(opacity).blur(radius: blur)
+                            }
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
                     .overlay(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
                     )
-                    .listRowBackground(Color.clear)
+                    .listRowBackground(backgroundColor)
                     .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 }
 
@@ -380,10 +531,21 @@ struct ReaderPaletteEditorSheet: View {
                                 .font(.caption.weight(.medium))
                                 .textCase(nil)
                         }
-                        .foregroundStyle(matchesSmartPalette ? Color.secondary : Color.accentColor)
-                        .disabled(matchesSmartPalette)
                     }
                 }
+
+                Section(bookDockText("壁纸")) {
+                    ReaderImagePicker(scope: scope, wallpaper: wallpaper, imageData: imageData, onRemove: {
+                        wallpaper = nil
+                    }) { wallpaper = $0 }
+                    if wallpaper != nil {
+                        wallpaperSlider(bookDockText("不透明度"), value: $opacity, in: 0.1...1, step: 0.01,
+                                        display: opacity.formatted(.percent.precision(.fractionLength(0))))
+                        wallpaperSlider(bookDockText("模糊"), value: $blur, in: 0...20, step: 1, display: String(Int(blur)))
+                    }
+                }
+
+                ThemeAvailability(scope: $scope, builtin: ReaderThemeLibraryHelper.builtInPaletteIDs.contains(initial.id ?? ""), inSection: true)
 
                 if let errorMessage {
                     Section {
@@ -402,6 +564,11 @@ struct ReaderPaletteEditorSheet: View {
                     }
                     .disabled(saving)
                 }
+                ToolbarItem(placement: .primaryAction) {
+                    if startTrial != nil {
+                        Button(bookDockText("试用")) { save(trial: true) }.disabled(saving)
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(bookDockText("保存")) {
                         save()
@@ -414,25 +581,42 @@ struct ReaderPaletteEditorSheet: View {
         .presentationDragIndicator(.visible)
     }
 
-    private func applySmartPalette() {
-        let smart = smartPaletteMatch
-        if let fg = ReaderThemeLibraryHelper.color(fromHex: smart.foregroundHex) {
-            foregroundColor = fg
+    private func wallpaperSlider(
+        _ title: String, value: Binding<Double>, in range: ClosedRange<Double>, step: Double, display: String
+    ) -> some View {
+        VStack(spacing: 4) {
+            LabeledContent(title, value: display)
+                .accessibilityHidden(true)
+            Slider(value: value, in: range, step: step) { Text(title) }
+                .accessibilityValue(Text(display))
         }
-        if let accent = ReaderThemeLibraryHelper.color(fromHex: smart.accentHex) {
-            accentColorValue = accent
-        }
+        .padding(.vertical, 4)
     }
 
-    private func save() {
+    private func applySmartPalette() {
+        do {
+            let smart = try DeviceCatalogStore().smartColors(ReaderThemeLibraryHelper.hexString(from: backgroundColor))
+            foregroundColor = smart["fg"].flatMap(ReaderThemeLibraryHelper.color) ?? foregroundColor
+            accentColorValue = smart["primary"].flatMap(ReaderThemeLibraryHelper.color) ?? accentColorValue
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    private func save(trial: Bool = false) {
         let draft = ReaderPaletteDraft(
             id: initial.id,
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             backgroundHex: ReaderThemeLibraryHelper.hexString(from: backgroundColor),
             foregroundHex: ReaderThemeLibraryHelper.hexString(from: foregroundColor),
             accentHex: ReaderThemeLibraryHelper.hexString(from: accentColorValue),
-            scope: initial.scope
+            scope: scope,
+            outsideHex: initial.outsideHex, wallpaper: wallpaper, opacity: opacity, blur: blur,
+            newID: initial.newID
         )
+        if trial, let startTrial {
+            do { try startTrial(ReaderTrial(draft: .palette(draft))) }
+            catch { errorMessage = error.localizedDescription }
+            return
+        }
         saving = true
         errorMessage = nil
         Task { @MainActor in
@@ -447,29 +631,154 @@ struct ReaderPaletteEditorSheet: View {
     }
 }
 
+private final class ReaderCssCodeView: UITextView {
+    private static let tokens = try? NSRegularExpression(
+        pattern: #"(/\*[\s\S]*?\*/)|("[^"\n]*"|'[^'\n]*')|([-\w]+(?=\s*:))|(#[\da-fA-F]{3,8}\b|\b\d+(?:\.\d+)?(?:px|rem|em|%)?)"#
+    )
+
+    func highlight() {
+        guard markedTextRange == nil else { return }
+        let range = NSRange(location: 0, length: textStorage.length)
+        let colors: [UIColor] = [.secondaryLabel, .systemGreen, .systemBlue, .systemPurple]
+        textStorage.beginEditing()
+        textStorage.addAttribute(.foregroundColor, value: UIColor.label, range: range)
+        Self.tokens?.enumerateMatches(in: text, range: range) { match, _, _ in
+            guard let match else { return }
+            for (index, color) in colors.enumerated() where match.range(at: index + 1).location != NSNotFound {
+                self.textStorage.addAttribute(.foregroundColor, value: color, range: match.range)
+            }
+        }
+        textStorage.endEditing()
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        super.draw(rect)
+        let offset = textContainerInset
+        if textStorage.length == 0, let font {
+            let leading = offset.left + textContainer.lineFragmentPadding
+            let frame = CGRect(x: leading, y: offset.top, width: bounds.width - leading - offset.right, height: bounds.height)
+            ("/* 示例:\np {\n  text-indent: 2em;\n}\n*/" as NSString).draw(
+                in: frame, withAttributes: [.font: font, .foregroundColor: UIColor.placeholderText]
+            )
+            return
+        }
+        let manager = layoutManager
+        let glyphs = manager.glyphRange(forBoundingRect: rect.offsetBy(dx: -offset.left, dy: -offset.top), in: textContainer)
+        guard glyphs.length > 0 else { return }
+        let source = text as NSString
+        let numberFont = UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        let attributes: [NSAttributedString.Key: Any] = [.font: numberFont, .foregroundColor: UIColor.secondaryLabel]
+        var line = 1
+        var position = 0
+        let first = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil).location
+        while position < first {
+            position = NSMaxRange(source.lineRange(for: NSRange(location: position, length: 0)))
+            line += 1
+        }
+        manager.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, range, _ in
+            let start = manager.characterIndexForGlyph(at: range.location)
+            guard start == 0 || source.character(at: start - 1) == 10 else { return }
+            let label = String(line) as NSString
+            label.draw(at: CGPoint(x: offset.left - label.size(withAttributes: attributes).width - 3,
+                                   y: used.minY + offset.top + 1), withAttributes: attributes)
+            line += 1
+        }
+    }
+}
+
+private struct ReaderCssTextView: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var selection: NSRange
+    var findRequest: Int
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var owner: ReaderCssTextView
+        init(_ owner: ReaderCssTextView) { self.owner = owner }
+        func textViewDidChange(_ view: UITextView) {
+            owner.text = view.text
+            (view as? ReaderCssCodeView)?.highlight()
+        }
+        func textViewDidChangeSelection(_ view: UITextView) { owner.selection = view.selectedRange }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = ReaderCssCodeView(usingTextLayoutManager: false)
+        view.textContainerInset = UIEdgeInsets(top: 8, left: 28, bottom: 8, right: 8)
+        view.textContainer.lineFragmentPadding = 0
+        view.contentMode = .redraw
+        view.backgroundColor = .clear
+        view.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .regular))
+        view.adjustsFontForContentSizeCategory = true
+        view.autocorrectionType = .no
+        view.autocapitalizationType = .none
+        view.smartQuotesType = .no
+        view.smartDashesType = .no
+        view.isFindInteractionEnabled = true
+        view.delegate = context.coordinator
+        view.accessibilityLabel = bookDockText("自定义 CSS")
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        if context.coordinator.owner.findRequest != findRequest {
+            view.findInteraction?.presentFindNavigator(showingReplace: true)
+        }
+        context.coordinator.owner = self
+        guard view.text != text else { return }
+        view.delegate = nil
+        view.text = text
+        (view as? ReaderCssCodeView)?.highlight()
+        if NSMaxRange(selection) <= text.utf16.count {
+            view.selectedRange = selection
+            view.scrollRangeToVisible(selection)
+        }
+        view.delegate = context.coordinator
+    }
+}
+
 struct ReaderCssEditorSheet: View {
     let initial: ReaderCssCardDraft
     let onSave: (ReaderCssCardDraft) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.startReaderTrial) private var startTrial
+    @State private var scope: ReaderThemeResourceScope
     @State private var name: String
+    @State private var assets: [ReaderImageRef]
+    private let fonts: [ReaderFontOption]
+    private let imageData: (String) async throws -> Data
+    @State private var showingImages = false
+    @State private var pendingImage: ReaderImageRef?
     @State private var contentCss: String
     @State private var saving = false
     @State private var errorMessage: String?
+    @State private var selection = NSRange(location: 0, length: 0)
+    @State private var findRequest = 0
     @FocusState private var cssFocused: Bool
 
     init(
         initial: ReaderCssCardDraft,
+        cursor: NSRange? = nil,
+        fonts: [ReaderFontOption] = [],
+        imageData: @escaping (String) async throws -> Data = { _ in throw PublicationError.invalid },
         onSave: @escaping (ReaderCssCardDraft) async throws -> Void
     ) {
         self.initial = initial
         self.onSave = onSave
+        _scope = State(initialValue: initial.scope)
         _name = State(initialValue: initial.name)
+        self.fonts = fonts
+        self.imageData = imageData
+        _assets = State(initialValue: initial.assets)
         _contentCss = State(initialValue: initial.contentCss)
+        _selection = State(initialValue: cursor ?? NSRange(location: initial.contentCss.utf16.count, length: 0))
     }
 
     private var canSave: Bool {
-        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !saving
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !saving && pendingImage == nil
     }
 
     var body: some View {
@@ -493,29 +802,82 @@ struct ReaderCssEditorSheet: View {
                     Divider()
                 }
 
-                ZStack(alignment: .topLeading) {
-                    if contentCss.isEmpty {
-                        Text("/* 示例:\np {\n  text-indent: 2em;\n}\n*/")
-                            .font(.system(.footnote, design: .monospaced))
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 16)
-                            .allowsHitTesting(false)
-                    }
+                ReaderCssTextView(text: $contentCss, selection: $selection, findRequest: findRequest)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .focused($cssFocused)
 
-                    TextEditor(text: $contentCss)
-                        .font(.system(.footnote, design: .monospaced))
-                        .scrollContentBackground(.hidden)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.asciiCapable)
-                        .focused($cssFocused)
-                }
+                ThemeAvailability(scope: $scope, builtin: false, withDivider: true)
             }
             .background(Color(.systemBackground))
+            .safeAreaInset(edge: .bottom) {
+                HStack(spacing: 16) {
+                    Button { findRequest += 1 } label: {
+                        Label(bookDockText("查找"), systemImage: "magnifyingglass")
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(bookDockText("查找和替换"))
+                    Spacer(minLength: 0)
+                    Button { showingImages = true } label: {
+                        Label(String(format: bookDockText("图片 %lld"), assets.count), systemImage: "photo.on.rectangle")
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    Menu {
+                        ForEach(fonts) { font in
+                            Menu(font.name) {
+                                let value = font.id == "sans-serif" ? "sans-serif" : "\"bd-font:\(font.id)\""
+                                Button("font-family: …;") { insert("font-family: \(value);") }
+                                Button(bookDockText("仅插入字体值")) { insert(value) }
+                            }
+                        }
+                    } label: {
+                        Text(bookDockText("字体"))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                }
+                .padding(.horizontal, 16)
+                .background(.bar)
+            }
+            .sheet(isPresented: $showingImages) {
+                NavigationStack {
+                    List {
+                        Section {
+                            if assets.count < 32 {
+                                ReaderImagePicker(scope: scope) { image in
+                                    pendingImage = image
+                                }
+                                .disabled(pendingImage != nil)
+                            }
+                        } footer: {
+                            Text(bookDockText("每个样式最多使用 32 张图片。"))
+                        }
+                        ForEach(assets) { image in
+                            HStack {
+                                ReaderWallpaper(id: image.id, data: image.data, load: imageData)
+                                    .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 8))
+                                Text(image.name).lineLimit(2)
+                                Spacer()
+                                Button(bookDockText("插入")) {
+                                    showingImages = false
+                                    insert("url(\"bd-asset:\(image.id)\")")
+                                }.buttonStyle(.borderless)
+                            }
+                            .swipeActions(allowsFullSwipe: false) {
+                                Button(bookDockText("移除"), role: .destructive) { assets.removeAll { $0.id == image.id } }
+                            }
+                        }
+                    }
+                    .navigationTitle(bookDockText("图片"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(bookDockText("完成")) { showingImages = false }
+                        }
+                    }
+                }
+            }
             .navigationTitle(initial.id == nil ? bookDockText("新建自定义 CSS") : bookDockText("编辑自定义 CSS"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -524,6 +886,11 @@ struct ReaderCssEditorSheet: View {
                         dismiss()
                     }
                     .disabled(saving)
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    if startTrial != nil {
+                        Button(bookDockText("试用")) { save(trial: true) }.disabled(saving || pendingImage != nil)
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(bookDockText("保存")) {
@@ -537,7 +904,7 @@ struct ReaderCssEditorSheet: View {
                             HStack(spacing: 12) {
                                 ForEach(["{", "}", ":", ";", "!important"], id: \.self) { snippet in
                                     Button(snippet) {
-                                        contentCss.append(snippet)
+                                        insert(snippet)
                                     }
                                     .font(.system(.subheadline, design: .monospaced))
                                 }
@@ -554,17 +921,55 @@ struct ReaderCssEditorSheet: View {
                 }
             }
         }
+        .task(id: pendingImage?.id) {
+            if let pendingImage { await addPendingImage(pendingImage) }
+        }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
 
-    private func save() {
+    private func addPendingImage(_ image: ReaderImageRef) async {
+        defer { if !Task.isCancelled { pendingImage = nil } }
+        guard let data = image.data else { return }
+        for asset in assets {
+            if asset.id == image.id { return }
+            let existing: Data?
+            if let bytes = asset.data { existing = bytes }
+            else { existing = try? await imageData(asset.id) }
+            if Task.isCancelled { return }
+            if await Task.detached(operation: { existing == data }).value,
+               assets.contains(where: { $0.id == asset.id }) { return }
+        }
+        if !Task.isCancelled, assets.count < 32 { assets.append(image) }
+    }
+
+    private func insert(_ snippet: String) {
+        guard let range = Range(selection, in: contentCss) else { return }
+        contentCss.replaceSubrange(range, with: snippet)
+        selection = NSRange(location: selection.location + snippet.utf16.count, length: 0)
+        cssFocused = true
+    }
+
+    private func save(trial: Bool = false) {
+        do {
+            guard assets.count <= 32 else { errorMessage = bookDockText("每个样式最多使用 32 张图片。"); return }
+            if let issue = try DeviceCatalogStore().cssIssues(contentCss, ids: assets.map(\.id)).first {
+                errorMessage = "\(issue.line) · \(issue.message)"
+                return
+            }
+        } catch { errorMessage = error.localizedDescription; return }
         let draft = ReaderCssCardDraft(
             id: initial.id,
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            assets: assets,
             contentCss: contentCss,
-            scope: initial.scope
+            scope: scope, newID: initial.newID
         )
+        if trial, let startTrial {
+            do { try startTrial(ReaderTrial(draft: .css(draft), cursor: selection)) }
+            catch { errorMessage = error.localizedDescription }
+            return
+        }
         saving = true
         errorMessage = nil
         Task { @MainActor in
@@ -580,16 +985,19 @@ struct ReaderCssEditorSheet: View {
 }
 
 struct ReaderShareFileSheet: UIViewControllerRepresentable {
-    let url: URL
+    let urls: [URL]
+
+    init(url: URL) { urls = [url] }
+    init(urls: [URL]) { self.urls = urls }
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        UIActivityViewController(activityItems: urls, applicationActivities: nil)
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
-#Preview("Palette Editor") {
+#Preview("配色 · 壁纸") {
     ReaderPaletteEditorSheet(
         initial: ReaderPaletteDraft(
             id: nil,
@@ -597,7 +1005,11 @@ struct ReaderShareFileSheet: UIViewControllerRepresentable {
             backgroundHex: "#F4ECE4",
             foregroundHex: "#2C2622",
             accentHex: "#8A7A5F",
-            scope: .account
+            scope: .device,
+            wallpaper: ReaderImageRef(id: "device-preview-wallpaper", name: "wallpaper.png",
+                                      data: UIImage(systemName: "photo.fill")?.pngData()),
+            opacity: 0.8,
+            blur: 4
         ),
         onSave: { _ in }
     )

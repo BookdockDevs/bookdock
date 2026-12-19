@@ -122,6 +122,33 @@ afterEach(() => {
 })
 
 describe('buildThemeLibraryPackage', () => {
+  it('exports the native selection by kind and embeds dependencies without unrelated cards', async () => {
+    const chunks: Buffer[] = []
+    const postMessage = vi.fn(async (message: { type: string; bytes: string }) => {
+      if (message.type === 'chunk') chunks.push(Buffer.from(message.bytes, 'base64'))
+    })
+    vi.stubGlobal('webkit', { messageHandlers: { themePackage: { postMessage } } })
+    const { run } = await import('../../reader-core/native-theme-package')
+    const library = JSON.stringify({
+      version: 3, palettes: [],
+      themes: [{ id: 'one', name: 'Selected', cards: { paletteId: 'paper', cssId: 'style', highlightIds: [] } }],
+      css: [
+        { id: 'style', name: 'Embedded', contentCss: 'p { color: red }' },
+        { id: 'one', name: 'Unselected', contentCss: 'p { color: blue }' },
+      ],
+      highlights: [{ id: 'one', name: 'Standalone', pattern: 'abc', enabled: true, isRegex: false }],
+    })
+    await run({ operation: 'export', library, assets: [], selection: { themes: ['one'], highlights: ['one'] } })
+    expect(postMessage).toHaveBeenLastCalledWith({ type: 'done' })
+    const archive = await JSZip.loadAsync(Buffer.concat(chunks))
+    const manifest = JSON.parse(await archive.file('manifest.json')!.async('string'))
+    expect(manifest.themes).toMatchObject([{ name: 'Selected', palette: { name: '白纸' }, css: { name: 'Embedded' } }])
+    expect(manifest.highlights).toMatchObject([{ name: 'Standalone' }])
+    expect(manifest.css).toBeUndefined()
+    await run({ operation: 'export', library, assets: [], selection: { css: ['missing'] } })
+    expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'error' }))
+  })
+
   it('packs every selected item into one archive, with each image once', async () => {
     const store = new ThemeAssetStore()
     const wall = (await saveImage(store, 'u', blobOf(new Uint8Array([...PNG_BYTES, 1])), { name: 'wall.png' })).asset

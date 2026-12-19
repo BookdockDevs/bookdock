@@ -5052,19 +5052,19 @@ export class Paginator extends HTMLElement {
                 this.setStyles(this.#styles)
                 this.dispatchEvent(new CustomEvent('load', { detail }))
             }
-            const keep = new Set([index])
-            // Keep the previous primary view until the destination is ready.
-            // If the destination fails, the reader can remain usable instead
-            // of revealing an empty container after the old view was cleared.
-            if (oldIndex >= 0 && (!directionChanged || this.#usesPageBuffer)) keep.add(oldIndex)
-            if (!this.noContinuousScroll) {
-                for (const [i] of this.#views) {
-                    if (Math.abs(i - index) <= 2) keep.add(i)
-                }
-            }
+            // In single-page mode, removing a buffered predecessor shifts
+            // the outgoing page. #display trims the buffer after loading.
             if (directionChanged && !this.#usesPageBuffer) {
                 this.#destroyAllViews()
-            } else {
+            } else if (!this.#usesPageBuffer) {
+                const keep = new Set([index])
+                // Keep the outgoing view usable if the destination fails.
+                if (oldIndex >= 0) keep.add(oldIndex)
+                if (!this.noContinuousScroll) {
+                    for (const [i] of this.#views) {
+                        if (Math.abs(i - index) <= 2) keep.add(i)
+                    }
+                }
                 this.#clearViewsExcept(keep)
             }
             const cover = this.sections[index].spineProperties?.includes('duokan-page-fullscreen')

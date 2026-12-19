@@ -14,6 +14,20 @@ describe('highlight engine', () => {
     vi.unstubAllGlobals()
   })
 
+  it('previews group styles by paragraph without changing the reader span protocol', async () => {
+    const worker = { postMessage: vi.fn(), onmessage: null as null | ((event: { data: unknown }) => void) }
+    vi.stubGlobal('self', worker)
+    await import('../highlight.worker')
+    const rule = {
+      ...base, id: 'quotes', name: 'Quotes', pattern: '“(.*?)”', style: undefined,
+      groups: [{ index: 1, style: { backgroundColor: '#fffabc' } }],
+    }
+    worker.onmessage!({ data: { preview: true, rule, paragraphs: ['空行\n📖“书”'] } })
+    expect(worker.postMessage).toHaveBeenLastCalledWith([[], [{ start: 3, end: 4, backgroundColor: '#fffabc' }]])
+    worker.onmessage!({ data: { rule, paragraphs: ['“书”'], order: 4, limit: 1 } })
+    expect(worker.postMessage).toHaveBeenLastCalledWith([[expect.objectContaining({ groupIndex: 1, order: 4 })]])
+  })
+
   it('keeps completed matches and continues to the next regex after one times out', async () => {
     vi.useFakeTimers()
     const terminated = vi.fn()

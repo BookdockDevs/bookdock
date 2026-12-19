@@ -131,19 +131,26 @@ enum ShareCardFontResolver {
             existingIDs.insert(builtin.id)
         }
 
-        var fontOrder = ReaderTheme.deviceFontOrder
+        let scope = ReaderTheme.scope(for: server?.account)
+        var fontOrder = ReadingOrderSync.shared.pending[ReadingOrderSync.key(scope, "fonts")]
         if let account = server?.account, let cached = server?.cachedReaderTheme(account: account) {
-            fontOrder = cached.fontOrder ?? fontOrder
+            fontOrder = fontOrder ?? cached.accountFontOrder
             let names = cached.availableFontNames ?? [:]
             for id in cached.availableFonts where !existingIDs.contains(id) && cached.fontAliases?[id] == nil {
                 fonts.append(ReaderFontOption(id: id, name: names[id] ?? id, isServer: true))
                 existingIDs.insert(id)
             }
+            if let preferences = cached.fontPreferences {
+                for index in fonts.indices where !fonts[index].isDevice {
+                    fonts[index].preference = preferences[fonts[index].id] ?? .init()
+                }
+            }
         }
 
         let byID = Dictionary(fonts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let ordered = ReaderTheme.orderedFontIDs(fonts.map(\.id), using: fontOrder).compactMap { byID[$0] }
-        return ordered.map { ShareCardFontOption(id: $0.id, name: $0.name) }
+        let ordered = ReaderTheme.orderedFontIDs(fonts.map(\.id), local: ReaderTheme.deviceFontOrder,
+                                                synced: fontOrder ?? []).compactMap { byID[$0] }
+        return ordered.filter { !$0.hidden(scope, 0) }.map { ShareCardFontOption(id: $0.id, name: $0.displayName(scope, 0)) }
     }
 
     @MainActor

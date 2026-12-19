@@ -329,11 +329,12 @@ describe('SettingsPanel', () => {
     const card = (name: string) => screen.getByRole('button', { name, exact: true })
     const palettes = within(screen.getByRole('region', { name: '配色' }))
 
-    // Picking a palette writes the global palette layer only; no theme chip is
-    // auto-attributed to the assembled combination
+    // A matching theme is highlighted without writing a different global theme.
+    const savedThemeId = useUiStore.getState().lightReadingThemeId
     fireEvent.click(palettes.getByRole('button', { name: '米黄' }))
     expect(useUiStore.getState().lightPaletteId).toBe('cream')
-    expect(within(screen.getByRole('region', { name: '主题' })).queryAllByRole('button', { pressed: true })).toHaveLength(0)
+    expect(useUiStore.getState().lightReadingThemeId).toBe(savedThemeId)
+    expect(within(screen.getByRole('region', { name: '主题' })).getByRole('button', { name: '米黄', pressed: true })).toBeVisible()
 
     // Picking a theme applies what it specifies (palette + css + rules)
     fireEvent.click(card('古籍'))

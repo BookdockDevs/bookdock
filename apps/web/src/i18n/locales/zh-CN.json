@@ -1405,6 +1405,7 @@
     "themeEditHighlight": "编辑高亮规则",
     "themeNoCss": "关闭 CSS",
     "themeCopyCard": "复制",
+    "themeCopyFailed": "无法复制此阅读资源",
     "themeBackToEditing": "返回编辑",
     "themeViewAsset": "查看「{{name}}」大图",
     "themeConfirmDeleteCard": "删除「{{name}}」？使用此卡片的搭配也会更新。",

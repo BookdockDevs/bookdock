@@ -4,14 +4,24 @@ import { createDeviceShelf, deviceCatalogVisibility, matchesCatalogCategory, pro
 import type { ClientCatalogAttributes, ClientOrganization } from '../../../../packages/shared/src/client-reading'
 import { compareBookSortValues, type SortDir } from '../../../../packages/shared/src/library-sort'
 import { replacementTransferFileSchema, tocTransferFileSchema } from '../../../../packages/shared/src/rule-transfer'
+import { highlightRuleSchema } from '../../../../packages/shared/src/schema'
 import { SEED_TOC_RULES } from '../../../../packages/shared/src/toc-presets'
 import { archiveExportExtension, buildArchiveExportFile, narrowArchiveExportFormat, type ArchiveExportFormat } from '../features/archive/lib/data-export-file'
+export { generateSmartPalette } from '../lib/reading-theme'
 export { mergeNativeArchiveStats, mergeNativeReadingSummary } from './native-reading-stats'
 export { mergeDaily } from '../features/reading-data/reading-merge'
-import { readThemeLibrary, serializeThemeLibrary } from '../features/reading-theme/theme-library'
+import { highlightRuleIssue } from '../features/reading-theme/draft'
+import { INITIAL_THEME_LIBRARY, readThemeLibrary, serializeThemeLibrary } from '../features/reading-theme/theme-library'
+import { collectThemeFontRefs, remapCssAssetRefs, rewriteThemeFontRefs, validateContentCss } from '../lib/theme-css-guard'
 import type { ArchiveDataExport } from '@bookdock/shared'
 import english from '../i18n/locales/en.json'
 import chinese from '../i18n/locales/zh-CN.json'
+
+export { ruleGroupCount } from '../lib/highlight-match'
+
+export function initialThemeLibrary() {
+  return serializeThemeLibrary(INITIAL_THEME_LIBRARY)
+}
 
 export function tocRulePresets() {
   return SEED_TOC_RULES
@@ -19,6 +29,23 @@ export function tocRulePresets() {
 
 export function normalizeRuleTransfer(kind: string, value: unknown) {
   return kind === 'toc-rules' ? tocTransferFileSchema.parse(value) : replacementTransferFileSchema.parse(value)
+}
+
+export { collectThemeFontRefs }
+
+export function remapThemeCss(css: string, assets: Record<string, string>, fonts: Record<string, string>) {
+  const withImages = Object.keys(assets).length ? remapCssAssetRefs(css, new Map(Object.entries(assets))) : css
+  return rewriteThemeFontRefs(withImages, new Map(Object.entries(fonts).map(([id, target]) => [id, JSON.stringify('bd-font:' + target)])))
+}
+
+export function themeCssIssues(css: string, ids: string[]) {
+  return validateContentCss(css, { ids: new Set(ids) }).issues
+}
+
+export function themeHighlightIssue(value: unknown) {
+  const result = highlightRuleSchema.safeParse(value)
+  if (!result.success) return result.error.issues[0]?.message ?? 'invalid'
+  return highlightRuleIssue(result.data) ?? ''
 }
 
 export function normalizeThemeLibrary(value: string) {

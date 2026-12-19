@@ -2368,6 +2368,15 @@ export interface ThemeAssetRes {
 
 export type InstanceThemeItemKind = 'theme' | 'palette' | 'css' | 'highlight'
 
+export interface InstanceThemePublishReq {
+  items: { kind: InstanceThemeItemKind; itemId: string; payload: Record<string, unknown> }[]
+  assetIds?: string[]
+}
+
+export interface InstanceThemePublishWithLibraryReq extends InstanceThemePublishReq {
+  personalLibrary: { expectedCustomThemes: string | null; customThemes: string }
+}
+
 export interface InstanceThemeLibraryRes {
   palettes: Record<string, unknown>[]
   css: Record<string, unknown>[]

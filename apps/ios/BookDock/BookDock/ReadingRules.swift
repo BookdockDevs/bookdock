@@ -180,18 +180,18 @@ enum ReadingRules {
         }
     }
 
-    static func exportDeviceRules(_ resource: BookDockServer.RuleResource) throws -> CatalogFile {
+    static func exportDeviceRules(_ resource: BookDockServer.RuleResource, ids: Set<String>? = nil) throws -> CatalogFile {
         let rules = try deviceRules()
         let payload: [String: Any]
         switch resource {
         case .toc:
-            let entries = try rules.localToc.map { rule -> [String: Any] in
+            let entries = try rules.localToc.filter { ids?.contains($0.id) ?? true }.map { rule -> [String: Any] in
                 ["name": rule.name, "enabled": rule.enabled,
                  "patterns": try JSONSerialization.jsonObject(with: JSONEncoder().encode(rule.patterns))]
             }
             payload = ["kind": "bookdock.toc-rules", "formatVersion": 1, "rules": entries]
         case .replacements:
-            let entries = rules.localReplacements.compactMap { rule -> [String: Any]? in
+            let entries = rules.localReplacements.filter { ids?.contains($0.id) ?? true }.compactMap { rule -> [String: Any]? in
                 guard rule.matchType == "pattern", rule.bookId == nil, let pattern = rule.pattern else { return nil }
                 return ["pattern": pattern, "replacement": rule.replacement.map { $0 as Any } ?? NSNull(),
                         "isRegex": rule.isRegex, "applyTo": rule.applyTo, "enabled": rule.enabled,
@@ -309,13 +309,14 @@ enum ReadingRules {
 
     static func orderedRules<Rule>(_ rules: [Rule], resource: BookDockServer.RuleResource,
                                    account: ServerAccount?, id: KeyPath<Rule, String>) -> [Rule] {
-        guard let account, let order = UserDefaults.standard.stringArray(forKey: orderKey(resource, account: account)) else {
+        guard let account else { return rules }
+        let pendingKey = ReadingOrderSync.key(ReaderTheme.scope(for: account), resource.rawValue)
+        guard let order = UserDefaults.standard.stringArray(forKey: orderKey(resource, account: account))
+                ?? ReadingOrderSync.shared.pending[pendingKey] else {
             return rules
         }
         let indexed = Dictionary(rules.map { ($0[keyPath: id], $0) }, uniquingKeysWith: { first, _ in first })
-        var remaining = Set(indexed.keys)
-        var arranged = order.compactMap { remaining.remove($0) == nil ? nil : indexed[$0] }.makeIterator()
-        return rules.map { remaining.contains($0[keyPath: id]) ? $0 : arranged.next() ?? $0 }
+        return ResourceOrderDraft.reordered(rules.map { $0[keyPath: id] }, using: order).compactMap { indexed[$0] }
     }
 
     static func saveOrder(_ ids: [String]?, resource: BookDockServer.RuleResource, account: ServerAccount) {
@@ -381,17 +382,46 @@ enum ReadingRules {
 extension BookDockServer {
     enum RuleResource: String { case toc = "toc-rules", replacements }
 
+    func discardRuleCatalogs() {
+        guard let account else { return }
+        for resource in [RuleResource.toc, .replacements] {
+            try? FileManager.default.removeItem(at: ruleCatalogCacheURL(resource, account: account))
+            UserDefaults.standard.removeObject(forKey: accountRuleCatalogKey(resource, account: account))
+        }
+    }
+
+    func cachedTocRules() -> [InstanceTocRule]? {
+        guard let account else { return nil }
+        return cachedRuleCatalog(.toc, account: account)
+    }
+
+    func cachedReplacements() -> [ReaderReplacementRule]? {
+        guard let account else { return nil }
+        let rules: [ReaderReplacementRule]? = cachedRuleCatalog(.replacements, account: account)
+        return rules?.filter { $0.matchType == "pattern" && $0.bookId == nil }
+    }
+
     func tocRules() async throws -> [InstanceTocRule] {
         try await accountRuleCatalog(.toc)
     }
 
     private func accountRuleCatalog<Rule: Codable>(_ resource: RuleResource) async throws -> [Rule] {
         guard let account else { throw ServerError.status(401) }
+        let key = ReadingOrderSync.key(ReaderTheme.scope(for: account), resource.rawValue)
+        let receipt = ReadingOrderSync.shared.receipts[key]
         do {
             let fetched: [Rule] = try await get([resource.rawValue])
             guard self.account == account else { throw ServerError.status(403) }
+            if ReadingOrderSync.shared.receipts[key] != receipt,
+               let current: [Rule] = cachedRuleCatalog(resource, account: account) {
+                return current
+            }
             try? saveRuleCatalog(fetched, resource: resource, account: account)
             return fetched
+        } catch let error as ServerError where [403, 404].contains(error.httpStatus ?? 0) {
+            try? FileManager.default.removeItem(at: ruleCatalogCacheURL(resource, account: account))
+            UserDefaults.standard.removeObject(forKey: accountRuleCatalogKey(resource, account: account))
+            throw error
         } catch where Self.isTransportFailure(error) {
             guard self.account == account, let cached: [Rule] = cachedRuleCatalog(resource, account: account) else { throw error }
             return cached
@@ -463,6 +493,41 @@ extension BookDockServer {
         try await readingMutation(method, [resource.rawValue] + path, fields.mapValues(\.json))
     }
 
+    func updateRuleOrder(_ resource: RuleResource, ids: [String], account: ServerAccount) async throws {
+        switch resource {
+        case .toc:
+            try await updateRuleOrder(resource, ids: ids, account: account, as: InstanceTocRule.self)
+        case .replacements:
+            try await updateRuleOrder(resource, ids: ids, account: account, as: ReaderReplacementRule.self) {
+                $0.matchType == "pattern" && $0.bookId == nil
+            }
+        }
+    }
+
+    private func updateRuleOrder<Rule: Codable & Identifiable>(
+        _ resource: RuleResource, ids: [String], account: ServerAccount, as _: Rule.Type,
+        isOrderable: (Rule) -> Bool = { _ in true }
+    ) async throws where Rule.ID == String {
+        let field = resource == .toc ? "tocRuleIds" : "replacementIds"
+        func write(_ order: [String]) async throws -> [Rule] {
+            guard self.account == account else { throw CancellationError() }
+            return try await readingMutation("PUT", [resource.rawValue, "reorder"], [field: order])
+        }
+
+        let updated: [Rule]
+        do {
+            updated = try await write(ids)
+        } catch let error as ServerError where error.httpStatus == 404 {
+            guard self.account == account else { throw CancellationError() }
+            let current: [Rule] = try await get([resource.rawValue])
+            let currentIDs = current.filter(isOrderable).map(\.id)
+            let reordered = ResourceOrderDraft.reordered(currentIDs, using: ids)
+            updated = reordered == currentIDs ? current : try await write(reordered)
+        }
+        guard self.account == account else { throw CancellationError() }
+        try saveRuleCatalog(updated, resource: resource, account: account)
+    }
+
     func importReadingRules(_ resource: RuleResource, file: URL) async throws -> ServiceJSON {
         let value = try ReadingRules.ruleFile(file)
         guard case .object(let body) = value else { throw ReaderServiceError.invalidInput }
@@ -483,8 +548,7 @@ extension BookDockServer {
     }
 
     func cachedGlobalReplacementRules() -> [ReaderReplacementRule] {
-        guard let account, let rules: [ReaderReplacementRule] = cachedRuleCatalog(.replacements, account: account) else { return [] }
-        return rules.filter { $0.matchType == "pattern" && $0.bookId == nil }
+        cachedReplacements() ?? []
     }
 
     func deleteReplacement(_ id: String) async throws {

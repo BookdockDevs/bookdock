@@ -2,7 +2,47 @@ import { describe, expect, it } from 'vitest'
 
 import { emptyClientOrganization } from '../../../../packages/shared/src/client-reading'
 
-import { matchingIDs, project, reorderDeviceDirectory, updateDeviceValue } from './native-catalog'
+import { collectThemeFontRefs, matchingIDs, normalizeThemeLibrary, remapThemeCss, project, reorderDeviceDirectory, ruleGroupCount, themeCssIssues, themeHighlightIssue, updateDeviceValue } from './native-catalog'
+
+describe('native theme drafts', () => {
+  it('retains the first 32 CSS images across a library round trip', () => {
+    const assets = Array.from({ length: 33 }, (_, i) => ({ id: 'device-' + i, name: i + '.png' }))
+    const css = [{ id: 'card', name: 'Images', contentCss: '', uiCss: '', assets }]
+    const library = JSON.stringify({ version: 3, palettes: [], css, highlights: [], themes: [] })
+    const saved = JSON.parse(normalizeThemeLibrary(normalizeThemeLibrary(library)))
+    expect(saved.css[0].assets).toEqual(assets.slice(0, 32))
+  })
+
+  it('rewrites device dependencies without replacing similarly named resources', () => {
+    const css = 'p { font-family: "bd-font:device-a"; background-image: url("bd-asset:device-wall2"); }'
+    const result = remapThemeCss(css, { 'device-wall': 'other' }, { 'device-a': 'account' })
+    expect(collectThemeFontRefs(result)).toEqual(['account'])
+    expect(result).toContain('bd-asset:device-wall2')
+    expect(remapThemeCss(result, { 'device-wall2': 'new' }, {})).toContain('bd-asset:new')
+  })
+
+  it('only accepts images in the edited card manifest', () => {
+    const css = 'p { background-image: url("bd-asset:device-wall"); }'
+    expect(themeCssIssues(css, ['device-wall'])).toEqual([])
+    expect(themeCssIssues(css, [])).not.toEqual([])
+    expect(themeCssIssues('p { background: url(https://example.org/a.png) }', [])).not.toEqual([])
+  })
+
+  it('counts valid regex captures for the native editor with the shared limit', () => {
+    const count = (pattern: string) => ruleGroupCount({ pattern, isRegex: true })
+    expect(count('(?:x)(a)(?<second>b)')).toBe(2)
+    expect(count('(')).toBe(0)
+    expect(count('(a)'.repeat(33))).toBe(33)
+    expect(count('(a)'.repeat(260))).toBe(256)
+  })
+
+  it('checks group indices against the actual pattern', () => {
+    const rule = { id: 'a', name: 'A', enabled: true, isRegex: true, pattern: '(abc)', groups: [{ index: 1, style: {} }] }
+    expect(themeHighlightIssue(rule)).toBe('')
+    expect(themeHighlightIssue({ ...rule, pattern: 'abc' })).toBe('group')
+    expect(themeHighlightIssue({ ...rule, pattern: '(' })).not.toBe('')
+  })
+})
 
 describe('native catalog membership', () => {
   it('combines shared-library category and tag filters using canonical paths', () => {

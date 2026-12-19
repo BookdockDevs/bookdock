@@ -22,7 +22,7 @@ export interface GlobalAppearanceState {
 export interface ResolvedAppearance {
   /** The theme the selection chain points at for this slot (the judged candidate). */
   candidateThemeId: string
-  /** The theme shown as selected; null = 未选中 (the state left the candidate's spec). */
+  /** The theme shown as selected; null means there is no unambiguous match. */
   selectedThemeId: string | null
   /** Explicit-or-theme palette; null = nothing pins a palette. */
   paletteId: string | null
@@ -183,12 +183,12 @@ export function trialAppearanceAfterTheme(
   return resolveAppearance(trialLibrary, nextGlobal, undefined, slot)
 }
 
-export function resolveAppearance(
+export function resolveSlotTheme(
   library: ReadingThemeLibrary,
   global: GlobalAppearanceState,
   book: ReaderBookThemeSettings | undefined,
   slot: ReadingThemeSlot,
-): ResolvedAppearance {
+) {
   const fallbackId = slotFallbackPaletteId(slot)
   const slotDefaultId = resolveDefaultThemeChoice(
     library,
@@ -197,11 +197,25 @@ export function resolveAppearance(
   ) ?? fallbackId
   const bookSlot = book?.selections?.[slot]
   const bookTheme = findThemeCombination(library, bookSlot?.themeId ?? undefined)
-  const candidateThemeId = bookTheme?.id ?? slotDefaultId
-  const candidate = bookTheme ?? findThemeCombination(library, slotDefaultId)
+  return {
+    id: bookTheme?.id ?? slotDefaultId,
+    theme: bookTheme ?? findThemeCombination(library, slotDefaultId),
+    isBookTheme: bookTheme !== undefined,
+  }
+}
+
+export function resolveAppearance(
+  library: ReadingThemeLibrary,
+  global: GlobalAppearanceState,
+  book: ReaderBookThemeSettings | undefined,
+  slot: ReadingThemeSlot,
+): ResolvedAppearance {
+  const { id: candidateThemeId, theme: candidate, isBookTheme } = resolveSlotTheme(library, global, book, slot)
+  const bookSlot = book?.selections?.[slot]
 
   const globalPalette = slot === 'dark' ? global.darkPaletteId : global.lightPaletteId
-  const paletteId = bookSlot?.paletteId ?? (bookTheme ? null : globalPalette) ?? themePaletteOf(candidate)
+  const paletteId = bookSlot?.paletteId ?? (isBookTheme ? null : globalPalette) ?? themePaletteOf(candidate)
+  const effectivePaletteId = paletteId ?? slotFallbackPaletteId(slot)
 
   const themeCssId = candidate?.cards.cssId ?? null
   const css = book?.css
@@ -220,13 +234,22 @@ export function resolveAppearance(
     book?.highlights && { ...book.highlights, adds: book.highlights.adds.filter((id) => rules.has(id)) },
   )
 
-  const resolved: ResolvedAppearance = {
+  let selectedThemeId: string | null = candidateThemeId
+  if (!themeMatchesState(library, candidateThemeId, { paletteId, cssId, highlightIds })) {
+    const matches = library.themes.filter(({ cards }) =>
+      cards.paletteId === effectivePaletteId &&
+      cards.cssId === cssId &&
+      cards.highlightIds.length === highlightIds.length &&
+      cards.highlightIds.every((id, index) => id === highlightIds[index]))
+    selectedThemeId = matches.length === 1 ? matches[0]!.id : null
+  }
+
+  return {
     candidateThemeId,
-    selectedThemeId: themeMatchesState(library, candidateThemeId, { paletteId, cssId, highlightIds }) ? candidateThemeId : null,
+    selectedThemeId,
     paletteId,
-    effectivePaletteId: paletteId ?? slotFallbackPaletteId(slot),
+    effectivePaletteId,
     cssId,
     highlightIds,
   }
-  return resolved
 }

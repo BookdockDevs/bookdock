@@ -5,6 +5,7 @@ import { Hono } from 'hono'
 import {
   instanceThemeItemKindSchema,
   instanceThemePublishSchema,
+  instanceThemePublishWithLibrarySchema,
   type InstanceThemeLibraryRes,
   type ThemeAssetRes,
 } from '@bookdock/shared'
@@ -38,6 +39,20 @@ readingThemeRoutes.post('/instance', async (c) => {
     throw new AppError('VALIDATION_ERROR', 'Invalid instance theme payload', parsed.error.flatten())
   }
   const library = publishInstanceThemeItems(user.id, user.role, parsed.data)
+  return c.json({ data: library } satisfies { data: InstanceThemeLibraryRes })
+})
+
+readingThemeRoutes.post('/instance/publish', async (c) => {
+  const user = c.get('user')
+  if (!user || c.get('guest')) {
+    throw new AppError('FORBIDDEN', 'Owner only')
+  }
+  const parsed = instanceThemePublishWithLibrarySchema.safeParse(await c.req.json().catch(() => null))
+  if (!parsed.success) {
+    throw new AppError('VALIDATION_ERROR', 'Invalid instance theme payload', parsed.error.flatten())
+  }
+  const { personalLibrary, ...publication } = parsed.data
+  const library = publishInstanceThemeItems(user.id, user.role, publication, personalLibrary)
   return c.json({ data: library } satisfies { data: InstanceThemeLibraryRes })
 })
 

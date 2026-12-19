@@ -2,6 +2,7 @@ import AVKit
 import Combine
 import OSLog
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ReadingCompletionSummary {
     let status: ReaderReadStatus
@@ -41,6 +42,13 @@ struct ReadingScreen: View {
     @State private var appearance = ReaderAppearance()
     @State private var showHeaderFooter = ReaderPreferencesStore.loadShowHeaderFooter()
     @State private var theme: ReaderTheme?
+    @State private var localFontOrder: [String] = ReaderTheme.deviceFontOrder
+    @State private var deletion: ReaderThemeDeletion?
+    @State private var trial: ReaderTrial?
+    @State private var resumeTrial: ReaderTrial?
+    @State private var awaitingTrialPanelDismissal = false
+    @State private var trialTheme: ReaderTheme?
+    @State private var trialAccount: ServerAccount?
     @State private var presetWrite: Task<Void, Never>?
     @State private var presetWriteVersion = 0
     @State private var query = ""
@@ -109,7 +117,7 @@ struct ReadingScreen: View {
     }
 
     private enum Panel: String, Identifiable {
-        case contents, appearance, notes, data, autoReading, speech, ai
+        case contents, appearance, trialEditor, notes, data, autoReading, speech, ai
         var id: String { rawValue }
     }
 
@@ -245,7 +253,7 @@ struct ReadingScreen: View {
                     appearance: appearance,
                     progress: progress,
                     pendingPosition: controls.conversionPosition ?? publication.startAnchor ?? pendingPosition,
-                    theme: theme,
+                    theme: trialTheme ?? theme,
                     server: server,
                     onFailure: { failure = $0 },
                     onContentProcessTerminated: {
@@ -563,11 +571,26 @@ struct ReadingScreen: View {
                 .transition(.opacity)
             }
 
-            if chromeVisible {
+            if trial != nil {
+                VStack {
+                    Spacer()
+                    Button(action: finishTrial) {
+                        Label(bookDockText("返回编辑"), systemImage: "arrow.uturn.backward")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 44)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.primary)
+                    .readerGlass(in: Capsule())
+                    .padding(.bottom, 18)
+                }
+            } else if chromeVisible {
                 chromeOverlay
             }
 
-            if searchNavigatorVisible, let index = selectedSearchResultIndex {
+            if trial == nil, searchNavigatorVisible, let index = selectedSearchResultIndex {
                 VStack {
                     Spacer()
                     ReaderSearchNavigationBar(
@@ -694,14 +717,22 @@ struct ReadingScreen: View {
             if initialized && isRemote { try? loadRemoteSnapshot() }
         }
         .onChange(of: appearance) { _, value in
-            controls.applyAppearance(value, theme: theme)
+            controls.applyAppearance(value, theme: trialTheme ?? theme)
         }
         .onChange(of: theme) { _, value in
             syncChineseConversionFromTheme(value)
-            controls.applyAppearance(appearance, theme: value)
+            controls.applyAppearance(appearance, theme: trialTheme ?? value)
+        }
+        .onChange(of: resourceOrderReceipts) { previous, latest in
+            guard let server, let account = server.account,
+                  let cached = server.cachedReaderTheme(account: account) else { return }
+            var current = theme ?? cached
+            if previous[0] != latest[0] { current.accountFontOrder = cached.accountFontOrder }
+            if previous.dropFirst() != latest.dropFirst() { current.customThemes = cached.customThemes }
+            theme = current
         }
         .onChange(of: controls.layout?.backgroundHex) { _, hex in
-            if let hex {
+            if let hex, trial == nil {
                 UserDefaults.standard.set(hex, forKey: backgroundCacheKey)
                 UserDefaults.standard.set(hex, forKey: globalBackgroundCacheKey)
             }
@@ -803,14 +834,14 @@ struct ReadingScreen: View {
         .fullScreenCover(item: $mediaPlayback) { playback in
             ReaderVideoPlayer(player: playback.player)
         }
+        .onChange(of: server?.account) {
+            deletion = nil
+            if trial != nil { finishTrial() }
+            resumeTrial = nil
+            if panel == .trialEditor { panel = nil }
+        }
         .sheet(item: $panel, onDismiss: {
-            if let queuedDraft {
-                draft = queuedDraft
-                self.queuedDraft = nil
-            } else if let queuedShareDraft {
-                shareDraft = queuedShareDraft
-                self.queuedShareDraft = nil
-            }
+            panelDidDismiss()
         }) { presented in
             panelView(presented)
         }
@@ -1179,6 +1210,38 @@ struct ReadingScreen: View {
         )
     }
 
+    private var appearanceSnapshot: ReaderAppearanceSnapshot {
+        let scope = ReaderTheme.scope(for: server?.account)
+        let pending = ReadingOrderSync.shared.pending[ReadingOrderSync.key(scope, "fonts")]
+        let synced = pending ?? theme?.accountFontOrder ?? []
+        return ReaderAppearanceSnapshot(
+            values: controls.layout?.values ?? [:],
+            fallbackAppearance: appearance,
+            fallbackShowHeaderFooter: showHeaderFooter,
+            availableFonts: (theme?.availableFonts ?? []) + (theme?.availableFontNames?.keys.filter {
+                theme?.fontPreferences?[$0]?.enabled == false && theme?.availableFonts.contains($0) != true
+            } ?? []),
+            availableFontNames: theme?.availableFontNames ?? [:],
+            fontAliases: theme?.fontAliases ?? [:],
+            fontOrder: localFontOrder,
+            accountFontOrder: synced,
+            preferences: theme?.fontPreferences,
+            instanceFontIDs: theme?.instanceFontIDs ?? [],
+            deletableAccountFontIDs: server?.accountInfo?.role == "owner"
+                ? Set(theme?.availableFonts ?? [])
+                : theme?.ownedAccountFontIDs ?? [],
+            isTXT: publication.format == "txt",
+            chineseConversion: controls.chineseConversion
+        )
+    }
+
+    private var resourceOrderReceipts: [Int] {
+        let scope = ReaderTheme.scope(for: server?.account)
+        return ["fonts", "themes", "palettes", "css", "highlights"].map {
+            ReadingOrderSync.shared.receipts[ReadingOrderSync.key(scope, $0)] ?? 0
+        }
+    }
+
     @ViewBuilder
     private func panelView(_ presented: Panel) -> some View {
         switch presented {
@@ -1233,22 +1296,9 @@ struct ReadingScreen: View {
                 onSelectMatch: { selectSearchMatch($0, opensNavigator: true) }
             )
         case .appearance:
+            let resourceAccount = server?.account
             ReaderAppearanceSheet(
-                snapshot: ReaderAppearanceSnapshot(
-                    values: controls.layout?.values ?? [:],
-                    fallbackAppearance: appearance,
-                    fallbackShowHeaderFooter: showHeaderFooter,
-                    availableFonts: theme?.availableFonts ?? [],
-                    availableFontNames: theme?.availableFontNames ?? [:],
-                    fontAliases: theme?.fontAliases ?? [:],
-                    fontOrder: theme?.fontOrder ?? ReaderTheme.deviceFontOrder,
-                    instanceFontIDs: theme?.instanceFontIDs ?? [],
-                    deletableAccountFontIDs: server?.accountInfo?.role == "owner"
-                        ? Set(theme?.availableFonts ?? [])
-                        : theme?.ownedAccountFontIDs ?? [],
-                    isTXT: publication.format == "txt",
-                    chineseConversion: controls.chineseConversion
-                ),
+                snapshot: appearanceSnapshot,
                 bookOverrideGroups: bookOverrideGroups,
                 horizontalPaddingLimit: controls.horizontalPaddingLimit,
                 presets: theme?.availablePresets ?? [],
@@ -1279,17 +1329,55 @@ struct ReadingScreen: View {
                 canManageServerResources: server?.account != nil,
                 deviceThemesRaw: theme?.deviceThemes,
                 accountThemesRaw: theme?.customThemes,
+                ownedInstanceThemes: server?.accountInfo?.role == "owner" ? try? ReadingResources.instanceThemeLibrary(theme?.instanceThemes) : nil,
+                themeCopy: themeCopy,
                 onImportDeviceFont: importDeviceFont,
                 onUploadDeviceFont: uploadDeviceFont,
                 onRetryFont: { controls.applyAppearance(appearance, theme: theme) },
-                onDeleteFont: deleteFont,
-                onReorderFonts: reorderFonts,
-                onExportFont: exportFont,
+                onDeleteFont: { items in
+                    guard server?.account == resourceAccount else { throw ServerError.status(403) }
+                    return try await deleteFonts(items)
+                },
+                onFontPreference: { id, name, enabled, scope in
+                    guard let server, let resourceAccount, server.account == resourceAccount else { throw CancellationError() }
+                    defer { applyCachedFontPreferences(from: server, account: resourceAccount) }
+                    try await server.updateFontPreference(id, name: name, enabled: enabled, availability: scope, account: resourceAccount)
+                },
+                onDeviceFontVisibilityChange: {
+                    theme = (theme ?? ReaderTheme()).withDeviceSettings(for: publication.content, account: server?.account)
+                },
+                onReorderThemes: { kind, ids in
+                    guard let server, let resourceAccount else { throw ServerError.status(401) }
+                    try await server.updateThemeOrder(kind, ids: ids, account: resourceAccount)
+                },
+                onReorderFonts: { ids in
+                    guard let server, let resourceAccount else { throw ServerError.status(401) }
+                    try await server.updateReaderFontOrder(ids, account: resourceAccount)
+                },
+                onSaveDeviceFontOrder: { ids in
+                    ReaderTheme.saveFontOrder(ids)
+                    localFontOrder = ReaderTheme.deviceFontOrder
+                },
+                onExportFont: { items in
+                    guard server?.account == resourceAccount else { throw ServerError.status(403) }
+                    return try await exportFonts(items)
+                },
                 onImportThemePackage: importThemePackage,
-                onExportThemePackage: exportDeviceThemePackage,
+                onExportThemePackage: { items in
+                    guard server?.account == resourceAccount else { throw ServerError.status(403) }
+                    return try await exportThemePackage(items)
+                },
+                orderScope: ReaderTheme.scope(for: server?.account),
+                saveDefinition: saveThemeDefinition,
+                imageData: loadThemeImage,
                 onSavePalette: savePalette,
                 onSaveCssCard: saveCssCard,
-                onDeleteThemeCard: deleteThemeCard,
+                undoDeletion: deletion == nil ? nil : undoThemeDeletion,
+                onResetBuiltin: resetBuiltin,
+                onDeleteThemeCards: { items in
+                    guard server?.account == resourceAccount else { throw ServerError.status(403) }
+                    return try await deleteThemeCards(items)
+                },
                 replacements: ReaderBookReplacementsContext(
                     bookID: publication.content.bookKey,
                     rules: currentReplacementRules,
@@ -1318,6 +1406,26 @@ struct ReadingScreen: View {
                     }
                 )
             )
+            .environment(\.startReaderTrial, startTrial)
+            .environment(\.canPublishReaderResources, server?.accountInfo?.role == "owner")
+            .id(ReaderTheme.scope(for: resourceAccount))
+        case .trialEditor:
+            if let resumeTrial {
+                trialEditor(resumeTrial)
+                    .environment(\.startReaderTrial, { request in
+                        var request = request
+                        if let parent = resumeTrial.parent {
+                            request.parent = parent
+                            request.saved = resumeTrial.saved
+                        }
+                        try startTrial(request)
+                    })
+                    .environment(\.canPublishReaderResources, server?.accountInfo?.role == "owner")
+                    .tint(.primary)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+                    .id(resumeTrial.id)
+            }
         case .notes:
             notesPanelView
         case .data:
@@ -1370,6 +1478,121 @@ struct ReadingScreen: View {
                 initialSelection: aiSelection,
                 onSend: sendAIMessage
             )
+        }
+    }
+
+    @ViewBuilder
+    private func trialEditor(_ request: ReaderTrial) -> some View {
+        let scope = ReaderTheme.scope(for: server?.account)
+        let fonts = appearanceSnapshot.fontOptions.filter { !$0.hidden(scope, 0) }
+        switch request.draft {
+        case .palette(let value):
+            ReaderPaletteEditorSheet(initial: value, imageData: loadThemeImage) { draft in
+                try await savePalette(draft)
+                recordTrialComponent(.palette(draft), editorID: request.id)
+            }
+        case .css(let value):
+            ReaderCssEditorSheet(initial: value, cursor: request.cursor, fonts: fonts, imageData: loadThemeImage) { draft in
+                try await saveCssCard(draft)
+                recordTrialComponent(.css(draft), editorID: request.id)
+            }
+        case .definition(let value):
+            let instance = server?.accountInfo?.role == "owner" ? try? ReadingResources.instanceThemeLibrary(theme?.instanceThemes) : nil
+            ReaderDefinitionEditor(
+                draft: value, snapshot: appearanceSnapshot,
+                library: ReaderComponentLibrary(
+                    device: theme?.deviceThemes, account: theme?.customThemes, instance: instance,
+                    connected: server?.account != nil, fonts: fonts, imageData: loadThemeImage,
+                    savePalette: savePalette, saveCss: saveCssCard, themeCopy: themeCopy
+                ),
+                savedComponents: request.parent == nil ? request.saved : []
+            ) { draft in
+                try await saveThemeDefinition(draft)
+                recordTrialComponent(.definition(draft), editorID: request.id)
+            }
+        }
+    }
+
+    private func recordTrialComponent(_ component: ReaderComponentDraft, editorID: UUID) {
+        guard var editor = resumeTrial, editor.id == editorID, var parent = editor.parent else { return }
+        parent.recordSavedComponent(component, in: &editor.saved)
+        editor.parent = parent
+        resumeTrial = editor
+    }
+
+    private func startTrial(_ request: ReaderTrial) throws {
+        var library = try ReadingResources.themeLibraryObject(nil)
+        var images: [ReaderImageRef] = []
+        switch request.previewDraft {
+        case .palette(var value):
+            value.id = nil
+            try ReaderThemeLibraryHelper.upsertPalette(value, in: &library)
+            images = [value.wallpaper].compactMap { $0 }
+        case .css(var value):
+            value.id = nil
+            try ReaderThemeLibraryHelper.upsertCssCard(value, in: &library)
+            images = value.assets
+        case .definition(var value):
+            value.rule.enabled = true
+            try ReaderThemeLibraryHelper.upsert(value.kind, id: nil, newID: request.draft.id, fields: value.fields(), in: &library)
+        }
+        var preview = theme ?? ReaderTheme()
+        preview.trial = try ReaderTheme.serialize(library)
+        var assets: [String: ReaderThemeResource] = [:]
+        for image in images {
+            guard let data = image.data else { continue }
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let type = CGImageSourceGetType(source), let mime = UTType(type as String)?.preferredMIMEType else {
+                throw PublicationError.invalid
+            }
+            assets[image.id] = ReaderThemeResource(mime: mime, data: data)
+        }
+        controls.trialImages = assets
+        trialAccount = server?.account
+        trialTheme = preview
+        trial = request
+        resumeTrial = nil
+        awaitingTrialPanelDismissal = panel != nil
+        panel = nil
+        chromeVisible = false
+        controls.applyAppearance(appearance, theme: preview)
+    }
+
+    private func finishTrial() {
+        guard let trial else { return }
+        controls.trialImages = [:]
+        self.trial = nil
+        trialTheme = nil
+        controls.applyAppearance(appearance, theme: theme)
+        if trialAccount == server?.account {
+            resumeTrial = trial
+            if !awaitingTrialPanelDismissal { panel = .trialEditor }
+        }
+    }
+
+    private func panelDidDismiss() {
+        if awaitingTrialPanelDismissal {
+            awaitingTrialPanelDismissal = false
+            if resumeTrial != nil {
+                panel = .trialEditor
+                return
+            }
+        } else if let editor = resumeTrial {
+            if let parent = editor.parent {
+                resumeTrial = ReaderTrial(draft: .definition(parent), saved: editor.saved)
+                panel = .trialEditor
+            } else {
+                resumeTrial = nil
+                panel = .appearance
+            }
+            return
+        }
+        if let queuedDraft {
+            draft = queuedDraft
+            self.queuedDraft = nil
+        } else if let queuedShareDraft {
+            shareDraft = queuedShareDraft
+            self.queuedShareDraft = nil
         }
     }
 
@@ -1554,12 +1777,27 @@ struct ReadingScreen: View {
 
     private func refreshReaderTheme(remote: Bool) async {
         if remote, let server {
-            if let refreshed = await server.readerTheme(for: publication.content), !Task.isCancelled {
+            let account = server.account
+            if let refreshed = await server.readerTheme(for: publication.content), !Task.isCancelled, server.account == account {
                 theme = refreshed
             }
             return
         }
         theme = (theme ?? ReaderTheme()).withDeviceSettings(for: publication.content, account: server?.account)
+    }
+
+    private func applyCachedFontPreferences(from server: BookDockServer, account: ServerAccount) {
+        guard server.account == account, let accountTheme = server.cachedReaderTheme(account: account) else { return }
+        let cached = accountTheme.withDeviceSettings(for: publication.content, account: account)
+        var current = theme ?? cached
+        current.fontPreferences = cached.fontPreferences
+        current.availableFonts = cached.availableFonts
+        current.availableFontNames = cached.availableFontNames
+        current.hiddenFontIDs = cached.hiddenFontIDs
+        current.fontAliases = cached.fontAliases
+        current.instanceFontIDs = cached.instanceFontIDs
+        current.ownedAccountFontIDs = cached.ownedAccountFontIDs
+        theme = current
     }
 
     private func importDeviceFont(_ url: URL) async throws {
@@ -1570,31 +1808,48 @@ struct ReadingScreen: View {
     private func uploadDeviceFont(_ id: String) async throws {
         guard let server else { throw ServerError.status(401) }
         try await server.uploadDeviceFont(id)
+        localFontOrder = ReaderTheme.deviceFontOrder
         await refreshReaderTheme(remote: true)
     }
 
-    private func deleteFont(_ id: String, isDevice: Bool) async throws {
-        if isDevice {
-            try ReadingResources.removeDeviceFont(id)
-            await refreshReaderTheme(remote: false)
-        } else {
-            guard let server else { throw ServerError.status(401) }
-            try await server.deleteFont(id)
-            await refreshReaderTheme(remote: true)
+    private func deleteFonts(_ fonts: [ReaderFontOption]) async throws {
+        let account = server?.account
+        let remote = fonts.filter { !$0.isDevice }
+        do {
+            for font in remote {
+                guard font.canDelete, let account, let server, server.account == account else { throw ServerError.status(403) }
+                try await server.deleteFont(font.id)
+                guard server.account == account else { throw ServerError.status(403) }
+            }
+            try ReadingResources.removeDeviceFonts(Set(fonts.filter(\.isDevice).map(\.id)))
+        } catch {
+            if server?.account == account { await refreshReaderTheme(remote: !remote.isEmpty) }
+            throw error
         }
+        await refreshReaderTheme(remote: !remote.isEmpty)
     }
 
-    private func reorderFonts(_ ids: [String]) async throws {
-        ReaderTheme.saveFontOrder(ids)
-        await refreshReaderTheme(remote: false)
-    }
-
-    private func exportFont(_ id: String, isDevice: Bool) async throws -> CatalogFile {
-        if isDevice {
-            return try ReadingResources.exportDeviceFont(id)
+    private func exportFonts(_ fonts: [ReaderFontOption]) async throws -> URL {
+        guard !fonts.isEmpty, fonts.allSatisfy(\.isServer) else { throw ReaderServiceError.invalidInput }
+        let account = server?.account
+        if fonts.count > 1, !fonts.contains(where: \.isDevice), let server, account != nil {
+            return try await server.exportAccountFonts(ids: fonts.map(\.id)).url
         }
-        guard let server else { throw ServerError.status(401) }
-        return try await server.exportAccountFont(id)
+        var files: [CatalogFile] = []
+        defer { for file in files { try? FileManager.default.removeItem(at: file.url) } }
+        for font in fonts {
+            if font.isDevice {
+                let id = font.id
+                files.append(try await Task.detached { try ReadingResources.exportDeviceFont(id) }.value)
+            } else {
+                guard let account, let server, server.account == account else { throw ServerError.status(403) }
+                files.append(try await server.exportAccountFont(font.id))
+                guard server.account == account else { throw ServerError.status(403) }
+            }
+        }
+        let result = try await Task.detached { [files] in try ReadingResources.packageFonts(files) }.value
+        guard server?.account == account else { throw ServerError.status(403) }
+        return result
     }
 
     private func importThemePackage(_ url: URL) async throws {
@@ -1602,56 +1857,277 @@ struct ReadingScreen: View {
         await refreshReaderTheme(remote: false)
     }
 
-    private func exportDeviceThemePackage() async throws -> CatalogFile {
-        try await ThemePackageBridge.exportPackage()
+    private func exportThemePackage(_ keys: Set<ReaderResourceKey>?) async throws -> CatalogFile {
+        guard let keys else { return try await ThemePackageBridge.exportPackage(keys: nil) }
+        guard !keys.contains(where: { $0.scope == .instance }) || server?.accountInfo?.role == "owner" else {
+            throw ServerError.status(403)
+        }
+        var transfer = try ReaderThemeTransfer(theme: theme)
+        for key in keys { try transfer.add(key) }
+        return try await ThemePackageBridge.exportPackage(keys: transfer.selection, raw: ReaderTheme.serialize(transfer.result), server: server)
+    }
+
+    private func resetBuiltin(_ kind: String, _ id: String, _ scope: ReaderThemeResourceScope) async throws {
+        let defaults = try ReadingResources.themeLibraryObject(DeviceCatalogStore().initialThemeLibrary())
+        guard let original = ReaderThemeTransfer.find(kind, id, in: defaults) else { throw PublicationError.invalid }
+        try await saveCard(kind, id: id, scope: scope, images: []) { library in
+            try ReaderThemeLibraryHelper.upsert(kind, id: id, newID: id, fields: original, in: &library)
+        }
+    }
+
+    private var themeCopy: ReaderThemeCopy {
+        let account = server?.account
+        return ReaderThemeCopy { kind, id, preferred in
+            try await copyThemeResource(kind, id, preferred: preferred, account: account)
+        }
+    }
+
+    private func copyThemeResource(_ kind: String, _ id: String, preferred: ReaderThemeResourceScope?, account: ServerAccount?) async throws {
+        guard server?.account == account else { throw ServerError.status(403) }
+        var transfer = try ReaderThemeTransfer(theme: theme)
+        let builtin = ["themes", "palettes"].contains(kind) && ReaderThemeLibraryHelper.builtInPaletteIDs.contains(id)
+        let defaultScope: ReaderThemeResourceScope = account == nil ? .device : .account
+        let source = transfer.source(kind, id, preferred: preferred ?? (builtin ? defaultScope : nil)) ?? defaultScope
+        let destination: ReaderThemeResourceScope = source == .device ? .device : defaultScope
+        try transfer.addPersonalCopy(ReaderResourceKey(kind: kind, id: id, scope: source))
+        var fonts: [String: String] = [:]
+        if destination == .account, let server, let account {
+            fonts = try await remoteThemeFonts(transfer.deviceFontIDs(), server: server, account: account)
+        }
+        for (original, copy) in try transfer.prepareImages(for: destination, fonts: fonts, copying: true) {
+            guard server?.account == account else { throw ServerError.status(403) }
+            let bytes = try await loadThemeImage(original)
+            guard server?.account == account else { throw ServerError.status(403) }
+            try await persistImages([ReaderImageRef(id: copy, name: copy, data: bytes)], scope: destination)
+        }
+        guard server?.account == account else { throw ServerError.status(403) }
+        if destination == .device {
+            try ReadingResources.editDeviceThemes { try transfer.writePersonalCopy(to: &$0) }
+        } else {
+            guard let server else { throw ServerError.status(401) }
+            _ = try await server.editAccountThemes { try transfer.writePersonalCopy(to: &$0) }
+        }
+        if server?.account == account { await refreshReaderTheme(remote: destination == .account) }
+    }
+
+    private func saveThemeDefinition(_ draft: ReaderDefinition) async throws {
+        let fields = try draft.fields()
+        let id = draft.originalID ?? draft.id.uuidString.lowercased()
+        try await saveCard(draft.kind, id: id, scope: draft.scope, images: []) { library in
+            try ReaderThemeLibraryHelper.upsert(draft.kind, id: draft.originalID, newID: id, fields: fields, in: &library)
+        }
+    }
+
+    private func loadThemeImage(_ id: String) async throws -> Data {
+        if id.hasPrefix("device-") {
+            return try await Task.detached { try ReadingResources.resource(kind: "image", id: id).data }.value
+        }
+        guard let server else { throw ReaderServiceError.unavailable }
+        return try await server.readerThemeResource(kind: "image", id: id).data
+    }
+
+    private func persistImages(_ images: [ReaderImageRef], scope: ReaderThemeResourceScope) async throws {
+        let account = server?.account
+        for image in images {
+            guard let data = image.data else { continue }
+            let directory = scope == .device ? ReadingResources.directory : FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+            let file = directory.appending(component: scope == .device ? image.id : (image.name as NSString).lastPathComponent)
+            try await Task.detached {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try data.write(to: file, options: .atomic)
+            }.value
+            if scope == .account {
+                defer { try? FileManager.default.removeItem(at: directory) }
+                guard let server, server.account == account else { throw ServerError.status(401) }
+                let uploaded = try await server.uploadThemeAsset(file, assetID: image.id)
+                guard uploaded.id == image.id else { throw ServerError.invalidResponse }
+            }
+        }
     }
 
     private func savePalette(_ draft: ReaderPaletteDraft) async throws {
-        switch draft.scope {
-        case .device:
-            try ReadingResources.editDeviceThemes { library in
-                ReaderThemeLibraryHelper.upsertPalette(draft, in: &library)
-            }
-            await refreshReaderTheme(remote: false)
-        case .account:
-            guard let server else { throw ServerError.status(401) }
-            _ = try await server.editAccountThemes { library in
-                ReaderThemeLibraryHelper.upsertPalette(draft, in: &library)
-            }
-            await refreshReaderTheme(remote: true)
+        try await saveCard("palettes", id: draft.resourceID, scope: draft.scope, images: [draft.wallpaper].compactMap { $0 }) {
+            try ReaderThemeLibraryHelper.upsertPalette(draft, in: &$0)
         }
     }
 
     private func saveCssCard(_ draft: ReaderCssCardDraft) async throws {
-        switch draft.scope {
-        case .device:
-            try ReadingResources.editDeviceThemes { library in
-                ReaderThemeLibraryHelper.upsertCssCard(draft, in: &library)
-            }
-            await refreshReaderTheme(remote: false)
-        case .account:
-            guard let server else { throw ServerError.status(401) }
-            _ = try await server.editAccountThemes { library in
-                ReaderThemeLibraryHelper.upsertCssCard(draft, in: &library)
-            }
-            await refreshReaderTheme(remote: true)
+        try await saveCard("css", id: draft.resourceID, scope: draft.scope, images: draft.assets) {
+            try ReaderThemeLibraryHelper.upsertCssCard(draft, in: &$0)
         }
     }
 
-    private func deleteThemeCard(_ kind: String, _ id: String, _ scope: ReaderThemeResourceScope) async throws {
-        switch scope {
-        case .device:
-            try ReadingResources.editDeviceThemes { library in
-                ReaderThemeLibraryHelper.removeCard(kind: kind, id: id, from: &library)
-            }
+    private func saveCard(_ kind: String, id: String, scope: ReaderThemeResourceScope, images: [ReaderImageRef],
+                          edit: (inout [String: Any]) throws -> Void) async throws {
+        if scope == .device {
+            try await persistImages(images, scope: .device)
+            try ReadingResources.editDeviceThemes(edit)
             await refreshReaderTheme(remote: false)
-        case .account:
-            guard let server else { throw ServerError.status(401) }
-            _ = try await server.editAccountThemes { library in
-                ReaderThemeLibraryHelper.removeCard(kind: kind, id: id, from: &library)
-            }
-            await refreshReaderTheme(remote: true)
+            return
         }
+        guard let server, let account = server.account, let apiKind = ReaderThemeTransfer.kinds[kind] else {
+            throw ServerError.status(401)
+        }
+        var transfer = try ReaderThemeTransfer(theme: theme)
+        let builtin = ["themes", "palettes"].contains(kind) && ReaderThemeLibraryHelper.builtInPaletteIDs.contains(id)
+        let source: ReaderThemeResourceScope = builtin ? .account : transfer.source(kind, id) ?? .account
+        let publish = scope == .instance
+        if publish || source == .instance {
+            guard !builtin, server.accountInfo?.role == "owner" else { throw ServerError.status(403) }
+        }
+        if source == .device, transfer.contains(kind, id, in: .account) || transfer.contains(kind, id, in: .instance) {
+            throw ServerError.status(409)
+        }
+        let raw: String?
+        switch source {
+        case .device: raw = theme?.deviceThemes
+        case .account: raw = theme?.customThemes
+        case .instance: raw = try ReadingResources.instanceThemeLibrary(theme?.instanceThemes)
+        }
+        var library = try ReadingResources.themeLibraryObject(raw)
+        let original = ReaderThemeTransfer.find(kind, id, in: library)
+        func checkDeviceSource(in current: [String: Any]) throws {
+            guard let prior = ReaderThemeTransfer.find(kind, id, in: current), let original,
+                  NSDictionary(dictionary: prior).isEqual(to: original) else { throw ServerError.status(409) }
+        }
+        try edit(&library)
+        guard let edited = ReaderThemeTransfer.find(kind, id, in: library) else { throw PublicationError.invalid }
+        let root = ReaderResourceKey(kind: kind, id: id, scope: source)
+        try transfer.add(root, edited: edited)
+        try await persistImages(images.filter { !$0.id.hasPrefix("device-") }, scope: .account)
+        let fonts = try await remoteThemeFonts(transfer.deviceFontIDs(), server: server, account: account)
+        for (local, remote) in try transfer.prepareImages(for: .account, fonts: fonts) {
+            let bytes: Data
+            if let draft = images.first(where: { $0.id == local })?.data { bytes = draft }
+            else { bytes = try await loadThemeImage(local) }
+            guard server.account == account else { throw ServerError.status(403) }
+            try await persistImages([ReaderImageRef(id: remote, name: remote, data: bytes)], scope: .account)
+        }
+        guard server.account == account else { throw ServerError.status(403) }
+        do {
+            _ = try await server.editAccountThemes(publishing: publish ? transfer.publication : nil) { current in
+                if source == .device {
+                    try checkDeviceSource(in: ReadingResources.themeLibraryObject(ReadingResources.deviceThemes()))
+                }
+                try transfer.writePersonal(to: &current, root: root, publishing: publish)
+            }
+            guard server.account == account else { throw ServerError.status(403) }
+            if source == .instance && !publish {
+                let _: ServiceJSON = try await server.readingMutation("DELETE", ["reading-themes", "instance", apiKind, id], [:])
+            }
+            if source == .device {
+                do {
+                    try ReadingResources.editDeviceThemes { current in
+                        try checkDeviceSource(in: current)
+                        current[kind] = (current[kind] as? [[String: Any]] ?? []).filter { $0["id"] as? String != id }
+                    }
+                } catch where publish {
+                    showToast(bookDockText("主题已发布，本机副本已保留。"), style: .warning)
+                }
+            }
+        } catch {
+            if server.account == account { await refreshReaderTheme(remote: true) }
+            throw error
+        }
+        if server.account == account { await refreshReaderTheme(remote: true) }
+    }
+
+    private func remoteThemeFonts(_ ids: Set<String>, server: BookDockServer, account: ServerAccount) async throws -> [String: String] {
+        var fonts: [String: String] = [:]
+        for id in ids {
+            guard server.account == account else { throw ServerError.status(403) }
+            if let existing = try ReadingResources.fontEntries().first(where: { $0.id == id })?.accountResource {
+                guard existing.account == account else { throw ReaderServiceError.unavailable }
+                fonts[id] = existing.id
+            } else {
+                fonts[id] = try await server.copyDeviceFontToAccount(id, account: account)
+            }
+        }
+        return fonts
+    }
+
+    private func deleteThemeCards(_ keys: Set<ReaderResourceKey>) async throws {
+        let shared = keys.filter { $0.scope == .instance }
+        let remote = keys.filter { $0.scope == .account }
+        let local = keys.filter { $0.scope == .device }
+        let needsServer = !shared.isEmpty || !remote.isEmpty
+        let account = server?.account
+        var undo = ReaderThemeDeletion(account: account)
+        defer { if !undo.isEmpty && server?.account == account { deletion = undo } }
+        do {
+            if needsServer {
+                guard let server, let account else { throw ServerError.status(401) }
+                let instance = shared.isEmpty ? [:] : try await server.currentInstanceThemes()
+                for key in shared {
+                    guard server.account == account, server.accountInfo?.role == "owner",
+                          let kind = ReaderThemeTransfer.kinds[key.kind],
+                          let card = ReaderThemeTransfer.find(key.kind, key.id, in: instance) else { throw ServerError.status(403) }
+                    let _: ServiceJSON = try await server.readingMutation("DELETE", ["reading-themes", "instance", kind, key.id], [:])
+                    undo.shared.append(["kind": kind, "itemId": key.id, "payload": card])
+                    guard server.account == account else { throw ServerError.status(403) }
+                }
+                if !remote.isEmpty {
+                    var change: ReaderThemeDeletion.Change?
+                    _ = try await server.editAccountThemes { library in
+                        let before = library
+                        ReaderThemeLibraryHelper.removeCards(remote, from: &library)
+                        change = .init(before: before, after: library)
+                    }
+                    undo.personal = change
+                }
+            }
+            if !local.isEmpty {
+                var change: ReaderThemeDeletion.Change?
+                try ReadingResources.editDeviceThemes { library in
+                    let before = library
+                    ReaderThemeLibraryHelper.removeCards(local, from: &library)
+                    change = .init(before: before, after: library)
+                }
+                undo.device = change
+            }
+        } catch {
+            if needsServer, server?.account == account { await refreshReaderTheme(remote: true) }
+            throw error
+        }
+        await refreshReaderTheme(remote: needsServer)
+    }
+
+    private func undoThemeDeletion() async throws {
+        guard var undo = deletion, undo.account == server?.account else { throw ServerError.status(403) }
+        defer {
+            if undo.account == server?.account { deletion = undo.isEmpty ? nil : undo }
+        }
+        let remote = !undo.shared.isEmpty || undo.personal != nil
+        do {
+            if remote {
+                guard let server, let account = undo.account else { throw ServerError.status(401) }
+                if !undo.shared.isEmpty {
+                    guard server.accountInfo?.role == "owner" else { throw ServerError.status(403) }
+                    let current = try await server.currentInstanceThemes()
+                    guard server.account == account else { throw ServerError.status(403) }
+                    for item in undo.shared {
+                        guard let kind = ReaderThemeTransfer.kinds.first(where: { $0.value == item["kind"] as? String })?.key,
+                              let id = item["itemId"] as? String,
+                              ReaderThemeTransfer.find(kind, id, in: current) == nil else { throw ServerError.status(409) }
+                    }
+                    let _: ServiceJSON = try await server.readingMutation("POST", ["reading-themes", "instance"], ["items": undo.shared])
+                    undo.shared = []
+                }
+                guard server.account == account else { throw ServerError.status(403) }
+                if let change = undo.personal {
+                    _ = try await server.editAccountThemes(change.restore)
+                    undo.personal = nil
+                }
+            }
+            if let change = undo.device {
+                try ReadingResources.editDeviceThemes(change.restore)
+                undo.device = nil
+            }
+        } catch {
+            if server?.account == undo.account { await refreshReaderTheme(remote: remote) }
+            throw error
+        }
+        if server?.account == undo.account { await refreshReaderTheme(remote: remote) }
     }
 
     private func load() async {

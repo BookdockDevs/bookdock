@@ -3,20 +3,31 @@ import Foundation
 struct ReaderTheme: Codable, Equatable {
     var readingConfig: String? = nil
     var deviceConfig: String? = nil
+    var trial: String?
     var customThemes: String? = nil
     var deviceThemes: String? = nil
     var instanceThemes: String? = nil
     var bookSettings: String? = nil
     var availableFonts: [String] = []
+    var hiddenFontIDs: Set<String>?
     var availableFontNames: [String: String]? = nil
     var ownedAccountFontIDs: Set<String>? = nil
     var instanceFontIDs: Set<String>? = nil
     var activePresetId: String? = nil
     var fontAliases: [String: String]? = nil
-    var fontOrder: [String]? = nil
+    struct FontPreference: Codable, Equatable {
+        var enabled: Bool?
+        var displayName: String?
+    }
+    var fontPreferences: [String: FontPreference]?
+    var accountFontOrder: [String]?
 
     private static let deviceConfigKey = "bookdock.reader.deviceConfig"
     private static let fontOrderKey = "bookdock.reader.deviceFontOrder"
+
+    static func deviceFontPreferenceKey(_ id: String) -> String {
+        "reader.font.device.\(id)"
+    }
 
     static func orderedFontIDs(_ available: [String], using preference: [String]) -> [String] {
         var remaining = Set(available)
@@ -26,6 +37,15 @@ struct ReaderTheme: Codable, Equatable {
 
     static var deviceFontOrder: [String] {
         UserDefaults.standard.stringArray(forKey: fontOrderKey) ?? []
+    }
+
+    static func orderedFontIDs(_ available: [String], local: [String], synced: [String]) -> [String] {
+        let visible = Set(available)
+        let synced = synced.filter(visible.contains)
+        let remoteIDs = Set(synced)
+        var remaining = synced.makeIterator()
+        let merged = local.map { remoteIDs.contains($0) ? remaining.next() ?? $0 : $0 }
+        return orderedFontIDs(available, using: merged + Array(remaining))
     }
 
     static func saveFontOrder(_ ids: [String]) {
@@ -64,10 +84,16 @@ struct ReaderTheme: Codable, Equatable {
             return reference.id
         }
         theme.fontAliases = aliases
-        theme.fontOrder = Self.deviceFontOrder
         let builtinFonts = BuiltinReadingFont.catalog
         let all = slots + builtinFonts.map(\.id) + accountFonts + aliases.keys.sorted()
         theme.availableFonts = Self.orderedFontIDs(all, using: slots)
+        theme.hiddenFontIDs = Set(theme.availableFonts.filter { id in
+            let fontID = aliases[id] ?? id
+            if !fontID.hasPrefix("device-"), let preferences = theme.fontPreferences {
+                return preferences[fontID]?.enabled == false
+            }
+            return UserDefaults.standard.bool(forKey: Self.deviceFontPreferenceKey(fontID) + ".hidden")
+        })
         var names = (theme.availableFontNames ?? [:]).filter { !$0.key.hasPrefix("device-") }
         for font in fonts where font.accountResource == nil { names[font.id] = font.name }
         for font in builtinFonts { names[font.id] = font.name }
@@ -210,7 +236,7 @@ struct ReaderTheme: Codable, Equatable {
         "bookdock.reader.activePreset." + scope(for: account)
     }
 
-    private static func scope(for account: ServerAccount?) -> String {
+    static func scope(for account: ServerAccount?) -> String {
         account.map { ReadingContent.hash([$0.instance.absoluteString, $0.id]) } ?? "device"
     }
 

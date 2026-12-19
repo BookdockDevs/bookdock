@@ -3,7 +3,7 @@ import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core'
 import { SortableContext, arrayMove, rectSortingStrategy, useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import type { HighlightRuleDef, InstanceThemeItemKind } from '@bookdock/shared'
+import type { InstanceThemeItemKind } from '@bookdock/shared'
 
 import { publishInstanceThemeItemsApi, removeInstanceThemeItemApi, uploadThemeAssetToServer } from '@/api/hooks/useReadingThemes'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
@@ -15,6 +15,7 @@ import PaletteChip from '@/features/reading-theme/PaletteChip'
 import SelectChip from '@/features/reading-theme/SelectChip'
 import ThemeCombinationDialog from '@/features/reading-theme/ThemeCombinationDialog'
 import ThemeEditorDialog, { type ThemeCardEdit } from '@/features/reading-theme/ThemeEditorDialog'
+import { copyReadingThemeItem } from '@/features/reading-theme/theme-copy'
 import { publishThemeDeleteUndo } from '@/features/reading-theme/theme-delete-undo'
 import {
   buildThemeLibraryPackage,
@@ -27,14 +28,10 @@ import {
   mergeThemeBundle,
   normalizeThemeCards,
   removeThemeCard,
-  themeLibraryNames,
-  uniqueName,
   upsertThemeCard,
   type ReadingThemeLibrary,
   type SavedReadingTheme,
   type ThemeBundleCounts,
-  type ThemeCssCard,
-  type ThemePalette,
 } from '@/features/reading-theme/theme-library'
 import { useTranslation } from '@/hooks/useTranslation'
 import { downloadBlob } from '@/lib/download'
@@ -474,18 +471,6 @@ export default function ReadingThemesSettingsSection() {
     setThemeEditor(null)
   }
 
-  const copyCard = (kind: ThemeCardEdit['kind'], card: ThemeCardEdit['card']) => {
-    if (!card) return
-    const current = useUiStore.getState().themeLibrary
-    if (kind === 'palette') {
-      saveCard({ kind, card: { ...(card as ThemePalette), id: localRecordId(), name: uniqueName(card.name, themeLibraryNames(current, 'palette')) } })
-    } else if (kind === 'css') {
-      saveCard({ kind, card: { ...(card as ThemeCssCard), id: localRecordId(), name: uniqueName(card.name, themeLibraryNames(current, 'css')) } })
-    } else {
-      saveCard({ kind, card: { ...(card as HighlightRuleDef), id: localRecordId(), name: uniqueName(card.name, themeLibraryNames(current, 'highlight'), 50) } })
-    }
-  }
-
   const groupAction = (group: Group) => {
     if (group === 'theme') setThemeEditor({ existing: false, theme: { id: localRecordId(), name: '', cards: { paletteId: library.palettes[0]?.id ?? 'paper', cssId: null, highlightIds: [] } } })
     else setCardEditor({ edit: { kind: group } })
@@ -723,8 +708,14 @@ export default function ReadingThemesSettingsSection() {
           onSave={saveTheme}
           onCreateCard={(kind, onCreated) => setCardEditor({ edit: { kind }, onCreated })}
           onEditCard={(edit) => setCardEditor({ edit })}
-          onCopyCard={copyCard}
-          onCopy={(draft) => setThemeEditor({ existing: false, theme: { ...draft, id: localRecordId(), name: uniqueName(draft.name, themeLibraryNames(library, 'theme')) } })}
+          onCopyCard={(kind, card) => { if (card) void copyReadingThemeItem(kind, card.id, scope) }}
+          onCopy={themeEditor.existing ? (draft) => {
+            void copyReadingThemeItem('theme', draft.id, scope).then((copied) => {
+              if (copied && !isOwner && isInstanceItem('theme', draft.id)) {
+                setThemeEditor((current) => current?.theme.id === draft.id ? null : current)
+              }
+            })
+          } : undefined}
           onDelete={themeEditor.existing ? () => deleteTheme(themeEditor.theme) : undefined}
           onExport={themeEditor.existing ? () => requestExportItems({ themes: [themeEditor.theme], palettes: [], css: [], highlights: [] }) : undefined}
         />
@@ -740,8 +731,12 @@ export default function ReadingThemesSettingsSection() {
           readOnly={cardEditor.edit.card ? isInstanceItem(cardEditor.edit.kind, cardEditor.edit.card.id) && !isOwner : false}
           onCopy={cardEditor.edit.card ? (edit) => {
             if (!edit.card) return
-            copyCard(edit.kind, edit.card)
-            setCardEditor(null)
+            const id = edit.card.id
+            void copyReadingThemeItem(edit.kind, id, scope).then((copied) => {
+              if (copied && !isOwner && isInstanceItem(edit.kind, id)) {
+                setCardEditor((current) => current?.edit.card?.id === id ? null : current)
+              }
+            })
           } : undefined}
           onClose={() => setCardEditor(null)}
           onSave={saveCard}

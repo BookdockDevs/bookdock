@@ -13,8 +13,9 @@ const INTEGRATIONS_KEY = 'integrations'
 
 const DEFAULT_TRASH: TrashSettings = { autoCleanDays: 30 }
 
-function getValue<T>(userId: string, key: string): T | null {
-  const db = getDb()
+type SettingsDb = Pick<ReturnType<typeof getDb>, 'select' | 'insert' | 'update'>
+
+function getValue<T>(userId: string, key: string, db: Pick<SettingsDb, 'select'> = getDb()): T | null {
   const row = db
     .select()
     .from(settings)
@@ -23,8 +24,7 @@ function getValue<T>(userId: string, key: string): T | null {
   return row ? (row.value as T) : null
 }
 
-function upsertValue(userId: string, key: string, value: unknown) {
-  const db = getDb()
+function upsertValue(userId: string, key: string, value: unknown, db: SettingsDb = getDb()) {
   const existing = db
     .select()
     .from(settings)
@@ -42,8 +42,8 @@ function upsertValue(userId: string, key: string, value: unknown) {
   }
 }
 
-export function getSettings(userId: string): SettingsRes | null {
-  return getValue<SettingsRes>(userId, UI_KEY)
+export function getSettings(userId: string, db?: Pick<SettingsDb, 'select'>): SettingsRes | null {
+  return getValue<SettingsRes>(userId, UI_KEY, db)
 }
 
 export function getSettingsProjection(userId: string, uploadMaxBytes: number): SettingsRes {
@@ -57,8 +57,8 @@ export function getSettingsProjection(userId: string, uploadMaxBytes: number): S
   }
 }
 
-export function updateSettings(userId: string, value: SettingsRes) {
-  upsertValue(userId, UI_KEY, value)
+export function updateSettings(userId: string, value: SettingsRes, db?: SettingsDb) {
+  upsertValue(userId, UI_KEY, value, db)
 }
 
 export function getTrashSettings(userId: string): TrashSettings {

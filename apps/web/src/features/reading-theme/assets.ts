@@ -1,4 +1,5 @@
 import { localRecordId } from '@/features/local-library/id'
+import { MAX_CSS_CARD_IMAGES } from '@/lib/reading-theme'
 
 const DB_NAME = 'bookdock-theme-assets'
 const DB_VERSION = 1
@@ -10,7 +11,7 @@ export const THEME_ASSET_LIMITS = {
   /** Per-image width/height cap (either axis) */
   maxDimension: 8192,
   /** Per-theme manifest cap (editor UI + package import enforce this) */
-  maxPerTheme: 32,
+  maxPerTheme: MAX_CSS_CARD_IMAGES,
   /** Per-scope stored-asset count cap */
   maxPerScope: 512,
   /** Per-scope stored-bytes cap — the browser quota is the real ceiling */

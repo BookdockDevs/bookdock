@@ -129,10 +129,7 @@ struct DictionaryRuleEditor: View {
                 }
 
                 if store.owner && item?.local != true {
-                    Section {
-                        Toggle(bookDockText("实例共享"), isOn: $shared)
-                            .tint(nil as Color?)
-                    }
+                    ResourceSharingSection(isShared: $shared)
                 }
             }
             .disabled(busy)

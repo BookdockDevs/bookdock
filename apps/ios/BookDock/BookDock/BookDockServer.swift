@@ -999,6 +999,7 @@ final class BookDockServer {
     private(set) var accountID: String?
     private(set) var accountInfo: Account?
     private var translationPreferenceWrite: Task<InstanceTranslationPreferences, Error>?
+    private var fontPreferenceWrite: Task<Void, Error>?
     let session: URLSession
     private let redirectGuard: RedirectGuard
     private let cookies: HTTPCookieStorage?
@@ -1092,6 +1093,7 @@ final class BookDockServer {
 
     func logout() async throws {
         publicationEntries.removeAllObjects()
+        discardRuleCatalogs()
         accountID = nil
         accountInfo = nil
         clearSessionReads()
@@ -1118,6 +1120,7 @@ final class BookDockServer {
         let token = persistedToken
         let _: ServiceJSON = try await interactionWrite("POST", ["auth", "password"], ["oldPassword": old, "newPassword": new])
         publicationEntries.removeAllObjects()
+        discardRuleCatalogs()
         accountID = nil
         accountInfo = nil
         clearSessionReads()
@@ -1890,14 +1893,61 @@ final class BookDockServer {
     }
 
     private nonisolated struct ReaderAccountSettings: Decodable {
-        struct FontPreference: Decodable {
-            let enabled: Bool?
-        }
-
         let readingConfig: String?
         let customThemes: String?
         let fontOrder: [String]?
-        let fontPreferences: [String: FontPreference]?
+        let fontPreferences: [String: ReaderTheme.FontPreference]?
+    }
+
+    func updateReaderFontOrder(_ ids: [String], account: ServerAccount) async throws {
+        guard self.account == account else { throw CancellationError() }
+        let updated: ReaderAccountSettings = try await readingMutation("PUT", ["settings"], ["fontOrder": ids])
+        guard self.account == account else { throw CancellationError() }
+        guard let order = updated.fontOrder else { throw ServerError.invalidResponse }
+        var cached = cachedReaderTheme(account: account) ?? ReaderTheme()
+        cached.accountFontOrder = order
+        try saveCachedReaderTheme(cached, account: account)
+    }
+
+    func updateFontPreference(_ id: String, name: String?, enabled: Bool?, availability: String?, account: ServerAccount) async throws {
+        guard name != nil || enabled != nil || availability != nil else { return }
+        let previous = fontPreferenceWrite
+        let write = Task {
+            _ = await previous?.result
+            guard self.account == account else { throw CancellationError() }
+            if let availability {
+                struct FontScope: Decodable { let scope: String }
+                guard accountInfo?.role == "owner" else { throw ServerError.status(403) }
+                let saved: FontScope = try await readingMutation("PATCH", ["fonts", id, "scope"], ["scope": availability])
+                guard self.account == account else { throw CancellationError() }
+                var cached = cachedReaderTheme(account: account) ?? ReaderTheme()
+                if saved.scope == "instance" {
+                    cached.instanceFontIDs = (cached.instanceFontIDs ?? []).union([id])
+                } else {
+                    cached.instanceFontIDs?.remove(id)
+                }
+                try saveCachedReaderTheme(cached, account: account)
+            }
+            guard name != nil || enabled != nil else { return }
+            let current: ReaderAccountSettings = try await get(["settings"])
+            guard self.account == account else { throw CancellationError() }
+            var values = current.fontPreferences ?? [:]
+            if let enabled { values[id, default: .init()].enabled = enabled }
+            if let name { values[id, default: .init()].displayName = name }
+            let payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(values))
+            let updated: ReaderAccountSettings = try await readingMutation("PUT", ["settings"], ["fontPreferences": payload])
+            guard self.account == account else { throw CancellationError() }
+            var cached = cachedReaderTheme(account: account) ?? ReaderTheme()
+            cached.fontPreferences = updated.fontPreferences ?? [:]
+            if cached.fontPreferences?[id]?.enabled == false {
+                cached.availableFonts.removeAll { $0 == id }
+            } else if cached.availableFontNames?[id] != nil, !cached.availableFonts.contains(id) {
+                cached.availableFonts.append(id)
+            }
+            try saveCachedReaderTheme(cached, account: account)
+        }
+        fontPreferenceWrite = write
+        try await write.value
     }
 
     func cachedReaderTheme(for content: ReadingContent) -> ReaderTheme? {
@@ -1938,13 +1988,18 @@ final class BookDockServer {
         }()
 
         let (fetchedSettings, fetchedInstanceThemes, fetchedFonts) = await (settingsResult, instanceThemesResult, fontsResult)
+        guard self.account == account else { return nil }
+        let current = cachedReaderTheme(account: account)
 
         switch fetchedSettings {
         case .success(let settings):
             theme.readingConfig = settings.readingConfig
             theme.customThemes = settings.customThemes
+            theme.fontPreferences = current?.fontPreferences == cached?.fontPreferences
+                ? (settings.fontPreferences ?? [:]) : current?.fontPreferences
+            theme.accountFontOrder = settings.fontOrder
             fontOrder = settings.fontOrder ?? []
-            disabledFonts = Set((settings.fontPreferences ?? [:]).filter { $0.value.enabled == false }.keys)
+            disabledFonts = Set((theme.fontPreferences ?? [:]).filter { $0.value.enabled == false }.keys)
         case .failure(let error) where Self.isTransportFailure(error):
             connected = false
         case .failure:
@@ -1969,7 +2024,11 @@ final class BookDockServer {
                 theme.availableFonts = ReaderTheme.orderedFontIDs(enabledFontIDs, using: fontOrder)
                 theme.availableFontNames = Dictionary(uniqueKeysWithValues: fonts.map { ($0.id, $0.family ?? $0.name ?? $0.id) })
                 theme.ownedAccountFontIDs = Set(fonts.filter { $0.mine == true }.map(\.id))
-                theme.instanceFontIDs = Set(fonts.filter { $0.scope == "instance" }.map(\.id))
+                let latestShared = current?.instanceFontIDs ?? []
+                let changedScope = latestShared.symmetricDifference(cached?.instanceFontIDs ?? [])
+                theme.instanceFontIDs = Set(fonts.filter {
+                    changedScope.contains($0.id) ? latestShared.contains($0.id) : $0.scope == "instance"
+                }.map(\.id))
             case .failure(let error) where Self.isTransportFailure(error):
                 theme.availableFonts.removeAll { disabledFonts.contains($0) }
             case .failure:
@@ -1980,10 +2039,12 @@ final class BookDockServer {
             }
 
             guard self.account == account else { return nil }
-            let current = cachedReaderTheme(account: account)
             if current?.customThemes != cached?.customThemes { theme.customThemes = current?.customThemes }
             if current?.readingConfig != cached?.readingConfig { theme.readingConfig = current?.readingConfig }
+            if current?.accountFontOrder != cached?.accountFontOrder { theme.accountFontOrder = current?.accountFontOrder }
             try? saveCachedReaderTheme(theme, account: account)
+        } else if let current {
+            theme = current
         }
         guard self.account == account else { return nil }
         return theme.withDeviceSettings(for: content, account: account)
@@ -2124,6 +2185,12 @@ final class BookDockServer {
 
     private func readThemeResource(at url: URL) throws -> ReaderThemeResource {
         try PropertyListDecoder().decode(ReaderThemeResource.self, from: Data(contentsOf: url, options: .mappedIfSafe))
+    }
+
+    func currentInstanceThemes() async throws -> [String: Any] {
+        let raw = try await routeJSON(["reading-themes", "instance"])
+        guard let library = try ReadingResources.instanceThemeLibrary(raw) else { throw ServerError.invalidResponse }
+        return try ReadingResources.themeLibraryObject(library)
     }
 
     private func routeJSON(_ route: [String], field: String? = nil) async throws -> String? {
@@ -2465,7 +2532,7 @@ final class BookDockServer {
 }
 
 enum ServerError: LocalizedError {
-    case address, invalidResponse, syncUnsupported, status(Int)
+    case address, invalidResponse, syncUnsupported, themePublicationUnsupported, status(Int)
     case api(Int, code: String, message: String, details: Data? = nil)
 
     var httpStatus: Int? {
@@ -2497,6 +2564,7 @@ enum ServerError: LocalizedError {
         case .address: return bookDockText("请输入有效的 HTTP 或 HTTPS 实例地址。")
         case .invalidResponse: return bookDockText("实例返回的数据不符合 BookDock 契约。")
         case .syncUnsupported: return bookDockText("此实例尚不支持安全的离线回传。待同步记录已保留。")
+        case .themePublicationUnsupported: return bookDockText("请升级服务器后再发布主题。")
         case .status(let status): return bookDockText("服务器请求失败（HTTP \(status)）。")
         case .api(_, _, let message, _): return message
         }

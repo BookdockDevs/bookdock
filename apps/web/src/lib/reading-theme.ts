@@ -53,6 +53,8 @@ export interface CustomReadingTheme {
 }
 
 /** One CSS-referenced theme image: stable id + display name (original file name). */
+export const MAX_CSS_CARD_IMAGES = 32
+
 export interface ThemeAssetRef {
   id: string
   name: string
@@ -261,7 +263,7 @@ export function sanitizeThemeAssetRefs(raw: unknown): ThemeAssetRef[] {
   if (!Array.isArray(raw)) return []
   const refs: ThemeAssetRef[] = []
   const seen = new Set<string>()
-  for (const item of raw.slice(0, 8)) {
+  for (const item of raw.slice(0, MAX_CSS_CARD_IMAGES)) {
     if (!item || typeof item !== 'object') continue
     const ref = item as Record<string, unknown>
     const id = sanitizeThemeAssetId(ref.id)

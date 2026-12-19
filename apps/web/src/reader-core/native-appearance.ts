@@ -3,18 +3,22 @@ import type { InstanceThemeLibraryRes } from '@bookdock/shared'
 
 import { READING_PROFILE_DEFAULTS, parseReadingConfig, pickReadingPresetSnapshot } from '@/features/reader/lib/reading-profiles'
 import { mergeBookSettings } from '@/features/reader/lib/view-settings'
-import { resolveAppearance, themeApplication, toggleAppearanceHighlight, type GlobalAppearanceState } from '@/features/reading-theme/appearance'
+import { FONT_OPTIONS, isRetiredLatinFont } from '@/features/reader/types'
+import { resolveAppearance, resolveSlotTheme, themeApplication, toggleAppearanceHighlight, type GlobalAppearanceState } from '@/features/reading-theme/appearance'
 import { INITIAL_THEME_LIBRARY, findThemeCombination, materializeTheme, mergeInstanceThemeLibrary, readThemeLibrary } from '@/features/reading-theme/theme-library'
 import { readingThemeSlot } from '@/lib/reading-theme'
 
 export interface NativeReadingThemeInput {
   readingConfig?: string
   deviceConfig?: string
+  trial?: string
   customThemes?: string
   deviceThemes?: string
   instanceThemes?: string
   bookSettings?: string
   activePresetId?: string
+  availableFonts?: string[]
+  hiddenFontIDs?: string[]
 }
 
 const NATIVE_READING_DEFAULTS = {
@@ -35,20 +39,33 @@ export function resolveNativeReadingTheme(
 ) {
   const { layout, theme, library, appearance, book, resolved, presets, effectivePresetId, mode, slot, presetSnapshot } =
     resolveNativeThemeState(input, systemDark)
-  const themes = library.themes.map(({ id, name, cards }) => ({
-    id,
-    name,
-    colors: library.palettes.find(palette => palette.id === cards.paletteId)?.colors,
-    hasCss: Boolean(cards.cssId),
-    highlightCount: cards.highlightIds.length,
+  const palettesById = new Map(library.palettes.map(palette => [palette.id, palette]))
+  const themes = library.themes.map(({ id, name, cards }) => {
+    const palette = cards.paletteId ? palettesById.get(cards.paletteId) : undefined
+    return {
+      id,
+      name,
+      colors: palette?.colors,
+      wallpaper: palette?.wallpaperAssetId ? palette : undefined,
+      hasCss: Boolean(cards.cssId),
+      highlightCount: cards.highlightIds.length,
+    }
+  })
+  const palettes = library.palettes.map(palette => ({
+    id: palette.id, name: palette.name, colors: palette.colors,
+    wallpaper: palette.wallpaperAssetId ? palette : undefined,
   }))
-  const palettes = library.palettes.map(({ id, name, colors }) => ({ id, name, colors }))
   const cssCards = library.css.map(({ id, name }) => ({ id, name }))
   const highlightCards = library.highlights.map(({ id, name }) => ({ id, name }))
   const cssMode = book?.theme?.css?.mode ?? appearance.cssMode
   const themePatch = pickTheme
     ? buildNativeAppearancePatch(library, appearance, book, resolved, slot, { kind: 'theme', id: pickTheme }, forBook)
     : undefined
+  const otherSlot = slot === 'light' ? 'dark' : 'light'
+  const otherThemeId = resolveSlotTheme(library, appearance, book?.theme, otherSlot).id
+  const distinctDarkThemeId = otherThemeId === resolved.candidateThemeId
+    ? null
+    : slot === 'dark' ? resolved.candidateThemeId : otherThemeId
   return {
     layout,
     theme,
@@ -59,6 +76,7 @@ export function resolveNativeReadingTheme(
     presets,
     effectivePresetId,
     selectedThemeId: resolved.selectedThemeId,
+    distinctDarkThemeId,
     effectivePaletteId: resolved.effectivePaletteId,
     effectiveCssId: resolved.cssId,
     cssMode,
@@ -171,8 +189,8 @@ function resolveNativeThemeState(input: NativeReadingThemeInput | undefined, sys
   }, book)
   const personal = readThemeLibrary(input?.customThemes) ?? INITIAL_THEME_LIBRARY
   const deviceLibrary = readThemeLibrary(input?.deviceThemes)
-  const localThemes = deviceLibrary?.themes.filter(item => !INITIAL_THEME_LIBRARY.themes.some(builtin => builtin.id === item.id)) ?? []
-  const localPalettes = deviceLibrary?.palettes.filter(item => !INITIAL_THEME_LIBRARY.palettes.some(builtin => builtin.id === item.id)) ?? []
+  const localThemes = deviceLibrary?.themes.filter(item => !input?.customThemes || !INITIAL_THEME_LIBRARY.themes.some(builtin => builtin.id === item.id)) ?? []
+  const localPalettes = deviceLibrary?.palettes.filter(item => !input?.customThemes || !INITIAL_THEME_LIBRARY.palettes.some(builtin => builtin.id === item.id)) ?? []
   const combined = {
     themes: [...personal.themes.filter(item => !localThemes.some(local => local.id === item.id)), ...localThemes],
     palettes: [...personal.palettes.filter(item => !localPalettes.some(local => local.id === item.id)), ...localPalettes],
@@ -198,14 +216,35 @@ function resolveNativeThemeState(input: NativeReadingThemeInput | undefined, sys
     highlightRemoves: strings(global.highlightRemoves),
   }
   const resolved = resolveAppearance(library, appearance, book?.theme, slot)
-  const theme = materializeTheme(library, {
+  const trial = readThemeLibrary(input?.trial)
+  const palette = trial?.palettes[0]
+  const css = trial?.css[0]
+  const highlight = trial?.highlights[0]
+  const theme = materializeTheme(trial ? {
+    ...library,
+    palettes: [...trial.palettes, ...library.palettes],
+    css: [...trial.css, ...library.css],
+    highlights: [...trial.highlights, ...library.highlights],
+  } : library, {
     id: 'book-appearance', name: '',
-    cards: { paletteId: resolved.effectivePaletteId, cssId: resolved.cssId, highlightIds: resolved.highlightIds },
+    cards: trial?.themes[0]?.cards ?? {
+      paletteId: palette?.id ?? resolved.effectivePaletteId,
+      cssId: css?.id ?? resolved.cssId,
+      highlightIds: highlight ? [highlight.id, ...resolved.highlightIds.filter(id => id !== highlight.id)] : resolved.highlightIds,
+    },
   })
   const presets = [...presetMap.values()].map(({ id, name }) => ({ id, name }))
   const presetSnapshot = pickReadingPresetSnapshot({
     ...snapshot, ...book?.font, ...book?.layout, ...book?.display, ...layout,
   })
+  const availableFonts = input?.availableFonts && new Set(input.availableFonts)
+  const hiddenFonts = new Set(input?.hiddenFontIDs)
+  const font = [layout.fontFamily, groups?.font?.fontFamily, global.fontFamily].find((id): id is string => {
+    if (typeof id !== 'string' || !id) return false
+    if (id === 'sans-serif' || isRetiredLatinFont(id)) return true
+    return !hiddenFonts.has(id) && (!availableFonts || availableFonts.has(id) || FONT_OPTIONS.some(option => option.id === id))
+  })
+  layout.fontFamily = font && !isRetiredLatinFont(font) ? font : 'sans-serif'
   return { layout, theme, library, appearance, book, resolved, presets, effectivePresetId, mode, slot, presetSnapshot }
 }
 

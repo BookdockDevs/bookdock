@@ -389,6 +389,8 @@ final class ReaderControls: ObservableObject {
         return try JSONDecoder().decode(BookmarkAction.self, from: JSONSerialization.data(withJSONObject: raw))
     }
 
+    var trialImages: [String: ReaderThemeResource] = [:]
+
     func applyAppearance(_ appearance: ReaderAppearance, theme: ReaderTheme?) {
         struct Update: Encodable {
             let appearance: ReaderAppearance
@@ -1153,7 +1155,9 @@ struct PublicationReader: UIViewRepresentable {
                         guard reference.account == appearanceAccount else { throw ReaderServiceError.unavailable }
                         accountResourceID = reference.id
                     }
-                    if kind == "font", let builtin = BuiltinReadingFont.catalog.first(where: { $0.id == id }) {
+                    if kind == "image", let image = reader.controls.trialImages[id] {
+                        asset = image
+                    } else if kind == "font", let builtin = BuiltinReadingFont.catalog.first(where: { $0.id == id }) {
                         asset = try await builtin.resource(cacheOnly: cacheOnly)
                         guard !closed, !Task.isCancelled else { return }
                     } else if accountResourceID.hasPrefix("device-") {
@@ -1232,7 +1236,9 @@ struct PublicationReader: UIViewRepresentable {
                             guard reference.account == appearanceAccount else { throw ReaderServiceError.unavailable }
                             accountResourceID = reference.id
                         }
-                        if kind == "font", let builtin = BuiltinReadingFont.catalog.first(where: { $0.id == id }) {
+                        if kind == "image", let image = reader.controls.trialImages[id] {
+                            asset = image
+                        } else if kind == "font", let builtin = BuiltinReadingFont.catalog.first(where: { $0.id == id }) {
                             asset = try await builtin.resource(cacheOnly: cacheOnly)
                             guard !closed else { throw ReaderServiceError.unavailable }
                         } else if accountResourceID.hasPrefix("device-") {

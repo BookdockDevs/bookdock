@@ -411,6 +411,10 @@ export const FONT_OPTIONS: { id: FontFamily; name: string; value: string }[] = [
   { id: 'fangsong', name: '仿宋', value: `"FangSong", "仿宋", "STFangsong", "FangSong_GB2312", ${READER_GLYPH_FALLBACK}, serif` },
 ]
 
+export function isRetiredLatinFont(id: string): boolean {
+  return id === 'serif-en' || id === 'sans-en' || id === 'literata'
+}
+
 export interface FontConfig {
   fontFamily: FontFamily
   /** Pre-resolved CSS font stack (registry lookup happens at the hook boundary,

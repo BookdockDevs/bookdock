@@ -55,6 +55,32 @@ try {
     if (renderer.primaryIndex !== 3 || anchoredTitle !== 'Chapter 4') {
         throw new Error(`Wrong chapter at the navigation anchor: ${renderer.primaryIndex}, ${anchoredTitle}`)
     }
+    phase = 'buffered forward jump'
+    renderer.setAttribute('page-surfaces', '')
+    renderer.setAttribute('max-column-count', '1')
+    renderer.removeAttribute('no-preload')
+    await renderer.goTo({ index: 1, anchor: 0.4 })
+    const deadline = performance.now() + 3000
+    while (renderer.start === renderer.containerPosition) {
+        if (performance.now() > deadline) throw new Error('Previous chapter was not buffered')
+        await new Promise(resolve => requestAnimationFrame(resolve))
+    }
+    for (const index of [3, 1]) {
+        phase = index === 3 ? 'forward jump' : 'backward jump'
+        const departure = renderer.page
+        let pendingPage
+        const load = sections[index].load
+        sections[index].load = async () => {
+            await new Promise(resolve => requestAnimationFrame(resolve))
+            pendingPage = renderer.page
+            return load()
+        }
+        await renderer.goTo({ index, anchor: 0.5 })
+        if (pendingPage !== departure) {
+            throw new Error(`Outgoing page moved from ${departure} to ${pendingPage} while loading`)
+        }
+        if (relocatedIndex !== index) throw new Error('Jump missed the target')
+    }
     result.textContent = 'Passed: the requested chapter stayed current'
 } catch (error) {
     result.textContent = `Failed (${phase}): ${error?.stack ?? String(error)}`

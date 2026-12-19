@@ -9,7 +9,9 @@ import { acquireDeviceFontUrl, releaseDeviceFontUrl } from '@/features/device-fo
 import { deviceFontCatalogSnapshot } from '@/features/device-fonts/store'
 import i18n from '@/i18n/i18n'
 
-import { FONT_OPTIONS, READER_GLYPH_FALLBACK } from './types'
+import { FONT_OPTIONS, READER_GLYPH_FALLBACK, isRetiredLatinFont } from './types'
+
+export { isRetiredLatinFont } from './types'
 
 export interface BuiltinFont {
   id: string
@@ -580,10 +582,6 @@ export function localizedFontName(localNames?: Record<string, string> | null): s
     if (value) return value
   }
   return null
-}
-
-export function isRetiredLatinFont(id: string): boolean {
-  return id === 'serif-en' || id === 'sans-en' || id === 'literata'
 }
 
 function fontPresentation(id: string, fallbackName: string, preferences: FontPreferences) {

@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 
-import type { InstanceThemeItemKind, InstanceThemeLibraryRes, ThemeAssetRes } from '@bookdock/shared'
+import type { InstanceThemeItemKind, InstanceThemeLibraryRes, InstanceThemePublishReq, InstanceThemePublishWithLibraryReq, ThemeAssetRes } from '@bookdock/shared'
 
 import { getDb } from '../../db/client'
 import { instanceThemeItems, themeAssets } from '../../db/schema'
@@ -8,6 +8,7 @@ import { sha256 } from '../../lib/hash'
 import { createId } from '../../lib/id'
 import { AppError } from '../../middleware/error'
 import { getStorage } from '../../storage'
+import { getSettings, updateSettings } from '../settings/settings.service'
 
 const MAX_THEME_ASSET_BYTES = 20 * 1024 * 1024
 
@@ -199,10 +200,8 @@ function collectReferencedAssetIds(rows: (typeof instanceThemeItems.$inferSelect
 export function publishInstanceThemeItems(
   ownerUserId: string,
   userRole: string,
-  input: {
-    items: { kind: InstanceThemeItemKind; itemId: string; payload: Record<string, unknown> }[]
-    assetIds?: string[]
-  },
+  input: InstanceThemePublishReq,
+  personalLibrary?: InstanceThemePublishWithLibraryReq['personalLibrary'],
 ): InstanceThemeLibraryRes {
   if (userRole !== 'owner') {
     throw new AppError('FORBIDDEN', 'Owner only')
@@ -210,6 +209,14 @@ export function publishInstanceThemeItems(
   const db = getDb()
   const now = Date.now()
   db.transaction((tx) => {
+    if (personalLibrary) {
+      const current = getSettings(ownerUserId, tx)
+      if (personalLibrary.expectedCustomThemes !== (current?.customThemes ?? null)) {
+        throw new AppError('READING_CONFIG_CONFLICT', 'Reading theme library changed on another client')
+      }
+      updateSettings(ownerUserId, { ...current, customThemes: personalLibrary.customThemes }, tx)
+    }
+
     for (const item of input.items) {
       const existing = tx
         .select()

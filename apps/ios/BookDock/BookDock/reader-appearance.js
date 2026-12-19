@@ -6,10 +6,13 @@ import {
 } from './reader-core.js'
 
 const systemFonts = new Map(FONT_OPTIONS.map(font => [font.id, font.value]))
-const retiredFontIds = new Set(['serif-en', 'sans-en', 'literata'])
 
 export function createReaderAppearance(reader, request, source, onThemeBackground) {
   const resourceURLs = new Map()
+  const wallpaperLayer = document.createElement('div')
+  wallpaperLayer.setAttribute('aria-hidden', 'true')
+  wallpaperLayer.style.cssText = 'position:fixed;inset:0;pointer-events:none;background:center / cover no-repeat'
+  reader.before(wallpaperLayer)
   const layers = new WeakMap()
   let workerURL
   let generation = 0
@@ -153,16 +156,17 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     highlights.dispose()
     if (Object.prototype.hasOwnProperty.call(options, 'source')) source = options.source
     const { theme, layout, ...preferences } = resolveNativeReadingTheme(source, options.systemDark)
-    const { bg, fg, primary, pageBg, outsideBg } = theme.colors
+    const { bg, fg, primary, pageBg } = theme.colors
     const css = theme.contentCss ?? ''
     const allowedAssets = new Set((theme.assets ?? []).map(asset => asset.id))
     const images = new Set(collectCssAssetRefs(css).filter(id => allowedAssets.has(id)))
     if (theme.wallpaperAssetId) images.add(theme.wallpaperAssetId)
 
     const allowedFonts = new Set(source?.availableFonts)
-    const primaryFontId = retiredFontIds.has(layout.fontFamily) ? 'sans-serif' : layout.fontFamily
+    const hiddenFonts = new Set(source?.hiddenFontIDs)
+    const primaryFontId = layout.fontFamily
     const fonts = [...new Set([primaryFontId, ...collectThemeFontRefs(css)])]
-      .filter(id => allowedFonts.has(id))
+      .filter(id => allowedFonts.has(id) && !hiddenFonts.has(id))
     const nextRules = theme.highlightRules ?? []
     const worker = nextRules.some(rule => rule.isRegex) && !workerURL
       ? fetch('reader-highlight-worker.js').then(response => response.blob()).then(blob => {
@@ -196,20 +200,30 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     const fontSize = bounded(layout.fontSize, 12, 64, 20)
     const lineHeight = bounded(layout.lineHeight, 1, 3, 1.6)
     const scrolling = layout.readingMode === 'scroll' || Boolean(reader.book?.rendition?.duokanVerticalComic)
-    const background = scrolling ? (pageBg ?? bg) : bg
-    const outside = scrolling ? (outsideBg ?? bg) : bg
+    const background = pageBg ?? bg
     onThemeBackground({ bg: background, fg, primary })
-    document.documentElement.style.backgroundColor = outside
+    document.documentElement.style.backgroundColor = background
     if (reader.isFixedLayout) {
       if (restore) void paint()
-      return { ...layout, ...preferences, fontSize, lineHeight, scrolling: false, background: outside, foreground: fg, primary: primary || fg, fixed: true }
+      return { ...layout, ...preferences, fontSize, lineHeight, scrolling: false, background, foreground: fg, primary: primary || fg, fixed: true }
     }
     const flow = scrolling ? 'scrolled' : 'paginated'
     const wallpaper = imageURLs.get(theme.wallpaperAssetId)
-    const opacity = theme.wallpaperOpacity ?? 1
-    const wallpaperCss = wallpaper
-      ? `background-image:linear-gradient(${background}${alpha(1 - opacity)},${background}${alpha(1 - opacity)}),url("${wallpaper}");background-size:cover;background-position:center;`
-      : ''
+    // Paint behind Foliate so filters never blur the publication or its annotations.
+    wallpaperLayer.style.backgroundImage = wallpaper ? `url("${wallpaper}")` : 'none'
+    wallpaperLayer.style.opacity = String(theme.wallpaperOpacity ?? 1)
+    wallpaperLayer.style.filter = wallpaper && theme.wallpaperBlur ? `blur(${theme.wallpaperBlur}px)` : 'none'
+    const { renderer } = reader
+    if (wallpaper) renderer.setAttribute('wallpaper-url', wallpaper)
+    else renderer.removeAttribute('wallpaper-url')
+    renderer.style.backgroundColor = wallpaper ? 'transparent' : background
+    if (scrolling) {
+      renderer.setAttribute('scrolled-page-color', background)
+      renderer.setAttribute('scrolled-outside-color', background)
+    } else {
+      renderer.removeAttribute('scrolled-page-color')
+      renderer.removeAttribute('scrolled-outside-color')
+    }
     const fontFamily = fontStacks.get(primaryFontId) ?? systemFonts.get(primaryFontId) ?? ''
     const isText = window.publicationInput.format === 'txt'
     const cleanReading = Boolean(window.publicationInput.cleanReading) && window.publicationInput.format === 'epub' && !reader.isFixedLayout
@@ -232,11 +246,11 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       ? `calc(var(--bd-safe-area-top, 0px) + ${hasHeader ? 26 : 0}px + clamp(0px, ${vertical}px, 25vh))`
       : '0px'
     const scrolledBottomPad = scrolling ? `clamp(0px, ${vertical}px, 25vh)` : '0px'
-    const nextGeometry = JSON.stringify([inset, pageMargin, cap, hasHeader, hasFooter, nextMarginals, layout.pageAnimation, options.reduceMotion, outside])
+    const nextGeometry = JSON.stringify([inset, pageMargin, cap, hasHeader, hasFooter, nextMarginals, layout.pageAnimation, options.reduceMotion, background, Boolean(wallpaper)])
     let currentThemeState = { bg, fg, fontSize, lineHeight, fontWeight: layout.fontWeight, fontFamily, forceFont, letterSpacing: layout.letterSpacing, fontFacesCss: fontFaces.join('\n') }
     lastFootnoteAppearance = currentThemeState
     const styles = `${fontFaces.join('\n')}
-      html { background-color: transparent !important; ${wallpaperCss} font-size: ${fontSize}px !important;
+      html { background-color: transparent !important; font-size: ${fontSize}px !important;
         --bd-font-size: ${fontSize}px; --bd-min-font-size: 8px; --bd-theme-bg: ${background}; --bd-theme-text: ${fg}; --bd-font-weight: ${layout.fontWeight};
         --bd-body-padding-top: ${scrolledTopPad}; }
       body { color: ${fg} !important; font-size: ${fontSize}px !important; font-weight: ${layout.fontWeight};
@@ -318,7 +332,6 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     const anchor = restore ? reader.lastLocation?.cfi : null
     const changed = currentStyles !== styles || currentFlow !== flow || geometry !== nextGeometry
     if (currentFlow !== flow || geometry !== nextGeometry) {
-      const { renderer } = reader
       renderer.setAttribute('page-surfaces', '')
       renderer.setAttribute('flow', flow)
       renderer.removeAttribute('snap-turn')
@@ -330,7 +343,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       renderer.setAttribute('gutter', `${inset}px`)
       renderer.setAttribute('top-margin', `${pageMargin}px`)
       renderer.setAttribute('bottom-margin', `${pageMargin}px`)
-      renderer.setAttribute('background-color', outside)
+      renderer.setAttribute('background-color', background)
       renderer.toggleAttribute('show-header', hasHeader)
       renderer.toggleAttribute('show-footer', hasFooter)
       marginalLayout = nextMarginals
@@ -355,7 +368,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     }
     if (stamp !== generation) return
     if (restore) void paint()
-    return { ...layout, ...preferences, unavailableFontIds, fontSize, lineHeight, scrolling, background: outside, foreground: fg, primary: primary || fg, fixed: false }
+    return { ...layout, ...preferences, unavailableFontIds, fontSize, lineHeight, scrolling, background, foreground: fg, primary: primary || fg, fixed: false }
   }
 
   return {
@@ -455,6 +468,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     },
     dispose() {
       generation++
+      wallpaperLayer.remove()
       chapterMetricsRequest?.abort()
       clearTimeout(clock)
       cancelAnimationFrame(resizeFrame)
@@ -465,5 +479,3 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     },
   }
 }
-
-const alpha = value => Math.round(value * 255).toString(16).padStart(2, '0')

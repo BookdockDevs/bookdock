@@ -55,6 +55,9 @@ struct RootTabView: View {
             }
             .task(id: model.server?.account.map { ReadingContent.hash([$0.instance.absoluteString, $0.id]) }) {
                 guard model.server != nil else { return }
+                if scenePhase == .active, let server = model.server {
+                    ReadingOrderSync.shared.resume(on: server, immediately: true)
+                }
                 await model.refreshUnreadNotifications()
                 while !Task.isCancelled {
                     if scenePhase == .active {
@@ -67,7 +70,7 @@ struct RootTabView: View {
                 if phase == .active {
                     try? model.reloadIncomingBooks()
                     Task {
-                        await model.flushPendingSync()
+                        await model.flushPendingSync(retryOrdersNow: true)
                         await model.refreshUnreadNotifications()
                     }
                 }

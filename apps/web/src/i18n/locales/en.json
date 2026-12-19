@@ -1404,6 +1404,7 @@
     "themeEditHighlight": "Edit highlight rule",
     "themeNoCss": "CSS off",
     "themeCopyCard": "Duplicate",
+    "themeCopyFailed": "Could not duplicate this reading resource",
     "themeBackToEditing": "Back to editing",
     "themeViewAsset": "Enlarge {{name}}",
     "themeConfirmDeleteCard": "Delete {{name}}? Combinations that use this card will also change.",

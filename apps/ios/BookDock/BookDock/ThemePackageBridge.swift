@@ -6,7 +6,9 @@ final class ThemePackageBridge: NSObject, WKURLSchemeHandler, WKScriptMessageHan
     private static let address = URL(string: "bookdock-themes://package/index.html")!
     private let directory: URL
     private let input: URL?
-    private let library: String?
+    private var library: String?
+    private var selection: [String: [String]]?
+    private var selectedAssets: [String: ReaderThemeResource] = [:]
     private let legado: Bool
     private var result: CheckedContinuation<String?, Error>?
     private var view: WKWebView?
@@ -59,14 +61,60 @@ final class ThemePackageBridge: NSObject, WKURLSchemeHandler, WKScriptMessageHan
         }
     }
 
-    static func exportPackage() async throws -> CatalogFile {
+    static func exportPackage(keys: Set<ReaderResourceKey>?, raw: String? = nil, server: BookDockServer? = nil) async throws -> CatalogFile {
         let stage = try temporaryDirectory()
         do {
             let bridge = ThemePackageBridge(directory: stage, input: nil)
+            let account = server?.account
+            if let keys {
+                guard !keys.isEmpty else { throw PublicationError.invalid }
+                bridge.library = raw
+                let selected = Dictionary(grouping: keys, by: \.kind).mapValues { $0.map(\.id) }
+                bridge.selection = selected
+                let library = try ReadingResources.themeLibraryObject(raw)
+                var palettes = Set(selected["palettes"] ?? [])
+                var styles = Set(selected["css"] ?? [])
+                let themes = Set(selected["themes"] ?? [])
+                for theme in library["themes"] as? [[String: Any]] ?? [] {
+                    guard let id = theme["id"] as? String, themes.contains(id),
+                          let cards = theme["cards"] as? [String: Any] else { continue }
+                    if let id = cards["paletteId"] as? String { palettes.insert(id) }
+                    if let id = cards["cssId"] as? String { styles.insert(id) }
+                }
+                var ids = Set<String>()
+                for palette in library["palettes"] as? [[String: Any]] ?? [] {
+                    if let id = palette["id"] as? String, palettes.contains(id),
+                       let wallpaper = palette["wallpaperAssetId"] as? String { ids.insert(wallpaper) }
+                }
+                for style in library["css"] as? [[String: Any]] ?? [] {
+                    guard let id = style["id"] as? String, styles.contains(id) else { continue }
+                    for asset in style["assets"] as? [[String: Any]] ?? [] {
+                        if let id = asset["id"] as? String { ids.insert(id) }
+                    }
+                }
+                var remaining = 256 * 1024 * 1024
+                for id in ids {
+                    let resource: ReaderThemeResource
+                    if let server, !id.hasPrefix("device-") {
+                        guard let account, server.account == account else { throw ServerError.status(403) }
+                        resource = try await server.readerThemeResource(kind: "image", id: id)
+                    } else {
+                        resource = try await Task.detached { try ReadingResources.resource(kind: "image", id: id) }.value
+                    }
+                    remaining -= resource.data.count
+                    guard remaining >= 0 else { throw PublicationError.size }
+                    bridge.selectedAssets[id] = resource
+                }
+            }
             _ = try await bridge.run()
             let url = stage.appending(component: "package.zip")
             guard FileManager.default.fileExists(atPath: url.path) else { throw PublicationError.invalid }
-            return CatalogFile(url: url, filename: "bookdock-themes.zip")
+            guard server?.account == account else { throw ServerError.status(403) }
+            let source = Set(keys?.map(\.scope) ?? []).count > 1 ? "mixed" : keys?.first?.scope.rawValue ?? "device"
+            let name = "bookdock-\(source)-themes.zip"
+            let destination = stage.appending(component: name)
+            try FileManager.default.moveItem(at: url, to: destination)
+            return CatalogFile(url: destination, filename: name)
         } catch {
             try? FileManager.default.removeItem(at: stage)
             throw error
@@ -183,7 +231,8 @@ final class ThemePackageBridge: NSObject, WKURLSchemeHandler, WKScriptMessageHan
             case "/index.html":
                 let assets = input == nil ? (try? FileManager.default.contentsOfDirectory(atPath: ReadingResources.directory.path)) ?? [] : []
                 let files = assets.filter { $0.range(of: #"^device-[a-f0-9]{64}$"#, options: .regularExpression) != nil }
-                let request: [String: Any] = ["operation": legado ? "legado" : (input == nil ? "export" : "import"), "assets": files,
+                let request: [String: Any] = ["operation": legado ? "legado" : (input == nil ? "export" : "import"), "assets": selection == nil ? files : Array(selectedAssets.keys),
+                                              "selection": selection.map { $0 as Any } ?? NSNull(),
                                               "library": library.map { $0 as Any } ?? NSNull()]
                 let value = try JSONSerialization.data(withJSONObject: request)
                 let safe = String(decoding: value, as: UTF8.self).replacingOccurrences(of: "<", with: "\\u003c")
@@ -203,7 +252,14 @@ final class ThemePackageBridge: NSObject, WKURLSchemeHandler, WKScriptMessageHan
                 data = try Data(contentsOf: input, options: .mappedIfSafe)
                 mime = "application/zip"
             case let path where path.hasPrefix("/asset/") && input == nil:
-                let resource = try ReadingResources.resource(kind: "image", id: String(path.dropFirst(7)))
+                let id = String(path.dropFirst(7))
+                let resource: ReaderThemeResource
+                if selection != nil {
+                    guard let selected = selectedAssets[id] else { throw PublicationError.invalid }
+                    resource = selected
+                } else {
+                    resource = try ReadingResources.resource(kind: "image", id: id)
+                }
                 data = resource.data
                 mime = resource.mime
             default:

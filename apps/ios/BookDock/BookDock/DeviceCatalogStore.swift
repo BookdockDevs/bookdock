@@ -225,6 +225,39 @@ struct DeviceCatalogStore {
         try call("mergeDaily", remote, device)
     }
 
+    struct ThemeIssue: Decodable {
+        let line: Int
+        let message: String
+    }
+
+    func themeFontIDs(_ css: String) throws -> [String] {
+        try call("collectThemeFontRefs", css)
+    }
+
+    func remapThemeCss(_ css: String, images: [String: String], fonts: [String: String]) throws -> String {
+        try call("remapThemeCss", css, images, fonts)
+    }
+
+    func cssIssues(_ css: String, ids: [String]) throws -> [ThemeIssue] {
+        try call("themeCssIssues", css, ids)
+    }
+
+    func captureCount(_ rule: ReaderHighlightRule) throws -> Int {
+        try call("ruleGroupCount", rule)
+    }
+
+    func initialThemeLibrary() throws -> String {
+        try call("initialThemeLibrary")
+    }
+
+    func highlightIssue(_ rule: some Encodable) throws -> String {
+        try call("themeHighlightIssue", rule)
+    }
+
+    func smartColors(_ page: String) throws -> [String: String] {
+        try call("generateSmartPalette", page)
+    }
+
     func normalizeThemeLibrary(_ library: String) throws -> String {
         try call("normalizeThemeLibrary", library)
     }

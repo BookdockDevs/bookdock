@@ -7,7 +7,7 @@ struct BookTocRebuildSheet: View {
         case custom
     }
 
-    struct RuleOption: Identifiable {
+    struct RuleOption: Identifiable, Equatable {
         let id: String
         let name: String
         let patterns: [DeviceTocPattern]
@@ -31,9 +31,11 @@ struct BookTocRebuildSheet: View {
     @State private var currentTotalChapters = 0
     @State private var isFallback = false
     @State private var loadingRules = false
+    @State private var ruleListRevision = 0
     @State private var previewRequestID: UUID?
     @State private var previewing = true
     @State private var previewReady = false
+    @State private var previewedDeviceSelection: DeviceTocSelection?
     @State private var applying = false
     @State private var errorMessage: String?
 
@@ -234,19 +236,42 @@ struct BookTocRebuildSheet: View {
             TocRuleEditorSheet(
                 initialPatterns: customPatterns,
                 allowBookCustomOnly: true,
+                reusableRuleTitle: bookDockText(book.isDevice ? "存为本机规则" : "存为全局规则"),
+                initialAvailability: !book.isDevice && model.server?.accountInfo?.role == "owner" ? "user" : nil,
                 onDismiss: { showingCustomEditor = false },
                 onTestPatterns: { patterns in
                     try await previewPatterns(patterns)
                 },
-                onSaveRule: { name, patterns, saveAsGlobal in
-                    try await handleCustomSave(name: name, patterns: patterns, saveAsGlobal: saveAsGlobal)
+                onSaveRule: { name, patterns, saveAsGlobal, availability in
+                    try await handleCustomSave(name: name, patterns: patterns, saveAsGlobal: saveAsGlobal, availability: availability)
                 }
             )
         }
-        .task {
+        .task(id: model.server?.account) {
             guard previewSeedRules == nil && previewSeedChapters == nil else { return }
-            await loadRules()
+            let server = model.server
+            let account = server?.account
+            showRules(server?.cachedTocRules() ?? [], account: account)
             if previewRequestID == nil, !Task.isCancelled { requestPreview(for: mode) }
+            loadingRules = false
+            guard let server, account != nil else { return }
+            loadingRules = rules.isEmpty
+            let revision = ruleListRevision
+            defer {
+                if model.server === server, server.account == account { loadingRules = false }
+            }
+            do {
+                let remote = try await server.tocRules()
+                guard !Task.isCancelled, model.server === server, server.account == account else { return }
+                guard revision == ruleListRevision else { return }
+                showRules(remote, account: account)
+            } catch let error as ServerError where [403, 404].contains(error.httpStatus ?? 0) {
+                guard !Task.isCancelled, model.server === server, server.account == account else { return }
+                guard revision == ruleListRevision else { return }
+                showRules([], account: account)
+            } catch {
+                // Cached and device rules remain usable while the instance is unavailable.
+            }
         }
         .task(id: requestID) {
             if let requestID { await runPreview(requestID) }
@@ -277,15 +302,11 @@ struct BookTocRebuildSheet: View {
         .buttonStyle(.plain)
     }
 
-    private func loadRules() async {
-        loadingRules = true
-        defer { loadingRules = false }
+    private func showRules(_ remote: [InstanceTocRule], account: ServerAccount?) {
+        let selectedID: String? = if case .rule(let id) = mode { id } else { nil }
+        let previous = rules.first { $0.id == selectedID }
         if book.isDevice {
             let device = (try? ReadingRules.seededDeviceRules()) ?? ReadingRules.DeviceRules()
-            let server = model.server
-            let account = server?.account
-            let remote = (try? await server?.tocRules()) ?? []
-            guard !Task.isCancelled, model.server === server, server?.account == account else { return }
             let local = ReadingRules.deduplicatedLocalToc(device.toc, remote: remote)
             let merged = ReadingRules.mergedRules(
                 device: local.filter { $0.enabled || device.uploadedToc?[$0.id] != nil }
@@ -294,9 +315,14 @@ struct BookTocRebuildSheet: View {
                 uploads: device.uploadedToc, account: account, id: \.id
             )
             rules = ReadingRules.orderedRules(merged, resource: .toc, account: account, id: \.id)
-        } else if let server = model.server {
-            let remote = (try? await server.tocRules()) ?? []
+        } else {
             rules = remote.filter(\.enabled).map { RuleOption(id: $0.id, name: $0.name, patterns: $0.patterns) }
+        }
+        if let selectedID {
+            let current = rules.first { $0.id == selectedID }
+            if current != previous || current == nil {
+                requestPreview(for: current == nil ? .auto : .rule(selectedID))
+            }
         }
     }
 
@@ -326,41 +352,38 @@ struct BookTocRebuildSheet: View {
         return []
     }
 
-    private func handleCustomSave(name: String?, patterns: [DeviceTocPattern], saveAsGlobal: Bool) async throws {
-        if saveAsGlobal, let name, !name.isEmpty {
-            var createdID: String?
-            if book.isDevice {
-                let newRule = DeviceTocRule(name: name, enabled: true, patterns: patterns)
-                try ReadingRules.editDeviceRules { $0.toc.append(newRule) }
-                createdID = newRule.id
-            } else if let server = model.server {
-                let body: [String: ServiceJSON] = [
-                    "name": .string(name),
-                    "patterns": encodeServerPatterns(patterns),
-                ]
-                let created = try await server.editReadingRule(.toc, method: "POST", fields: body)
-                if case .object(let obj) = created, case .string(let id)? = obj["id"] {
-                    createdID = id
-                }
-            }
-            await loadRules()
-            if let createdID, rules.contains(where: { $0.id == createdID }) {
-                requestPreview(for: .rule(createdID))
-            } else {
-                customPatterns = patterns
-                requestPreview(for: .custom)
-            }
-        } else {
+    private func handleCustomSave(name: String?, patterns: [DeviceTocPattern], saveAsGlobal: Bool, availability: String?) async throws {
+        guard saveAsGlobal, let name, !name.isEmpty else {
             customPatterns = patterns
             requestPreview(for: .custom)
+            return
         }
+        let option: RuleOption
+        if book.isDevice {
+            let rule = DeviceTocRule(name: name, enabled: true, patterns: patterns)
+            try ReadingRules.editDeviceRules { $0.toc.append(rule) }
+            option = RuleOption(id: rule.id, name: rule.name, patterns: rule.patterns)
+        } else {
+            guard let server = model.server, let account = server.account else { throw ServerError.status(401) }
+            var body: [String: ServiceJSON] = [
+                "name": .string(name),
+                "patterns": encodeServerPatterns(patterns),
+            ]
+            if let availability { body["availability"] = .string(availability) }
+            let rule: InstanceTocRule = try await server.readingMutation("POST", ["toc-rules"], body.mapValues(\.json))
+            guard model.server === server, server.account == account else { throw ServerError.status(403) }
+            ruleListRevision += 1
+            option = RuleOption(id: rule.id, name: rule.name, patterns: rule.patterns)
+        }
+        if !rules.contains(where: { $0.id == option.id }) { rules.append(option) }
+        requestPreview(for: .rule(option.id))
     }
 
     private func requestPreview(for mode: Mode) {
-        guard !applying else { return }
         self.mode = mode
         errorMessage = nil
         previewReady = false
+        previewedDeviceSelection = nil
         previewChapters = []
         totalChapters = 0
         currentTotalChapters = 0
@@ -379,6 +402,7 @@ struct BookTocRebuildSheet: View {
                 let selection = buildDeviceSelection()
                 let chapters = try await ReadingRules.deviceToc(bookID: deviceBook.id, selection: selection, apply: false)
                 guard previewRequestID == requestID, !Task.isCancelled else { return }
+                previewedDeviceSelection = selection
                 totalChapters = chapters.count
                 previewChapters = chapters.enumerated().map { idx, ch in
                     TocRulePreviewChapter(id: idx, title: ch.title, level: ch.level, wordCount: ch.wordCount)
@@ -419,7 +443,7 @@ struct BookTocRebuildSheet: View {
         defer { applying = false }
         do {
             if let deviceBook = book.deviceBook {
-                let selection = buildDeviceSelection()
+                guard let selection = previewedDeviceSelection else { throw ReaderServiceError.invalidInput }
                 _ = try await ReadingRules.deviceToc(bookID: deviceBook.id, selection: selection, apply: true)
                 model.reloadDeviceBooks()
             } else if let serverBook = book.serverBook, let server = model.server {

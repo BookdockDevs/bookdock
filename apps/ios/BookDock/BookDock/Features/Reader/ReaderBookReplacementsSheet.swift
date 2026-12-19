@@ -58,6 +58,7 @@ struct ReaderBookReplacementsView: View {
 
     private var bookRules: [ReaderReplacementRule] {
         rules.filter { $0.matchType == "pattern" && $0.bookId != nil }
+            .sorted { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
     }
 
     private var pointRules: [ReaderReplacementRule] {
@@ -74,6 +75,7 @@ struct ReaderBookReplacementsView: View {
 
     private var globalRules: [ReaderReplacementRule] {
         rules.filter { $0.matchType == "pattern" && $0.bookId == nil }
+            .sorted { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
     }
 
     private var existingGroups: [String] {

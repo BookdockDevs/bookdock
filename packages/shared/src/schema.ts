@@ -1242,3 +1242,10 @@ export const instanceThemePublishSchema = z.object({
   })).min(1),
   assetIds: z.array(z.string().min(1).max(120)).optional(),
 })
+
+export const instanceThemePublishWithLibrarySchema = instanceThemePublishSchema.extend({
+  personalLibrary: z.object({
+    expectedCustomThemes: z.string().nullable(),
+    customThemes: z.string().min(1),
+  }),
+})

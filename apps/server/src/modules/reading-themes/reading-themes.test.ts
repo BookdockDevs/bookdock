@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as schema from '../../db/schema'
 import { errorHandler } from '../../middleware/error'
+import { getSettings, updateSettings } from '../settings/settings.service'
 import readingThemeRoutes from './reading-themes.routes'
 
 const storageState = vi.hoisted(() => ({ files: new Map<string, Buffer>() }))
@@ -59,6 +60,7 @@ describe('reading themes & assets routes', () => {
     sqlite.exec(`
       CREATE TABLE users (id TEXT PRIMARY KEY);
       INSERT INTO users (id) VALUES ('${owner.id}'), ('${member.id}');
+      CREATE TABLE settings (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), key TEXT NOT NULL, value TEXT NOT NULL, UNIQUE (user_id, key));
       CREATE TABLE theme_assets (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, asset_id TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'user', file_name TEXT NOT NULL, mime TEXT NOT NULL, content_hash TEXT NOT NULL, size INTEGER NOT NULL, width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
       CREATE UNIQUE INDEX theme_assets_user_asset_unique ON theme_assets (user_id, asset_id);
       CREATE INDEX theme_assets_asset_scope_idx ON theme_assets (asset_id, scope);
@@ -151,5 +153,50 @@ describe('reading themes & assets routes', () => {
     expect(removed.status).toBe(200)
     const guestAssetAfter = await guestApp.request('http://test/api/v1/reading-themes/assets/asset-shared-wall')
     expect(guestAssetAfter.status).toBe(404)
+  })
+
+  it('commits personal settings, shared definitions and asset visibility together', async () => {
+    const ownerApp = createApp(owner)
+    const otherApp = createApp(member)
+    const base = 'http://test/api/v1/reading-themes'
+    const initialThemes = JSON.stringify({ version: 3, themes: [], palettes: [{ id: 'my-palette' }], css: [], highlights: [] })
+    const personalThemes = JSON.stringify({ version: 3, themes: [], palettes: [], css: [], highlights: [] })
+    updateSettings(owner.id, { customThemes: initialThemes, coverFit: 'crop' })
+
+    const form = new FormData()
+    form.append('assetId', 'atomic-wallpaper')
+    form.append('file', new File([PNG_BYTES], 'wallpaper.png', { type: 'image/png' }))
+    expect((await ownerApp.request(`${base}/assets`, { method: 'POST', body: form })).status).toBe(201)
+
+    const publish = (app: Hono, expectedCustomThemes: string | null) => app.request(`${base}/instance/publish`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: [{ kind: 'palette', itemId: 'my-palette', payload: { id: 'my-palette', wallpaperAssetId: 'atomic-wallpaper' } }],
+        personalLibrary: { expectedCustomThemes, customThemes: personalThemes },
+      }),
+    })
+    expect((await publish(otherApp, null)).status).toBe(403)
+    const conflict = await publish(ownerApp, personalThemes)
+    expect(conflict.status).toBe(409)
+    expect(await conflict.json()).toMatchObject({ error: { code: 'READING_CONFIG_CONFLICT' } })
+    expect(await (await otherApp.request(`${base}/instance`)).json()).toMatchObject({ data: { palettes: [] } })
+    expect((await otherApp.request(`${base}/assets/atomic-wallpaper`)).status).toBe(404)
+    expect(getSettings(owner.id)?.customThemes).toBe(initialThemes)
+
+    currentDb.$client.exec(`
+      CREATE TRIGGER reject_theme_publish BEFORE INSERT ON instance_theme_items
+      BEGIN SELECT RAISE(ABORT, 'Publication failed'); END;
+    `)
+    expect((await publish(ownerApp, initialThemes)).status).toBe(500)
+    expect(getSettings(owner.id)?.customThemes).toBe(initialThemes)
+    expect((await otherApp.request(`${base}/assets/atomic-wallpaper`)).status).toBe(404)
+    currentDb.$client.exec('DROP TRIGGER reject_theme_publish')
+
+    const published = await publish(ownerApp, initialThemes)
+    expect(published.status).toBe(200)
+    expect(await published.json()).toMatchObject({ data: { palettes: [{ id: 'my-palette' }] } })
+    expect(getSettings(owner.id)).toEqual({ customThemes: personalThemes, coverFit: 'crop' })
+    expect((await otherApp.request(`${base}/assets/atomic-wallpaper`)).status).toBe(200)
   })
 })

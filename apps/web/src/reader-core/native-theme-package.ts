@@ -57,6 +57,12 @@ class NativeThemeAssets extends ThemeAssetStore {
 class ExportAssets extends NativeThemeAssets {
   constructor(private readonly ids: string[]) { super() }
 
+  override async getBlob(_scope: string, id: string) {
+    if (!this.ids.includes(id)) return null
+    const response = await fetch('asset/' + encodeURIComponent(id))
+    return response.ok ? response.blob() : null
+  }
+
   override async list(): Promise<PreparedThemeAsset['asset'][]> {
     const result: PreparedThemeAsset['asset'][] = []
     for (const id of this.ids) {
@@ -67,9 +73,17 @@ class ExportAssets extends NativeThemeAssets {
   }
 }
 
+function selectItems<T extends { id: string }>(items: T[], ids: string[] = []): T[] {
+  const wanted = new Set(ids)
+  const result = items.filter(item => wanted.has(item.id))
+  if (result.length !== wanted.size) throw new Error('Theme resource unavailable')
+  return result
+}
+
 interface Request {
   operation: 'import' | 'export' | 'legado'
   library?: string
+  selection?: Partial<Record<'themes' | 'palettes' | 'css' | 'highlights', string[]>> | null
   assets: string[]
 }
 
@@ -103,7 +117,18 @@ export async function run(request: Request) {
       await host.postMessage({ type: 'done', library: serializeThemeLibrary(merged.library) })
     } else {
       const baseline = INITIAL_THEME_LIBRARY
-      const selection = {
+      const selected = request.selection
+      // Device v3 libraries can omit built-ins even when a combination references them.
+      if (selected) {
+        library.themes = [...library.themes, ...baseline.themes.filter(t => !library.themes.some(item => item.id === t.id))]
+        library.palettes = [...library.palettes, ...baseline.palettes.filter(p => !library.palettes.some(item => item.id === p.id))]
+      }
+      const selection = selected ? {
+        themes: selectItems(library.themes, selected.themes),
+        palettes: selectItems(library.palettes, selected.palettes),
+        css: selectItems(library.css, selected.css),
+        highlights: selectItems(library.highlights, selected.highlights),
+      } : {
         themes: library.themes.filter(theme => !baseline.themes.some(item => item.id === theme.id)),
         palettes: library.palettes.filter(palette => !baseline.palettes.some(item => item.id === palette.id)),
         css: library.css,

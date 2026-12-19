@@ -23,6 +23,41 @@ const readingConfig = JSON.stringify({
 })
 
 describe('native appearance', () => {
+  it('exposes the displayed match and the distinct configured dark theme separately', () => {
+    const source = {
+      deviceConfig: JSON.stringify({ global: { lightReadingThemeId: 'cream', lightPaletteId: 'sepia', darkReadingThemeId: 'night' } }),
+      bookSettings: JSON.stringify({ theme: { selections: { dark: { themeId: 'paper', paletteId: null } } } }),
+    }
+
+    expect(resolveNativeReadingTheme(source, false)).toMatchObject({
+      selectedThemeId: 'sepia', effectivePaletteId: 'sepia', distinctDarkThemeId: 'paper',
+    })
+    expect(resolveNativeReadingTheme(source, true).distinctDarkThemeId).toBe('paper')
+    expect(resolveNativeReadingTheme({
+      ...source,
+      bookSettings: JSON.stringify({ theme: { selections: { dark: { themeId: 'cream', paletteId: null } } } }),
+    }, false).distinctDarkThemeId).toBeNull()
+  })
+
+  it('skips hidden font choices in reading order without replacing the saved choice', () => {
+    const source = {
+      bookSettings: JSON.stringify({ font: { fontFamily: 'device-book' } }),
+      deviceConfig: JSON.stringify({
+        global: { fontFamily: 'device-default' },
+        presets: [{ id: 'active', name: 'Active', snapshot: { fontFamily: 'device-preset' } }],
+      }),
+      activePresetId: 'active',
+      availableFonts: ['device-book', 'device-preset', 'device-default'],
+    }
+
+    const hidden = resolveNativeReadingTheme({ ...source, hiddenFontIDs: ['device-book'] }, false)
+    expect(hidden.layout.fontFamily).toBe('device-preset')
+    expect(hidden.presetSnapshot.fontFamily).toBe('device-book')
+    expect(resolveNativeReadingTheme({ ...source, availableFonts: ['device-default'] }, false).layout.fontFamily).toBe('device-default')
+    expect(resolveNativeReadingTheme({ ...source, availableFonts: [] }, false).layout.fontFamily).toBe('sans-serif')
+    expect(resolveNativeReadingTheme(source, false).layout.fontFamily).toBe('device-book')
+  })
+
   it('keeps the chapter estimate field in device defaults, account presets and book overrides', () => {
     const source = {
       deviceConfig: JSON.stringify({ global: { footerRight: 'chapterRemainingTime' } }),
@@ -55,6 +90,17 @@ describe('native appearance', () => {
     expect(composeMarginalLine([...fields], context)).toEqual(['', 'Chapter', ''])
     expect(composeMarginalLine([...fields], { ...context, chapterRemainingTime: '2 min left' }))
       .toEqual(['', 'Chapter', '2 min left'])
+  })
+
+  it('trials a draft without changing the saved selection or library', () => {
+    const trial = JSON.stringify({ version: 3, themes: [], css: [], highlights: [],
+      palettes: [{ id: 'draft', name: 'Test', colors: { bg: '#abc123', fg: '#111111', primary: '#123456' } }] })
+    const before = resolveNativeReadingTheme({}, false)
+    const preview = resolveNativeReadingTheme({ trial }, false)
+    expect(preview.theme.colors.bg).toBe('#abc123')
+    expect(preview.palettes).toEqual(before.palettes)
+    expect(preview.selectedThemeId).toBe(before.selectedThemeId)
+    expect(resolveNativeReadingTheme({}, false).theme).toEqual(before.theme)
   })
 
   it('includes a device theme alongside account and instance themes', () => {
@@ -156,6 +202,8 @@ describe('native appearance', () => {
     const source = { readingConfig, customThemes: personal, instanceThemes: instance }
     const resolved = resolveNativeReadingTheme(source, false)
     expect(resolved.palettes.map(item => item.id)).toEqual(expect.arrayContaining(['paper', 'personal', 'instance']))
+    expect(resolved.palettes.find(item => item.id === 'instance')?.wallpaper?.wallpaperAssetId).toBe('wall')
+    expect(resolved.themes.find(item => item.id === 'evening')?.wallpaper?.wallpaperAssetId).toBe('wall')
     expect(resolved.cssCards).toEqual([{ id: 'ink', name: 'Ink' }])
     expect(resolved.highlightCards).toEqual([{ id: 'match', name: 'Match' }])
     expect(resolved.effectivePaletteId).toBe('paper')

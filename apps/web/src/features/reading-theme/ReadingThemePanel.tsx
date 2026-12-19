@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import type { HighlightRuleDef, ReaderBookThemeSettings } from '@bookdock/shared'
+import type { ReaderBookThemeSettings } from '@bookdock/shared'
 
 import { localRecordId } from '@/features/local-library/id'
 import SmartMenu, { readerMenuDangerItemClass, readerMenuItemClass } from '@/components/ui/SmartMenu'
@@ -20,8 +20,9 @@ import ThemeEditorDialog, { type ThemeCardEdit } from './ThemeEditorDialog'
 import ThemeIcon from './ThemeIcon'
 import { useThemeAssetUrls } from './asset-urls'
 import { ThemeAssetStore } from './assets'
+import { copyReadingThemeItem } from './theme-copy'
 import { publishThemeDeleteUndo } from './theme-delete-undo'
-import { materializeTheme, normalizeThemeCards, removeThemeCard, themeLibraryNames, uniqueName, upsertThemeCard, type ReadingThemeLibrary, type SavedReadingTheme, type ThemeCssCard, type ThemePalette } from './theme-library'
+import { materializeTheme, normalizeThemeCards, removeThemeCard, upsertThemeCard, type ReadingThemeLibrary, type SavedReadingTheme } from './theme-library'
 import { buildThemeLibraryPackage, themeLibraryPackageFileName } from './theme-package'
 
 interface ReadingThemePanelProps {
@@ -126,7 +127,7 @@ export default function ReadingThemePanel({
   const themeInUse = (theme: SavedReadingTheme) => {
     const state = useUiStore.getState()
     return theme.id === state.readingThemeId || theme.id === state.lightReadingThemeId
-      || theme.id === state.darkReadingThemeId || selectedThemeId === theme.id
+      || theme.id === state.darkReadingThemeId || appearance?.candidateThemeId === theme.id
   }
   const deleteTheme = (theme: SavedReadingTheme) => {
     const state = useUiStore.getState()
@@ -285,15 +286,7 @@ export default function ReadingThemePanel({
             () => onPickTheme?.(theme.id),
             () => setThemeEditor({ theme, existing: true }),
             {
-              onCopy: () =>
-                setThemeEditor({
-                  existing: false,
-                  theme: {
-                    ...theme,
-                    id: localRecordId(),
-                    name: uniqueName(theme.name, themeLibraryNames(library, 'theme')),
-                  },
-                }),
+              onCopy: () => { void copyReadingThemeItem('theme', theme.id, scope) },
               onDelete: isBuiltIn ? undefined : () => deleteTheme(theme),
               deleteHint: isBuiltIn || !themeInUse(theme) ? undefined : _('reader.themeDeleteInUse'),
             },
@@ -330,14 +323,7 @@ export default function ReadingThemePanel({
                 setContextMenu({
                   anchor: pointerAnchor(e.currentTarget, { x: e.clientX, y: e.clientY }),
                   onEdit: edit,
-                  onCopy: () => {
-                    const card = {
-                      ...palette,
-                      id: localRecordId(),
-                      name: uniqueName(palette.name, themeLibraryNames(library, 'palette')),
-                    }
-                    saveCard({ kind: 'palette', card })
-                  },
+                  onCopy: () => { void copyReadingThemeItem('palette', palette.id, scope) },
                   onDelete: isBuiltIn ? undefined : () => deleteCard({ kind: 'palette', card: palette }),
                 })
               }}
@@ -360,14 +346,7 @@ export default function ReadingThemePanel({
             () => onSetCss?.(cssId === card.id ? 'off' : 'card', card.id),
             () => setCardEditor({ edit: { kind: 'css', card } }),
             {
-              onCopy: () => {
-                const copyCard = {
-                  ...card,
-                  id: localRecordId(),
-                  name: uniqueName(card.name, themeLibraryNames(library, 'css')),
-                }
-                saveCard({ kind: 'css', card: copyCard })
-              },
+              onCopy: () => { void copyReadingThemeItem('css', card.id, scope) },
               onDelete: () => deleteCard({ kind: 'css', card }),
             },
           ),
@@ -388,14 +367,7 @@ export default function ReadingThemePanel({
             () => toggleHighlight(card.id),
             () => setCardEditor({ edit: { kind: 'highlight', card } }),
             {
-              onCopy: () => {
-                const copyCard = {
-                  ...card,
-                  id: localRecordId(),
-                  name: uniqueName(card.name, themeLibraryNames(library, 'highlight'), 50),
-                }
-                saveCard({ kind: 'highlight', card: copyCard })
-              },
+              onCopy: () => { void copyReadingThemeItem('highlight', card.id, scope) },
               onDelete: () => deleteCard({ kind: 'highlight', card }),
             },
           )
@@ -406,25 +378,14 @@ export default function ReadingThemePanel({
         onClose={() => { if (bookId) setTrial(bookId, null); setThemeEditor(null) }} onSave={saveTheme}
         onCreateCard={(kind, onCreated) => setCardEditor({ edit: { kind }, onCreated })}
         onEditCard={(edit) => setCardEditor({ edit })}
-        onCopyCard={(kind, card) => {
-          if (!card) return
-          const copyName = kind === 'highlight'
-            ? uniqueName(card.name, themeLibraryNames(library, 'highlight'), 50)
-            : uniqueName(card.name, themeLibraryNames(library, kind), 100)
-          if (kind === 'palette') {
-            saveCard({ kind: 'palette', card: { ...(card as ThemePalette), id: localRecordId(), name: copyName } })
-          } else if (kind === 'css') {
-            saveCard({ kind: 'css', card: { ...(card as ThemeCssCard), id: localRecordId(), name: copyName } })
-          } else {
-            saveCard({ kind: 'highlight', card: { ...(card as HighlightRuleDef), id: localRecordId(), name: copyName } })
-          }
-        }}
-        onCopy={(draft) => setThemeEditor({ existing: false, theme: { ...draft, id: localRecordId(), name: uniqueName(draft.name, themeLibraryNames(library, 'theme')) } })}
+        onCopyCard={(kind, card) => { if (card) void copyReadingThemeItem(kind, card.id, scope) }}
+        onCopy={themeEditor.existing ? (draft) => { void copyReadingThemeItem('theme', draft.id, scope) } : undefined}
         onDelete={() => { deleteTheme(themeEditor.theme); setThemeEditor(null) }}
         onExport={() => void exportTheme(themeEditor.theme)}
         onTrial={bookId ? trialTheme : undefined} />}
       {cardEditor && <ThemeEditorDialog key={`${cardEditor.edit.kind}:${cardEditor.edit.card?.id ?? 'new'}`}
         editor={cardEditor.edit} variant={variant} onClose={closeCard} onSave={saveCard}
+        onCopy={cardEditor.edit.card ? ({ kind, card }) => { if (card) void copyReadingThemeItem(kind, card.id, scope) } : undefined}
         onDelete={!cardEditor.edit.card ? undefined : () => deleteCard(cardEditor.edit)} onTrial={bookId ? trialCard : undefined} />}
       {contextMenu && (
         <SmartMenu

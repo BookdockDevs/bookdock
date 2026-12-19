@@ -2397,6 +2397,7 @@ final class AppModel {
         if activeLibrary == nil, !viewingRecentlyDeleted,
            let home = try? await server.catalogHome(showHidden: showHidden, sortBy: currentSortBy, sortOrder: currentSortOrder) {
             guard self.server === server, !Task.isCancelled, activeLibrary == nil, !viewingRecentlyDeleted else { return }
+            try server.acceptAccount(home.session)
             activeAccount = home.session
             instance = home.instance
             serverPreferences = home.settings
@@ -2974,8 +2975,10 @@ final class AppModel {
         uploadFileToServer(upload.file, allowCorresponding: true)
     }
 
-    func flushPendingSync() async {
-        guard let server, let remoteStore else { return }
+    func flushPendingSync(retryOrdersNow: Bool = false) async {
+        guard let server else { return }
+        ReadingOrderSync.shared.resume(on: server, immediately: retryOrdersNow)
+        guard let remoteStore else { return }
         let prior = remoteStore.automaticReceiptCount
         try? await remoteStore.flush(using: server)
         if self.server === server, remoteStore.automaticReceiptCount != prior {

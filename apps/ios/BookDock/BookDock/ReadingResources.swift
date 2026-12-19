@@ -342,12 +342,14 @@ enum ReadingResources {
         return nil
     }
 
-    static func removeDeviceFont(_ id: String) throws {
+    static func removeDeviceFonts(_ ids: Set<String>) throws {
+        guard !ids.isEmpty else { return }
         var fonts = try fontEntries()
-        guard fonts.contains(where: { $0.id == id && $0.accountResource == nil }) else { return }
-        fonts.removeAll { $0.id == id }
+        let local = Set(fonts.filter { $0.accountResource == nil }.map(\.id))
+        guard ids.isSubset(of: local) else { throw ReaderServiceError.unavailable }
+        fonts.removeAll { ids.contains($0.id) }
         try JSONEncoder().encode(fonts).write(to: fontsFile, options: .atomic)
-        try? FileManager.default.removeItem(at: directory.appending(component: id))
+        for id in ids { try? FileManager.default.removeItem(at: directory.appending(component: id)) }
     }
 
     static func rememberFontUpload(_ id: String, reference: AccountReadingResource) throws {
@@ -368,7 +370,39 @@ enum ReadingResources {
         return ReaderThemeResource(mime: font.mime, data: data)
     }
 
-    static func exportDeviceFont(_ id: String) throws -> CatalogFile {
+    nonisolated static func packageFonts(_ files: [CatalogFile]) throws -> URL {
+        guard !files.isEmpty else { throw PublicationError.invalid }
+        let manager = FileManager.default
+        let stage = manager.temporaryDirectory.appending(component: UUID().uuidString)
+        let folder = stage.appending(component: "bookdock-fonts")
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { if files.count != 1 { try? manager.removeItem(at: folder) } }
+        for file in files {
+            let name = (file.filename as NSString).lastPathComponent
+            guard !name.isEmpty, ![".", "..", "/"].contains(name) else { throw PublicationError.invalid }
+            var destination = folder.appending(component: name)
+            var index = 2
+            while manager.fileExists(atPath: destination.path) {
+                destination = folder.appending(component: "\(index)-\(name)")
+                index += 1
+            }
+            try manager.moveItem(at: file.url, to: destination)
+            if files.count == 1 { return destination }
+        }
+        let zip = stage.appending(component: "bookdock-fonts.zip")
+        var error: NSError?
+        var copied: Result<Void, Error>?
+        // The coordinator owns the temporary ZIP only for the duration of the accessor.
+        NSFileCoordinator().coordinate(readingItemAt: folder, options: .forUploading, error: &error) { archive in
+            copied = Result { try FileManager.default.copyItem(at: archive, to: zip) }
+        }
+        if let error { throw error }
+        guard let copied else { throw PublicationError.invalid }
+        try copied.get()
+        return zip
+    }
+
+    nonisolated static func exportDeviceFont(_ id: String) throws -> CatalogFile {
         guard let entry = try deviceFonts().first(where: { $0.id == id }) else { throw ReaderServiceError.unavailable }
         let url = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
         try FileManager.default.copyItem(at: directory.appending(component: id), to: url)
@@ -392,6 +426,15 @@ enum ReadingResources {
 
     static func deviceThemes() -> String? { try? String(contentsOf: themesFile, encoding: .utf8) }
 
+    static func instanceThemeLibrary(_ raw: String?) throws -> String? {
+        guard let raw else { return nil }
+        guard var object = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else {
+            throw ServerError.invalidResponse
+        }
+        object["version"] = 3
+        return try ReaderTheme.serialize(object)
+    }
+
     static func themeLibraryObject(_ source: String?) throws -> [String: Any] {
         guard let source else {
             return ["version": 3, "palettes": [[String: Any]](), "css": [[String: Any]](),
@@ -408,6 +451,18 @@ enum ReadingResources {
         return object
     }
 
+    static func personalThemeLibrary(_ raw: String?) throws -> [String: Any] {
+        var library = try themeLibraryObject(raw)
+        let defaults = try themeLibraryObject(DeviceCatalogStore().initialThemeLibrary())
+        for kind in ["palettes", "themes"] {
+            let existing = library[kind] as? [[String: Any]] ?? []
+            let ids = Set(existing.compactMap { $0["id"] as? String })
+            let missing = (defaults[kind] as? [[String: Any]] ?? []).filter { !ids.contains($0["id"] as? String ?? "") }
+            library[kind] = missing + existing
+        }
+        return library
+    }
+
     static func editDeviceThemes(_ edit: (inout [String: Any]) throws -> Void) throws {
         var library = try themeLibraryObject(deviceThemes())
         try edit(&library)
@@ -421,13 +476,23 @@ enum ReadingResources {
 extension BookDockServer {
     func accountFonts() async throws -> [ServiceJSON] { try await get(["fonts"]) }
 
-    func uploadDeviceFont(_ id: String) async throws {
+    @discardableResult
+    func uploadDeviceFont(_ id: String) async throws -> String {
+        guard let account else { throw ServerError.status(401) }
+        let uploadedID = try await copyDeviceFontToAccount(id, account: account)
+        guard self.account == account else { throw ServerError.status(403) }
+        try ReadingResources.rememberFontUpload(id, reference: AccountReadingResource(account: account, id: uploadedID))
+        ReaderTheme.replaceFontInOrder(id, with: uploadedID)
+        return uploadedID
+    }
+
+    func copyDeviceFontToAccount(_ id: String, account: ServerAccount) async throws -> String {
         struct UploadedFont: Decodable {
             let id: String
             let family: String
             let scope: String
         }
-        guard let account else { throw ServerError.status(401) }
+        guard self.account == account else { throw ServerError.status(403) }
         guard let font = try ReadingResources.deviceFonts().first(where: { $0.id == id }) else {
             throw ReaderServiceError.unavailable
         }
@@ -445,8 +510,7 @@ extension BookDockServer {
             catalog.instanceFontIDs = (catalog.instanceFontIDs ?? []).union([uploaded.id])
         }
         try saveCachedReaderTheme(catalog, account: account)
-        try ReadingResources.rememberFontUpload(id, reference: AccountReadingResource(account: account, id: uploaded.id))
-        ReaderTheme.replaceFontInOrder(id, with: uploaded.id)
+        return uploaded.id
     }
 
     func deleteFont(_ id: String) async throws {
@@ -515,19 +579,48 @@ extension BookDockServer {
         return CatalogFile(url: copy, filename: name.lastPathComponent)
     }
 
-    func editAccountThemes(_ edit: (inout [String: Any]) throws -> Void) async throws -> String {
+    func updateThemeOrder(_ kind: String, ids: [String], account: ServerAccount) async throws {
+        guard self.account == account else { throw CancellationError() }
+        do {
+            _ = try await editAccountThemes { library in
+                let values = library[kind] as? [[String: Any]] ?? []
+                let byID = Dictionary(values.compactMap { item in
+                    (item["id"] as? String).map { ($0, item) }
+                }, uniquingKeysWith: { first, _ in first })
+                let current = values.compactMap { $0["id"] as? String }
+                library[kind] = ResourceOrderDraft.reordered(current, using: ids).compactMap { byID[$0] }
+            }
+        } catch where self.account != account {
+            throw CancellationError()
+        }
+    }
+
+    func editAccountThemes(publishing publication: [String: Any]? = nil,
+                           _ edit: (inout [String: Any]) throws -> Void) async throws -> String {
         struct Settings: Decodable { let customThemes: String? }
         guard let account else { throw ServerError.status(401) }
         for attempt in 0..<3 {
+            guard self.account == account else { throw ServerError.status(403) }
             let previous: Settings = try await get(["settings"])
-            var library = try ReadingResources.themeLibraryObject(previous.customThemes)
+            var library = try ReadingResources.personalThemeLibrary(previous.customThemes)
             try edit(&library)
             let next = try ReaderTheme.serialize(library)
             guard self.account == account else { throw ServerError.status(403) }
             do {
-                let result: Settings = try await readingMutation("PUT", ["settings"], [
+                let change: [String: Any] = [
                     "customThemes": next, "expectedCustomThemes": previous.customThemes.map { $0 as Any } ?? NSNull()
-                ])
+                ]
+                if var publication {
+                    publication["personalLibrary"] = change
+                    let result: [String: ServiceJSON] = try await readingMutation("POST", ["reading-themes", "instance", "publish"], publication)
+                    guard self.account == account else { throw CancellationError() }
+                    var cached = cachedReaderTheme(account: account) ?? ReaderTheme()
+                    cached.customThemes = next
+                    cached.instanceThemes = try? ReaderTheme.serialize(result.mapValues(\.json))
+                    try? saveCachedReaderTheme(cached, account: account)
+                    return next
+                }
+                let result: Settings = try await readingMutation("PUT", ["settings"], change)
                 guard self.account == account else { throw ServerError.status(403) }
                 let updated = result.customThemes ?? next
                 var cached = cachedReaderTheme(account: account) ?? ReaderTheme()
@@ -536,6 +629,8 @@ extension BookDockServer {
                 return updated
             } catch let error as ServerError where error.httpStatus == 409 && attempt < 2 {
                 continue
+            } catch let error as ServerError where publication != nil && error.httpStatus == 404 {
+                throw ServerError.themePublicationUnsupported
             }
         }
         throw ServerError.status(409)

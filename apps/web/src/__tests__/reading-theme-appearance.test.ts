@@ -42,6 +42,30 @@ function resolveFor(global: Partial<GlobalAppearanceState>, book?: ReaderBookThe
 }
 
 describe('resolveAppearance', () => {
+  it('recognizes another palette-only theme without switching the saved theme', () => {
+    const resolved = resolveFor({ lightReadingThemeId: 'cream', lightPaletteId: 'sepia' })
+
+    expect(resolved.candidateThemeId).toBe('cream')
+    expect(resolved.selectedThemeId).toBe('sepia')
+    expect(resolveFor({ lightReadingThemeId: 'cream', lightPaletteId: 'sepia', highlightAdds: ['rule-1'] }).selectedThemeId).toBeNull()
+  })
+
+  it('requires an exact CSS and ordered highlight match when recognizing another theme', () => {
+    const appearance = { lightPaletteId: 'cream', cssMode: 'card' as const, cssId: 'css-1' }
+
+    expect(resolveFor({ ...appearance, highlightAdds: ['rule-1', 'rule-2'] }).selectedThemeId).toBe('saved')
+    expect(resolveFor({ ...appearance, highlightAdds: ['rule-2', 'rule-1'] }).selectedThemeId).toBeNull()
+    expect(resolveFor({ ...appearance, highlightAdds: ['rule-1', 'rule-2', 'rule-3'] }).selectedThemeId).toBeNull()
+    expect(resolveFor({ ...appearance, cssId: 'css-2', highlightAdds: ['rule-1', 'rule-2'] }).selectedThemeId).toBeNull()
+  })
+
+  it('keeps the original theme when it matches and leaves ambiguous alternatives unselected', () => {
+    const duplicate = { id: 'cream-copy', name: 'Cream copy', cards: { paletteId: 'cream', cssId: null, highlightIds: [] } }
+    const duplicateLibrary = { ...library, themes: [...library.themes, duplicate] }
+
+    expect(resolveAppearance(duplicateLibrary, { ...globalBase, lightPaletteId: 'cream' }, undefined, 'light').selectedThemeId).toBeNull()
+    expect(resolveAppearance(duplicateLibrary, { ...globalBase, lightReadingThemeId: duplicate.id }, undefined, 'light').selectedThemeId).toBe(duplicate.id)
+  })
 
   it('a book slot selection overrides the chain and keeps the palette when the theme has none', () => {
     const resolved = resolveFor({}, { selections: { light: { themeId: 'rulesOnly', paletteId: 'sepia' } } })

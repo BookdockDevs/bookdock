@@ -434,6 +434,7 @@ export {
   dictionaryExportSchema,
   instanceThemeItemKindSchema,
   instanceThemePublishSchema,
+  instanceThemePublishWithLibrarySchema,
   bookUpdateSchema,
   bookSaveSchema,
   systemUpdateStartSchema,
@@ -747,7 +748,7 @@ export type { ReaderBookGroupsPatch, ReaderBookSettingsPatch } from './reader-bo
 
 export { txtChapterHref } from './txt-publication'
 
-export type { AiChatJobRes, AiChatJobCreateReq, ThemeAssetScope, ThemeAssetRes, InstanceThemeItemKind, InstanceThemeLibraryRes } from './contract'
+export type { AiChatJobRes, AiChatJobCreateReq, ThemeAssetScope, ThemeAssetRes, InstanceThemeItemKind, InstanceThemeLibraryRes, InstanceThemePublishReq, InstanceThemePublishWithLibraryReq } from './contract'
 export { aiChatJobCreateSchema, aiChatJobListSchema } from './schema'
 
 export { createAiPassageCitations } from './ai-citations'
