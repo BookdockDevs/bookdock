@@ -170,6 +170,7 @@ struct ReadingScreen: View {
     @State private var queuedShareDraft: ShareDraft?
     @State private var deletingIdeaConfirmation: ReaderMark?
     @State private var aiSelection: ReaderAnchor?
+    @State private var aiChatStore: ReaderAIChatStore?
 
     private var isRemote: Bool {
         if case .server = publication.content { return true }
@@ -402,6 +403,7 @@ struct ReadingScreen: View {
                     onAskAI: {
                         controls.clearSelection()
                         aiSelection = selection
+                        _ = preparedAIChatStore(selection: selection)
                         panel = .ai
                     },
                     onSpeak: controls.ready ? {
@@ -631,9 +633,17 @@ struct ReadingScreen: View {
         .onAppear {
             readerVisible = true
             controls.command("setPrefetchActive", scenePhase == .active)
+            ReaderAI.shared.setLocalBookToolExecutor { [weak controls] name, arguments, readingScope in
+                guard let controls else { throw ReaderServiceError.unavailable }
+                return try await controls.aiBookTool(name: name, arguments: arguments, readingScope: readingScope)
+            }
+            if let server, server.cachedAIStatus == nil {
+                Task { _ = try? await server.readerAIStatus() }
+            }
         }
         .onDisappear {
             readerVisible = false
+            ReaderAI.shared.setLocalBookToolExecutor(nil)
             controls.speech.stop()
             controls.command("setPrefetchActive", false)
             pauseAutomatic()
@@ -836,6 +846,7 @@ struct ReadingScreen: View {
         }
         .onChange(of: server?.account) {
             deletion = nil
+            aiChatStore = nil
             if trial != nil { finishTrial() }
             resumeTrial = nil
             if panel == .trialEditor { panel = nil }
@@ -1023,7 +1034,10 @@ struct ReadingScreen: View {
             ReaderDictionarySheet(selection: item.selection.text ?? "", server: server)
                 .id(item.id)
         }
-        .onChange(of: publication.id) { dictionaryDraft = nil }
+        .onChange(of: publication.id) {
+            dictionaryDraft = nil
+            aiChatStore = nil
+        }
         .onChange(of: server.map(ObjectIdentifier.init)) { dictionaryDraft = nil }
         .sheet(item: $translationDraft) { item in
             ReaderTranslationSheet(
@@ -1149,6 +1163,7 @@ struct ReadingScreen: View {
                     onAppearance: { panel = .appearance },
                     onAI: {
                         aiSelection = nil
+                        _ = preparedAIChatStore(selection: nil)
                         panel = .ai
                     }
                 )
@@ -1473,11 +1488,28 @@ struct ReadingScreen: View {
             )
         case .ai:
             ReaderAIChatSheet(
-                content: publication.content,
-                server: server,
+                store: aiChatStore ?? ReaderAIChatStore(
+                    content: publication.content,
+                    server: server,
+                    initialSelection: aiSelection
+                ),
                 initialSelection: aiSelection,
+                chapters: controls.chapters,
+                currentChapterIndex: controls.chapters.firstIndex {
+                    if let href = controls.position?.spineHref, !href.isEmpty {
+                        return $0.href == href || $0.href.hasPrefix(href + "#")
+                    }
+                    return $0.title == controls.position?.chapter
+                },
+                onJumpToCitation: jumpToAICitation,
+                onSaveAsIdea: saveAIMessageAsIdea,
                 onSend: sendAIMessage
             )
+            .onAppear {
+                ReaderAI.shared.setLocalBookToolExecutor { name, arguments, scope in
+                    try await executeLocalBookTool(name: name, arguments: arguments, readingScope: scope)
+                }
+            }
         }
     }
 
@@ -2897,15 +2929,122 @@ struct ReadingScreen: View {
     }
 
     @MainActor
+    private func preparedAIChatStore(selection: ReaderAnchor?) -> ReaderAIChatStore {
+        if let existing = aiChatStore, existing.matches(content: publication.content, server: server) {
+            existing.attachSelection(selection)
+            return existing
+        }
+        let created = ReaderAIChatStore(
+            content: publication.content,
+            server: server,
+            initialSelection: selection
+        )
+        aiChatStore = created
+        return created
+    }
+
+    @MainActor
     func sendAIMessage(conversationID: String, prompt: String, selection: ReaderAnchor?,
-                       includeChapter: Bool, command: ReaderAICommandChoice? = nil,
+                       includeChapter: Bool, chapterIndices: [Int] = [],
+                       command: ReaderAICommandChoice? = nil,
+                       readingScope: String = "to_here", enabledTools: [String] = ReaderAI.serverToolNames,
+                       assistantModeID: String? = nil, assistantModePrompt: String? = nil,
                        onUpdate: (InstanceAIJob) -> Void = { _ in }) async throws -> ReaderAIConversation {
-        let context = try await controls.aiContext(selection: selection, includeChapter: includeChapter)
+        ReaderAI.shared.setLocalBookToolExecutor { name, arguments, scope in
+            try await executeLocalBookTool(name: name, arguments: arguments, readingScope: scope)
+        }
+        var context = try await controls.aiContext(selection: selection, includeChapter: includeChapter)
+        if !chapterIndices.isEmpty && context.chapterReferences?.isEmpty != false {
+            let refs = chapterIndices.compactMap { idx -> ReaderAIContext.ChapterReference? in
+                guard controls.chapters.indices.contains(idx) else { return nil }
+                let chapter = controls.chapters[idx]
+                return ReaderAIContext.ChapterReference(
+                    chapterIndex: idx,
+                    chapterTitle: chapter.title,
+                    text: "",
+                    chapterHref: chapter.href
+                )
+            }
+            if !refs.isEmpty {
+                context = context.withChapterReferences(refs)
+            }
+        }
         guard readerVisible, !Task.isCancelled else { throw CancellationError() }
         return try await ReaderAI.shared.send(conversationID: conversationID, content: publication.content,
-            server: server, prompt: prompt, attachment: context, command: command) { update in
+            server: server, prompt: prompt, attachment: context, command: command,
+            readingScope: readingScope, enabledTools: enabledTools, assistantModeID: assistantModeID,
+            assistantModePrompt: assistantModePrompt) { update in
                 if readerVisible { onUpdate(update) }
             }
+    }
+
+    @MainActor
+    private func executeLocalBookTool(name: String, arguments: [String: Any], readingScope: String) async throws -> String {
+        guard name == "list_annotations" || name == "search_annotations" else {
+            return try await controls.aiBookTool(name: name, arguments: arguments, readingScope: readingScope)
+        }
+        let query = (arguments["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let limit = min(max((arguments["limit"] as? Int) ?? 50, 1), 100)
+        var items = records.marks.filter { $0.type == .highlight || $0.type == .note }
+        if name == "search_annotations", !query.isEmpty {
+            items = items.filter { mark in
+                mark.text.lowercased().contains(query)
+                    || (mark.note?.lowercased().contains(query) ?? false)
+                    || (mark.chapter?.lowercased().contains(query) ?? false)
+            }
+        }
+        let payload: [[String: Any]] = items.prefix(limit).map { mark in
+            var row: [String: Any] = [
+                "id": mark.id,
+                "type": mark.type.rawValue,
+                "text": mark.text,
+            ]
+            if let note = mark.note, !note.isEmpty { row["note"] = note }
+            if let chapter = mark.chapter, !chapter.isEmpty { row["chapter"] = chapter }
+            if let cfi = mark.cfiRange, !cfi.isEmpty { row["cfiRange"] = cfi }
+            if let href = mark.chapterHref, !href.isEmpty { row["chapterHref"] = href }
+            return row
+        }
+        guard JSONSerialization.isValidJSONObject(payload) else { return "[]" }
+        return String(data: try JSONSerialization.data(withJSONObject: payload), encoding: .utf8) ?? "[]"
+    }
+
+    @MainActor
+    private func jumpToAICitation(_ citation: InstanceAICitation) -> Bool {
+        if let citationRevision = citation.revisionId,
+           !citationRevision.isEmpty,
+           citationRevision != publication.content.revisionID {
+            return false
+        }
+        let cfi = citation.sourceCfi?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let href = citation.chapterHref?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let quote = citation.quote?.trimmingCharacters(in: .whitespacesAndNewlines) ?? citation.excerpt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasCfi = (cfi?.isEmpty == false && cfi != "none")
+        let hasHref = (href?.isEmpty == false && controls.chapters.contains { $0.href == href || $0.href.hasPrefix((href ?? "") + "#") })
+        let hasIndex = controls.chapters.indices.contains(citation.chapterIndex)
+        guard hasCfi || hasHref || hasIndex else { return false }
+        controls.jumpToCitation(
+            cfi: hasCfi ? cfi : nil,
+            href: hasHref ? href : nil,
+            chapterIndex: citation.chapterIndex,
+            quote: quote.isEmpty ? nil : quote
+        )
+        panel = nil
+        return true
+    }
+
+    @MainActor
+    private func saveAIMessageAsIdea(text: String, sourceContext: ReaderAIContext?) throws {
+        guard let cfi = sourceContext?.cfiRange, !cfi.isEmpty, cfi != "none" else {
+            throw ReaderServiceError.unavailable
+        }
+        let anchor = ReaderAnchor(
+            cfi: cfi,
+            text: sourceContext?.selection.isEmpty == false ? sourceContext?.selection : nil,
+            chapter: sourceContext?.chapterTitle,
+            spineHref: sourceContext?.chapterHref
+        )
+        _ = try addMark(.note, at: anchor, note: text)
     }
 
     private func setReadStatus(_ status: ReaderReadStatus) {

@@ -12,12 +12,25 @@ enum ReaderAIDestination: Codable, Equatable {
         case .instance: .instance
         }
     }
+
+    var destinationID: String {
+        switch self {
+        case .device(_, let destinationID, _, _), .instance(_, _, let destinationID): return destinationID
+        }
+    }
 }
 
 struct ReaderAIOption: Identifiable {
     let destination: ReaderAIDestination
     let name: String
     let connectionName: String
+
+    var modelID: String? {
+        switch destination {
+        case .device(_, _, _, let upstreamID): return upstreamID
+        case .instance(_, let modelID, _): return modelID
+        }
+    }
 
     var id: String {
         switch destination {
@@ -35,19 +48,175 @@ enum ReaderAICommandChoice {
 struct ReaderAIConversation: Codable, Identifiable {
     let id: String
     let scopeKey: String
-    let destination: ReaderAIDestination
+    var destination: ReaderAIDestination
+    var title: String? = nil
     var modelName: String?
     var messages: [ReaderAIMessage] = []
     var serverThreadID: String?
+    var updatedAt: Int? = nil
+    var settings: InstanceAIConversationSettings? = nil
     var pending: ReaderAIPending?
     var acknowledgement: String?
+    var serverBacked: Bool = false
+
+    private enum CodingKeys: String, CodingKey {
+        case id, scopeKey, destination, title, modelName, messages, serverThreadID, updatedAt, settings, pending, acknowledgement, serverBacked
+    }
+
+    init(id: String, scopeKey: String, destination: ReaderAIDestination, title: String? = nil,
+         modelName: String? = nil, messages: [ReaderAIMessage] = [], serverThreadID: String? = nil,
+         updatedAt: Int? = nil, settings: InstanceAIConversationSettings? = nil,
+         pending: ReaderAIPending? = nil, acknowledgement: String? = nil, serverBacked: Bool = false) {
+        self.id = id
+        self.scopeKey = scopeKey
+        self.destination = destination
+        self.title = title
+        self.modelName = modelName
+        self.messages = messages
+        self.serverThreadID = serverThreadID
+        self.updatedAt = updatedAt
+        self.settings = settings
+        self.pending = pending
+        self.acknowledgement = acknowledgement
+        self.serverBacked = serverBacked
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        scopeKey = try c.decode(String.self, forKey: .scopeKey)
+        destination = try c.decode(ReaderAIDestination.self, forKey: .destination)
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        modelName = try c.decodeIfPresent(String.self, forKey: .modelName)
+        messages = try c.decodeIfPresent([ReaderAIMessage].self, forKey: .messages) ?? []
+        serverThreadID = try c.decodeIfPresent(String.self, forKey: .serverThreadID)
+        updatedAt = try c.decodeIfPresent(Int.self, forKey: .updatedAt)
+        settings = try c.decodeIfPresent(InstanceAIConversationSettings.self, forKey: .settings)
+        pending = try c.decodeIfPresent(ReaderAIPending.self, forKey: .pending)
+        acknowledgement = try c.decodeIfPresent(String.self, forKey: .acknowledgement)
+        serverBacked = try c.decodeIfPresent(Bool.self, forKey: .serverBacked) ?? false
+    }
+
+    static func fromServerMessage(_ message: InstanceAIMessage) -> ReaderAIMessage {
+        let role: ReaderAIMessage.Role = message.role == "user" ? .user : (message.role == "system" ? .system : .assistant)
+        return ReaderAIMessage(
+            id: message.id,
+            role: role,
+            revisionGroupId: message.revisionGroupId,
+            revision: message.revision,
+            content: message.content,
+            context: message.retry?.context,
+            citations: message.citations,
+            receipt: message.context,
+            events: message.events,
+            retry: message.retry,
+            aborted: message.aborted
+        )
+    }
+
+    static func fromServerThread(_ thread: InstanceAIThread, scopeKey: String, account: ServerAccount, modelName: String?) -> ReaderAIConversation {
+        let destination = ReaderAIDestination.instance(
+            account: account,
+            modelID: thread.settings.modelId ?? "",
+            destinationID: thread.settings.destinationId ?? ""
+        )
+        return ReaderAIConversation(
+            id: thread.id,
+            scopeKey: scopeKey,
+            destination: destination,
+            title: thread.title,
+            modelName: modelName,
+            messages: [],
+            serverThreadID: thread.id,
+            updatedAt: thread.updatedAt,
+            settings: InstanceAIConversationSettings(
+                readingScope: thread.settings.readingScope,
+                enabledTools: thread.settings.enabledTools,
+                assistantModeId: thread.settings.assistantModeId ?? "assistant",
+                destinationID: thread.settings.destinationId
+            ),
+            pending: nil,
+            acknowledgement: nil,
+            serverBacked: true
+        )
+    }
+
+    static func fromServerThreadDetail(_ detail: InstanceAIThreadDetail, scopeKey: String, account: ServerAccount, modelName: String?) -> ReaderAIConversation {
+        let destination = ReaderAIDestination.instance(
+            account: account,
+            modelID: detail.settings.modelId ?? "",
+            destinationID: detail.settings.destinationId ?? ""
+        )
+        return ReaderAIConversation(
+            id: detail.id,
+            scopeKey: scopeKey,
+            destination: destination,
+            title: detail.title,
+            modelName: modelName,
+            messages: detail.messages.map(fromServerMessage),
+            serverThreadID: detail.id,
+            updatedAt: detail.updatedAt,
+            settings: InstanceAIConversationSettings(
+                readingScope: detail.settings.readingScope,
+                enabledTools: detail.settings.enabledTools,
+                assistantModeId: detail.settings.assistantModeId ?? "assistant",
+                destinationID: detail.settings.destinationId
+            ),
+            pending: nil,
+            acknowledgement: nil,
+            serverBacked: true
+        )
+    }
 }
 
 struct ReaderAIPending: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case id, message, instancePromptID, jobID, runID, readingScope, enabledTools, assistantModeID, assistantModePrompt, regenerate, editMessageID
+    }
+
     let id: String
     let message: ReaderAIMessage
     let instancePromptID: String?
     var jobID: String?
+    var runID: String? = nil
+    var readingScope: String = "to_here"
+    var enabledTools: [String] = ReaderAI.serverToolNames
+    var assistantModeID: String?
+    var assistantModePrompt: String?
+    var regenerate: Bool? = nil
+    var editMessageID: String? = nil
+
+    init(id: String, message: ReaderAIMessage, instancePromptID: String?, jobID: String? = nil,
+         runID: String? = nil, readingScope: String = "to_here",
+         enabledTools: [String] = ReaderAI.serverToolNames, assistantModeID: String? = nil,
+         assistantModePrompt: String? = nil, regenerate: Bool? = nil, editMessageID: String? = nil) {
+        self.id = id
+        self.message = message
+        self.instancePromptID = instancePromptID
+        self.jobID = jobID
+        self.runID = runID
+        self.readingScope = readingScope
+        self.enabledTools = enabledTools
+        self.assistantModeID = assistantModeID
+        self.assistantModePrompt = assistantModePrompt
+        self.regenerate = regenerate
+        self.editMessageID = editMessageID
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        message = try c.decode(ReaderAIMessage.self, forKey: .message)
+        instancePromptID = try c.decodeIfPresent(String.self, forKey: .instancePromptID)
+        jobID = try c.decodeIfPresent(String.self, forKey: .jobID)
+        runID = try c.decodeIfPresent(String.self, forKey: .runID)
+        readingScope = try c.decodeIfPresent(String.self, forKey: .readingScope) ?? "to_here"
+        enabledTools = try c.decodeIfPresent([String].self, forKey: .enabledTools) ?? ReaderAI.serverToolNames
+        assistantModeID = try c.decodeIfPresent(String.self, forKey: .assistantModeID)
+        assistantModePrompt = try c.decodeIfPresent(String.self, forKey: .assistantModePrompt)
+        regenerate = try c.decodeIfPresent(Bool.self, forKey: .regenerate)
+        editMessageID = try c.decodeIfPresent(String.self, forKey: .editMessageID)
+    }
 }
 
 extension ReadingContent {
@@ -55,14 +224,68 @@ extension ReadingContent {
 }
 
 final class ReaderAI {
+    static let serverToolNames = [
+        "get_book_toc", "get_chapter_content", "search_book", "list_annotations", "search_annotations",
+    ]
+
+    private static func accountScope(_ account: ServerAccount) -> String {
+        ReadingContent.hash([account.instance.absoluteString, account.id])
+    }
+
+    private static func deviceDialect(_ provider: String) -> DeviceAIConnection.Dialect? {
+        switch provider {
+        case "anthropic": return .anthropic
+        case "gemini": return .gemini
+        case "ollama": return .ollama
+        case "openai", "deepseek", "qwen", "glm", "moonshot", "openrouter", "siliconflow", "minimax", "mimo", "lmstudio": return .openAI
+        default: return nil
+        }
+    }
+
+    private static func deviceEndpoint(provider: String, configured: String?) -> URL? {
+        let fallback: [String: String] = [
+            "openai": "https://api.openai.com/v1",
+            "anthropic": "https://api.anthropic.com",
+            "gemini": "https://generativelanguage.googleapis.com",
+            "deepseek": "https://api.deepseek.com/v1",
+            "qwen": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "glm": "https://open.bigmodel.cn/api/paas/v4",
+            "moonshot": "https://api.moonshot.cn/v1",
+            "openrouter": "https://openrouter.ai/api/v1",
+            "siliconflow": "https://api.siliconflow.cn/v1",
+            "minimax": "https://api.minimaxi.com/v1",
+            "mimo": "https://api.xiaomimimo.com/v1",
+            "ollama": "http://localhost:11434",
+            "lmstudio": "http://localhost:1234/v1",
+        ]
+        let value = configured?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = value.flatMap { $0.isEmpty ? nil : $0 } ?? fallback[provider] ?? ""
+        return URL(string: resolved)
+    }
+
     private struct State: Codable {
         var connections: [DeviceAIConnection] = []
         var models: [DeviceAIModel] = []
         var commands: [ReaderAICommand] = []
         var commandsSeeded: Bool?
+        var assistantModes: [InstanceAIMode] = []
         var conversations: [ReaderAIConversation] = []
         var preferredSource: ReaderAIDestination.Source?
         var preferredDeviceModel: UUID?
+
+        init() {}
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            connections = try c.decodeIfPresent([DeviceAIConnection].self, forKey: .connections) ?? []
+            models = try c.decodeIfPresent([DeviceAIModel].self, forKey: .models) ?? []
+            commands = try c.decodeIfPresent([ReaderAICommand].self, forKey: .commands) ?? []
+            commandsSeeded = try c.decodeIfPresent(Bool.self, forKey: .commandsSeeded)
+            assistantModes = try c.decodeIfPresent([InstanceAIMode].self, forKey: .assistantModes) ?? []
+            conversations = try c.decodeIfPresent([ReaderAIConversation].self, forKey: .conversations) ?? []
+            preferredSource = try c.decodeIfPresent(ReaderAIDestination.Source.self, forKey: .preferredSource)
+            preferredDeviceModel = try c.decodeIfPresent(UUID.self, forKey: .preferredDeviceModel)
+        }
     }
 
     static let builtInCommands: [ReaderAICommand] = [
@@ -113,15 +336,24 @@ final class ReaderAI {
         ),
     ]
 
+    static let builtInAssistantModes: [InstanceAIMode] = [
+        InstanceAIMode(id: "assistant", name: "助理", prompt: "你是一个可靠的阅读助手。请根据提供的书籍内容回答，区分原文依据和推断。", builtIn: true)
+    ]
+
     static let shared = ReaderAI(directory: .applicationSupportDirectory.appending(component: "BookDock"))
 
     private let file: URL
     private let provider = DeviceAIProvider()
     private var active = Set<String>()
     private var deviceRequests: [String: Task<String, Error>] = [:]
+    private var localBookToolExecutor: ((String, [String: Any], String) async throws -> String)?
 
     init(directory: URL) {
         file = directory.appending(component: "reader-ai.json")
+    }
+
+    func setLocalBookToolExecutor(_ executor: ((String, [String: Any], String) async throws -> String)?) {
+        localBookToolExecutor = executor
     }
 
     private func read() throws -> State {
@@ -144,8 +376,80 @@ final class ReaderAI {
         return (state.connections, state.models, resolvedCommands(in: state))
     }
 
+    func syncPersonalConnections(configuration: InstanceAIConfiguration, account: ServerAccount, server: BookDockServer) async {
+        let scope = Self.accountScope(account)
+        let personal = configuration.connections.filter(\.mine)
+        let personalIDs = Set(personal.map(\.id))
+        for connection in personal {
+            guard let dialect = Self.deviceDialect(connection.provider),
+                  let endpoint = Self.deviceEndpoint(provider: connection.provider, configured: connection.baseUrl) else { continue }
+            do {
+                let credential = try await server.aiDeviceCredential(connection.id)
+                let key = credential.apiKey
+                var syncedConnection: DeviceAIConnection
+                let state = try read()
+                if let existing = state.connections.first(where: { $0.remoteID == connection.id && $0.accountScope == scope }) {
+                    syncedConnection = existing
+                    syncedConnection.name = connection.name
+                    syncedConnection.dialect = dialect
+                    syncedConnection.endpoint = endpoint
+                } else {
+                    syncedConnection = DeviceAIConnection(name: connection.name, dialect: dialect, endpoint: endpoint,
+                                                          remoteID: connection.id, accountScope: scope)
+                }
+                try saveConnection(syncedConnection)
+                try setCredential(key, connectionID: syncedConnection.id)
+                let remoteModels = configuration.models.filter { $0.connectionId == connection.id && $0.capabilities?.embedding != true }
+                let remoteByUpstreamID = Dictionary(remoteModels.map { ($0.upstreamModelId, $0) }, uniquingKeysWith: { first, _ in first })
+                let localModels = try read().models.filter { $0.connectionID == syncedConnection.id }
+                for localModel in localModels {
+                    guard let remoteModel = remoteByUpstreamID[localModel.upstreamID] else {
+                        try deleteModel(localModel.id)
+                        continue
+                    }
+                    try saveModel(DeviceAIModel(id: localModel.id, connectionID: syncedConnection.id,
+                                                name: remoteModel.name, upstreamID: remoteModel.upstreamModelId,
+                                                enabled: localModel.enabled, remoteEnabled: remoteModel.enabled))
+                }
+                let localUpstreamIDs = Set(localModels.map(\.upstreamID))
+                for remoteModel in remoteModels where !localUpstreamIDs.contains(remoteModel.upstreamModelId) {
+                    try saveModel(DeviceAIModel(connectionID: syncedConnection.id, name: remoteModel.name,
+                                                upstreamID: remoteModel.upstreamModelId, enabled: true,
+                                                remoteEnabled: remoteModel.enabled))
+                }
+            } catch {
+                continue
+            }
+        }
+        let state = try? read()
+        for stale in state?.connections ?? [] where stale.accountScope == scope && !personalIDs.contains(stale.remoteID ?? "") {
+            try? deleteConnection(stale.id)
+        }
+    }
+
+    func clearPersonalConnections(for account: ServerAccount) throws {
+        let scope = Self.accountScope(account)
+        let ids = try read().connections.filter { $0.accountScope == scope }.map(\.id)
+        for id in ids { try deleteConnection(id) }
+    }
+
     func effectiveDeviceCommands() throws -> [ReaderAICommand] {
         resolvedCommands(in: try read())
+    }
+
+    func effectiveDeviceAssistantModes() throws -> [InstanceAIMode] {
+        let state = try read()
+        return state.assistantModes.isEmpty ? Self.builtInAssistantModes : state.assistantModes
+    }
+
+    @discardableResult
+    func saveDeviceAssistantModes(customModes: [InstanceAIMode], defaultMode: InstanceAIMode? = nil,
+                                  resetDefault: Bool = false) throws -> [InstanceAIMode] {
+        let fallback = defaultMode ?? Self.builtInAssistantModes[0]
+        let custom = customModes.filter { !$0.builtIn && !$0.id.isEmpty }
+        let modes = resetDefault ? custom + [Self.builtInAssistantModes[0]] : [fallback] + custom
+        try update { state in state.assistantModes = modes }
+        return modes
     }
 
     func hasMissingBuiltInCommands() throws -> Bool {
@@ -278,13 +582,15 @@ final class ReaderAI {
         }
     }
 
-    func deviceOptions() throws -> [ReaderAIOption] {
+    func deviceOptions(account: ServerAccount? = nil) throws -> [ReaderAIOption] {
         let state = try read()
+        let scope = account.map(Self.accountScope)
         return try state.models.compactMap { model in
-            guard model.enabled, let connection = state.connections.first(where: { $0.id == model.connectionID }) else { return nil }
-            if connection.dialect == .anthropic || connection.dialect == .gemini {
-                guard try provider.hasCredential(for: connection) else { return nil }
-            }
+            guard model.enabled, model.remoteEnabled != false,
+                  let connection = state.connections.first(where: { $0.id == model.connectionID }) else { return nil }
+            guard connection.accountScope == nil || connection.accountScope == scope else { return nil }
+            let hasKey = connection.dialect == .ollama ? true : (try provider.hasCredential(for: connection))
+            guard hasKey else { return nil }
             return ReaderAIOption(destination: .device(connectionID: connection.id, destinationID: connection.destination,
                                                        modelID: model.id, upstreamID: model.upstreamID),
                                   name: model.name, connectionName: connection.name)
@@ -300,7 +606,7 @@ final class ReaderAI {
         }
     }
 
-    func defaultOption(device: [ReaderAIOption], instance: [ReaderAIOption], lastInstanceModel: String?) throws -> ReaderAIOption? {
+    func defaultOption(content: ReadingContent, device: [ReaderAIOption], instance: [ReaderAIOption], lastInstanceModel: String?) throws -> ReaderAIOption? {
         let state = try read()
         let deviceDefault = device.first { option in
             if case let .device(_, _, id, _) = option.destination { return state.preferredDeviceModel == id }
@@ -310,10 +616,50 @@ final class ReaderAI {
             if case let .instance(_, id, _) = option.destination { return lastInstanceModel == id }
             return false
         } ?? instance.first
+        if case .device = content {
+            return deviceDefault ?? instanceDefault
+        }
         switch state.preferredSource {
         case .device: return deviceDefault ?? instanceDefault
         case .instance, nil: return instanceDefault ?? deviceDefault
         }
+    }
+
+    func ensureConversation(_ conversation: ReaderAIConversation, option: ReaderAIOption) throws -> ReaderAIConversation {
+        var resolved: ReaderAIConversation?
+        try update { state in
+            if let index = state.conversations.firstIndex(where: { existing in
+                existing.id == conversation.id
+                    || (conversation.serverThreadID != nil && existing.serverThreadID == conversation.serverThreadID)
+            }) {
+                state.conversations[index].destination = option.destination
+                state.conversations[index].modelName = option.name
+                if let threadID = conversation.serverThreadID {
+                    state.conversations[index].serverThreadID = threadID
+                }
+                state.conversations[index].serverBacked = conversation.serverBacked
+                resolved = state.conversations[index]
+            } else {
+                let tracked = ReaderAIConversation(
+                    id: conversation.id,
+                    scopeKey: conversation.scopeKey,
+                    destination: option.destination,
+                    title: conversation.title,
+                    modelName: option.name,
+                    messages: conversation.serverBacked ? [] : conversation.messages,
+                    serverThreadID: conversation.serverThreadID,
+                    updatedAt: conversation.updatedAt,
+                    settings: conversation.settings,
+                    pending: nil,
+                    acknowledgement: nil,
+                    serverBacked: conversation.serverBacked
+                )
+                state.conversations.append(tracked)
+                resolved = tracked
+            }
+        }
+        guard let resolved else { throw ReaderServiceError.unavailable }
+        return resolved
     }
 
     func createConversation(content: ReadingContent, option: ReaderAIOption, explicitlySelected: Bool) throws -> ReaderAIConversation {
@@ -331,11 +677,332 @@ final class ReaderAI {
     }
 
     func conversations(content: ReadingContent, account: ServerAccount?) throws -> [ReaderAIConversation] {
-        try read().conversations.reversed().filter { conversation in
+        let scope = account.map(Self.accountScope)
+        let state = try read()
+        return state.conversations.reversed().filter { conversation in
             guard conversation.scopeKey == content.readerAIKey else { return false }
             if case let .instance(bound, _, _) = conversation.destination { return bound == account }
+            if case let .device(connectionID, _, _, _) = conversation.destination {
+                let connectionScope = state.connections.first { $0.id == connectionID }?.accountScope
+                return connectionScope == nil || connectionScope == scope
+            }
             return true
         }
+    }
+
+    /// Active thread memory expires after 4 hours of inactivity so returning later starts fresh.
+    static let sessionResumeWindow: TimeInterval = 4 * 60 * 60
+
+    private func lastActiveThreadKey(content: ReadingContent, account: ServerAccount?) -> String {
+        let scope = account.map { "\($0.instance.absoluteString)|\($0.id)" } ?? "device"
+        return "reader.ai.lastThread.\(scope).\(content.readerAIKey)"
+    }
+
+    private func lastActiveThreadUpdatedAtKey(content: ReadingContent, account: ServerAccount?) -> String {
+        let scope = account.map { "\($0.instance.absoluteString)|\($0.id)" } ?? "device"
+        return "reader.ai.lastThreadUpdatedAt.\(scope).\(content.readerAIKey)"
+    }
+
+    func lastActiveConversationID(content: ReadingContent, account: ServerAccount?, now: Date = Date()) -> String? {
+        guard let id = UserDefaults.standard.string(forKey: lastActiveThreadKey(content: content, account: account)),
+              !id.isEmpty else {
+            return nil
+        }
+        let updatedAtKey = lastActiveThreadUpdatedAtKey(content: content, account: account)
+        if let updatedAt = UserDefaults.standard.object(forKey: updatedAtKey) as? Double,
+           now.timeIntervalSince1970 - updatedAt > Self.sessionResumeWindow {
+            return nil
+        }
+        return id
+    }
+
+    func setLastActiveConversationID(_ id: String?, content: ReadingContent, account: ServerAccount?, now: Date = Date()) {
+        let key = lastActiveThreadKey(content: content, account: account)
+        let updatedAtKey = lastActiveThreadUpdatedAtKey(content: content, account: account)
+        if let id, !id.isEmpty {
+            UserDefaults.standard.set(id, forKey: key)
+            UserDefaults.standard.set(now.timeIntervalSince1970, forKey: updatedAtKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: key)
+            UserDefaults.standard.removeObject(forKey: updatedAtKey)
+        }
+    }
+
+    struct PanelMemory: Codable {
+        var inputText: String = ""
+        var selectedChapterIndices: [Int] = []
+        var attachedSelection: ReaderAnchor? = nil
+    }
+
+    private func panelMemoryKey(content: ReadingContent, account: ServerAccount?) -> String {
+        let scope = account.map { "\($0.instance.absoluteString)|\($0.id)" } ?? "device"
+        return "reader.ai.panelMemory.\(scope).\(content.readerAIKey)"
+    }
+
+    func panelMemory(content: ReadingContent, account: ServerAccount?) -> PanelMemory {
+        guard let data = UserDefaults.standard.data(forKey: panelMemoryKey(content: content, account: account)),
+              let memory = try? JSONDecoder().decode(PanelMemory.self, from: data) else {
+            return PanelMemory()
+        }
+        return memory
+    }
+
+    struct PanelSettings: Codable {
+        var readingScope: String = "to_here"
+        var enabledTools: [String] = ReaderAI.serverToolNames
+        var assistantModeID: String = "assistant"
+    }
+
+    private func panelSettingsKey(account: ServerAccount?) -> String {
+        let scope = account.map { "\($0.instance.absoluteString)|\($0.id)" } ?? "device"
+        return "reader.ai.panelSettings.\(scope)"
+    }
+
+    func panelSettings(account: ServerAccount?) -> PanelSettings {
+        guard let data = UserDefaults.standard.data(forKey: panelSettingsKey(account: account)),
+              let settings = try? JSONDecoder().decode(PanelSettings.self, from: data) else { return PanelSettings() }
+        return settings
+    }
+
+    func savePanelSettings(_ settings: PanelSettings, account: ServerAccount?) {
+        guard let data = try? JSONEncoder().encode(settings) else { return }
+        UserDefaults.standard.set(data, forKey: panelSettingsKey(account: account))
+    }
+
+    func savePanelMemory(_ memory: PanelMemory, content: ReadingContent, account: ServerAccount?) {
+        let key = panelMemoryKey(content: content, account: account)
+        if memory.inputText.isEmpty && memory.selectedChapterIndices.isEmpty && memory.attachedSelection == nil {
+            UserDefaults.standard.removeObject(forKey: key)
+            return
+        }
+        if let data = try? JSONEncoder().encode(memory) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    @MainActor
+    func cachedServerThreads(content: ReadingContent, server: BookDockServer, options: [ReaderAIOption] = []) -> [ReaderAIConversation]? {
+        guard case .server = content, let account = server.account,
+              let threads = server.cachedAIThreads(content: content) else { return nil }
+        return threads.map { thread in
+            let modelName = options.first {
+                if case let .instance(bound, modelID, _) = $0.destination {
+                    return bound == account && modelID == thread.settings.modelId
+                }
+                return false
+            }?.name
+            return ReaderAIConversation.fromServerThread(thread, scopeKey: content.readerAIKey, account: account, modelName: modelName)
+        }
+    }
+
+    @MainActor
+    func cachedServerThread(threadID: String, content: ReadingContent, server: BookDockServer, options: [ReaderAIOption] = []) -> ReaderAIConversation? {
+        guard case .server = content, let account = server.account,
+              let detail = server.cachedAIThread(threadID) else { return nil }
+        let modelName = options.first {
+            if case let .instance(bound, modelID, _) = $0.destination {
+                return bound == account && modelID == detail.settings.modelId
+            }
+            return false
+        }?.name
+        return ReaderAIConversation.fromServerThreadDetail(detail, scopeKey: content.readerAIKey, account: account, modelName: modelName)
+    }
+
+    func serverThreads(content: ReadingContent, server: BookDockServer, options: [ReaderAIOption] = [], force: Bool = false) async throws -> [ReaderAIConversation] {
+        guard case .server = content, let account = server.account else { return [] }
+        let threads = try await server.aiThreads(content: content, force: force)
+        return threads.map { thread in
+            let modelName = options.first {
+                if case let .instance(bound, modelID, _) = $0.destination {
+                    return bound == account && modelID == thread.settings.modelId
+                }
+                return false
+            }?.name
+            return ReaderAIConversation.fromServerThread(thread, scopeKey: content.readerAIKey, account: account, modelName: modelName)
+        }
+    }
+
+    func restoreServerThread(threadID: String, content: ReadingContent, server: BookDockServer, options: [ReaderAIOption] = [], force: Bool = false) async throws -> ReaderAIConversation {
+        guard case .server = content, let account = server.account else { throw ReaderServiceError.unavailable }
+        let detail = try await server.aiThread(threadID, force: force)
+        let modelName = options.first {
+            if case let .instance(bound, modelID, _) = $0.destination {
+                return bound == account && modelID == detail.settings.modelId
+            }
+            return false
+        }?.name
+        return ReaderAIConversation.fromServerThreadDetail(detail, scopeKey: content.readerAIKey, account: account, modelName: modelName)
+    }
+
+    func deleteServerThread(threadID: String, server: BookDockServer) async throws {
+        try await server.deleteAIThread(threadID)
+    }
+
+    func revisions(threadID: String, messageID: String, server: BookDockServer) async throws -> [InstanceAIMessageRevision] {
+        try await server.aiMessageRevisions(threadID: threadID, messageID: messageID)
+    }
+
+    func selectRevision(threadID: String, messageID: String, server: BookDockServer) async throws -> InstanceAIMessageRevision {
+        try await server.selectAIMessageRevision(threadID: threadID, messageID: messageID)
+    }
+
+    func selectLocalRevision(conversationID: String, revisionID: String, content: ReadingContent) throws -> ReaderAIConversation {
+        try changeConversation(conversationID) { conversation in
+            guard let target = conversation.messages.first(where: { $0.id == revisionID && $0.role == .assistant }),
+                  let groupID = target.revisionGroupId else { throw ReaderServiceError.unavailable }
+            for index in conversation.messages.indices {
+                if conversation.messages[index].role == .assistant && conversation.messages[index].revisionGroupId == groupID {
+                    conversation.messages[index].selected = (conversation.messages[index].id == revisionID)
+                }
+            }
+        }
+    }
+
+    func updateLocalConversationSettings(conversationID: String, settings: InstanceAIConversationSettings) throws {
+        try changeConversation(conversationID) { conversation in
+            conversation.settings = settings
+        }
+    }
+
+    func renameLocalConversation(conversationID: String, title: String) throws {
+        try changeConversation(conversationID) { conversation in
+            conversation.title = title
+        }
+    }
+
+    func regenerate(conversation: ReaderAIConversation, content: ReadingContent, server: BookDockServer,
+                    onUpdate: (InstanceAIJob) -> Void = { _ in }) async throws -> ReaderAIConversation {
+        guard case .server = content,
+              let threadID = conversation.serverThreadID,
+              case let .instance(account, _, _) = conversation.destination,
+              server.account == account,
+              let lastUser = conversation.messages.last(where: { $0.role == .user }),
+              let recipe = lastUser.retry else {
+            throw ReaderServiceError.unavailable
+        }
+        guard active.insert(conversation.id).inserted else { throw ReaderServiceError.busy }
+        defer { active.remove(conversation.id) }
+        let pending = ReaderAIPending(
+            id: UUID().uuidString,
+            message: ReaderAIMessage(role: .user, content: lastUser.content, context: recipe.context),
+            instancePromptID: nil,
+            runID: nil,
+            readingScope: recipe.readingScope,
+            enabledTools: recipe.enabledTools,
+            assistantModeID: recipe.assistantModeId,
+            assistantModePrompt: recipe.assistantModePrompt,
+            regenerate: true,
+            editMessageID: nil
+        )
+        var job = try await server.createAIJob(conversation: conversation, pending: pending, content: content)
+        while true {
+            guard server.account == account, job.clientRequestId == pending.id else { throw ReaderServiceError.invalidResponse }
+            onUpdate(job)
+            if job.state != .running { break }
+            try await Task.sleep(for: .milliseconds(700))
+            job = try await server.aiJob(job.id)
+        }
+        try? await server.acknowledgeAIJob(job.id)
+        if job.state != .completed {
+            if let error = job.error { throw error }
+            throw CancellationError()
+        }
+        let detail = try await server.aiThread(threadID, force: true)
+        return ReaderAIConversation.fromServerThreadDetail(detail, scopeKey: content.readerAIKey, account: account, modelName: conversation.modelName)
+    }
+
+    func regenerateLocal(conversation: ReaderAIConversation, content: ReadingContent,
+                         assistantModeID: String? = nil, assistantModePrompt: String? = nil) async throws -> ReaderAIConversation {
+        guard conversation.destination.source == .device,
+              let lastUser = conversation.messages.last(where: { $0.role == .user }),
+              let recipe = lastUser.retry else { throw ReaderServiceError.unavailable }
+        guard active.insert(conversation.id).inserted else { throw ReaderServiceError.busy }
+        defer { active.remove(conversation.id) }
+        let pending = ReaderAIPending(id: UUID().uuidString,
+                                      message: ReaderAIMessage(role: .user, content: lastUser.content, context: recipe.context),
+                                      instancePromptID: nil, readingScope: recipe.readingScope,
+                                      enabledTools: recipe.enabledTools, assistantModeID: assistantModeID ?? recipe.assistantModeId,
+                                      assistantModePrompt: assistantModePrompt ?? recipe.assistantModePrompt,
+                                      regenerate: true)
+        let staged = try changeConversation(conversation.id) { $0.pending = pending }
+        return try await perform(staged, content: content, server: nil)
+    }
+
+    func editAndRegenerate(conversation: ReaderAIConversation, messageID: String, newPrompt: String,
+                           content: ReadingContent, server: BookDockServer,
+                           onUpdate: (InstanceAIJob) -> Void = { _ in }) async throws -> ReaderAIConversation {
+        let trimmed = newPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf16.count <= 50_000 else { throw ReaderServiceError.invalidInput }
+        guard case .server = content,
+              let threadID = conversation.serverThreadID,
+              case let .instance(account, _, _) = conversation.destination,
+              server.account == account,
+              let target = conversation.messages.first(where: { $0.id == messageID && $0.role == .user }),
+              let recipe = target.retry else {
+            throw ReaderServiceError.unavailable
+        }
+        guard active.insert(conversation.id).inserted else { throw ReaderServiceError.busy }
+        defer { active.remove(conversation.id) }
+        let pending = ReaderAIPending(
+            id: UUID().uuidString,
+            message: ReaderAIMessage(role: .user, content: trimmed, context: recipe.context),
+            instancePromptID: nil,
+            runID: nil,
+            readingScope: recipe.readingScope,
+            enabledTools: recipe.enabledTools,
+            assistantModeID: recipe.assistantModeId,
+            assistantModePrompt: recipe.assistantModePrompt,
+            regenerate: nil,
+            editMessageID: messageID
+        )
+        var job = try await server.createAIJob(conversation: conversation, pending: pending, content: content)
+        while true {
+            guard server.account == account, job.clientRequestId == pending.id else { throw ReaderServiceError.invalidResponse }
+            onUpdate(job)
+            if job.state != .running { break }
+            try await Task.sleep(for: .milliseconds(700))
+            job = try await server.aiJob(job.id)
+        }
+        try? await server.acknowledgeAIJob(job.id)
+        if job.state != .completed {
+            if let error = job.error { throw error }
+            throw CancellationError()
+        }
+        let detail = try await server.aiThread(threadID, force: true)
+        return ReaderAIConversation.fromServerThreadDetail(detail, scopeKey: content.readerAIKey, account: account, modelName: conversation.modelName)
+    }
+
+    func editLocalAndRegenerate(conversation: ReaderAIConversation, messageID: String, newPrompt: String,
+                                content: ReadingContent, assistantModeID: String? = nil,
+                                assistantModePrompt: String? = nil) async throws -> ReaderAIConversation {
+        let trimmed = newPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let target = conversation.messages.first(where: { $0.id == messageID && $0.role == .user }),
+              let recipe = target.retry else { throw ReaderServiceError.unavailable }
+        guard active.insert(conversation.id).inserted else { throw ReaderServiceError.busy }
+        defer { active.remove(conversation.id) }
+        let pending = ReaderAIPending(id: UUID().uuidString,
+                                      message: ReaderAIMessage(id: messageID, role: .user, content: trimmed, context: target.context),
+                                      instancePromptID: nil, readingScope: recipe.readingScope,
+                                      enabledTools: recipe.enabledTools, assistantModeID: assistantModeID ?? recipe.assistantModeId,
+                                      assistantModePrompt: assistantModePrompt ?? recipe.assistantModePrompt,
+                                      editMessageID: messageID)
+        let staged = try changeConversation(conversation.id) { $0.pending = pending }
+        return try await perform(staged, content: content, server: nil)
+    }
+
+    func switchModel(conversation: ReaderAIConversation, to option: ReaderAIOption) throws -> ReaderAIConversation {
+        var updated = conversation
+        let sourceChanged = conversation.destination.source != option.destination.source
+        updated.destination = option.destination
+        updated.modelName = option.name
+        if sourceChanged { updated.serverThreadID = nil; updated.serverBacked = false }
+        try changeConversation(conversation.id) { local in
+            guard local.pending == nil else { throw ReaderServiceError.busy }
+            local.destination = option.destination
+            local.modelName = option.name
+            if sourceChanged { local.serverThreadID = nil; local.serverBacked = false }
+        }
+        return updated
     }
 
     func deleteConversation(_ id: String) throws {
@@ -347,18 +1014,18 @@ final class ReaderAI {
     }
 
     private func conversation(_ id: String, content: ReadingContent, server: BookDockServer?) throws -> ReaderAIConversation {
-        guard let value = try conversations(content: content, account: server?.account).first(where: { $0.id == id }) else {
+        guard let value = try conversations(content: content, account: server?.account).first(where: { $0.id == id || $0.serverThreadID == id }) else {
             throw ReaderServiceError.unavailable
         }
         return value
     }
 
     @discardableResult
-    private func changeConversation(_ id: String, _ edit: (inout ReaderAIConversation) -> Void) throws -> ReaderAIConversation {
+    private func changeConversation(_ id: String, _ edit: (inout ReaderAIConversation) throws -> Void) throws -> ReaderAIConversation {
         var updated: ReaderAIConversation?
         try update { state in
-            guard let index = state.conversations.firstIndex(where: { $0.id == id }) else { throw ReaderServiceError.unavailable }
-            edit(&state.conversations[index])
+            guard let index = state.conversations.firstIndex(where: { $0.id == id || $0.serverThreadID == id }) else { throw ReaderServiceError.unavailable }
+            try edit(&state.conversations[index])
             updated = state.conversations[index]
         }
         guard let updated else { throw ReaderServiceError.unavailable }
@@ -367,6 +1034,8 @@ final class ReaderAI {
 
     func send(conversationID: String, content: ReadingContent, server: BookDockServer?, prompt: String,
               attachment: ReaderAIContext? = nil, command: ReaderAICommandChoice? = nil,
+              readingScope: String = "to_here", enabledTools: [String] = ReaderAI.serverToolNames,
+              assistantModeID: String? = nil, assistantModePrompt: String? = nil,
               onUpdate: (InstanceAIJob) -> Void = { _ in }) async throws -> ReaderAIConversation {
         guard active.insert(conversationID).inserted else { throw ReaderServiceError.busy }
         defer { active.remove(conversationID) }
@@ -392,7 +1061,9 @@ final class ReaderAI {
         guard !text.isEmpty, text.utf16.count <= 50_000 else { throw ReaderServiceError.invalidInput }
         try Task.checkCancellation()
         let pending = ReaderAIPending(id: UUID().uuidString, message: ReaderAIMessage(role: .user, content: text, context: context),
-                                      instancePromptID: instancePromptID)
+                                      instancePromptID: instancePromptID, runID: nil, readingScope: readingScope,
+                                      enabledTools: enabledTools, assistantModeID: assistantModeID,
+                                      assistantModePrompt: assistantModePrompt)
         let updated = try changeConversation(conversationID) { $0.pending = pending }
         return try await perform(updated, content: content, server: server, onUpdate: onUpdate)
     }
@@ -421,7 +1092,8 @@ final class ReaderAI {
                 do {
                     let job = try await server.cancelAIJob(jobID)
                     if job.state == .completed {
-                        _ = try complete(conversationID, pending: pending, output: job.content, jobID: jobID)
+                        _ = try complete(conversationID, pending: pending, output: job.content, jobID: jobID,
+                                         citations: job.citations, receipt: job.receipt)
                         try await acknowledge(jobID, conversation: conversation, server: server)
                         return
                     }
@@ -442,7 +1114,7 @@ final class ReaderAI {
     }
 
     private func perform(_ conversation: ReaderAIConversation, content: ReadingContent, server: BookDockServer?,
-                         onUpdate: (InstanceAIJob) -> Void) async throws -> ReaderAIConversation {
+                         onUpdate: (InstanceAIJob) -> Void = { _ in }) async throws -> ReaderAIConversation {
         if let acknowledgement = conversation.acknowledgement, let server {
             try await acknowledge(acknowledgement, conversation: conversation, server: server)
         }
@@ -457,7 +1129,13 @@ final class ReaderAI {
                 throw ReaderServiceError.unavailable
             }
             let request = Task {
-                try await provider.chat(conversation.messages + [pending.message], model: upstreamID, connection: connection)
+                let messages = pending.assistantModePrompt.map {
+                    [ReaderAIMessage(role: .system, content: $0)] + conversation.messages + [pending.message]
+                } ?? conversation.messages + [pending.message]
+                return try await provider.chatWithLocalTools(messages, model: upstreamID, connection: connection,
+                                                             enabledTools: pending.enabledTools,
+                                                             readingScope: pending.readingScope,
+                                                             executor: self.localBookToolExecutor)
             }
             deviceRequests[conversation.id] = request
             defer { deviceRequests[conversation.id] = nil }
@@ -482,6 +1160,7 @@ final class ReaderAI {
                     let accepted = job
                     try changeConversation(conversation.id) {
                         $0.pending?.jobID = accepted.id
+                        $0.pending?.runID = accepted.runId
                         if accepted.kind == "book" { $0.serverThreadID = accepted.threadId }
                     }
                 }
@@ -499,7 +1178,26 @@ final class ReaderAI {
                 job = try await server.aiJob(job.id)
             }
             if job.state == .completed {
-                _ = try complete(conversation.id, pending: pending, output: job.content, jobID: job.id)
+                if case .server = content, let threadID = job.threadId,
+                   let detail = try? await server.aiThread(threadID, force: true) {
+                    let authoritative = ReaderAIConversation.fromServerThreadDetail(
+                        detail, scopeKey: content.readerAIKey, account: account, modelName: conversation.modelName
+                    )
+                    try changeConversation(conversation.id) { local in
+                        guard local.pending?.id == pending.id else { return }
+                        local.serverThreadID = threadID
+                        local.title = authoritative.title
+                        local.updatedAt = authoritative.updatedAt
+                        local.serverBacked = true
+                        local.messages = []
+                        local.pending = nil
+                        local.acknowledgement = job.id
+                    }
+                    try await acknowledge(job.id, conversation: conversation, server: server)
+                    return authoritative
+                }
+                _ = try complete(conversation.id, pending: pending, output: job.content, jobID: job.id,
+                                 citations: job.citations, receipt: job.receipt)
             } else {
                 try changeConversation(conversation.id) { $0.pending = nil; $0.acknowledgement = job.id }
             }
@@ -512,11 +1210,32 @@ final class ReaderAI {
         }
     }
 
-    private func complete(_ id: String, pending: ReaderAIPending, output: String, jobID: String?) throws -> ReaderAIConversation {
+    private func complete(_ id: String, pending: ReaderAIPending, output: String, jobID: String?,
+                          citations: [InstanceAICitation] = [], receipt: InstanceAIReceipt? = nil) throws -> ReaderAIConversation {
         try changeConversation(id) { conversation in
             guard conversation.pending?.id == pending.id else { return }
-            conversation.messages.append(pending.message)
-            conversation.messages.append(ReaderAIMessage(role: .assistant, content: output))
+            let existingUser = conversation.messages.last(where: { $0.role == .user })
+            let groupID = existingUser?.revisionGroupId ?? UUID().uuidString
+            let currentRevision = conversation.messages.filter { $0.revisionGroupId == groupID }.compactMap(\.revision).max() ?? 0
+            guard let context = pending.message.context ?? existingUser?.context else { return }
+            let retry = InstanceAIRetryRecipe(context: context,
+                                              readingScope: pending.readingScope, enabledTools: pending.enabledTools,
+                                              modelId: nil, assistantMode: nil, assistantModeId: pending.assistantModeID,
+                                              assistantModePrompt: pending.assistantModePrompt)
+            if pending.editMessageID != nil {
+                if let index = conversation.messages.firstIndex(where: { $0.id == pending.editMessageID }) {
+                    conversation.messages.removeSubrange(index...)
+                }
+            }
+            if pending.regenerate != true {
+                conversation.messages.append(ReaderAIMessage(id: pending.message.id ?? UUID().uuidString,
+                                                             role: .user, revisionGroupId: groupID, revision: 1,
+                                                             content: pending.message.content, context: pending.message.context,
+                                                             retry: retry))
+            }
+            conversation.messages.append(ReaderAIMessage(id: UUID().uuidString, role: .assistant,
+                                                         revisionGroupId: groupID, revision: currentRevision + 1,
+                                                         content: output, citations: citations, receipt: receipt))
             conversation.pending = nil
             conversation.acknowledgement = jobID
         }

@@ -232,7 +232,7 @@ struct LibraryView: View {
     private var libraryContent: some View {
         Group {
             if model.visibleBooks.isEmpty {
-                if model.refreshing && !model.hasActiveFilters {
+                if model.refreshing {
                     DelayedLoadingView(active: true) {
                         libraryLoadingPlaceholder
                     }

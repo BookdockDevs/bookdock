@@ -1,4 +1,6 @@
 export type { AiReadingScope, AiToolName, BookFormat, CoverPaletteId, RegistrationMode, SortField, ReadStatus } from './constants'
+export { runAiToolLoop } from './ai-knowledge'
+export type { AiBookSearchInput, AiBookSearchResult, AiChapterContentInput, AiChapterContentResult, AiKnowledgeBoundary, AiKnowledgeChapter, AiKnowledgeContext, AiKnowledgeSource, AiModelTurnRequest, AiModelTurnResponse, AiToolCallRequest, AiToolExecutionResult, AiToolLoopMessage, AiToolLoopOptions, AiToolLoopResult } from './ai-knowledge'
 export { metadataConfigUpdateSchema, metadataConnectionTestSchema, metadataCoverSchema, metadataDetailSchema, metadataProviderSchema, metadataProviderIdSchema, metadataSearchSchema, parsePersonalProvider, personalProviderPattern } from './metadata-lookup'
 export type { MetadataCandidate, MetadataConfiguration, MetadataProvider, MetadataProviderId, MetadataSearchResponse, WeReadSearchScope } from './metadata-lookup'
 export { personalMetadataCandidateSchema, personalMetadataFieldsSchema, personalSourceGitHubInstallSchema, personalMetadataSourceManifestSchema, personalSourceVariableSchema, personalSourceVariablesUpdateSchema } from './personal-metadata-source'
@@ -748,7 +750,7 @@ export type { ReaderBookGroupsPatch, ReaderBookSettingsPatch } from './reader-bo
 
 export { txtChapterHref } from './txt-publication'
 
-export type { AiChatJobRes, AiChatJobCreateReq, ThemeAssetScope, ThemeAssetRes, InstanceThemeItemKind, InstanceThemeLibraryRes, InstanceThemePublishReq, InstanceThemePublishWithLibraryReq } from './contract'
-export { aiChatJobCreateSchema, aiChatJobListSchema } from './schema'
+export type { AiChatJobRes, AiChatJobCreateReq, AiDeviceCredentialRes, AiLocalTurnReq, AiLocalTurnRes, ThemeAssetScope, ThemeAssetRes, InstanceThemeItemKind, InstanceThemeLibraryRes, InstanceThemePublishReq, InstanceThemePublishWithLibraryReq } from './contract'
+export { aiChatJobCreateSchema, aiChatJobListSchema, aiLocalTurnSchema } from './schema'
 
 export { createAiPassageCitations } from './ai-citations'

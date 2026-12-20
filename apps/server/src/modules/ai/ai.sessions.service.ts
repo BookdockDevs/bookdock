@@ -40,10 +40,8 @@ function normalizeThreadSettings(value: unknown): AiThreadSettings {
     ? raw.assistantModeId.trim().slice(0, 100)
     : DEFAULT_THREAD_SETTINGS.assistantModeId
   const modelId = typeof raw.modelId === 'string' && raw.modelId.trim() ? raw.modelId.trim().slice(0, 200) : undefined
-  if (modelId && typeof raw.destinationId === 'string' && /^[a-f0-9]{64}$/.test(raw.destinationId)) {
-    return { readingScope: 'to_here', enabledTools: [], assistantModeId, modelId, destinationId: raw.destinationId }
-  }
-  return { readingScope, enabledTools, assistantModeId, ...(modelId ? { modelId } : {}) }
+  const destinationId = typeof raw.destinationId === 'string' && /^[a-f0-9]{64}$/.test(raw.destinationId) ? raw.destinationId : undefined
+  return { readingScope, enabledTools, assistantModeId, ...(modelId ? { modelId } : {}), ...(destinationId ? { destinationId } : {}) }
 }
 
 function assertBookOwnership(userId: string, bookId: string) {
@@ -307,11 +305,7 @@ export function updateAiThread(userId: string, threadId: string, input: AiThread
 
 function mergeThreadSettings(stored: unknown, settings?: Partial<AiThreadSettings>): AiThreadSettings {
   const previous = normalizeThreadSettings(stored)
-  if (!previous.destinationId) return normalizeThreadSettings({ ...previous, ...settings })
-  if (settings?.modelId && settings.modelId !== previous.modelId) {
-    throw new AppError('AI_MODEL_UNAVAILABLE', 'This conversation is pinned to its original model')
-  }
-  return normalizeThreadSettings({ ...previous, ...settings, modelId: previous.modelId, destinationId: previous.destinationId })
+  return normalizeThreadSettings({ ...previous, ...settings })
 }
 
 export function deleteAiThread(userId: string, threadId: string) {
@@ -328,7 +322,7 @@ export function prepareAiThread(userId: string, bookId: string, threadId: string
     const thread = ownedThread(userId, threadId)
     if (thread.bookId !== bookId) throw new AppError('AI_THREAD_NOT_FOUND', 'AI thread does not belong to this book')
     const effectiveSettings = mergeThreadSettings(thread.settings, settings)
-    if (settings && (settings.readingScope !== undefined || settings.enabledTools !== undefined || settings.assistantModeId !== undefined || settings.modelId !== undefined)) {
+    if (settings && (settings.readingScope !== undefined || settings.enabledTools !== undefined || settings.assistantModeId !== undefined || settings.modelId !== undefined || settings.destinationId !== undefined)) {
       getDb().update(aiThreads).set({ settings: effectiveSettings, updatedAt: Date.now() }).where(and(
         eq(aiThreads.id, thread.id),
         eq(aiThreads.userId, userId),

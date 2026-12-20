@@ -457,3 +457,7 @@ export async function apiStreamAiLocalChat(body: AiLocalChatReq, handlers: AiStr
   if (!context?.scopeKey || !context.threadId) throw new ApiError('VALIDATION_ERROR', 'Local AI job requires a saved conversation')
   return observeAiJob({ kind: 'local', clientRequestId: context.clientRequestId, scopeKey: context.scopeKey, threadId: context.threadId, request: body }, handlers, signal)
 }
+
+export async function apiAiLocalTurn(body: import('@bookdock/shared').AiLocalTurnReq, signal?: AbortSignal): Promise<import('@bookdock/shared').AiLocalTurnRes> {
+  return (await apiPost<{ data: import('@bookdock/shared').AiLocalTurnRes }>('/ai/local-turn', body, signal)).data
+}

@@ -5,6 +5,7 @@ import { and, asc, eq, ne, or } from 'drizzle-orm'
 import { isAiEmbeddingModel } from '@bookdock/shared'
 import type {
   AiConnectionCreateReq,
+  AiDeviceCredentialRes,
   AiConnectionRes,
   AiConnectionUpdateReq,
   AiModelCapabilities,
@@ -118,6 +119,18 @@ export function listAiConnections(userId: string): AiConnectionRes[] {
 
 export function listAiModelEntries(userId: string): AiModelEntryRes[] {
   return accessibleModels(userId).map(({ model, connection }) => toModelEntryRes(model, connection, userId))
+}
+
+/** Returns a caller-owned connection credential for native secure-store provisioning. */
+export function getAiDeviceCredential(userId: string, connectionId: string): AiDeviceCredentialRes {
+  const connection = getOwnedConnection(userId, connectionId)
+  const apiKey = decryptApiKey(connection.encryptedApiKey ?? undefined) ?? null
+  return {
+    connectionId: connection.id,
+    provider: connection.provider,
+    baseUrl: connection.baseUrl,
+    apiKey,
+  }
 }
 
 export function getAiCatalog(userId: string) {

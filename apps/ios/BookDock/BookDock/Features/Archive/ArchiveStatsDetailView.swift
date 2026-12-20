@@ -1681,7 +1681,9 @@ struct ArchiveStatsDetailView: View {
                 cachedYearlyDaily = loaded.yearlyDaily
             }
         } catch {
-            if !Task.isCancelled { errorMessage = BookDockServer.userFacingMessage(for: error) }
+            if !Task.isCancelled && !BookDockServer.isCancellation(error) {
+                errorMessage = BookDockServer.userFacingMessage(for: error)
+            }
         }
     }
 
@@ -1692,7 +1694,9 @@ struct ArchiveStatsDetailView: View {
             daySnapshot = loaded
             loadedDayKey = day
         } catch {
-            if !Task.isCancelled { errorMessage = BookDockServer.userFacingMessage(for: error) }
+            if !Task.isCancelled && !BookDockServer.isCancellation(error) {
+                errorMessage = BookDockServer.userFacingMessage(for: error)
+            }
         }
     }
 

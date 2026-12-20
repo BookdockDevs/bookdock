@@ -183,12 +183,12 @@ struct ArchiveLocatorSheet: View {
     }
 
     private func searchBooks(_ text: String) async {
-        loading = true
         error = nil
-        books = []
-        defer { if !Task.isCancelled { loading = false } }
         do {
             try await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            loading = true
+            defer { if !Task.isCancelled { loading = false } }
             guard let account = server.account else { throw ServerError.status(401) }
             var filter = BookQueryFilter()
             filter.search = text
@@ -196,7 +196,9 @@ struct ArchiveLocatorSheet: View {
             guard !Task.isCancelled, server.account == account, target == nil else { return }
             books = result.filter { $0.id != archiveID }
         } catch {
-            if !Task.isCancelled { self.error = BookDockServer.userFacingMessage(for: error) }
+            if !Task.isCancelled && !BookDockServer.isCancellation(error) {
+                self.error = BookDockServer.userFacingMessage(for: error)
+            }
         }
     }
 

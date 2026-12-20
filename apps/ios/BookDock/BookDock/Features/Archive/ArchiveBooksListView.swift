@@ -146,8 +146,10 @@ struct ArchiveBooksListView: View {
             entries = (local + remote).sorted(by: active.query.precedes)
             errorMessage = nil
         } catch {
-            guard !Task.isCancelled, request == active else { return }
-            entries = local.sorted(by: active.query.precedes)
+            guard !Task.isCancelled, request == active, !BookDockServer.isCancellation(error) else { return }
+            if entries.isEmpty {
+                entries = local.sorted(by: active.query.precedes)
+            }
             errorMessage = BookDockServer.userFacingMessage(for: error)
         }
         loadedRequest = active

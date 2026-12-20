@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm'
 
 import { AI_CORE_SYSTEM_PROMPT, AI_CORE_TOOL_SYSTEM_PROMPT, AI_DEFAULT_ASSISTANT_MODE_PROMPT, AI_DEFAULT_READING_SCOPE, AI_MAX_CONTEXT_CHARS, AI_TOOL_NAMES, createAiContextCitations, expandAiPrompt, getAiModelCapabilityFlags, getAiPromptVariables, isAiEmbeddingModel, normalizeAiCitationMarkers, normalizeAiToolName } from '@bookdock/shared'
-import type { AiAssistantMode, AiAssistantModeInput, AiChatReq, AiCitation, AiConfigRes, AiConfigUpdateReq, AiConnectionModelTestRes, AiContextPlan, AiContextReceipt, AiContextTruncationReason, AiConversationSettings, AiGenerationDiagnostics, AiGenerationUsage, AiHistoryMessage, AiLocalChatReq, AiModelCapabilities, AiModelKind, AiModelRes, AiNormalizedEvent, AiPromptVariable, AiProvider, AiProviderRes, AiProtocol, AiReadingScope, AiRetryRecipe, AiStatusRes, AiToolName } from '@bookdock/shared'
+import type { AiAssistantMode, AiAssistantModeInput, AiChatReq, AiCitation, AiConfigRes, AiConfigUpdateReq, AiConnectionModelTestRes, AiContextPlan, AiContextReceipt, AiContextTruncationReason, AiConversationSettings, AiGenerationDiagnostics, AiGenerationUsage, AiHistoryMessage, AiLocalChatReq, AiLocalTurnReq, AiLocalTurnRes, AiModelCapabilities, AiModelKind, AiModelRes, AiNormalizedEvent, AiPromptVariable, AiProvider, AiProviderRes, AiProtocol, AiReadingScope, AiRetryRecipe, AiStatusRes, AiToolName } from '@bookdock/shared'
 
 import { config } from '../../config'
 import { getDb } from '../../db/client'
@@ -1474,6 +1474,7 @@ export async function createAiChatStream(userId: string, role: string, rawInput:
     await getActiveBook(userId, input.bookId)
     thread = prepareAiThread(userId, input.bookId, input.threadId, input.prompt, input.regenerate, {
       ...(input.modelId ? { modelId: input.modelId } : {}),
+      ...(input.destinationId ? { destinationId: input.destinationId } : {}),
       ...(input.readingScope ? { readingScope: input.readingScope } : {}),
       ...(input.enabledTools ? { enabledTools: input.enabledTools } : {}),
       ...(input.assistantModeId ? { assistantModeId: input.assistantModeId } : {}),
@@ -1533,6 +1534,7 @@ export async function createAiChatStream(userId: string, role: string, rawInput:
       readingScope,
       enabledTools: AI_TOOL_NAMES.filter((name) => enabledToolNames.has(name)),
       model: ai.model,
+      ...(destinationId ? { destinationId } : {}),
       ...(input.assistantMode?.trim() ? { assistantMode: input.assistantMode.trim() } : {}),
     }
     availableTools = AI_TOOLS.filter((tool) => enabledToolNames.has(tool.name))
@@ -1576,6 +1578,7 @@ export async function createAiChatStream(userId: string, role: string, rawInput:
       readingScope,
       enabledTools: AI_TOOL_NAMES.filter((name) => enabledToolNames.has(name)),
       modelId: resolved.modelId,
+      ...(destinationId ? { destinationId } : {}),
       ...(input.assistantModeId ? { assistantModeId: input.assistantModeId } : {}),
       ...(input.assistantMode?.trim() ? { assistantMode: input.assistantMode.trim() } : {}),
       ...(input.assistantModePrompt?.trim() ? { assistantModePrompt: input.assistantModePrompt.trim() } : {}),
@@ -1975,6 +1978,7 @@ export async function createAiLocalChatStream(
       ...builtContext.receipt,
       questionChars: input.prompt.trim().length,
       model: ai.model,
+      ...(input.destinationId ? { destinationId: input.destinationId } : {}),
       ...(input.assistantMode?.trim() ? { assistantMode: input.assistantMode.trim() } : {}),
       contextPlan,
     }
@@ -2071,4 +2075,22 @@ export async function createAiLocalChatStream(
   })
 
   return { stream, requestId, receipt }
+}
+
+export async function createAiLocalTurn(userId: string, role: string, input: AiLocalTurnReq, requestSignal: AbortSignal): Promise<AiLocalTurnRes> {
+  if (role !== 'owner' && role !== 'member') throw new AppError('AI_NOT_ALLOWED', 'Login required')
+  const execution = resolveAiExecution(userId, role, input.modelId, 'chat', input.destinationId)
+  assertChatCapable(execution)
+  const ai = { ...executionConfig(execution), pinned: Boolean(input.destinationId) }
+  const toolNames = Array.from(new Set(input.tools)).filter((name) => AI_TOOL_NAMES.includes(name))
+  const tools = AI_TOOLS.filter((tool) => toolNames.includes(tool.name))
+  const messages = input.messages as ConversationMessage[]
+  const prepared = prepareProviderMessages(messages, tools)
+  const response = await fetchUpstreamResponse(ai, prepared.messages, requestSignal, tools)
+  const attempt = await consumeUpstreamResponse(response, ai.protocol, requestSignal, () => {}, () => {})
+  return {
+    text: attempt.text,
+    toolCalls: attempt.toolCalls.map((call) => ({ id: call.id, name: normalizeAiToolName(call.name) ?? call.name as AiToolName, arguments: call.arguments })),
+    completed: attempt.completed,
+  }
 }

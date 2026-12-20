@@ -751,7 +751,9 @@ struct DiscussionDetailView: View {
                 try await server.setLiked(!isLiked, in: discussionTarget)
                 await reload()
             } catch {
-                errorMessage = BookDockServer.userFacingMessage(for: error)
+                if !BookDockServer.isCancellation(error) {
+                    errorMessage = BookDockServer.userFacingMessage(for: error)
+                }
             }
         }
     }
@@ -765,7 +767,9 @@ struct DiscussionDetailView: View {
                 try await server.setLiked(!comment.liked, in: discussionTarget, commentID: comment.id)
                 await reload()
             } catch {
-                errorMessage = BookDockServer.userFacingMessage(for: error)
+                if !BookDockServer.isCancellation(error) {
+                    errorMessage = BookDockServer.userFacingMessage(for: error)
+                }
             }
         }
     }
@@ -773,6 +777,8 @@ struct DiscussionDetailView: View {
     private func submitComment() {
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let server, let discussionTarget = target.discussionTarget, !trimmed.isEmpty, !mutating else { return }
+        let previousInput = inputText
+        inputText = ""
         mutating = true
         errorMessage = nil
         Task { @MainActor in
@@ -791,10 +797,12 @@ struct DiscussionDetailView: View {
                     replyToComment = nil
                     pendingRequestID = UUID().uuidString
                 }
-                inputText = ""
                 await reload()
             } catch {
-                errorMessage = BookDockServer.userFacingMessage(for: error)
+                if inputText.isEmpty { inputText = previousInput }
+                if !BookDockServer.isCancellation(error) {
+                    errorMessage = BookDockServer.userFacingMessage(for: error)
+                }
             }
         }
     }

@@ -1,9 +1,26 @@
 import Foundation
 
-enum ReaderServiceError: Error {
+enum ReaderServiceError: Error, LocalizedError {
     case unavailable, invalidInput, invalidResponse, busy
     case provider(Int)
     case instance(code: String, message: String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable:
+            return bookDockText("AI 服务当前不可用，请重试。")
+        case .invalidInput:
+            return bookDockText("输入内容无效或超出长度限制。")
+        case .invalidResponse:
+            return bookDockText("AI 服务返回了无效响应。")
+        case .busy:
+            return bookDockText("当前对话正在处理中，请稍候。")
+        case .provider(let status):
+            return String(format: bookDockText("AI 服务返回错误（HTTP %lld）。"), status)
+        case .instance(_, let message):
+            return message.isEmpty ? bookDockText("AI 服务请求失败。") : message
+        }
+    }
 }
 
 struct ReaderServiceFailure: Codable, Error {
@@ -143,16 +160,112 @@ struct InstanceAIConnection: Decodable, Identifiable {
     let mine: Bool
 }
 
+struct InstanceAIDeviceCredential: Decodable {
+    let connectionId: String
+    let provider: String
+    let baseUrl: String?
+    let apiKey: String?
+}
+
 struct InstanceAIStatus: Decodable {
+    private enum CodingKeys: String, CodingKey { case models, prompts, lastUsedModelId, modes, lastUsedConversationSettings }
+
     let models: [InstanceAIModel]
     let prompts: [ReaderAICommand]
     let lastUsedModelId: String?
+    let modes: [InstanceAIMode]
+    let lastUsedConversationSettings: InstanceAIConversationSettings
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        models = try container.decode([InstanceAIModel].self, forKey: .models)
+        prompts = try container.decode([ReaderAICommand].self, forKey: .prompts)
+        lastUsedModelId = try container.decodeIfPresent(String.self, forKey: .lastUsedModelId)
+        modes = try container.decodeIfPresent([InstanceAIMode].self, forKey: .modes) ?? []
+        lastUsedConversationSettings = try container.decodeIfPresent(InstanceAIConversationSettings.self, forKey: .lastUsedConversationSettings) ?? .default
+    }
 }
 
 struct InstanceAIConfiguration: Decodable {
+    private enum CodingKeys: String, CodingKey { case connections, models, prompts, modes, lastUsedConversationSettings }
+
     let connections: [InstanceAIConnection]
     let models: [InstanceAIModel]
     let prompts: [ReaderAICommand]
+    let modes: [InstanceAIMode]
+    let lastUsedConversationSettings: InstanceAIConversationSettings
+
+    init(connections: [InstanceAIConnection], models: [InstanceAIModel], prompts: [ReaderAICommand],
+         modes: [InstanceAIMode] = [], lastUsedConversationSettings: InstanceAIConversationSettings = .default) {
+        self.connections = connections
+        self.models = models
+        self.prompts = prompts
+        self.modes = modes
+        self.lastUsedConversationSettings = lastUsedConversationSettings
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        connections = try container.decode([InstanceAIConnection].self, forKey: .connections)
+        models = try container.decode([InstanceAIModel].self, forKey: .models)
+        prompts = try container.decode([ReaderAICommand].self, forKey: .prompts)
+        modes = try container.decodeIfPresent([InstanceAIMode].self, forKey: .modes) ?? []
+        lastUsedConversationSettings = try container.decodeIfPresent(InstanceAIConversationSettings.self, forKey: .lastUsedConversationSettings) ?? .default
+    }
+}
+
+struct InstanceAIMode: Codable, Identifiable {
+    let id: String
+    let name: String
+    let prompt: String
+    let builtIn: Bool
+}
+
+struct InstanceAIConversationSettings: Codable {
+    private enum CodingKeys: String, CodingKey { case readingScope, enabledTools, assistantModeId, destinationId }
+
+    let readingScope: String
+    let enabledTools: [String]
+    let assistantModeId: String
+    let destinationID: String?
+
+    static let `default` = InstanceAIConversationSettings(
+        readingScope: "to_here",
+        enabledTools: ReaderAI.serverToolNames,
+        assistantModeId: "assistant"
+    )
+
+    init(readingScope: String, enabledTools: [String], assistantModeId: String, destinationID: String? = nil) {
+        self.readingScope = readingScope == "full_book" ? "full_book" : "to_here"
+        self.enabledTools = enabledTools.reduce(into: [String]()) { result, tool in
+            guard ReaderAI.serverToolNames.contains(tool), !result.contains(tool) else { return }
+            result.append(tool)
+        }
+        self.assistantModeId = assistantModeId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "assistant" : assistantModeId
+        self.destinationID = destinationID
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let scope = try container.decodeIfPresent(String.self, forKey: .readingScope) ?? "to_here"
+        let tools = try container.decodeIfPresent([String].self, forKey: .enabledTools) ?? ReaderAI.serverToolNames
+        let mode = try container.decodeIfPresent(String.self, forKey: .assistantModeId) ?? "assistant"
+        readingScope = scope == "full_book" ? "full_book" : "to_here"
+        enabledTools = tools.reduce(into: [String]()) { result, tool in
+            guard ReaderAI.serverToolNames.contains(tool), !result.contains(tool) else { return }
+            result.append(tool)
+        }
+        assistantModeId = mode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "assistant" : mode
+        destinationID = try container.decodeIfPresent(String.self, forKey: .destinationId)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(readingScope, forKey: .readingScope)
+        try container.encode(enabledTools, forKey: .enabledTools)
+        try container.encode(assistantModeId, forKey: .assistantModeId)
+        try container.encodeIfPresent(destinationID, forKey: .destinationId)
+    }
 }
 
 struct InstanceAIThread: Decodable, Identifiable {
@@ -172,6 +285,87 @@ struct InstanceAIThread: Decodable, Identifiable {
     let settings: Settings
 }
 
+struct InstanceAIThreadDetail: Decodable, Identifiable {
+    let id: String
+    let bookId: String
+    let title: String
+    let createdAt: Int
+    let updatedAt: Int
+    let messageCount: Int
+    let settings: InstanceAIThread.Settings
+    let messages: [InstanceAIMessage]
+    let generation: InstanceAIGenerationRun?
+}
+
+struct InstanceAIRetryRecipe: Codable {
+    let context: ReaderAIContext
+    let readingScope: String
+    let enabledTools: [String]
+    let modelId: String?
+    let assistantMode: String?
+    let assistantModeId: String?
+    let assistantModePrompt: String?
+}
+
+struct InstanceAINormalizedEvent: Codable {
+    let type: String
+    let name: String?
+    let phase: String?
+    let chapterIndex: Int?
+    let resultChars: Int?
+    let citationId: String?
+}
+
+struct InstanceAIMessageEvent: Codable, Identifiable {
+    let id: String
+    let sequence: Int
+    let event: InstanceAINormalizedEvent
+    let createdAt: Int
+}
+
+struct InstanceAIMessage: Decodable, Identifiable {
+    let id: String
+    let threadId: String
+    let role: String
+    let revisionGroupId: String?
+    let revision: Int
+    let content: String
+    let context: InstanceAIReceipt?
+    let retry: InstanceAIRetryRecipe?
+    let citations: [InstanceAICitation]
+    let events: [InstanceAIMessageEvent]
+    let createdAt: Int
+    let aborted: Bool
+}
+
+struct InstanceAIMessageRevision: Decodable, Identifiable {
+    let id: String
+    let revisionGroupId: String
+    let revision: Int
+    let content: String
+    let citations: [InstanceAICitation]
+    let events: [InstanceAIMessageEvent]
+    let createdAt: Int
+    let aborted: Bool
+    let selected: Bool
+}
+
+struct InstanceAIGenerationRun: Decodable, Identifiable {
+    let id: String
+    let requestId: String
+    let threadId: String
+    let targetMessageId: String?
+    let state: String
+    let stateRevision: Int
+    let checkpointSeq: Int
+    let checkpointText: String
+    let errorCode: String?
+    let reason: String?
+    let createdAt: Int
+    let updatedAt: Int
+    let terminalAt: Int?
+}
+
 struct InstanceAIModelTest: Decodable {
     let ok: Bool
     let provider: String
@@ -187,9 +381,60 @@ struct InstanceAIJob: Decodable, Identifiable {
     let scopeKey: String
     let clientRequestId: String
     let threadId: String?
+    let runId: String?
     let state: State
     let content: String
+    let citations: [InstanceAICitation]
+    let receipt: InstanceAIReceipt?
+    let tool: InstanceAIToolEvent?
     let error: ReaderServiceFailure?
+}
+
+struct InstanceAICitation: Codable, Identifiable {
+    let id: String
+    let chapterIndex: Int
+    let chapterId: String
+    let chapterTitle: String
+    let startOffset: Int
+    let endOffset: Int
+    let excerpt: String
+    var sourceType: String? = nil
+    var sourceCfi: String? = nil
+    var quote: String? = nil
+    var textBasis: String? = nil
+    var chapterHref: String? = nil
+    var visibleTextVersion: String? = nil
+    var revisionId: String? = nil
+}
+
+struct InstanceAIReceipt: Codable {
+    let questionChars: Int?
+    let selectionChars: Int
+    let beforeChars: Int
+    let paragraphChars: Int?
+    let chapterChars: Int?
+    let directChapterChars: Int?
+    let directChapterReferences: [DirectChapterReference]?
+    let ragChars: Int?
+    let notesChars: Int?
+    let contextChars: Int
+    let chapterTitle: String?
+    let sourceCfi: String
+    let readingScope: String?
+    let enabledTools: [String]?
+    let model: String?
+
+    struct DirectChapterReference: Codable {
+        let chapterIndex: Int
+        let chapterTitle: String?
+    }
+}
+
+struct InstanceAIToolEvent: Codable {
+    let name: String
+    let phase: String
+    let chapterIndex: Int?
+    let resultChars: Int?
 }
 
 struct ReaderAICommand: Codable, Identifiable {
@@ -224,34 +469,119 @@ struct ReaderAIContext: Codable {
 
     init(selection: ReaderAnchor?, paragraph: String? = nil, chapter: ChapterReference? = nil,
          chapterIndex: Int = -1, chapterHref: String? = nil) throws {
+        try self.init(selection: selection, paragraph: paragraph,
+                      chapters: chapter.map { [$0] } ?? [],
+                      chapterIndex: chapterIndex, chapterHref: chapterHref)
+    }
+
+    init(selection: ReaderAnchor?, paragraph: String? = nil, chapters: [ChapterReference],
+         chapterIndex: Int = -1, chapterHref: String? = nil) throws {
         let text = selection?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let index = chapter?.chapterIndex ?? chapterIndex
-        let paragraph = paragraph?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let chapterText = chapter?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard text.utf16.count + (paragraph?.utf16.count ?? 0) + chapterText.utf16.count <= 100_000,
-              (paragraph?.utf16.count ?? 0) <= 8_000, (-1...1_000_000).contains(index),
-              chapter == nil || (index >= 0 && !chapterText.isEmpty),
+        let trimmedParagraph = paragraph?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedChapters = chapters.compactMap { chapter -> ChapterReference? in
+            let chapterText = chapter.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard chapter.chapterIndex >= 0, !chapterText.isEmpty else { return nil }
+            let href = chapter.chapterHref.flatMap { $0.utf16.count <= 2_000 ? $0 : nil }
+            return ChapterReference(
+                chapterIndex: chapter.chapterIndex,
+                chapterTitle: chapter.chapterTitle.map { String($0.prefix(240)) },
+                text: chapterText,
+                chapterHref: href
+            )
+        }
+        let chapterCharCount = normalizedChapters.reduce(0) { $0 + $1.text.utf16.count }
+        let index = normalizedChapters.first?.chapterIndex ?? chapterIndex
+        guard text.utf16.count + (trimmedParagraph?.utf16.count ?? 0) + chapterCharCount <= 100_000,
+              (trimmedParagraph?.utf16.count ?? 0) <= 8_000, (-1...1_000_000).contains(index),
+              chapters.count == normalizedChapters.count,
               selection == nil || ((selection?.cfi.utf16.count ?? 0) <= 2000 && !text.isEmpty) else {
             throw ReaderServiceError.invalidInput
         }
         self.chapterIndex = index
-        chapterTitle = (selection?.chapter ?? chapter?.chapterTitle).map { String($0.prefix(240)) }
-        let href = (chapterHref ?? selection?.spineHref).flatMap { $0.utf16.count <= 2_000 ? $0 : nil }
+        chapterTitle = (selection?.chapter ?? normalizedChapters.first?.chapterTitle).map { String($0.prefix(240)) }
+        let href = (chapterHref ?? selection?.spineHref ?? normalizedChapters.first?.chapterHref).flatMap { $0.utf16.count <= 2_000 ? $0 : nil }
         self.chapterHref = href
         cfiRange = selection?.cfi ?? "none"
         self.selection = text
+        self.paragraph = trimmedParagraph
+        chapterReferences = normalizedChapters.isEmpty ? nil : normalizedChapters
+    }
+
+    func withChapterReferences(_ references: [ChapterReference]) -> ReaderAIContext {
+        ReaderAIContext(
+            chapterIndex: chapterIndex,
+            chapterTitle: chapterTitle,
+            chapterHref: chapterHref,
+            cfiRange: cfiRange,
+            selection: selection,
+            paragraph: paragraph,
+            chapterReferences: references.isEmpty ? nil : references
+        )
+    }
+
+    private init(chapterIndex: Int, chapterTitle: String?, chapterHref: String?, cfiRange: String,
+                 selection: String, paragraph: String?, chapterReferences: [ChapterReference]?) {
+        self.chapterIndex = chapterIndex
+        self.chapterTitle = chapterTitle
+        self.chapterHref = chapterHref
+        self.cfiRange = cfiRange
+        self.selection = selection
         self.paragraph = paragraph
-        chapterReferences = chapter.map {
-            [ChapterReference(chapterIndex: $0.chapterIndex, chapterTitle: $0.chapterTitle.map { String($0.prefix(240)) },
-                              text: chapterText, chapterHref: href)]
-        }
+        self.chapterReferences = chapterReferences
     }
 }
 
 struct ReaderAIMessage: Codable {
-    enum Role: String, Codable { case user, assistant }
+    enum Role: String, Codable { case system, user, assistant }
 
+    private enum CodingKeys: String, CodingKey {
+        case id, role, revisionGroupId, revision, content, context, citations, receipt, events, retry, aborted, selected
+    }
+
+    var id: String? = nil
     let role: Role
+    var revisionGroupId: String? = nil
+    var revision: Int? = nil
     let content: String
     var context: ReaderAIContext? = nil
+    var citations: [InstanceAICitation] = []
+    var receipt: InstanceAIReceipt? = nil
+    var events: [InstanceAIMessageEvent] = []
+    var retry: InstanceAIRetryRecipe? = nil
+    var aborted: Bool = false
+    var selected: Bool? = nil
+
+    init(id: String? = nil, role: Role, revisionGroupId: String? = nil, revision: Int? = nil,
+         content: String, context: ReaderAIContext? = nil, citations: [InstanceAICitation] = [],
+         receipt: InstanceAIReceipt? = nil, events: [InstanceAIMessageEvent] = [],
+         retry: InstanceAIRetryRecipe? = nil, aborted: Bool = false, selected: Bool? = nil) {
+        self.id = id
+        self.role = role
+        self.revisionGroupId = revisionGroupId
+        self.revision = revision
+        self.content = content
+        self.context = context
+        self.citations = citations
+        self.receipt = receipt
+        self.events = events
+        self.retry = retry
+        self.aborted = aborted
+        self.selected = selected
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id)
+        role = try c.decode(Role.self, forKey: .role)
+        revisionGroupId = try c.decodeIfPresent(String.self, forKey: .revisionGroupId)
+        revision = try c.decodeIfPresent(Int.self, forKey: .revision)
+        content = try c.decode(String.self, forKey: .content)
+        context = try c.decodeIfPresent(ReaderAIContext.self, forKey: .context)
+        citations = try c.decodeIfPresent([InstanceAICitation].self, forKey: .citations) ?? []
+        receipt = try c.decodeIfPresent(InstanceAIReceipt.self, forKey: .receipt)
+        events = try c.decodeIfPresent([InstanceAIMessageEvent].self, forKey: .events) ?? []
+        retry = try c.decodeIfPresent(InstanceAIRetryRecipe.self, forKey: .retry)
+        aborted = try c.decodeIfPresent(Bool.self, forKey: .aborted) ?? false
+        selected = try c.decodeIfPresent(Bool.self, forKey: .selected)
+    }
 }

@@ -362,6 +362,32 @@ final class ReaderControls: ObservableObject {
                                    chapterIndex: context.index, chapterHref: context.href)
     }
 
+    func aiBookTool(name: String, arguments: [String: Any], readingScope: String) async throws -> String {
+        guard ready, let view else { throw ReaderServiceError.unavailable }
+        let raw = try await view.callAsyncJavaScript(
+            "return await window.bookdockReader.aiBookTool(request)",
+            arguments: ["request": ["name": name, "arguments": arguments, "readingScope": readingScope]],
+            in: nil, in: .page
+        )
+        guard JSONSerialization.isValidJSONObject(raw as Any) else { throw ReaderServiceError.invalidResponse }
+        return String(data: try JSONSerialization.data(withJSONObject: raw), encoding: .utf8) ?? "[]"
+    }
+
+    func jumpToCitation(cfi: String?, href: String?, chapterIndex: Int, quote: String?) {
+        guard ready, let view else { return }
+        let args: [String: Any] = [
+            "cfi": cfi as Any? ?? NSNull(),
+            "href": href as Any? ?? NSNull(),
+            "chapterIndex": chapterIndex,
+            "quote": quote as Any? ?? NSNull(),
+        ]
+        view.callAsyncJavaScript(
+            "return await window.bookdockReader.jumpToCitation(request)",
+            arguments: ["request": args],
+            in: nil, in: .page, completionHandler: { _ in }
+        )
+    }
+
     func command(_ action: String, _ value: any Encodable) {
         struct Arguments: Encodable {
             let action: String

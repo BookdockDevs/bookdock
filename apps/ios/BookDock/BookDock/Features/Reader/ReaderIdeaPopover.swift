@@ -722,6 +722,7 @@ private struct PopoverImagePreviewStrip: View {
     let onTapOverflow: () -> Void
 
     @State private var loadedImages: [String: UIImage] = [:]
+    @State private var failedImageIDs: Set<String> = []
     @State private var viewingImage: PopoverLightboxImage?
 
     private var visibleImages: [ReaderContentImage] {
@@ -748,6 +749,11 @@ private struct PopoverImagePreviewStrip: View {
                             Image(uiImage: uiImage)
                                 .resizable()
                                 .scaledToFill()
+                        } else if failedImageIDs.contains(item.id) {
+                            Color(.tertiarySystemFill)
+                            Image(systemName: "photo")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         } else {
                             Color(.tertiarySystemFill)
                             ProgressView()
@@ -771,9 +777,18 @@ private struct PopoverImagePreviewStrip: View {
                 .buttonStyle(.plain)
                 .task(id: item.id) {
                     guard loadedImages[item.id] == nil else { return }
-                    if let data = try? await commands.imageData(item, server: server),
-                       let uiImage = UIImage(data: data) {
-                        loadedImages[item.id] = uiImage
+                    do {
+                        let data = try await commands.imageData(item, server: server)
+                        if let uiImage = UIImage(data: data) {
+                            failedImageIDs.remove(item.id)
+                            loadedImages[item.id] = uiImage
+                        } else {
+                            failedImageIDs.insert(item.id)
+                        }
+                    } catch {
+                        if !BookDockServer.isCancellation(error) {
+                            failedImageIDs.insert(item.id)
+                        }
                     }
                 }
             }

@@ -12,6 +12,7 @@ import {
   AI_MAX_CHAT_PROMPT_CHARS,
   AI_MAX_CHAPTER_REFERENCES,
   AI_MAX_CONTEXT_CHARS,
+  AI_MAX_HISTORY_MESSAGES,
   AI_MAX_HISTORY_MESSAGE_CHARS,
   AI_READING_SCOPES,
   AI_TOOL_NAMES,
@@ -351,6 +352,7 @@ const aiThreadSettingsSchema = z.object({
   enabledTools: z.array(aiToolNameSchema).max(AI_TOOL_NAMES.length),
   assistantModeId: z.string().trim().min(1).max(100).optional(),
   modelId: z.string().trim().min(1).max(200).optional(),
+  destinationId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 }).strict()
 
 export const aiChatSchema = z.object({
@@ -381,6 +383,25 @@ export const aiLocalChatSchema = z.object({
   assistantMode: z.string().trim().max(80).optional(),
   assistantModeId: z.string().trim().min(1).max(100).optional(),
   modelId: z.string().trim().min(1).max(200).optional(),
+}).strict()
+
+const aiLocalTurnToolCallSchema = z.object({
+  id: z.string().trim().min(1).max(200),
+  name: aiToolNameSchema,
+  arguments: z.string().max(20_000),
+}).strict()
+
+const aiLocalTurnMessageSchema = z.union([
+  z.object({ role: z.enum(['system', 'user']), content: z.string().max(AI_MAX_CONTEXT_CHARS) }).strict(),
+  z.object({ role: z.literal('assistant'), content: z.string().max(AI_MAX_CONTEXT_CHARS), toolCalls: z.array(aiLocalTurnToolCallSchema).max(AI_TOOL_NAMES.length).optional() }).strict(),
+  z.object({ role: z.literal('tool'), content: z.string().max(AI_MAX_CONTEXT_CHARS), toolCallId: z.string().trim().min(1).max(200), name: aiToolNameSchema }).strict(),
+])
+
+export const aiLocalTurnSchema = z.object({
+  destinationId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  modelId: z.string().trim().min(1).max(200).optional(),
+  messages: z.array(aiLocalTurnMessageSchema).min(1).max(AI_MAX_HISTORY_MESSAGES * 4),
+  tools: z.array(aiToolNameSchema).max(AI_TOOL_NAMES.length).default([]),
 }).strict()
 
 export const aiChatJobCreateSchema = z.discriminatedUnion('kind', [

@@ -126,6 +126,10 @@ struct DictionaryLibrary: Codable {
                 .map { String(format: "%02x", $0) }.joined()
         } else { key = "device" }
         customOrder = UserDefaults.standard.stringArray(forKey: "dictionary.order." + key) ?? []
+        if let saved = try? DictionaryLibrary.read(key) {
+            library = saved
+            ready = true
+        }
     }
 
     func check() throws {
@@ -152,12 +156,13 @@ struct DictionaryLibrary: Codable {
             } catch {
                 try check()
                 offline = true
-                library = .init()
-                if BookDockServer.isTransportFailure(error), let snapshot = try DictionaryLibrary.read(key) {
+                if let snapshot = try DictionaryLibrary.read(key) {
                     library = snapshot
                 } else {
-                    if !BookDockServer.isTransportFailure(error) { try DictionaryLibrary().write(key) }
-                    loadError = error.localizedDescription
+                    library = .init()
+                }
+                if !BookDockServer.isTransportFailure(error) {
+                    loadError = BookDockServer.userFacingMessage(for: error)
                 }
             }
         } else if let saved = try DictionaryLibrary.read(key) {

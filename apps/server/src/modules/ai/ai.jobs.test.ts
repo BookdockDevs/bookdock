@@ -8,6 +8,7 @@ import { aiChatJobs, users } from '../../db/schema'
 import { acknowledgeAiChatJob, cancelAiChatJob, createAiChatJob, getAiChatJob, interruptStaleAiChatJobs, listAiChatJobs } from './ai.jobs.service'
 import { createAiChatStream, createAiLocalChatStream } from './ai.service'
 import { getActiveBook } from '../books/books.service'
+import { createAiThread } from './ai.sessions.service'
 
 vi.mock('../../db/client', () => ({ getDb: vi.fn() }))
 vi.mock('./ai.service', () => ({ createAiChatStream: vi.fn(), createAiLocalChatStream: vi.fn(), cancelAiChatRun: vi.fn() }))
@@ -99,5 +100,31 @@ describe('AI background jobs', () => {
     await vi.waitFor(() => expect(getAiChatJob('user-1', job.id).state).toBe('completed'))
     vi.mocked(getActiveBook).mockRejectedValueOnce(new Error('No read access'))
     await expect(listAiChatJobs('user-1', 'book', 'book-1')).rejects.toThrow('No read access')
+  })
+
+  it('snapshots server-book reading settings when the job creates a thread', async () => {
+    await createAiChatJob('user-1', 'member', {
+      kind: 'book',
+      clientRequestId: 'book-settings',
+      request: {
+        bookId: 'book-1',
+        prompt: 'Search the book.',
+        context: input.request.context,
+        readingScope: 'full_book',
+        enabledTools: ['search_book'],
+        assistantModeId: 'reviewer',
+        modelId: 'model-1',
+        destinationId: 'destination-1',
+      },
+    })
+    expect(createAiThread).toHaveBeenCalledWith('user-1', expect.objectContaining({
+      settings: {
+        modelId: 'model-1',
+        destinationId: 'destination-1',
+        readingScope: 'full_book',
+        enabledTools: ['search_book'],
+        assistantModeId: 'reviewer',
+      },
+    }))
   })
 })

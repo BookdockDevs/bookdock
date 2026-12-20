@@ -7,7 +7,7 @@ These rules supplement the repository root [AGENTS.md](../../AGENTS.md) for the 
 - Support local import and reading without signing in. Local and instance books share the bookshelf, book details, and reader. Route reads and writes by book identity and permissions. An offline download retains its original instance, account, book version, and content revision.
 - Follow the [iOS settings design](../../docs/architecture/native.md#ios-settings-ownership) when adding or changing a preference.
 - Reuse instance configuration for instance services. Keep account caches scoped to the original instance and account. Present settings by task and identify the destination in actions that transfer data. Confirm the current resource design before changing resource storage or sharing.
-- Choose services independently of book ownership. A local book can use instance services, and an instance book can use iOS system speech. Keep existing AI conversations bound to their original connection and model. Make the destination clear when switching where book text or conversation history is sent.
+- Choose services independently of book ownership. A local book can use instance services, and an instance book can use iOS system speech. AI conversations may switch models and destinations between turns; make the new destination clear when switching where book text or conversation history is sent.
 - For future iCloud work, scope sync to the personal library. A book and its reading records use one sync path. Moving a local book to an instance requires an explicit migration through the existing flow. Treat future LAN sharing as a user-initiated, temporary transfer.
 
 ## Cross-Platform Behavior and API Contracts

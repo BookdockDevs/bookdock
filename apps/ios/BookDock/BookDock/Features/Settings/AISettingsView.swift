@@ -58,6 +58,7 @@ struct AISettingsView: View {
     @State private var busy = false
 
     @State private var creatingPreset: AIProviderPreset?
+    @State private var showProviderPicker = false
     @State private var editingCommand: (command: ReaderAICommand, isServer: Bool)?
     @State private var creatingCommand = false
     @State private var statusMessage: String?
@@ -75,7 +76,8 @@ struct AISettingsView: View {
             _localLoaded = State(initialValue: !previewState.awaitingConfiguration)
             if !previewState.awaitingConfiguration {
                 _cloudConfiguration = State(initialValue: .init(
-                    connections: previewState.serverConnections, models: previewState.serverModels, prompts: previewState.serverCommands
+                    connections: previewState.serverConnections, models: previewState.serverModels, prompts: previewState.serverCommands,
+                    modes: [], lastUsedConversationSettings: .init(readingScope: "to_here", enabledTools: ReaderAI.serverToolNames, assistantModeId: "assistant")
                 ))
             }
         }
@@ -144,6 +146,12 @@ struct AISettingsView: View {
             guard previewState == nil else { return }
             await reload(force: true)
         }
+        .sheet(isPresented: $showProviderPicker) {
+            AIProviderPickerSheet(presets: providerPresets) { preset in
+                showProviderPicker = false
+                creatingPreset = preset
+            }
+        }
         .sheet(item: $creatingPreset) { preset in
             AIConnectionCreateSheet(
                 preset: preset,
@@ -191,10 +199,18 @@ struct AISettingsView: View {
         .tint(.primary)
     }
 
+    private var visibleDeviceConnections: [DeviceAIConnection] {
+        let serverIDs = Set(serverConnections.map(\.id))
+        return deviceConnections.filter { connection in
+            guard let remoteID = connection.remoteID else { return true }
+            return !serverIDs.contains(remoteID)
+        }
+    }
+
     private var connectionsSection: some View {
         Section {
-            if serverConnections.isEmpty && deviceConnections.isEmpty && localLoaded
-                && (!isLoggedIn || cloudConfiguration != nil) && localLoadError == nil && cloudLoadError == nil {
+            if serverConnections.isEmpty && visibleDeviceConnections.isEmpty && localLoaded
+                && (!isLoggedIn || resolvedCloudConfiguration != nil) && localLoadError == nil && cloudLoadError == nil {
                 Text(bookDockText("暂无 AI 供应商"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -208,12 +224,13 @@ struct AISettingsView: View {
                             serverModels: models,
                             presets: providerPresets,
                             server: server,
-                            onChanged: { await reload() }
+                            onChanged: { await reload(force: true) }
                         )
                     } label: {
                         connectionRowLabel(
                             title: connection.name.isEmpty ? providerDisplayName(connection.provider) : connection.name,
-                            badge: bookDockText("云端"),
+                            provider: connection.provider,
+                            badge: connection.mine ? nil : bookDockText("共享"),
                             subtitle: connectionSubtitle(
                                 provider: providerDisplayName(connection.provider),
                                 endpoint: connection.baseUrl,
@@ -238,7 +255,7 @@ struct AISettingsView: View {
                     }
                 }
 
-                ForEach(deviceConnections) { connection in
+                ForEach(visibleDeviceConnections) { connection in
                     let models = deviceModels.filter { $0.connectionID == connection.id }
                     NavigationLink {
                         AIConnectionDetailView(
@@ -247,12 +264,13 @@ struct AISettingsView: View {
                             serverModels: [],
                             presets: providerPresets,
                             server: server,
-                            onChanged: { await reload() }
+                            onChanged: { await reload(force: true) }
                         )
                     } label: {
                         connectionRowLabel(
                             title: connection.name,
-                            badge: bookDockText("本机"),
+                            provider: connection.dialect.displayName,
+                            badge: isLoggedIn ? bookDockText("仅本机") : nil,
                             subtitle: connectionSubtitle(
                                 provider: connection.dialect.displayName,
                                 endpoint: connection.endpoint.host ?? connection.endpoint.absoluteString,
@@ -273,18 +291,12 @@ struct AISettingsView: View {
 
             if let error = cloudLoadError ?? localLoadError {
                 loadFailure(error)
-            } else if !localLoaded || (isLoggedIn && cloudConfiguration == nil) {
+            } else if !localLoaded || (isLoggedIn && resolvedCloudConfiguration == nil) {
                 ProgressView()
             }
 
-            Menu {
-                ForEach(providerPresets) { preset in
-                    Button {
-                        creatingPreset = preset
-                    } label: {
-                        Text(preset.name)
-                    }
-                }
+            Button {
+                showProviderPicker = true
             } label: {
                 Label(bookDockText("添加供应商"), systemImage: "plus")
             }
@@ -293,17 +305,22 @@ struct AISettingsView: View {
         }
     }
 
-    private func connectionRowLabel(title: String, badge: String, subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(title)
-                    .foregroundStyle(.primary)
-                scopeBadge(badge)
+    private func connectionRowLabel(title: String, provider: String, badge: String?, subtitle: String) -> some View {
+        HStack(spacing: 12) {
+            AIBrandIcon(name: title, provider: provider, size: 32)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .foregroundStyle(.primary)
+                    if let badge {
+                        scopeBadge(badge)
+                    }
+                }
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            Text(subtitle)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
         }
         .padding(.vertical, 2)
     }
@@ -334,6 +351,7 @@ struct AISettingsView: View {
                         editable: usingServerCommands ? (command.mine != false) : true
                     )
                 }
+                .onMove(perform: moveCommands)
             }
 
             Button {
@@ -374,31 +392,29 @@ struct AISettingsView: View {
             }
             .buttonStyle(.plain)
 
-            if editable {
-                Toggle("", isOn: Binding(
-                    get: { command.enabled },
-                    set: { next in
-                        runBusy {
-                            if isServer {
-                                guard let server else { throw ServerError.status(401) }
-                                let _: ServiceJSON? = try await server.manageReaderService(
-                                    .aiPrompts,
-                                    method: "PATCH",
-                                    path: [command.id],
-                                    body: ["enabled": next]
-                                )
-                            } else {
-                                var updated = command
-                                updated.enabled = next
-                                try ReaderAI.shared.saveCommand(updated)
-                            }
-                            await reload()
+            Toggle("", isOn: Binding(
+                get: { command.enabled },
+                set: { next in
+                    runBusy {
+                        if isServer {
+                            guard let server else { throw ServerError.status(401) }
+                            let _: ServiceJSON? = try await server.manageReaderService(
+                                .aiPrompts,
+                                method: "PATCH",
+                                path: [command.id],
+                                body: ["enabled": next]
+                            )
+                        } else {
+                            var updated = command
+                            updated.enabled = next
+                            try ReaderAI.shared.saveCommand(updated)
                         }
+                        await reload()
                     }
-                ))
-                .labelsHidden()
-                .tint(nil as Color?)
-            }
+                }
+            ))
+            .labelsHidden()
+            .tint(nil as Color?)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if editable {
@@ -417,7 +433,55 @@ struct AISettingsView: View {
                         await reload()
                     }
                 }
+            } else if isServer {
+                Button {
+                    copySharedCommand(command)
+                } label: {
+                    Label(bookDockText("复制"), systemImage: "doc.on.doc")
+                }
+                .tint(.blue)
             }
+        }
+    }
+
+    private func moveCommands(from source: IndexSet, to destination: Int) {
+        var ordered = activeCommands
+        ordered.move(fromOffsets: source, toOffset: destination)
+        let isServer = usingServerCommands
+        runBusy {
+            if isServer {
+                guard let server else { throw ServerError.status(401) }
+                let ids = ordered.map(\.id)
+                let _: ServiceJSON? = try await server.manageReaderService(
+                    .aiPrompts,
+                    method: "PUT",
+                    path: ["reorder"],
+                    body: ["ids": ids]
+                )
+            } else {
+                for (index, var item) in ordered.enumerated() {
+                    item.order = index
+                    try ReaderAI.shared.saveCommand(item)
+                }
+            }
+            await reload()
+        }
+    }
+
+    private func copySharedCommand(_ command: ReaderAICommand) {
+        runBusy {
+            guard let server else { throw ServerError.status(401) }
+            let _: ServiceJSON? = try await server.manageReaderService(
+                .aiPrompts,
+                method: "POST",
+                body: [
+                    "name": command.name,
+                    "prompt": command.prompt,
+                    "scope": command.scope.rawValue,
+                ]
+            )
+            statusMessage = bookDockText("已复制为我的快捷指令")
+            await reload()
         }
     }
 
@@ -488,6 +552,13 @@ struct AISettingsView: View {
             let remote = try await server.aiConfiguration(force: force)
             guard loadID == requestID, isLoggedIn, !Task.isCancelled else { return }
             cloudConfiguration = remote
+            if let account {
+                await ReaderAI.shared.syncPersonalConnections(configuration: remote, account: account, server: server)
+                if let local = try? ReaderAI.shared.deviceConfiguration() {
+                    deviceConnections = local.connections
+                    deviceModels = local.models
+                }
+            }
             cloudLoadError = nil
         } catch {
             guard loadID == requestID, isLoggedIn, !Task.isCancelled, !(error is CancellationError) else { return }
@@ -529,6 +600,43 @@ private extension DeviceAIConnection.Dialect {
         case .gemini: return "Gemini"
         case .ollama: return "Ollama"
         }
+    }
+}
+
+private struct AIProviderPickerSheet: View {
+    let presets: [AIProviderPreset]
+    let onSelect: (AIProviderPreset) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(presets) { preset in
+                    Button {
+                        onSelect(preset)
+                    } label: {
+                        HStack(spacing: 12) {
+                            AIBrandIcon(name: preset.name, provider: preset.id, size: 30)
+                            Text(preset.name)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle(bookDockText("选择供应商"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(bookDockText("关闭")) { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .tint(.primary)
     }
 }
 
@@ -576,39 +684,58 @@ struct AIConnectionCreateSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    if canSaveToServer {
-                        Picker(bookDockText("保存位置"), selection: $saveToServer) {
-                            Text(bookDockText("云端")).tag(true)
-                            Text(bookDockText("本机")).tag(false)
+                    HStack {
+                        Text(bookDockText("供应商"))
+                        Spacer()
+                        Menu {
+                            ForEach(presets) { item in
+                                Button {
+                                    selectedPresetID = item.id
+                                    name = item.name
+                                    endpointText = item.defaultBaseURL
+                                    apiKey = ""
+                                } label: {
+                                    if item.id == selectedPresetID {
+                                        Label(item.name, systemImage: "checkmark")
+                                    } else {
+                                        Text(item.name)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                AIBrandIcon(name: selectedPreset.name, provider: selectedPreset.id, size: 20)
+                                Text(selectedPreset.name)
+                                    .foregroundStyle(.primary)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
 
-                    Picker(bookDockText("供应商"), selection: $selectedPresetID) {
-                        ForEach(presets) { item in
-                            Text(item.name).tag(item.id)
-                        }
-                    }
-                    .onChange(of: selectedPresetID) { _, nextID in
-                        guard let next = presets.first(where: { $0.id == nextID }) else { return }
-                        name = next.name
-                        endpointText = next.defaultBaseURL
-                        apiKey = ""
+                    LabeledContent(bookDockText("名称")) {
+                        TextField(selectedPreset.name, text: $name)
+                            .multilineTextAlignment(.trailing)
                     }
 
-                    TextField(bookDockText("供应商名称"), text: $name)
-                    TextField(bookDockText("API 地址"), text: $endpointText)
-                        .keyboardType(.URL)
+                    LabeledContent(bookDockText("API 地址")) {
+                        TextField(selectedPreset.defaultBaseURL, text: $endpointText)
+                            .multilineTextAlignment(.trailing)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+
+                    LabeledContent("API Key") {
+                        SecureField(
+                            selectedPreset.requiresAPIKey ? bookDockText("必填") : bookDockText("可选"),
+                            text: $apiKey
+                        )
+                        .multilineTextAlignment(.trailing)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                }
-
-                Section {
-                    SecureField(
-                        selectedPreset.requiresAPIKey ? bookDockText("API Key") : bookDockText("API Key（可选）"),
-                        text: $apiKey
-                    )
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                    }
                 }
 
                 if let errorMessage {
@@ -765,9 +892,14 @@ struct AIConnectionDetailView: View {
         .navigationTitle(name.isEmpty ? bookDockText("AI 供应商") : name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .confirmationAction) {
                 if busy {
                     ProgressView()
+                } else if canEditConnection {
+                    Button(bookDockText("保存")) {
+                        saveConnection()
+                    }
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
@@ -793,7 +925,10 @@ struct AIConnectionDetailView: View {
     private var connectionSection: some View {
         Section {
             if canEditConnection {
-                TextField(bookDockText("供应商名称"), text: $name)
+                LabeledContent(bookDockText("名称")) {
+                    TextField(bookDockText("供应商名称"), text: $name)
+                        .multilineTextAlignment(.trailing)
+                }
 
                 switch target {
                 case .device:
@@ -804,42 +939,67 @@ struct AIConnectionDetailView: View {
                         Text("Ollama").tag(DeviceAIConnection.Dialect.ollama)
                     }
                 case .server:
-                    Picker(bookDockText("供应商"), selection: $providerID) {
-                        ForEach(presets) { item in
-                            Text(item.name).tag(item.id)
-                        }
-                    }
-                    .onChange(of: providerID) { _, nextID in
-                        if let next = presets.first(where: { $0.id == nextID }) {
-                            endpointText = next.defaultBaseURL
+                    HStack {
+                        Text(bookDockText("供应商"))
+                        Spacer()
+                        Menu {
+                            ForEach(presets) { item in
+                                Button {
+                                    providerID = item.id
+                                    endpointText = item.defaultBaseURL
+                                } label: {
+                                    if item.id == providerID {
+                                        Label(item.name, systemImage: "checkmark")
+                                    } else {
+                                        Text(item.name)
+                                    }
+                                }
+                            }
+                        } label: {
+                            let currentName = presets.first(where: { $0.id == providerID })?.name ?? providerID
+                            HStack(spacing: 6) {
+                                AIBrandIcon(name: currentName, provider: providerID, size: 20)
+                                Text(currentName)
+                                    .foregroundStyle(.primary)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
 
-                TextField(bookDockText("API 地址"), text: $endpointText)
-                    .keyboardType(.URL)
+                LabeledContent(bookDockText("API 地址")) {
+                    TextField(bookDockText("https://..."), text: $endpointText)
+                        .multilineTextAlignment(.trailing)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+
+                LabeledContent("API Key") {
+                    SecureField(
+                        hasStoredKey ? bookDockText("已配置（留空不变）") : bookDockText("可选"),
+                        text: $apiKey
+                    )
+                    .multilineTextAlignment(.trailing)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-
-                SecureField(
-                    hasStoredKey ? bookDockText("已配置 API Key（留空保持不变）") : bookDockText("API Key（可选）"),
-                    text: $apiKey
-                )
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
+                }
 
                 if hasStoredKey {
                     Button(bookDockText("清除 API Key"), role: .destructive) {
                         clearAPIKey()
                     }
                 }
-
-                Button(bookDockText("保存")) {
-                    saveConnection()
-                }
-                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
             } else if case let .server(conn) = target {
-                LabeledContent(bookDockText("供应商"), value: presets.first(where: { $0.id == conn.provider })?.name ?? conn.provider)
+                LabeledContent(bookDockText("供应商")) {
+                    let currentName = presets.first(where: { $0.id == conn.provider })?.name ?? conn.provider
+                    HStack(spacing: 6) {
+                        AIBrandIcon(name: currentName, provider: conn.provider, size: 20)
+                        Text(currentName)
+                    }
+                }
                 if let url = conn.baseUrl, !url.isEmpty {
                     LabeledContent(bookDockText("API 地址"), value: url)
                 }
@@ -848,40 +1008,12 @@ struct AIConnectionDetailView: View {
                     .foregroundStyle(.secondary)
             }
         } header: {
-            Text(connectionHeaderTitle)
-        }
-    }
-
-    private var connectionHeaderTitle: String {
-        switch target {
-        case .device: return bookDockText("本机供应商")
-        case .server: return bookDockText("云端供应商")
+            Text(bookDockText("连接配置"))
         }
     }
 
     private var modelsSection: some View {
         Section {
-            if canEditConnection {
-                HStack(spacing: 12) {
-                    Button {
-                        discoverModels()
-                    } label: {
-                        Label(bookDockText("拉取模型"), systemImage: "arrow.triangle.2.circlepath")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-
-                    Button {
-                        addingManualModel = true
-                    } label: {
-                        Label(bookDockText("手动添加"), systemImage: "plus")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .disabled(busy)
-            }
-
             if totalModelCount == 0 {
                 Text(bookDockText("暂无可用模型"))
                     .font(.subheadline)
@@ -899,31 +1031,73 @@ struct AIConnectionDetailView: View {
                 }
             }
         } header: {
-            Text("\(bookDockText("模型")) · \(totalModelCount)")
+            HStack {
+                Text("\(bookDockText("模型")) · \(totalModelCount)")
+                Spacer()
+                if canEditConnection {
+                    HStack(spacing: 14) {
+                        Button {
+                            discoverModels()
+                        } label: {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .accessibilityLabel(bookDockText("拉取模型"))
+                        .disabled(busy)
+
+                        Button {
+                            addingManualModel = true
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .accessibilityLabel(bookDockText("手动添加"))
+                        .disabled(busy)
+                    }
+                    .textCase(nil)
+                }
+            }
         }
     }
 
     private func deviceModelRow(_ model: DeviceAIModel) -> some View {
-        HStack(spacing: 12) {
+        let serverDisabled = model.remoteEnabled == false
+        return HStack(spacing: 10) {
+            AIBrandIcon(name: model.name, modelID: model.upstreamID, size: 28)
             VStack(alignment: .leading, spacing: 3) {
                 Text(model.name)
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
+                    .lineLimit(1)
                 if model.name != model.upstreamID {
                     Text(model.upstreamID)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+                if serverDisabled {
+                    Text(bookDockText("服务器已停用"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
-            Spacer()
-            Button(bookDockText("测试")) {
+            Spacer(minLength: 4)
+            Button {
                 runBusy {
                     try await ReaderAI.shared.testModel(model.id)
                     statusMessage = String(format: bookDockText("模型 %@ 连接正常"), model.name)
                 }
+            } label: {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(.plain)
+            .accessibilityLabel(bookDockText("测试"))
 
             Toggle("", isOn: Binding(
                 get: { model.enabled },
@@ -939,7 +1113,9 @@ struct AIConnectionDetailView: View {
             ))
             .labelsHidden()
             .tint(nil as Color?)
+            .disabled(serverDisabled)
         }
+        .padding(.vertical, 2)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(bookDockText("删除"), role: .destructive) {
                 runBusy {
@@ -953,10 +1129,13 @@ struct AIConnectionDetailView: View {
 
     private func serverModelRow(_ model: InstanceAIModel) -> some View {
         let isEmbedding = model.capabilities?.embedding == true
-        return HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
+        return HStack(spacing: 10) {
+            AIBrandIcon(name: model.name, modelID: model.upstreamModelId, provider: model.provider, size: 28)
+            VStack(alignment: .leading, spacing: 3) {
                 Text(model.name)
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
+                    .lineLimit(1)
                 if model.name != model.upstreamModelId {
                     Text(model.upstreamModelId)
                         .font(.caption)
@@ -967,17 +1146,23 @@ struct AIConnectionDetailView: View {
                     capabilityTags(caps)
                 }
             }
-            Spacer()
+            Spacer(minLength: 4)
             if !isEmbedding {
-                Button(bookDockText("测试")) {
+                Button {
                     runBusy {
                         guard let server else { return }
                         let result = try await server.testAIModel(model.id)
                         statusMessage = String(format: bookDockText("模型 %@ 连接正常（%lld ms）"), model.name, result.latencyMs)
                     }
+                } label: {
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(.plain)
+                .accessibilityLabel(bookDockText("测试"))
             }
             if model.mine {
                 Toggle("", isOn: Binding(
@@ -1143,7 +1328,7 @@ struct AIConnectionDetailView: View {
                 deviceModels = local.models.filter { $0.connectionID == conn.id }
             }
         case let .server(conn):
-            if let server, let remote = try? await server.aiConfiguration() {
+            if let server, let remote = try? await server.aiConfiguration(force: true) {
                 serverModels = remote.models.filter { $0.connectionId == conn.id }
             }
         }
@@ -1154,7 +1339,11 @@ struct AIConnectionDetailView: View {
         busy = true
         Task { @MainActor in
             defer { busy = false }
-            do { try await work() } catch { errorMessage = BookDockServer.userFacingMessage(for: error) }
+            do { try await work() } catch {
+                if !BookDockServer.isCancellation(error) {
+                    errorMessage = BookDockServer.userFacingMessage(for: error)
+                }
+            }
         }
     }
 }

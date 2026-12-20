@@ -159,7 +159,7 @@ struct ArchiveView: View {
     }
 
     private var isInitialArchiveLoading: Bool {
-        !isPreview && model.isConnected && !model.archiveHasSnapshot && model.archiveRefreshing
+        !isPreview && model.isConnected && !model.archiveHasSnapshot
     }
 
     private var summarySection: some View {

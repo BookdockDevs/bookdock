@@ -1227,6 +1227,19 @@ describe('ai routes', () => {
       enabled: true,
       mine: true,
     }))
+
+    const deviceCredential = await app.request(`http://test/api/v1/ai/connections/${connection.id}/device-credential`)
+    expect(deviceCredential.status).toBe(200)
+    expect(await deviceCredential.json()).toEqual({ data: {
+      connectionId: connection.id,
+      provider: 'deepseek',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'saved-secret',
+    } })
+
+    const otherCredential = await createApp({ id: 'member-2', role: 'member' })
+      .request(`http://test/api/v1/ai/connections/${connection.id}/device-credential`)
+    expect(otherCredential.status).toBe(404)
   })
 
   it('keeps connections independent per user and rejects the retired default-model setting', async () => {

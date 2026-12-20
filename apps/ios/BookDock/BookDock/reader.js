@@ -1857,6 +1857,97 @@ async function loadPublication() {
         paragraph: paragraph?.trim().slice(0, 8_000) ?? null, text: text ?? null,
       }
     },
+    aiBookTool: async ({ name, arguments: args = {}, readingScope = 'full_book' } = {}) => {
+      const sections = book.sections
+        .map((section, index) => ({ section, index }))
+        .filter(({ section, index }) => section.id && section.linear !== 'no' && section.createDocument &&
+          (readingScope !== 'to_here' || index <= reader.renderer.primaryIndex))
+      if (name === 'get_book_toc') {
+        return sections.map(({ section, index }) => ({ chapterIndex: index, title: reader.getProgressOf(index)?.tocItem?.label ?? section.id }))
+      }
+      const requestedIndex = Number.isInteger(args.chapterIndex) ? args.chapterIndex : null
+      if (name === 'get_chapter_content') {
+        const selected = sections.filter(({ index }) => requestedIndex == null || index === requestedIndex)
+        const result = []
+        for (const { section, index } of selected) {
+          const doc = await section.createDocument().catch(() => null)
+          const text = doc?.body?.innerText?.trim() ?? ''
+          if (text) result.push({ chapterIndex: index, title: reader.getProgressOf(index)?.tocItem?.label ?? section.id, text: text.slice(0, 72_000) })
+        }
+        return result
+      }
+      if (name === 'search_book') {
+        const query = String(args.query ?? '').trim().toLocaleLowerCase()
+        if (!query) return []
+        const result = []
+        for (const { section, index } of sections) {
+          const doc = await section.createDocument().catch(() => null)
+          const text = doc?.body?.innerText?.trim() ?? ''
+          const lower = text.toLocaleLowerCase()
+          const offset = lower.indexOf(query)
+          if (offset >= 0) result.push({ chapterIndex: index, title: reader.getProgressOf(index)?.tocItem?.label ?? section.id, text: text.slice(Math.max(0, offset - 500), offset + query.length + 1_500) })
+          if (result.length >= 50) break
+        }
+        return result
+      }
+      return []
+    },
+    jumpToCitation: async ({ cfi, href, chapterIndex, quote } = {}) => {
+      try {
+        if (cfi && cfi !== 'none') {
+          await reader.goTo(cfi)
+          if (quote && quote.trim()) {
+            const view = (reader.renderer?.getContents?.() ?? []).find(v => v?.doc)
+            if (view?.doc) highlightCitationQuote(view.doc, quote)
+          }
+          return true
+        }
+        if (href) {
+          const matched = book.sections.find(section => section.id === href || href.startsWith(section.id + '#'))
+          if (matched) {
+            await reader.goTo(href)
+            if (quote && quote.trim()) {
+              const view = (reader.renderer?.getContents?.() ?? []).find(v => v?.doc)
+              if (view?.doc) highlightCitationQuote(view.doc, quote)
+            }
+            return true
+          }
+        }
+        if (Number.isInteger(chapterIndex) && book.sections[chapterIndex]?.id) {
+          await reader.goTo(book.sections[chapterIndex].id)
+          if (quote && quote.trim()) {
+            const view = (reader.renderer?.getContents?.() ?? []).find(v => v?.doc)
+            if (view?.doc) highlightCitationQuote(view.doc, quote)
+          }
+          return true
+        }
+        return false
+      } catch {
+        return false
+      }
+      function highlightCitationQuote(doc, text) {
+        const needle = text.trim().slice(0, 120)
+        if (!needle || !doc.body) return
+        const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
+        let node
+        while ((node = walker.nextNode())) {
+          const idx = (node.nodeValue ?? '').indexOf(needle)
+          if (idx >= 0) {
+            const range = doc.createRange()
+            range.setStart(node, idx)
+            range.setEnd(node, Math.min(node.nodeValue.length, idx + needle.length))
+            const sel = doc.getSelection?.()
+            if (sel) {
+              sel.removeAllRanges()
+              sel.addRange(range)
+              setTimeout(() => { try { sel.removeAllRanges() } catch {} }, 2200)
+            }
+            try { node.parentElement?.scrollIntoView?.({ block: 'center', behavior: 'smooth' }) } catch {}
+            return
+          }
+        }
+      }
+    },
     clearSelection: () => {
       nativeSelectionDocument = null
       for (const view of reader.renderer?.getContents?.() ?? []) {

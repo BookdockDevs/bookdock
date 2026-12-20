@@ -335,7 +335,7 @@ struct BookArchiveView: View {
                    book.format == "epub", DeviceReadingStatistics.contentWordCount(book) == nil,
                    !loadedSessions.isEmpty, await DeviceReadingStatistics.cacheEpubWordCount(book) != nil,
                    !Task.isCancelled {
-                    await loadDetail()
+                    await loadDetail(force: true)
                 }
             }
     }

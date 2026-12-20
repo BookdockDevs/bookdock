@@ -20,6 +20,7 @@ import {
   createAiModel,
   deleteAiConnection,
   deleteAiModel,
+  getAiDeviceCredential,
   getAiCatalog,
   mergeDiscoveredModels,
   readLastUsedModels,
@@ -84,6 +85,22 @@ describe('AI connections', () => {
     expect(row?.encryptedApiKey).toEqual(expect.any(String))
     expect(row?.encryptedApiKey).not.toContain('plain-secret')
     expect(decryptApiKey(row?.encryptedApiKey ?? undefined)).toBe('plain-secret')
+  })
+
+  it('provisions only an owned credential for a native device', () => {
+    account(db, 'owner-1')
+    account(db, 'owner-2')
+    const connection = createAiConnection('owner-1', 'member', {
+      name: 'DeepSeek', provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'plain-secret',
+    })
+
+    expect(getAiDeviceCredential('owner-1', connection.id)).toEqual({
+      connectionId: connection.id,
+      provider: 'deepseek',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'plain-secret',
+    })
+    expect(() => getAiDeviceCredential('owner-2', connection.id)).toThrow(expect.objectContaining({ code: 'AI_CONNECTION_NOT_FOUND' }))
   })
 
   it('clears the stored key when the provider changes without a replacement', () => {

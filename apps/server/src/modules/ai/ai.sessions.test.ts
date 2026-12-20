@@ -112,18 +112,18 @@ describe('AI session service', () => {
     })
   })
 
-  it('preserves a pinned destination and selection-only context across thread edits', () => {
+  it('allows a conversation to switch model destinations across turns', () => {
     const destinationId = 'a'.repeat(64)
     const thread = createAiThread('user-1', {
       bookId: 'book-1',
       settings: { readingScope: 'to_here', enabledTools: [], modelId: 'original', destinationId },
     })
-    expect(() => updateAiThread('user-1', thread.id, {
-      settings: { readingScope: 'to_here', enabledTools: [], modelId: 'replacement' },
-    })).toThrow(expect.objectContaining({ code: 'AI_MODEL_UNAVAILABLE' }))
+    expect(updateAiThread('user-1', thread.id, {
+      settings: { readingScope: 'to_here', enabledTools: [], modelId: 'replacement', destinationId: 'b'.repeat(64) },
+    }).settings).toMatchObject({ modelId: 'replacement', destinationId: 'b'.repeat(64) })
     expect(prepareAiThread('user-1', 'book-1', thread.id, 'Question', false, {
       readingScope: 'full_book', enabledTools: ['get_chapter_content'],
-    }).settings).toMatchObject({ modelId: 'original', destinationId, readingScope: 'to_here', enabledTools: [] })
+    }).settings).toMatchObject({ modelId: 'replacement', destinationId: 'b'.repeat(64), readingScope: 'full_book', enabledTools: ['get_chapter_content'] })
   })
 
   it('normalizes assistant citations when restoring history', () => {

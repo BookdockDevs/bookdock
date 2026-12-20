@@ -1,6 +1,6 @@
 import { and, desc, eq, gte, isNull, lt } from 'drizzle-orm'
 
-import { AI_MAX_CONTEXT_CHARS } from '@bookdock/shared'
+import { AI_DEFAULT_READING_SCOPE, AI_MAX_CONTEXT_CHARS, AI_TOOL_NAMES } from '@bookdock/shared'
 import type { AiChatJobCreateReq, AiChatJobRes } from '@bookdock/shared'
 
 import { getDb } from '../../db/client'
@@ -83,7 +83,15 @@ export async function createAiChatJob(userId: string, role: string, input: AiCha
       const { bookId, prompt, modelId, destinationId } = input.request
       const thread = createAiThread(userId, {
         bookId, title: prompt.slice(0, 100),
-        ...(modelId && destinationId ? { settings: { modelId, destinationId, readingScope: 'to_here', enabledTools: [] } } : {}),
+        ...(modelId && destinationId ? {
+          settings: {
+            modelId,
+            destinationId,
+            readingScope: input.request.readingScope ?? AI_DEFAULT_READING_SCOPE,
+            enabledTools: input.request.enabledTools ?? [...AI_TOOL_NAMES],
+            ...(input.request.assistantModeId ? { assistantModeId: input.request.assistantModeId } : {}),
+          },
+        } : {}),
       })
       input = { ...input, request: { ...input.request, threadId: thread.id } }
     }

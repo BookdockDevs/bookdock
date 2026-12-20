@@ -285,22 +285,21 @@ struct NotificationsView: View {
             do {
                 let target = try await server.notificationTarget(entry.id)
                 guard model.server === server else { return }
-                if entry.readAt == nil, let _ = try? await server.setNotificationRead(entry.id, read: true) {
-                    await model.refreshUnreadNotifications()
-                    guard model.server === server else { return }
+                if entry.readAt == nil {
+                    let readNow = AutomaticReadingTimer.now
                     if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
                         let old = entries[idx]
                         entries[idx] = ReaderNotification(
-                            id: old.id,
-                            domain: old.domain,
-                            event: old.event,
-                            targetId: old.targetId,
-                            commentId: old.commentId,
-                            actor: old.actor,
-                            preview: old.preview,
-                            createdAt: old.createdAt,
-                            readAt: AutomaticReadingTimer.now
+                            id: old.id, domain: old.domain, event: old.event,
+                            targetId: old.targetId, commentId: old.commentId,
+                            actor: old.actor, preview: old.preview,
+                            createdAt: old.createdAt, readAt: readNow
                         )
+                    }
+                    Task {
+                        if (try? await server.setNotificationRead(entry.id, read: true)) != nil {
+                            await model.refreshUnreadNotifications()
+                        }
                     }
                 }
                 guard target.available else {
@@ -317,53 +316,89 @@ struct NotificationsView: View {
                     initialTab: tab
                 )
             } catch {
-                errorMessage = BookDockServer.userFacingMessage(for: error)
+                if !BookDockServer.isCancellation(error) {
+                    errorMessage = BookDockServer.userFacingMessage(for: error)
+                }
             }
         }
     }
 
     private func toggleRead(_ entry: ReaderNotification) {
         guard let server = model.server, !mutating else { return }
+        let targetRead = entry.readAt == nil
+        let previousEntries = entries
+        if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
+            let old = entries[idx]
+            entries[idx] = ReaderNotification(
+                id: old.id, domain: old.domain, event: old.event,
+                targetId: old.targetId, commentId: old.commentId,
+                actor: old.actor, preview: old.preview,
+                createdAt: old.createdAt, readAt: targetRead ? AutomaticReadingTimer.now : nil
+            )
+        }
         mutating = true
         Task { @MainActor in
             defer { mutating = false }
             do {
-                try await server.setNotificationRead(entry.id, read: entry.readAt == nil)
+                try await server.setNotificationRead(entry.id, read: targetRead)
                 guard model.server === server else { return }
-                await reload()
+                await model.refreshUnreadNotifications()
+                await reload(force: true)
             } catch {
-                errorMessage = BookDockServer.userFacingMessage(for: error)
+                entries = previousEntries
+                if !BookDockServer.isCancellation(error) {
+                    errorMessage = BookDockServer.userFacingMessage(for: error)
+                }
             }
         }
     }
 
     private func deleteEntry(_ entry: ReaderNotification) {
         guard let server = model.server, !mutating else { return }
+        let previousEntries = entries
+        entries.removeAll { $0.id == entry.id }
         mutating = true
         Task { @MainActor in
             defer { mutating = false }
             do {
                 try await server.deleteNotification(entry.id)
                 guard model.server === server else { return }
-                entries.removeAll { $0.id == entry.id }
                 await model.refreshUnreadNotifications()
+                await reload(force: true)
             } catch {
-                errorMessage = BookDockServer.userFacingMessage(for: error)
+                entries = previousEntries
+                if !BookDockServer.isCancellation(error) {
+                    errorMessage = BookDockServer.userFacingMessage(for: error)
+                }
             }
         }
     }
 
     private func markAllRead() {
         guard let server = model.server, !mutating else { return }
+        let previousEntries = entries
+        let now = AutomaticReadingTimer.now
+        entries = entries.map { old in
+            old.readAt != nil ? old : ReaderNotification(
+                id: old.id, domain: old.domain, event: old.event,
+                targetId: old.targetId, commentId: old.commentId,
+                actor: old.actor, preview: old.preview,
+                createdAt: old.createdAt, readAt: now
+            )
+        }
         mutating = true
         Task { @MainActor in
             defer { mutating = false }
             do {
                 try await server.markAllNotificationsRead()
                 guard model.server === server else { return }
-                await reload()
+                await model.refreshUnreadNotifications()
+                await reload(force: true)
             } catch {
-                errorMessage = BookDockServer.userFacingMessage(for: error)
+                entries = previousEntries
+                if !BookDockServer.isCancellation(error) {
+                    errorMessage = BookDockServer.userFacingMessage(for: error)
+                }
             }
         }
     }

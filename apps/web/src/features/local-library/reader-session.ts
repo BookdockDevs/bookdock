@@ -12,6 +12,7 @@ import { localTimerCaptureGroup } from './reading-capture-group'
 import { projectLocalReadingBook } from './reading-projection'
 import { localReviewView } from './reviews'
 import { fillLocalEpubWordCount, needsLocalEpubWordCount } from './epub-word-count'
+import { createLocalAiKnowledgeSource } from './local-ai-knowledge'
 
 function noteView(note: ClientNote): AnnotationRes {
   return {
@@ -216,6 +217,9 @@ export async function openLocalReaderSession(ref: ClientBookRef, recordsOnly = f
     },
     async setReadingTheme(themeId) {
       await repository.patchPreferences(ref, { readingThemeId: themeId })
+    },
+    async getAiKnowledgeSource() {
+      return createLocalAiKnowledgeSource({ ref, content, repository, getProgress: session.getProgress })
     },
     async listAiThreads() { return { data: await repository.listAiThreads(ref) } },
     async getAiThread(threadId) { return { data: await repository.getAiThread(ref, threadId) } },

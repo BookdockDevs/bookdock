@@ -403,11 +403,14 @@ struct BookReviewSectionView: View {
             serverContext = nil
             return
         }
-        loading = true
+        loading = serverContext == nil
         defer { loading = false }
         do {
-            serverContext = try await server.cachedReviewContext(bookVersionID: serverBook.id, force: force)
+            let loaded = try await server.cachedReviewContext(bookVersionID: serverBook.id, force: force)
+            guard !Task.isCancelled else { return }
+            serverContext = loaded
         } catch {
+            guard !Task.isCancelled, !BookDockServer.isCancellation(error) else { return }
             errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
@@ -430,7 +433,9 @@ struct BookReviewSectionView: View {
                 server.invalidateReviewContextCache()
                 await reload(force: true)
             } catch {
-                errorMessage = BookDockServer.userFacingMessage(for: error)
+                if !BookDockServer.isCancellation(error) {
+                    errorMessage = BookDockServer.userFacingMessage(for: error)
+                }
             }
         }
     }
@@ -443,7 +448,9 @@ struct BookReviewSectionView: View {
                 server.invalidateReviewContextCache()
                 await reload(force: true)
             } catch {
-                errorMessage = BookDockServer.userFacingMessage(for: error)
+                if !BookDockServer.isCancellation(error) {
+                    errorMessage = BookDockServer.userFacingMessage(for: error)
+                }
             }
         }
     }

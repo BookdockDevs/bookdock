@@ -3,10 +3,10 @@ import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { AnnotationUpdateReq, BookDetailRes } from '@bookdock/shared'
 
-import { AI_DEFAULT_ASSISTANT_MODE_PROMPT, AI_DEFAULT_READING_SCOPE, AI_MAX_CHAT_PROMPT_CHARS, AI_TOOL_NAMES, boundAiHistory, createAiContextCitations, getAiPromptVariables, isAiEmbeddingModel, normalizeAiCitationMarkers, sanitizeAiCitationMarkers } from '@bookdock/shared'
+import { AI_DEFAULT_ASSISTANT_MODE_PROMPT, AI_DEFAULT_READING_SCOPE, AI_MAX_CHAT_PROMPT_CHARS, AI_TOOL_NAMES, createAiContextCitations, getAiPromptVariables, isAiEmbeddingModel, normalizeAiCitationMarkers, sanitizeAiCitationMarkers } from '@bookdock/shared'
 import type { AiAssistantMode, AiChapterReference, AiChatReq, AiCitation, AiContextReceipt, AiConversationSettings, AiHistoryMessage, AiMessageEventRes, AiMessageRes, AiReadingScope, AiRetryRecipe, AiStatusRes, AiThreadRes, AiToolName } from '@bookdock/shared'
 
-import { ApiError, apiGet, apiPost, apiStreamAiChat, apiStreamAiLocalChat } from '@/api/client'
+import { ApiError, apiGet, apiPost, apiStreamAiChat } from '@/api/client'
 import { aiJobsKey, aiStatusKey, aiThreadDetailKey, aiThreadsScopeKey, useAiJobs, useAiMessageRevisions, useAiThread, useAiThreads, useDeleteAiThread, useSelectAiMessageRevision, useUpdateAiConfig, useUpdateAiThread } from '@/api/hooks/useAi'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import AiBrandIcon from '@/components/ui/AiBrandIcon'
@@ -30,6 +30,7 @@ import { useIsTouch } from '../hooks/useIsTouch'
 import { useAnnotations, useCreateAnnotation } from '../hooks/useAnnotations'
 import { readAiPanelMemory, writeAiPanelMemory, type AiPanelMemory } from '../lib/ai-panel-memory'
 import { LEADING_CLOSING_PUNCTUATION, normalizeMarkdownParagraphLines } from '../lib/markdown'
+import { runLocalAiConversation } from '../lib/local-ai-coordinator'
 import { captureScrollAnchor, restoreScrollAnchor, useReaderState, type SidebarScrollPosition } from '../state/reader-state'
 import AiChapterReferenceChip, { ChapterReferenceIcon } from './AiChapterReferenceChip'
 import { AiChatIcon, BulbIcon, CheckIcon, CloseIcon, SelectedPositionIcon } from './annotation-icons'
@@ -63,6 +64,7 @@ interface AiRequest {
   assistantModeId: string
   /** Internal model id for this conversation; omitted to follow the account default. */
   modelId?: string
+  destinationId?: string
   assistantMode?: string
   assistantModePrompt?: string
 }
@@ -776,6 +778,7 @@ export default function AiPanel({ bookId, initialScrollPosition, open = true, on
         readingScope: recipe.readingScope,
         assistantModeId: recipe.assistantModeId ?? threadQuery.data.data.settings?.assistantModeId ?? DEFAULT_ASSISTANT_MODE.id,
         ...(recipe.modelId ? { modelId: recipe.modelId } : {}),
+        ...(recipe.destinationId ? { destinationId: recipe.destinationId } : {}),
         ...(recipe.assistantMode ? { assistantMode: recipe.assistantMode } : {}),
         ...(assistantModePrompt ? { assistantModePrompt } : {}),
       })
@@ -817,6 +820,7 @@ export default function AiPanel({ bookId, initialScrollPosition, open = true, on
             enabledTools: local ? savedSettings.enabledTools : enabledTools,
             assistantModeId: selectedAssistantModeId,
             modelId: selectedModelId ?? undefined,
+            destinationId: statusQuery.data?.data.models?.find((model) => model.id === selectedModelId)?.destinationId,
           },
         },
       }, {
@@ -824,7 +828,7 @@ export default function AiPanel({ bookId, initialScrollPosition, open = true, on
       })
     }, 250)
     return () => window.clearTimeout(timer)
-  }, [enabledTools, local, readingScope, selectedAssistantModeId, selectedModelId, streaming, threadId, threadQuery.data, updateThreadSettings])
+  }, [enabledTools, local, readingScope, selectedAssistantModeId, selectedModelId, statusQuery.data, streaming, threadId, threadQuery.data, updateThreadSettings])
   useEffect(() => {
     const memory: AiPanelMemory = {
       activeThreadId: threadId,
@@ -1184,6 +1188,7 @@ export default function AiPanel({ bookId, initialScrollPosition, open = true, on
       readingScope: recipe.readingScope,
       assistantModeId: recipe.assistantModeId ?? DEFAULT_ASSISTANT_MODE.id,
       ...(recipe.modelId ? { modelId: recipe.modelId } : {}),
+      ...(recipe.destinationId ? { destinationId: recipe.destinationId } : {}),
       ...(recipe.assistantMode ? { assistantMode: recipe.assistantMode } : {}),
       ...(assistantModePrompt ? { assistantModePrompt } : {}),
     }
@@ -1469,6 +1474,7 @@ export default function AiPanel({ bookId, initialScrollPosition, open = true, on
         enabledTools: request.enabledTools,
         assistantModeId: request.assistantModeId,
         ...(request.modelId ? { modelId: request.modelId } : {}),
+        ...(request.destinationId ? { destinationId: request.destinationId } : {}),
         ...(request.assistantMode ? { assistantMode: request.assistantMode } : {}),
         ...(request.assistantModePrompt ? { assistantModePrompt: request.assistantModePrompt } : {}),
       },
@@ -1556,7 +1562,7 @@ export default function AiPanel({ bookId, initialScrollPosition, open = true, on
         const now = Date.now()
         const saved = await local.saveAiThreadTurn({
           ...(activeThreadId ? { threadId: activeThreadId } : {}),
-          settings: { readingScope: 'to_here', enabledTools: [], assistantModeId: request.assistantModeId },
+          settings: { readingScope: request.readingScope, enabledTools: request.enabledTools, assistantModeId: request.assistantModeId, ...(request.modelId ? { modelId: request.modelId } : {}), ...(request.destinationId ? { destinationId: request.destinationId } : {}) },
           ...(replaceMessageCount > 0 ? { replaceMessageCount } : {}),
           userMessage: { id: userMessage.id, role: 'user', revisionGroupId: null, revision: 0, content: userMessage.content, context: null, retry: userMessage.retry ?? null, citations: [], events: [], createdAt: now, aborted: false },
           assistantMessage: { id: assistantId, role: 'assistant', revisionGroupId: null, revision: 0, content: '', context: null, retry: null, citations: [], events: [], createdAt: now + 1, aborted: false },
@@ -1564,16 +1570,24 @@ export default function AiPanel({ bookId, initialScrollPosition, open = true, on
         activeThreadId = saved.data.id
         if (requestGenerationRef.current === requestGeneration) setThreadId(activeThreadId)
         controller.signal.throwIfAborted()
-        await apiStreamAiLocalChat({
+        const source = await local.getAiKnowledgeSource()
+        await runLocalAiConversation({
           prompt: request.prompt,
-          ...(request.promptId ? { promptId: request.promptId } : {}),
           context: request.context,
-          ...(request.history.length > 0 ? { history: boundAiHistory(request.history) } : {}),
-          assistantModeId: request.assistantModeId,
-          ...(request.modelId ? { modelId: request.modelId } : {}),
-          ...(request.assistantMode ? { assistantMode: request.assistantMode } : {}),
-          ...(request.assistantModePrompt ? { assistantModePrompt: request.assistantModePrompt } : {}),
-        }, streamHandlers, controller.signal, { clientRequestId: assistantId, scopeKey: local.namespace, threadId: activeThreadId })
+          history: request.history,
+          assistantModePrompt: request.assistantModePrompt,
+          modelId: request.modelId,
+          destinationId: request.destinationId,
+          readingScope: request.readingScope,
+          tools: request.enabledTools,
+          source,
+          signal: controller.signal,
+        }, {
+          onMeta: (receipt) => streamHandlers.onMeta?.({ requestId: assistantId, receipt }),
+          onDelta: (text) => streamHandlers.onDelta?.(text),
+          onTool: (event) => streamHandlers.onTool?.(event),
+          onDone: (event) => streamHandlers.onDone?.(event),
+        })
       } else {
         await apiStreamAiChat({ bookId, ...request, ...(request.threadId ? { history: undefined } : {}) }, streamHandlers, controller.signal, { clientRequestId: assistantId })
       }
@@ -1706,6 +1720,7 @@ export default function AiPanel({ bookId, initialScrollPosition, open = true, on
       readingScope,
       assistantModeId: selectedAssistantMode.id,
       ...(selectedModelId ? { modelId: selectedModelId } : {}),
+      ...(selectedModel?.destinationId ? { destinationId: selectedModel.destinationId } : {}),
       assistantMode: selectedAssistantMode.name,
       ...(selectedAssistantMode.prompt ? { assistantModePrompt: selectedAssistantMode.prompt } : {}),
     })

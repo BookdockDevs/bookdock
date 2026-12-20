@@ -86,7 +86,7 @@ struct ReaderDictionarySheet: View {
         }
         .sheet(isPresented: $system) { SystemDefinition(word: word) }
         .task(id: request) { if preview == nil && !settings { await query(request) } }
-        .onChange(of: settings) { if settings { request = UUID(); output = nil } }
+        .onChange(of: settings) { if settings { request = UUID() } }
     }
 
     private var sourcePickerMenu: some View {
@@ -285,19 +285,23 @@ struct ReaderDictionarySheet: View {
             guard !word.isEmpty, word.utf16.count <= 500 else {
                 throw DictionaryFailure.validation(bookDockText("请选择不超过 500 个字符的词句。"))
             }
-            if refresh { try await store.load() }
-            guard request == id else { return }
             if selected == nil { selected = store.last }
             if selected == "system" {
                 if !system { system = true }
+                if refresh { Task { try? await store.load() } }
                 return
             }
+            if refresh && store.enabled.isEmpty { try await store.load() }
+            guard request == id else { return }
             if current == nil { selected = store.enabled.first?.id ?? "system" }
             if selected == "system" {
                 if !system { system = true }
                 return
             }
             guard let item = current else { return }
+            if refresh && !store.enabled.isEmpty {
+                Task { try? await store.load() }
+            }
             let engine = store.engine(item)
             let result = try await store.lookup(item, word: word, engine: engine) { link in
                 if id == request { fallback = DictionaryResult(externalUrl: link).link }

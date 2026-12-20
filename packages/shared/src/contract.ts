@@ -6,6 +6,7 @@ import type { BookSourceInfo, HiddenReason, HiddenVia, LibraryVersionKind } from
 import type { AnnotationStyle, AnnotationType, TocRulePattern, ReplacementMatchType, ReplacementScope, ViewSettings } from './domain'
 import type { ReplacementTransferFile, TocTransferFile } from './rule-transfer'
 import type { ReadingWordState } from './reading-ledger'
+import type { AiToolLoopMessage } from './ai-knowledge'
 
 export interface ApiResponse<T> {
   data: T
@@ -760,6 +761,14 @@ export interface AiConnectionRes {
   updatedAt: number
 }
 
+/** Personal connection material provisioned to an authenticated native device. */
+export interface AiDeviceCredentialRes {
+  connectionId: string
+  provider: AiProvider
+  baseUrl: string | null
+  apiKey: string | null
+}
+
 export interface AiConnectionCreateReq {
   name: string
   provider: AiProvider
@@ -969,6 +978,19 @@ export interface AiLocalChatReq {
   modelId?: string
 }
 
+export interface AiLocalTurnReq {
+  destinationId?: string
+  modelId?: string
+  messages: AiToolLoopMessage[]
+  tools: AiToolName[]
+}
+
+export interface AiLocalTurnRes {
+  text: string
+  toolCalls: Array<{ id: string; name: AiToolName; arguments: string }>
+  completed: boolean
+}
+
 export interface AiRetryRecipe {
   /** The bounded context and selected mode prompt needed to issue the same request again. */
   context: AiChatReq['context']
@@ -976,6 +998,8 @@ export interface AiRetryRecipe {
   enabledTools: AiToolName[]
   /** Resolved model identity, so a retry reruns the same selection instead of today's default. */
   modelId?: string
+  /** Destination used for this turn. A later turn may choose another destination. */
+  destinationId?: string
   assistantMode?: string
   assistantModeId?: string
   assistantModePrompt?: string
@@ -1154,7 +1178,7 @@ export interface AiThreadSettings {
   assistantModeId?: string
   /** Model chosen for this conversation; omitted to follow the account default. */
   modelId?: string
-  /** Job-created threads may lock their model to its original provider destination. */
+  /** Current model destination for the next turn. Each turn may update it. */
   destinationId?: string
 }
 
@@ -1283,6 +1307,8 @@ export interface AiContextReceipt {
   enabledTools?: AiToolName[]
   /** Provider model used for this request; never contains credentials or endpoints. */
   model?: string
+  /** Provider destination used for this request. A later turn may choose another destination. */
+  destinationId?: string
   /** User-visible mode identifier or bounded mode label, not the hidden system prompt. */
   assistantMode?: string
   /** Bounded diagnostics describing how the provider context was assembled. */

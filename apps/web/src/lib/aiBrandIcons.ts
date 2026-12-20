@@ -33,7 +33,11 @@ const BRANDS: BrandDefinition[] = [
 
 function textValues({ name, model, provider }: AiBrandSource) {
   const modelValues = model ? [model.name, model.id, model.ownedBy] : []
-  const providerValues = typeof provider === 'string' ? [provider] : provider ? [provider.name, provider.id] : []
+  const providerId = typeof provider === 'string' ? provider : provider?.id
+  const skipGenericProvider = Boolean(model) && providerId?.toLowerCase() === 'openai'
+  const providerValues = skipGenericProvider
+    ? []
+    : typeof provider === 'string' ? [provider] : provider ? [provider.name, provider.id] : []
   return [name, ...modelValues, ...providerValues].filter((value): value is string => Boolean(value?.trim()))
 }
 

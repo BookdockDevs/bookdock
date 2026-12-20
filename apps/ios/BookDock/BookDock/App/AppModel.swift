@@ -1107,6 +1107,7 @@ final class AppModel {
     }
 
     func showError(_ error: Error) {
+        guard !BookDockServer.isCancellation(error) else { return }
         showToast(.error, BookDockServer.userFacingMessage(for: error))
     }
 
@@ -1435,11 +1436,11 @@ final class AppModel {
         defer {
             if archiveRefreshID == requestID {
                 archiveRefreshing = false
-                archiveRevision += 1
-                archiveStatsCache.invalidateAll(discard: false)
-                archiveBookDetailCache.invalidateAll(discard: false)
             }
         }
+        let previousServerBooks = serverArchiveBooks
+        let previousRemoteDaily = archiveRemoteDaily
+        let previousLocalDaily = recentDailyReading
         try? refreshReadingSummary()
         let weekRange = Self.currentWeekRange()
         let localDaily = localDailyReading(from: weekRange.from, to: weekRange.to)
@@ -1447,6 +1448,11 @@ final class AppModel {
             recentDailyReading = localDaily
             archiveHasSnapshot = true
             archiveOfflineFallback = false
+            if localDaily != previousLocalDaily {
+                archiveRevision += 1
+                archiveStatsCache.invalidateAll(discard: false)
+                archiveBookDetailCache.invalidateAll(discard: false)
+            }
             return
         }
         let account = connection.account
@@ -1500,9 +1506,20 @@ final class AppModel {
         if accessDenied, let account {
             ArchiveSnapshotCache.shared.clear(for: account)
             archiveHasSnapshot = false
+            archiveRevision += 1
+            archiveStatsCache.invalidateAll(discard: true)
+            archiveBookDetailCache.invalidateAll(discard: true)
         } else if !offline {
             archiveHasSnapshot = true
             persistArchiveSnapshot(for: account)
+            let changed = serverArchiveBooks != previousServerBooks
+                || archiveRemoteDaily != previousRemoteDaily
+                || recentDailyReading != previousLocalDaily
+            if changed {
+                archiveRevision += 1
+                archiveStatsCache.invalidateAll(discard: false)
+                archiveBookDetailCache.invalidateAll(discard: false)
+            }
         }
     }
 
@@ -2279,6 +2296,7 @@ final class AppModel {
     func logout() async {
         guard let server else { return }
         await runBusy {
+            if let account = server.account { try? ReaderAI.shared.clearPersonalConnections(for: account) }
             try ServerSession.clear()
             self.resetAccountState()
             self.showToast(.info, bookDockText("已退出登录"))
@@ -3090,7 +3108,10 @@ final class AppModel {
 
     private func activate(_ connection: BookDockServer) throws {
         guard let account = connection.account else { throw ServerError.status(401) }
-        if server != nil, server !== connection { resetAccountState() }
+        if let previous = server, previous !== connection {
+            if let previousAccount = previous.account { try? ReaderAI.shared.clearPersonalConnections(for: previousAccount) }
+            resetAccountState()
+        }
         remoteStore?.stop()
         filterTask?.cancel()
         catalogRequest = nil

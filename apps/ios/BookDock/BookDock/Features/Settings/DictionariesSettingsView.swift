@@ -263,9 +263,16 @@ struct DictionariesSettingsView: View {
     }
 
     private func reload() async throws {
-        try await store.load()
-        if let server = store.server, !store.offline, !store.owner {
-            store.canUpload = (try? await server.instanceInfo())?.allowUserResourceUpload == true
+        if let server = store.server, !store.owner {
+            async let loadTask: Void = store.load()
+            async let infoTask = try? server.instanceInfo()
+            try await loadTask
+            let info = await infoTask
+            if !store.offline {
+                store.canUpload = info?.allowUserResourceUpload == true
+            }
+        } else {
+            try await store.load()
         }
     }
 

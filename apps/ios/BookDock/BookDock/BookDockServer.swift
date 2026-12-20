@@ -1007,6 +1007,8 @@ final class BookDockServer {
     private var persistedTokenExpires: Date?
     private let aiConfigCache = SessionReadCache<InstanceAIConfiguration>(maxAge: .seconds(60))
     private let aiStatusCache = SessionReadCache<InstanceAIStatus>(maxAge: .seconds(30))
+    private let aiThreadsCache = KeyedSessionCache<String, [InstanceAIThread]>(maxAge: .seconds(30), limit: 32)
+    private let aiThreadDetailCache = KeyedSessionCache<String, InstanceAIThreadDetail>(maxAge: .seconds(30), limit: 32)
     private let aiProvidersCache = SessionReadCache<[InstanceReaderServiceProvider]>(maxAge: .seconds(300))
     private let speechServicesCache = SessionReadCache<[InstanceSpeechService]>(maxAge: .seconds(120))
     private let speechVoicesCache = KeyedSessionCache<String, [InstanceSpeechVoice]>(maxAge: .seconds(300), limit: 16)
@@ -2516,9 +2518,25 @@ final class BookDockServer {
                 .clientCertificateRejected, .clientCertificateRequired].contains(error.code)
     }
 
+    static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        let nsError = error as NSError
+        return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
+    }
+
     static func userFacingMessage(for error: Error) -> String {
         if isTransportFailure(error) {
             return bookDockText("网络连接异常，请检查网络或服务器设置后重试。")
+        }
+        if let decodingError = error as? DecodingError {
+            #if DEBUG
+            print("[BookDockServer] DecodingError: \(decodingError)")
+            return "\(bookDockText("数据格式不匹配，无法读取响应。")) (\(decodingError))"
+            #else
+            _ = decodingError
+            return bookDockText("数据格式不匹配，无法读取响应。")
+            #endif
         }
         return error.localizedDescription
     }
@@ -2707,8 +2725,37 @@ extension BookDockServer {
 
     func aiStatus() async throws -> InstanceAIStatus { try await get(["ai", "status"]) }
 
+    func aiDeviceCredential(_ connectionID: String) async throws -> InstanceAIDeviceCredential {
+        try await get(["ai", "connections", connectionID, "device-credential"])
+    }
+
+    func updateAIConversationSettings(_ settings: InstanceAIConversationSettings) async throws {
+        let body: [String: Any] = [
+            "lastUsedConversationSettings": try JSONSerialization.jsonObject(with: JSONEncoder().encode(settings)),
+        ]
+        let _: InstanceAIConfiguration = try await readingMutation("PATCH", ["ai", "config"], body)
+        await MainActor.run {
+            aiConfigCache.invalidate(discard: true)
+            aiStatusCache.invalidate(discard: true)
+        }
+    }
+
+    func updateAIAssistantModes(customModes: [InstanceAIMode], defaultMode: InstanceAIMode? = nil, resetDefault: Bool = false) async throws -> [InstanceAIMode] {
+        var body: [String: Any] = [
+            "modes": customModes.filter { !$0.builtIn }.map { ["id": $0.id, "name": $0.name, "prompt": $0.prompt] },
+        ]
+        if resetDefault {
+            body["defaultAssistantMode"] = NSNull()
+        } else if let defaultMode {
+            body["defaultAssistantMode"] = ["id": "assistant", "name": defaultMode.name, "prompt": defaultMode.prompt]
+        }
+        let updated: InstanceAIConfiguration = try await readingMutation("PATCH", ["ai", "config"], body)
+        return updated.modes
+    }
+
     @MainActor var cachedAIConfiguration: InstanceAIConfiguration? { account == nil ? nil : aiConfigCache.value }
     @MainActor var cachedAIStatus: InstanceAIStatus? { account == nil ? nil : aiStatusCache.value }
+    @MainActor var cachedTranslationPreferences: InstanceTranslationPreferences? { account == nil ? nil : translationPrefsCache.value }
     @MainActor var cachedNotifications: InteractionPage<ReaderNotification>? { account == nil ? nil : notificationsCache.value }
 
     @MainActor func cachedBookDetail(for bookID: String) -> ServerBookDetail? {
@@ -2865,6 +2912,8 @@ extension BookDockServer {
     private func invalidateAIReads(discard: Bool = false) {
         aiConfigCache.invalidate(discard: discard)
         aiStatusCache.invalidate(discard: discard)
+        aiThreadsCache.invalidateAll(discard: discard)
+        aiThreadDetailCache.invalidateAll(discard: discard)
     }
 
     @MainActor
@@ -2890,8 +2939,12 @@ extension BookDockServer {
             isBook = true
             input["bookId"] = try readingScope(content).book
             input["threadId"] = conversation.serverThreadID
-            input["enabledTools"] = [String]()
-            input["readingScope"] = "to_here"
+            input["enabledTools"] = pending.enabledTools
+            input["readingScope"] = pending.readingScope
+            if let modeID = pending.assistantModeID { input["assistantModeId"] = modeID }
+            if let modePrompt = pending.assistantModePrompt { input["assistantModePrompt"] = modePrompt }
+            if pending.regenerate == true { input["regenerate"] = true }
+            if let editMessageID = pending.editMessageID { input["editMessageId"] = editMessageID }
         case .device:
             isBook = false
             body["scopeKey"] = conversation.scopeKey
@@ -2903,7 +2956,11 @@ extension BookDockServer {
             }
             input["history"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(history))
         }
-        input["promptId"] = pending.instancePromptID
+        if let promptID = pending.instancePromptID { input["promptId"] = promptID }
+        if case .device = content {
+            if let modeID = pending.assistantModeID { input["assistantModeId"] = modeID }
+            if let modePrompt = pending.assistantModePrompt { input["assistantModePrompt"] = modePrompt }
+        }
         body["kind"] = isBook ? "book" : "local"
         body["request"] = input
         let job: InstanceAIJob = try await readingMutation("POST", ["ai", "jobs"], body)
@@ -2913,6 +2970,73 @@ extension BookDockServer {
             throw ServerError.invalidResponse
         }
         return job
+    }
+
+    @MainActor
+    func cachedAIThreads(content: ReadingContent) -> [InstanceAIThread]? {
+        guard account != nil, let bookID = try? readingScope(content).book else { return nil }
+        return aiThreadsCache.cachedValue(for: bookID)
+    }
+
+    @MainActor
+    func cachedAIThread(_ id: String) -> InstanceAIThreadDetail? {
+        account == nil ? nil : aiThreadDetailCache.cachedValue(for: id)
+    }
+
+    @MainActor
+    func invalidateAIThreadCaches(for bookID: String? = nil, threadID: String? = nil, discard: Bool = false) {
+        if let bookID { aiThreadsCache.invalidate(for: bookID, discard: discard) }
+        else { aiThreadsCache.invalidateAll(discard: discard) }
+        if let threadID { aiThreadDetailCache.invalidate(for: threadID, discard: discard) }
+    }
+
+    func aiThreads(content: ReadingContent, limit: Int = 50, force: Bool = false) async throws -> [InstanceAIThread] {
+        let bookID = try readingScope(content).book
+        guard let account else { throw ServerError.status(401) }
+        let result = try await aiThreadsCache.read(for: bookID, force: force) {
+            let fetched: [InstanceAIThread] = try await self.get(["ai", "threads"], query: [
+                URLQueryItem(name: "bookId", value: bookID),
+                URLQueryItem(name: "limit", value: String(min(max(limit, 1), 100))),
+            ])
+            guard self.account == account else { throw CancellationError() }
+            return fetched
+        }
+        guard self.account == account, !Task.isCancelled else { throw CancellationError() }
+        return result
+    }
+
+    func aiThread(_ id: String, force: Bool = false) async throws -> InstanceAIThreadDetail {
+        guard let account else { throw ServerError.status(401) }
+        let result = try await aiThreadDetailCache.read(for: id, force: force) {
+            let fetched: InstanceAIThreadDetail = try await self.get(["ai", "threads", id])
+            guard self.account == account else { throw CancellationError() }
+            return fetched
+        }
+        guard self.account == account, !Task.isCancelled else { throw CancellationError() }
+        return result
+    }
+
+    func updateAIThread(_ id: String, settings: InstanceAIConversationSettings, modelID: String? = nil, destinationID: String? = nil) async throws -> InstanceAIThread {
+        var settingsPayload: [String: Any] = [
+            "readingScope": settings.readingScope,
+            "enabledTools": settings.enabledTools,
+            "assistantModeId": settings.assistantModeId,
+        ]
+        if let modelID, !modelID.isEmpty { settingsPayload["modelId"] = modelID }
+        if let destinationID, !destinationID.isEmpty { settingsPayload["destinationId"] = destinationID }
+        let updated: InstanceAIThread = try await readingMutation("PATCH", ["ai", "threads", id], ["settings": settingsPayload])
+        await MainActor.run {
+            invalidateAIThreadCaches(threadID: id, discard: true)
+        }
+        return updated
+    }
+
+    func aiMessageRevisions(threadID: String, messageID: String) async throws -> [InstanceAIMessageRevision] {
+        try await get(["ai", "threads", threadID, "messages", messageID, "revisions"])
+    }
+
+    func selectAIMessageRevision(threadID: String, messageID: String) async throws -> InstanceAIMessageRevision {
+        try await readingMutation("POST", ["ai", "threads", threadID, "messages", messageID, "revisions", "select"], [:])
     }
 
     func aiJob(_ id: String) async throws -> InstanceAIJob { try await get(["ai", "jobs", id]) }
@@ -2988,12 +3112,13 @@ extension BookDockServer {
 
     func deleteAIThread(_ id: String) async throws {
         try await bookLifecycle("DELETE", ["ai", "threads", id])
+        invalidateAIThreadCaches(threadID: id, discard: true)
     }
 
     func discoverAIConnectionModels(_ id: String, kind: AIModelKind? = nil) async throws -> [InstanceAIModel] {
         var fields: [String: Any] = [:]
         fields["kind"] = kind?.rawValue
-        let models: [InstanceAIModel] = try await readingMutation("POST", ["ai", "connections", id, "discover"], fields)
+        let models: [InstanceAIModel] = try await readingMutation("POST", ["ai", "connections", id, "models", "discover"], fields)
         invalidateAIReads()
         return models
     }

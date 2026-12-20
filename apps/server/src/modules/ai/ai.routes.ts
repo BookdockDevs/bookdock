@@ -1,9 +1,9 @@
 import { Hono } from 'hono'
 
-import { aiChatJobCreateSchema, aiChatJobListSchema, aiChatSchema, aiConfigUpdateSchema, aiConnectionCreateSchema, aiConnectionUpdateSchema, aiGenerationRunIdSchema, aiLocalChatSchema, aiMessageIdSchema, aiModelDiscoverSchema, aiModelEntryCreateSchema, aiModelEntryUpdateSchema, aiPromptCreateSchema, aiPromptReorderSchema, aiPromptUpdateSchema, aiSearchSchema, aiThreadCreateSchema, aiThreadListSchema, aiThreadUpdateSchema, type AiConfigRes, type AiConnectionModelTestRes, type AiConnectionRes, type AiGenerationRunRes, type AiMessageRevisionRes, type AiModelEntryRes, type AiPromptTemplate, type AiProviderRes, type AiSearchRes, type AiStatusRes, type AiThreadDetailRes, type AiThreadRes } from '@bookdock/shared'
+import { aiChatJobCreateSchema, aiChatJobListSchema, aiChatSchema, aiConfigUpdateSchema, aiConnectionCreateSchema, aiConnectionUpdateSchema, aiGenerationRunIdSchema, aiLocalChatSchema, aiLocalTurnSchema, aiMessageIdSchema, aiModelDiscoverSchema, aiModelEntryCreateSchema, aiModelEntryUpdateSchema, aiPromptCreateSchema, aiPromptReorderSchema, aiPromptUpdateSchema, aiSearchSchema, aiThreadCreateSchema, aiThreadListSchema, aiThreadUpdateSchema, type AiConfigRes, type AiConnectionModelTestRes, type AiConnectionRes, type AiGenerationRunRes, type AiLocalTurnReq, type AiLocalTurnRes, type AiMessageRevisionRes, type AiModelEntryRes, type AiPromptTemplate, type AiProviderRes, type AiSearchRes, type AiStatusRes, type AiThreadDetailRes, type AiThreadRes } from '@bookdock/shared'
 
-import { cancelAiChatRun, createAiChatStream, createAiLocalChatStream, discoverAiConnectionModels, getAiConfig, getAiSearchChapterLimit, getAiStatus, listAiProviders, testAiModel, updateAiConfig } from './ai.service'
-import { createAiConnection, createAiModel, deleteAiConnection, deleteAiModel, mergeDiscoveredModels, updateAiConnection, updateAiModel } from './ai.connections.service'
+import { cancelAiChatRun, createAiChatStream, createAiLocalChatStream, createAiLocalTurn, discoverAiConnectionModels, getAiConfig, getAiSearchChapterLimit, getAiStatus, listAiProviders, testAiModel, updateAiConfig } from './ai.service'
+import { createAiConnection, createAiModel, deleteAiConnection, deleteAiModel, getAiDeviceCredential, mergeDiscoveredModels, updateAiConnection, updateAiModel } from './ai.connections.service'
 import { createAiPrompt, deleteAiPrompt, reorderAiPrompts, restoreAiPrompts, updateAiPrompt } from './ai.prompts.service'
 import { createAiThread, deleteAiThread, getAiThread, listAiMessageRevisions, listAiThreads, selectAiMessageRevision, updateAiThread } from './ai.sessions.service'
 import { searchAiBook } from './ai.retrieval.service'
@@ -65,6 +65,13 @@ aiRoutes.delete('/connections/:id', (c) => {
   if (!user) return c.json({ error: { code: 'UNAUTHORIZED', message: 'Login required' } }, 401)
   deleteAiConnection(user.id, c.req.param('id'))
   return c.json({ data: null })
+})
+
+aiRoutes.get('/connections/:id/device-credential', (c) => {
+  const user = c.get('user')
+  if (!user) return c.json({ error: { code: 'UNAUTHORIZED', message: 'Login required' } }, 401)
+  c.header('Cache-Control', 'no-store')
+  return c.json({ data: getAiDeviceCredential(user.id, c.req.param('id')) })
 })
 
 // Static segments are registered before `:id` routes so they never resolve as an id.
@@ -327,6 +334,15 @@ aiRoutes.post('/local-chat', async (c) => {
     Connection: 'keep-alive',
     'X-AI-Request-ID': result.requestId,
   })
+})
+
+aiRoutes.post('/local-turn', async (c) => {
+  const user = c.get('user')
+  if (!user || c.get('guest')) return c.json({ error: { code: 'UNAUTHORIZED', message: 'Login required' } }, 401)
+  const parsed = aiLocalTurnSchema.safeParse(await c.req.json().catch(() => null))
+  if (!parsed.success) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid local AI turn request', details: parsed.error.flatten() } }, 400)
+  const result = await createAiLocalTurn(user.id, user.role, parsed.data as AiLocalTurnReq, c.req.raw.signal)
+  return c.json({ data: result } satisfies { data: AiLocalTurnRes })
 })
 
 export default aiRoutes

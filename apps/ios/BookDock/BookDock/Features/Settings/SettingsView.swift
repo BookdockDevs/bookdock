@@ -7,13 +7,14 @@ struct SettingsView: View {
     @Binding var showConnectSheet: Bool
     @State private var confirmingLogout = false
     @State private var syncing = false
+    @State private var cachedStorageUsage: (deviceBytes: Int64, downloadedBytes: Int64, downloads: [ServerBook])?
 
     private var syncStatus: RemoteReadingStore.SyncStatus? {
         try? model.readingSyncStatus()
     }
 
     private var currentStorageUsage: (deviceBytes: Int64, downloadedBytes: Int64, downloads: [ServerBook]) {
-        (try? model.storageUsage()) ?? (0, 0, model.downloadedBooks)
+        cachedStorageUsage ?? (0, 0, model.downloadedBooks)
     }
 
     var body: some View {
@@ -30,6 +31,15 @@ struct SettingsView: View {
             }
             .listStyle(.insetGrouped)
             .navigationTitle(bookDockText("设置"))
+            .task(id: "\(model.deviceBooks.count)-\(model.downloadedBooks.count)") {
+                let downloads = model.cachedServerBooks
+                let downloadedBytes = downloads.reduce(0) { $0 + $1.bytes }
+                let downloadedBooks = downloads.map(\.book)
+                let deviceBytes = await Task.detached(priority: .utility) {
+                    (try? DeviceLibrary.storageBytes(in: DeviceBook.library)) ?? 0
+                }.value
+                cachedStorageUsage = (deviceBytes, downloadedBytes, downloadedBooks)
+            }
             .navigationBarTitleDisplayMode(.large)
             .task {
                 try? await model.refreshSettingsData()
@@ -533,7 +543,7 @@ struct ThirdPartyServicesSettingsView: View {
                         Text(service.title)
                             .foregroundStyle(.primary)
                         Spacer()
-                        Text(bookDockText(configured ? "已配置" : "未配置"))
+                        Text(config == nil ? bookDockText("读取中…") : bookDockText(configured ? "已配置" : "未配置"))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         Image(systemName: "chevron.right")

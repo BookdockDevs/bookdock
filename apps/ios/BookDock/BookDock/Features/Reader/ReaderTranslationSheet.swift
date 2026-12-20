@@ -449,18 +449,20 @@ struct ReaderTranslationSheet: View {
         if let cachedStatus = server.cachedAIStatus {
             applyInstanceTranslationOptions(
                 status: cachedStatus,
-                preferences: nil,
+                preferences: server.cachedTranslationPreferences,
                 baseList: baseList,
                 savedID: savedID,
                 account: account
             )
         }
 
-        let status = try? await server.readerAIStatus(force: true)
+        async let statusTask = server.readerAIStatus(force: false)
+        async let preferencesTask = server.translationPreferences()
+        let status = try? await statusTask
         guard !Task.isCancelled, server.account == account else { return }
         instanceStatusFailed = status == nil
         guard let status else { return }
-        let preferences = try? await server.translationPreferences()
+        let preferences = try? await preferencesTask
         guard !Task.isCancelled, server.account == account else { return }
         instanceStatusFailed = preferences == nil && savedID.hasPrefix("instance:")
         applyInstanceTranslationOptions(
@@ -497,19 +499,22 @@ struct ReaderTranslationSheet: View {
             cancelTranslation()
             return
         }
-        guard let preferences else { return }
         if selectedEngine == nil, savedID.hasPrefix("instance:") {
             let preferredID: String
-            if savedID == TranslationEngineChoice.instanceDefault.id, let modelID = preferences.channel.modelId {
+            if savedID == TranslationEngineChoice.instanceDefault.id, let modelID = preferences?.channel.modelId {
                 preferredID = "instance:\(modelID)"
             } else {
                 preferredID = savedID
             }
             if let preferred = list.first(where: { $0.id == preferredID }) {
                 selectedEngine = preferred
-                if let language = ReaderTranslation.Language(storedCode: preferences.targetLang) {
+                if let targetCode = preferences?.targetLang,
+                   let language = ReaderTranslation.Language(storedCode: targetCode) {
                     targetLang = language
                 }
+                triggerTranslation()
+            } else if preferences != nil, let fallback = list.first(where: { $0.isInstance }) ?? list.first {
+                selectedEngine = fallback
                 triggerTranslation()
             }
         }

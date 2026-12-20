@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { AiMessageRes, AiThreadDetailRes, AiThreadRes, AiThreadSettings, AiThreadUpdateReq, ClientArchiveBookDetailView, AnnotationCreateReq, AnnotationRes, AnnotationUpdateReq, ReadingCompletion, ReadingRecordCreateReq, ClientReadingSessionUpdate, ReadingLedgerOverview, ReadingLedgerStatsRes, ReadingLedgerSessionPage, ReadingLedgerSession, ReadingRecordBookDetailRes, ReadingRange, ClientLibraryDetailView, ClientPublicationStructure, ReaderBookGroupsPatch, ReaderBookSettings, ReadingProgressRes, ReadingProgressUpdateReq, ReadingThemeSelectionState } from '@bookdock/shared'
+import type { AiKnowledgeSource, AiMessageRes, AiThreadDetailRes, AiThreadRes, AiThreadSettings, AiThreadUpdateReq, ClientArchiveBookDetailView, AnnotationCreateReq, AnnotationRes, AnnotationUpdateReq, ReadingCompletion, ReadingRecordCreateReq, ClientReadingSessionUpdate, ReadingLedgerOverview, ReadingLedgerStatsRes, ReadingLedgerSessionPage, ReadingLedgerSession, ReadingRecordBookDetailRes, ReadingRange, ClientLibraryDetailView, ClientPublicationStructure, ReaderBookGroupsPatch, ReaderBookSettings, ReadingProgressRes, ReadingProgressUpdateReq, ReadingThemeSelectionState } from '@bookdock/shared'
 import type { ReaderBookProvider } from '../reader/content/book-provider'
 import type { ClientBookRef, ClientPreferenceOwner } from '@bookdock/shared'
 
@@ -46,6 +46,7 @@ export interface LocalReaderSession {
   /** 仅本书 reading-theme override; null restores following (clears only the theme) */
   setThemeSelection(selection: ReadingThemeSelectionState | null): Promise<void>
   setReadingTheme(themeId: string | null): Promise<void>
+  getAiKnowledgeSource(): Promise<AiKnowledgeSource>
   listAiThreads(): Promise<{ data: AiThreadRes[] }>
   getAiThread(threadId: string): Promise<{ data: AiThreadDetailRes }>
   saveAiThreadTurn(input: LocalAiTurnInput): Promise<{ data: AiThreadDetailRes }>

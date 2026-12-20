@@ -12,6 +12,7 @@ struct IdeaImageStripView: View {
     var onRemove: ((ReaderContentImage) -> Void)? = nil
 
     @State private var loadedImages: [String: UIImage] = [:]
+    @State private var failedImageIDs: Set<String> = []
     @State private var viewingImage: IdentifiableUIImage?
 
     var body: some View {
@@ -29,6 +30,13 @@ struct IdeaImageStripView: View {
                                     Image(uiImage: uiImage)
                                         .resizable()
                                         .scaledToFill()
+                                } else if failedImageIDs.contains(item.id) {
+                                    ZStack {
+                                        Color(.tertiarySystemFill)
+                                        Image(systemName: "photo")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 } else {
                                     ZStack {
                                         Color(.tertiarySystemFill)
@@ -74,9 +82,18 @@ struct IdeaImageStripView: View {
 
     private func loadImageIfNeeded(_ item: ReaderContentImage) async {
         guard loadedImages[item.id] == nil, let commands else { return }
-        if let data = try? await commands.imageData(item, server: server),
-           let uiImage = UIImage(data: data) {
-            loadedImages[item.id] = uiImage
+        do {
+            let data = try await commands.imageData(item, server: server)
+            if let uiImage = UIImage(data: data) {
+                failedImageIDs.remove(item.id)
+                loadedImages[item.id] = uiImage
+            } else {
+                failedImageIDs.insert(item.id)
+            }
+        } catch {
+            if !BookDockServer.isCancellation(error) {
+                failedImageIDs.insert(item.id)
+            }
         }
     }
 }

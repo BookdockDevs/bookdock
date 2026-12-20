@@ -4,13 +4,15 @@ struct OfflineDownloadsView: View {
     @Bindable var model: AppModel
     @State private var confirmingClearAll = false
     @State private var pendingTrashDeviceBook: DeviceBook?
+    @State private var loaded = false
+    @State private var deviceBookSizes: [UUID: Int64] = [:]
 
     private var downloadedTotalBytes: Int64 {
         model.cachedServerBooks.reduce(0) { $0 + $1.bytes }
     }
 
     private var deviceTotalBytes: Int64 {
-        (try? DeviceLibrary.storageBytes(in: DeviceBook.library)) ?? 0
+        deviceBookSizes.values.reduce(0, +)
     }
 
     private func sectionHeader(title: String, count: Int, bytes: Int64) -> String {
@@ -23,10 +25,15 @@ struct OfflineDownloadsView: View {
     var body: some View {
         Group {
             if model.cachedServerBooks.isEmpty && model.deviceBooks.isEmpty {
-                ContentUnavailableView {
-                    Label(bookDockText("暂无本地与离线书籍"), systemImage: "internaldrive")
-                } description: {
-                    Text(bookDockText("本机导入的书籍和已缓存的服务器书籍会显示在这里。"))
+                if !loaded {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ContentUnavailableView {
+                        Label(bookDockText("暂无本地与离线书籍"), systemImage: "internaldrive")
+                    } description: {
+                        Text(bookDockText("本机导入的书籍和已缓存的服务器书籍会显示在这里。"))
+                    }
                 }
             } else {
                 List {
@@ -59,7 +66,20 @@ struct OfflineDownloadsView: View {
             }
         }
         .navigationTitle(bookDockText("存储管理"))
-        .task { try? await model.refreshCachedServerBooks() }
+        .task {
+            let books = model.deviceBooks
+            async let refresh: Void? = try? await model.refreshCachedServerBooks()
+            let sizes = await Task.detached(priority: .utility) {
+                var result: [UUID: Int64] = [:]
+                for book in books {
+                    result[book.id] = (try? DeviceLibrary.storageBytes(in: book.directory)) ?? 0
+                }
+                return result
+            }.value
+            _ = await refresh
+            deviceBookSizes = sizes
+            loaded = true
+        }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !model.cachedServerBooks.isEmpty {
@@ -150,7 +170,7 @@ struct OfflineDownloadsView: View {
 
     private func deviceRow(for book: DeviceBook) -> some View {
         let item = LibraryBookItem.device(book, readStatus: model.deviceReadStatuses[book.id] ?? .idle)
-        let size = (try? DeviceLibrary.storageBytes(in: book.directory)) ?? 0
+        let size = deviceBookSizes[book.id] ?? 0
         return HStack(spacing: 12) {
             BookCoverView(book: item, server: model.server, compact: true)
                 .frame(width: 44, height: 62)
