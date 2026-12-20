@@ -1,8 +1,15 @@
 import SwiftUI
 
 struct OfflineDownloadsView: View {
+    private enum StorageEntryID: Hashable {
+        case cached(String)
+        case device(UUID)
+    }
+
     @Bindable var model: AppModel
-    @State private var confirmingClearAll = false
+    @State private var editMode: EditMode = .inactive
+    @State private var selection: Set<StorageEntryID> = []
+    @State private var confirmingBatchDelete = false
     @State private var pendingTrashDeviceBook: DeviceBook?
     @State private var loaded = false
     @State private var deviceBookSizes: [UUID: Int64] = [:]
@@ -15,6 +22,35 @@ struct OfflineDownloadsView: View {
         deviceBookSizes.values.reduce(0, +)
     }
 
+    private var allSelectableIDs: Set<StorageEntryID> {
+        var ids = Set<StorageEntryID>()
+        for cached in model.cachedServerBooks {
+            ids.insert(.cached(cached.book.id))
+        }
+        for book in model.deviceBooks {
+            ids.insert(.device(book.id))
+        }
+        return ids
+    }
+
+    private var activeSelection: Set<StorageEntryID> {
+        selection.intersection(allSelectableIDs)
+    }
+
+    private var selectedCachedBooks: [ServerBook] {
+        model.cachedServerBooks.compactMap { cached in
+            activeSelection.contains(.cached(cached.book.id)) ? cached.book : nil
+        }
+    }
+
+    private var selectedDeviceBooks: [DeviceBook] {
+        model.deviceBooks.filter { activeSelection.contains(.device($0.id)) }
+    }
+
+    private var hasAnyBooks: Bool {
+        !model.cachedServerBooks.isEmpty || !model.deviceBooks.isEmpty
+    }
+
     private func sectionHeader(title: String, count: Int, bytes: Int64) -> String {
         let countText = String(format: bookDockText("共 %lld 本"), Int64(count))
         guard bytes > 0 else { return "\(title) · \(countText)" }
@@ -24,10 +60,12 @@ struct OfflineDownloadsView: View {
 
     var body: some View {
         Group {
-            if model.cachedServerBooks.isEmpty && model.deviceBooks.isEmpty {
+            if !hasAnyBooks {
                 if !loaded {
-                    ProgressView()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    DelayedLoadingView(active: true) {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 } else {
                     ContentUnavailableView {
                         Label(bookDockText("暂无本地与离线书籍"), systemImage: "internaldrive")
@@ -36,17 +74,15 @@ struct OfflineDownloadsView: View {
                     }
                 }
             } else {
-                List {
+                List(selection: editMode.isEditing ? $selection : nil) {
                     if !model.cachedServerBooks.isEmpty {
                         Section {
                             ForEach(model.cachedServerBooks) { cached in
                                 row(for: cached)
+                                    .tag(StorageEntryID.cached(cached.book.id))
                             }
-                            .onDelete(perform: deleteBooks)
                         } header: {
                             Text(sectionHeader(title: bookDockText("服务器书籍缓存"), count: model.cachedServerBooks.count, bytes: downloadedTotalBytes))
-                        } footer: {
-                            Text(bookDockText("移除离线缓存仅删除本机副本，云端书库不受影响。"))
                         }
                     }
 
@@ -54,18 +90,40 @@ struct OfflineDownloadsView: View {
                         Section {
                             ForEach(model.deviceBooks) { book in
                                 deviceRow(for: book)
+                                    .tag(StorageEntryID.device(book.id))
                             }
                         } header: {
                             Text(sectionHeader(title: bookDockText("本机书籍"), count: model.deviceBooks.count, bytes: deviceTotalBytes))
-                        } footer: {
-                            Text(bookDockText("删除本机书籍会将其移入「最近删除」。"))
                         }
                     }
                 }
                 .listStyle(.insetGrouped)
             }
         }
+        .environment(\.editMode, $editMode)
         .navigationTitle(bookDockText("存储管理"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if hasAnyBooks || editMode.isEditing {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(editMode.isEditing ? bookDockText("完成") : bookDockText("选择")) {
+                        withAnimation {
+                            if editMode.isEditing {
+                                editMode = .inactive
+                                selection.removeAll()
+                            } else {
+                                editMode = .active
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if editMode.isEditing {
+                selectionBar
+            }
+        }
         .task {
             let books = model.deviceBooks
             async let refresh: Void? = try? await model.refreshCachedServerBooks()
@@ -80,30 +138,23 @@ struct OfflineDownloadsView: View {
             deviceBookSizes = sizes
             loaded = true
         }
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if !model.cachedServerBooks.isEmpty {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if model.cachedServerBooks.count > 1 {
-                            Button(bookDockText("清空书籍缓存")) {
-                            confirmingClearAll = true
-                        }
-                    }
-                    EditButton()
-                }
+        .onChange(of: allSelectableIDs) { _, valid in
+            selection.formIntersection(valid)
+            if valid.isEmpty && editMode.isEditing {
+                editMode = .inactive
             }
         }
         .confirmationDialog(
-            bookDockText("清除全部书籍缓存"),
-            isPresented: $confirmingClearAll,
+            batchDeleteTitle,
+            isPresented: $confirmingBatchDelete,
             titleVisibility: .visible
         ) {
-            Button(bookDockText("全部移除"), role: .destructive) {
-                clearAll()
+            Button(batchDeleteActionTitle, role: .destructive) {
+                performBatchDelete()
             }
             Button(bookDockText("取消"), role: .cancel) {}
         } message: {
-            Text(String(format: bookDockText("将移除本机上的 %lld 本离线缓存，云端书库不受影响。"), Int64(model.cachedServerBooks.count)))
+            Text(batchDeleteMessage)
         }
         .confirmationDialog(
             bookDockText("移入「最近删除」？"),
@@ -125,6 +176,91 @@ struct OfflineDownloadsView: View {
             }
         } message: { book in
             Text(String(format: bookDockText("《%@》将移入「最近删除」，可在保留期内恢复。"), book.title))
+        }
+    }
+
+    private var selectionBar: some View {
+        let selected = activeSelection
+        let allSelected = !allSelectableIDs.isEmpty && selected == allSelectableIDs
+        return HStack {
+            Button(allSelected ? bookDockText("取消全选") : bookDockText("全选")) {
+                selection = allSelected ? [] : allSelectableIDs
+            }
+            .disabled(allSelectableIDs.isEmpty)
+
+            Spacer()
+
+            Text(String(format: bookDockText("已选 %lld 本"), Int64(selected.count)))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+
+            Spacer()
+
+            Button(bookDockText("删除"), role: .destructive) {
+                confirmingBatchDelete = true
+            }
+            .disabled(selected.isEmpty)
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 12)
+        .background(.bar)
+    }
+
+    private var batchDeleteTitle: String {
+        let cachedCount = selectedCachedBooks.count
+        let deviceCount = selectedDeviceBooks.count
+        if cachedCount > 0 && deviceCount == 0 {
+            return String(format: bookDockText("移除所选的 %lld 本离线缓存？"), Int64(cachedCount))
+        }
+        if deviceCount > 0 && cachedCount == 0 {
+            return bookDockText("移入「最近删除」？")
+        }
+        return String(format: bookDockText("清理所选的 %lld 本书籍？"), Int64(cachedCount + deviceCount))
+    }
+
+    private var batchDeleteActionTitle: String {
+        let cachedCount = selectedCachedBooks.count
+        let deviceCount = selectedDeviceBooks.count
+        if cachedCount > 0 && deviceCount == 0 {
+            return bookDockText("移除离线缓存")
+        }
+        if deviceCount > 0 && cachedCount == 0 {
+            return bookDockText("移至最近删除")
+        }
+        return bookDockText("确认清理")
+    }
+
+    private var batchDeleteMessage: String {
+        let cachedCount = selectedCachedBooks.count
+        let deviceCount = selectedDeviceBooks.count
+        if cachedCount > 0 && deviceCount == 0 {
+            return bookDockText("移除离线缓存仅删除本机副本，云端书库不受影响。")
+        }
+        if deviceCount > 0 && cachedCount == 0 {
+            return String(format: bookDockText("所选的 %lld 本本机书籍将移入「最近删除」，可在保留期内恢复。"), Int64(deviceCount))
+        }
+        return String(
+            format: bookDockText("将移除 %lld 本服务器离线缓存（云端书库不受影响），并将 %lld 本本机书籍移入「最近删除」。"),
+            Int64(cachedCount),
+            Int64(deviceCount)
+        )
+    }
+
+    private func performBatchDelete() {
+        let cachedToClear = selectedCachedBooks
+        let deviceToTrash = selectedDeviceBooks
+        selection.removeAll()
+        editMode = .inactive
+        if !cachedToClear.isEmpty {
+            model.clearCachedBooks(cachedToClear)
+        }
+        if !deviceToTrash.isEmpty {
+            let items = deviceToTrash.map { book in
+                LibraryBookItem.device(book, readStatus: model.deviceReadStatuses[book.id] ?? .idle)
+            }
+            Task {
+                _ = await model.deleteSelection(items)
+            }
         }
     }
 
@@ -160,10 +296,12 @@ struct OfflineDownloadsView: View {
         }
         .padding(.vertical, 2)
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            Button(role: .destructive) {
-                model.removeDownload(book)
-            } label: {
-                Label(bookDockText("移除离线缓存"), systemImage: "trash")
+            if !editMode.isEditing {
+                Button(role: .destructive) {
+                    model.removeDownload(book)
+                } label: {
+                    Label(bookDockText("移除离线缓存"), systemImage: "trash")
+                }
             }
         }
     }
@@ -202,20 +340,14 @@ struct OfflineDownloadsView: View {
         }
         .padding(.vertical, 2)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(role: .destructive) {
-                pendingTrashDeviceBook = book
-            } label: {
-                Label(bookDockText("移至最近删除"), systemImage: "trash")
+            if !editMode.isEditing {
+                Button(role: .destructive) {
+                    pendingTrashDeviceBook = book
+                } label: {
+                    Label(bookDockText("移至最近删除"), systemImage: "trash")
+                }
             }
         }
-    }
-
-    private func deleteBooks(at offsets: IndexSet) {
-        model.clearCachedBooks(offsets.map { model.cachedServerBooks[$0].book })
-    }
-
-    private func clearAll() {
-        model.clearCachedBooks(model.cachedServerBooks.map(\.book))
     }
 }
 

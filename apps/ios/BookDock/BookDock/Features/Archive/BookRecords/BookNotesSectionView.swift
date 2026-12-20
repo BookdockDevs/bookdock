@@ -345,7 +345,7 @@ struct BookNotesSectionView<ReviewContent: View>: View {
             canViewIdeaDetail: canViewIdeaDetail,
             canEdit: canEditMark(mark),
             canDelete: canDeleteMark(mark),
-            canShare: onShareMark != nil,
+            canShare: onShareMark != nil && mark.type != .bookmark,
             onToggleSelect: {
                 if isSelected {
                     selectedNoteIDs.remove(mark.id)

@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 struct AccountProfileView: View {
     @Bindable var model: AppModel
+    @Environment(\.dismiss) private var dismiss
     private let previewProfile: AccountProfile.Author?
 
     @State private var username: String
@@ -20,6 +21,7 @@ struct AccountProfileView: View {
     @State private var updatingAvatar = false
     @State private var updatingPrivacy = false
     @State private var showChangePassword = false
+    @State private var confirmingDiscard = false
     @State private var errorMessage: String?
 
     private var isSignedIn: Bool {
@@ -112,8 +114,16 @@ struct AccountProfileView: View {
         }
         .navigationTitle(bookDockText("个人资料"))
         .navigationBarTitleDisplayMode(.inline)
-        .tint(.primary)
+        .navigationBarBackButtonHidden(hasProfileChanges)
         .toolbar {
+            if hasProfileChanges {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(bookDockText("取消")) {
+                        confirmingDiscard = true
+                    }
+                    .disabled(savingProfile)
+                }
+            }
             ToolbarItem(placement: .confirmationAction) {
                 if savingProfile {
                     ProgressView()
@@ -122,10 +132,19 @@ struct AccountProfileView: View {
                         saveProfile()
                     }
                     .fontWeight(.semibold)
-                    .tint(.blue)
                     .disabled(!canSaveProfile)
                 }
             }
+        }
+        .confirmationDialog(
+            bookDockText("放弃未保存的修改？"),
+            isPresented: $confirmingDiscard,
+            titleVisibility: .visible
+        ) {
+            Button(bookDockText("放弃修改"), role: .destructive) {
+                dismiss()
+            }
+            Button(bookDockText("继续编辑"), role: .cancel) {}
         }
         .photosPicker(isPresented: $showingPhotoPicker, selection: $selectedPhoto, matching: .images)
         .onChange(of: selectedPhoto) { _, item in
@@ -486,11 +505,11 @@ private struct ChangePasswordSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(bookDockText("保存")) { submit() }
+                        .fontWeight(.semibold)
                         .disabled(!canSubmit)
                 }
             }
         }
-        .tint(.primary)
     }
 
     private func submit() {

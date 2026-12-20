@@ -34,6 +34,13 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
   function updateMarginals() {
     if (!marginalLayout || reader.isFixedLayout) return
     const { header, footer, fontSize } = marginalLayout
+    if (currentFlow !== 'scrolled' && reader.renderer?.atEnd === true) {
+      reader.renderer.setMarginals({
+        header: ['', '', ''], footer: ['', '', ''], fontSize,
+        configuredHeader: header.map(field => field !== 'none'), configuredFooter: footer.map(field => field !== 'none'),
+      })
+      return
+    }
     const location = reader.lastLocation
     const chapter = location?.chapterLocation
     const showRemainingTime = header.includes('chapterRemainingTime') || footer.includes('chapterRemainingTime')

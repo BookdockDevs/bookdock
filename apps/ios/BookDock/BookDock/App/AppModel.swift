@@ -2294,6 +2294,14 @@ final class AppModel {
         server == nil ? localAvatarImage : nil
     }
 
+    var shareAuthorIdentity: ShareAuthorIdentity {
+        .current(
+            displayName: effectiveDisplayName,
+            avatarKey: effectiveAvatarKey,
+            localAvatarImage: effectiveAvatarOverride
+        )
+    }
+
     var profilePreferences: BookDockServer.ProfilePreferences {
         serverPreferences?.profile ?? BookDockServer.ProfilePreferences()
     }
@@ -2808,6 +2816,7 @@ final class AppModel {
             if archiveMark != nil && anchor == nil { alertMessage = bookDockText("此位置已不可用。"); return }
             open(ReadingPublication(
                 title: fresh.title,
+                author: fresh.displayAuthor,
                 input: fresh.activePublicationDirectory.appendingPathComponent("book.epub"),
                 content: fresh.content,
                 format: fresh.format,
@@ -3197,7 +3206,14 @@ final class AppModel {
         catalogRequest = nil
         serverBookListing = .none
         loadedDirectoryID = nil
-        remoteStore = RemoteReadingStore(account: account)
+        let readingStore = RemoteReadingStore(account: account)
+        readingStore.onUserNotesRejected = { [weak self] count in
+            self?.showToast(
+                .warning,
+                String(format: bookDockText("有 %lld 条离线笔记因书籍版本或权限变更未能同步"), Int64(count))
+            )
+        }
+        remoteStore = readingStore
         server = connection
         if let key = serverSettingsKey, let data = UserDefaults.standard.data(forKey: key) {
             serverPreferences = try? JSONDecoder().decode(BookDockServer.Preferences.self, from: data)

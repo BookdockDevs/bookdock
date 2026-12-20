@@ -568,4 +568,89 @@ describe('useRemoteCacheStore & offline sync', () => {
     expect(apiPutMock).toHaveBeenLastCalledWith('/annotations/srv-note-99', { note: 'V2' }, { priority: 'background' })
     expect(await repository.getPendingNoteOps(scope, 'book-1')).toEqual([])
   })
+
+  it('shows a one-time warning toast only when user-authored offline notes are terminally rejected', async () => {
+    const scope = remoteCacheScopeKey('u1')
+    useToastStore.setState({ toasts: [] })
+
+    await repository.enqueueNoteOp(scope, 'book-1', {
+      opId: 'op-note-1',
+      type: 'create',
+      tempId: 'tmp-note-1',
+      body: {
+        cfiRange: 'epubcfi(/6/2)',
+        type: 'note',
+        color: 'yellow',
+        style: 'underline',
+        text: 'Excerpt',
+        note: 'My offline thought',
+      },
+      optimistic: {
+        id: 'tmp-note-1',
+        bookId: 'book-1',
+        revisionId: 'rev-1',
+        cfiRange: 'epubcfi(/6/2)',
+        cfiAnchor: null,
+        type: 'note',
+        color: 'yellow',
+        style: 'underline',
+        text: 'Excerpt',
+        contextText: null,
+        note: 'My offline thought',
+        chapter: null,
+        chapterHref: null,
+        createdAt: 100,
+        updatedAt: 100,
+      },
+      createdAt: 100,
+    })
+    await repository.enqueueNoteOp(scope, 'book-1', {
+      opId: 'op-hl-1',
+      type: 'create',
+      tempId: 'tmp-hl-1',
+      body: {
+        cfiRange: 'epubcfi(/6/4)',
+        type: 'highlight',
+        color: 'yellow',
+        style: 'highlight',
+        text: 'Plain highlight',
+      },
+      optimistic: {
+        id: 'tmp-hl-1',
+        bookId: 'book-1',
+        revisionId: 'rev-1',
+        cfiRange: 'epubcfi(/6/4)',
+        cfiAnchor: null,
+        type: 'highlight',
+        color: 'yellow',
+        style: 'highlight',
+        text: 'Plain highlight',
+        contextText: null,
+        note: null,
+        chapter: null,
+        chapterHref: null,
+        createdAt: 101,
+        updatedAt: 101,
+      },
+      createdAt: 101,
+    })
+
+    apiPostMock
+      .mockRejectedValueOnce(new ApiError('READER_REVISION_CHANGED', 'changed', undefined, 409))
+      .mockRejectedValueOnce(new ApiError('READER_REVISION_CHANGED', 'changed', undefined, 409))
+
+    await flushRemoteOfflineOutbox('u1', 'book-1', repository)
+
+    const toasts = useToastStore.getState().toasts
+    expect(toasts).toHaveLength(1)
+    expect(toasts[0]).toMatchObject({
+      type: 'warning',
+      message: { key: 'reader.offlineNotesRejected', params: { count: 1 } },
+    })
+
+    // Subsequent flushes must not re-fire the warning.
+    useToastStore.setState({ toasts: [] })
+    await flushRemoteOfflineOutbox('u1', 'book-1', repository)
+    expect(useToastStore.getState().toasts).toHaveLength(0)
+  })
 })

@@ -1,5 +1,6 @@
 import CoreText
 import SwiftUI
+import UIKit
 
 enum ShareCardTemplate: String, CaseIterable, Identifiable, Codable {
     case classic, calendar, ink, letter, brocade
@@ -17,19 +18,28 @@ enum ShareCardTemplate: String, CaseIterable, Identifiable, Codable {
 }
 
 enum ShareCardBackground: String, CaseIterable, Identifiable, Codable {
-    case cream, white, pink, green, blue, black, navy, slate
+    case white, cream, pink, green, blue, black, navy, slate
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .cream: return bookDockText("米白")
         case .white: return bookDockText("纯白")
+        case .cream: return bookDockText("米白")
         case .pink: return bookDockText("浅粉")
         case .green: return bookDockText("淡绿")
         case .blue: return bookDockText("浅蓝")
         case .black: return bookDockText("墨黑")
         case .navy: return bookDockText("深蓝")
         case .slate: return bookDockText("石青")
+        }
+    }
+
+    var isDark: Bool {
+        switch self {
+        case .black, .navy, .slate:
+            return true
+        case .white, .cream, .pink, .green, .blue:
+            return false
         }
     }
 
@@ -122,6 +132,10 @@ enum ShareCardFontResolver {
 
         let deviceFonts = (try? ReadingResources.deviceFonts()) ?? []
         for font in deviceFonts where !existingIDs.contains(font.id) {
+            if let resource = try? ReadingResources.resource(kind: "font", id: font.id),
+               resource.mime.lowercased().contains("woff") {
+                continue
+            }
             fonts.append(ReaderFontOption(id: font.id, name: font.name, isServer: true))
             existingIDs.insert(font.id)
         }
@@ -218,6 +232,25 @@ struct ShareCardPalette {
     let watermark: Color
 }
 
+struct ShareAuthorIdentity {
+    let name: String
+    let avatarKey: String?
+    let localAvatarImage: UIImage?
+
+    static var fallback: ShareAuthorIdentity {
+        ShareAuthorIdentity(name: bookDockText("读者"), avatarKey: nil, localAvatarImage: nil)
+    }
+
+    static func current(displayName: String, avatarKey: String?, localAvatarImage: UIImage?) -> ShareAuthorIdentity {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ShareAuthorIdentity(
+            name: trimmed.isEmpty ? bookDockText("读者") : trimmed,
+            avatarKey: avatarKey,
+            localAvatarImage: localAvatarImage
+        )
+    }
+}
+
 struct ShareCardPrefs: Codable, Equatable {
     var template: ShareCardTemplate = .classic
     var background: ShareCardBackground = .cream
@@ -284,6 +317,8 @@ struct ReaderShareSource {
     let excerpt: String
     let note: String?
     let authorName: String?
+    let avatarKey: String?
+    let avatarImage: UIImage?
     let createdAt: Int?
 
     init(
@@ -293,6 +328,8 @@ struct ReaderShareSource {
         excerpt: String,
         note: String? = nil,
         authorName: String? = nil,
+        avatarKey: String? = nil,
+        avatarImage: UIImage? = nil,
         createdAt: Int? = nil
     ) {
         self.title = title
@@ -301,16 +338,41 @@ struct ReaderShareSource {
         self.excerpt = excerpt
         self.note = note
         self.authorName = authorName
+        self.avatarKey = avatarKey
+        self.avatarImage = avatarImage
         self.createdAt = createdAt
     }
 
-    init(title: String, author: String? = nil, mark: ReaderMark) {
+    init(
+        title: String,
+        author: String? = nil,
+        chapter: String? = nil,
+        excerpt: String,
+        note: String? = nil,
+        identity: ShareAuthorIdentity,
+        createdAt: Int? = nil
+    ) {
+        self.init(
+            title: title,
+            author: author,
+            chapter: chapter,
+            excerpt: excerpt,
+            note: note,
+            authorName: identity.name,
+            avatarKey: identity.avatarKey,
+            avatarImage: identity.localAvatarImage,
+            createdAt: createdAt
+        )
+    }
+
+    init(title: String, author: String? = nil, mark: ReaderMark, identity: ShareAuthorIdentity = .fallback) {
         self.init(
             title: title,
             author: author,
             chapter: mark.chapter,
-            excerpt: mark.type == .bookmark ? mark.contextText ?? mark.text : mark.text,
+            excerpt: mark.text,
             note: mark.type == .note ? mark.note : nil,
+            identity: identity,
             createdAt: mark.createdAt
         )
     }
@@ -321,13 +383,27 @@ struct ReaderShareSource {
             !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }.joined(separator: "\n\n")
     }
+
+    func exportFileName(date: Date = Date()) -> String {
+        let forbidden = CharacterSet(charactersIn: "\\/:*?\"<>|")
+        let safe = title.components(separatedBy: forbidden).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = safe.isEmpty ? "book" : safe
+        let comps = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: date)
+        let y = comps.year ?? 2026
+        let m = String(format: "%02d", comps.month ?? 1)
+        let d = String(format: "%02d", comps.day ?? 1)
+        return "书摘-\(base)-\(y)\(m)\(d).png"
+    }
 }
 
 struct ReaderShareCard {
     let png: Data
+    let fileName: String
 
     func writeTemporaryFile() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString + ".png")
+        let directory = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appending(component: fileName)
         try png.write(to: url, options: .atomic)
         return url
     }
@@ -343,17 +419,26 @@ private extension Color {
     }
 }
 
+/// Canonical logical width shared between preview (scaled to fit) and PNG export so line wraps match 1:1.
+let ShareCardCanonicalWidth: CGFloat = 440
+
 struct ShareCardCanvas: View {
     let source: ReaderShareSource
     let prefs: ShareCardPrefs
     var resolvedFontName: String? = nil
+    var resolvedAvatarImage: UIImage? = nil
 
     private var palette: ShareCardPalette {
         prefs.background.palette
     }
 
     private var model: ShareCardRenderModel {
-        ShareCardRenderModel(source: source, prefs: prefs, resolvedFontName: resolvedFontName)
+        ShareCardRenderModel(
+            source: source,
+            prefs: prefs,
+            resolvedFontName: resolvedFontName,
+            resolvedAvatarImage: resolvedAvatarImage ?? source.avatarImage
+        )
     }
 
     var body: some View {
@@ -377,21 +462,34 @@ struct ShareCardCanvas: View {
 }
 
 private struct ShareCardRenderModel {
+    static let excerptMaxChars = 600
+    static let noteMaxChars = 600
+    static let quoteMaxChars = 200
+
     let source: ReaderShareSource
     let prefs: ShareCardPrefs
     let resolvedFontName: String?
+    let resolvedAvatarImage: UIImage?
     let palette: ShareCardPalette
     let isIdea: Bool
-    let bodyText: String
+    let bodyParagraphs: [String]
     let quoteText: String?
     let bodyFontSize: CGFloat
+    let bodyLineSpacing: CGFloat
+    let bodyLetterSpacing: CGFloat
     let writtenAtText: String?
     let writtenAtCnText: String?
 
-    init(source: ReaderShareSource, prefs: ShareCardPrefs, resolvedFontName: String? = nil) {
+    init(
+        source: ReaderShareSource,
+        prefs: ShareCardPrefs,
+        resolvedFontName: String? = nil,
+        resolvedAvatarImage: UIImage? = nil
+    ) {
         self.source = source
         self.prefs = prefs
         self.resolvedFontName = resolvedFontName
+        self.resolvedAvatarImage = resolvedAvatarImage
         self.palette = prefs.background.palette
 
         let trimmedNote = source.note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -399,26 +497,51 @@ private struct ShareCardRenderModel {
         let idea = !trimmedNote.isEmpty
         self.isIdea = idea
 
-        let body = idea ? trimmedNote : trimmedExcerpt
-        self.bodyText = body
-        self.quoteText = (idea && !trimmedExcerpt.isEmpty) ? trimmedExcerpt : nil
+        let rawBody = idea ? trimmedNote : trimmedExcerpt
+        let truncatedBody = Self.truncate(rawBody, max: idea ? Self.noteMaxChars : Self.excerptMaxChars)
+        let paragraphs = Self.splitParagraphs(truncatedBody)
+        self.bodyParagraphs = paragraphs.isEmpty ? [truncatedBody] : paragraphs
+        self.quoteText = (idea && !trimmedExcerpt.isEmpty) ? Self.truncate(trimmedExcerpt, max: Self.quoteMaxChars) : nil
 
-        let count = body.count
-        if count <= 36 {
-            self.bodyFontSize = 21
-        } else if count <= 90 {
-            self.bodyFontSize = 18
-        } else if count <= 180 {
-            self.bodyFontSize = 16
+        // Align typography tiers with Web (500px → 440pt scale factor ~0.88)
+        let count = rawBody.count
+        let baseSize: CGFloat
+        let lineHeightFactor: CGFloat
+        let trackingRatio: CGFloat
+        if count <= 60 {
+            baseSize = 23
+            lineHeightFactor = 0.68
+            trackingRatio = 0.02
+        } else if count <= 160 {
+            baseSize = 18.5
+            lineHeightFactor = 0.76
+            trackingRatio = 0.005
+        } else if count <= 320 {
+            baseSize = 16
+            lineHeightFactor = 0.80
+            trackingRatio = 0
         } else {
-            self.bodyFontSize = 14.5
+            baseSize = 14
+            lineHeightFactor = 0.82
+            trackingRatio = 0
         }
+        let ideaBoost: CGFloat
+        switch prefs.template {
+        case .ink, .brocade:
+            ideaBoost = 1.8
+        case .classic:
+            ideaBoost = 0
+        case .calendar, .letter:
+            ideaBoost = 0.9
+        }
+        let finalSize = baseSize + (idea ? ideaBoost : 0)
+        self.bodyFontSize = finalSize
+        self.bodyLineSpacing = finalSize * lineHeightFactor
+        self.bodyLetterSpacing = finalSize * trackingRatio
 
         if let createdAt = source.createdAt, createdAt > 0 {
             let date = Date(timeIntervalSince1970: TimeInterval(createdAt) / 1000)
-            let formatter = DateFormatter()
-            formatter.dateFormat = "yyyy-MM-dd"
-            self.writtenAtText = String(format: bookDockText("写于 %@"), formatter.string(from: date))
+            self.writtenAtText = Self.formatShareDate(date)
             self.writtenAtCnText = Self.formatChineseDate(date)
         } else {
             self.writtenAtText = nil
@@ -433,6 +556,29 @@ private struct ShareCardRenderModel {
         return .system(size: size, weight: weight)
     }
 
+    private static func truncate(_ text: String, max: Int) -> String {
+        let chars = Array(text)
+        guard chars.count > max else { return text }
+        return String(chars.prefix(max)) + "……"
+    }
+
+    private static func splitParagraphs(_ text: String) -> [String] {
+        text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// `写于 2026/5/30` — unpadded, aligned with Web `formatShareDate`.
+    private static func formatShareDate(_ date: Date) -> String {
+        let comps = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: date)
+        guard let y = comps.year, let m = comps.month, let d = comps.day else { return "" }
+        return String(format: bookDockText("写于 %@"), "\(y)/\(m)/\(d)")
+    }
+
+    /// `写于 二〇二六年五月三十日` — aligned with Web `formatChineseDate`.
     private static func formatChineseDate(_ date: Date) -> String {
         let comps = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: date)
         guard let y = comps.year, let m = comps.month, let d = comps.day else { return "" }
@@ -452,6 +598,21 @@ private struct ShareCardRenderModel {
         let ones = n % 10
         return units[tens] + "十" + (ones > 0 ? units[ones] : "")
     }
+
+    private static let englishMonths = [
+        "JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE",
+        "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER",
+    ]
+    private static let chineseWeekdays = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"]
+
+    static func calendarDateParts(date: Date = Date()) -> (day: String, monthYear: String, weekday: String) {
+        let comps = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day, .weekday], from: date)
+        let day = String(comps.day ?? 1)
+        let monthIndex = max(0, min(11, (comps.month ?? 1) - 1))
+        let year = comps.year ?? 2026
+        let weekdayIndex = max(0, min(6, (comps.weekday ?? 1) - 1))
+        return (day, "\(englishMonths[monthIndex]) \(year)", chineseWeekdays[weekdayIndex])
+    }
 }
 
 private struct ClassicShareCard: View {
@@ -459,35 +620,41 @@ private struct ClassicShareCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if model.isIdea {
-                ShareIdentityHeader(model: model, stacked: true, showAvatar: true, customDateText: nil)
-                    .padding(.bottom, 22)
+            Spacer(minLength: 0)
+
+            VStack(alignment: .leading, spacing: 0) {
+                if model.isIdea {
+                    ShareIdentityHeader(model: model, stacked: true, showAvatar: true, customDateText: nil)
+                        .padding(.bottom, 32)
+                }
+
+                ShareBodyText(model: model, centered: false)
+
+                if let quoteText = model.quoteText {
+                    ShareQuoteBlock(quote: quoteText, model: model, centered: false)
+                        .padding(.top, 32)
+                }
+
+                ShareAttributionBlock(model: model, centered: false)
+                    .padding(.top, 28)
             }
 
-            ShareBodyText(model: model, centered: false)
+            Spacer(minLength: 0)
 
-            if let quoteText = model.quoteText {
-                ShareQuoteBlock(quote: quoteText, model: model, centered: false)
-                    .padding(.top, 22)
-            }
-
-            ShareAttributionBlock(model: model, centered: false)
-                .padding(.top, 22)
-
-            if model.isIdea || model.prefs.brand != .off {
-                VStack(spacing: 12) {
+            if model.prefs.brand != .off {
+                VStack(spacing: 14) {
                     if model.isIdea {
                         Divider().overlay(model.palette.watermark.opacity(0.4))
                     }
                     ShareBrandMark(model: model, alignment: .trailing)
                 }
-                .padding(.top, 20)
+                .padding(.top, 24)
             }
         }
-        .padding(.horizontal, 28)
-        .padding(.top, 32)
-        .padding(.bottom, 24)
-        .frame(maxWidth: .infinity, minHeight: 280, alignment: .leading)
+        .padding(.horizontal, 38)
+        .padding(.top, 42)
+        .padding(.bottom, 28)
+        .frame(maxWidth: .infinity, minHeight: 340, alignment: .leading)
     }
 }
 
@@ -495,61 +662,65 @@ private struct CalendarShareCard: View {
     let model: ShareCardRenderModel
 
     var body: some View {
-        let now = Date()
-        let day = now.formatted(.dateTime.day(.twoDigits))
-        let monthYear = now.formatted(.dateTime.month(.abbreviated).year()).uppercased()
-        let weekday = now.formatted(.dateTime.weekday(.wide)).uppercased()
+        let parts = ShareCardRenderModel.calendarDateParts()
 
         VStack(spacing: 0) {
-            Rectangle()
-                .fill(Color.clear)
-                .frame(height: 1)
-                .overlay(
-                    Rectangle()
-                        .stroke(style: StrokeStyle(lineWidth: 1, dash: [5, 5]))
-                        .foregroundStyle(model.palette.accent.opacity(0.35))
-                )
-                .padding(.bottom, 22)
+            Spacer(minLength: 0)
 
-            Text(day)
-                .font(model.font(size: 86, weight: .semibold))
-                .monospacedDigit()
-                .lineLimit(1)
+            VStack(spacing: 0) {
+                Rectangle()
+                    .fill(Color.clear)
+                    .frame(height: 1)
+                    .overlay(
+                        Rectangle()
+                            .stroke(style: StrokeStyle(lineWidth: 1, dash: [5, 5]))
+                            .foregroundStyle(model.palette.accent.opacity(0.35))
+                    )
+                    .padding(.bottom, 28)
 
-            Text(monthYear)
-                .font(model.font(size: 18, weight: .bold))
-                .tracking(4.5)
-                .padding(.top, 8)
+                Text(parts.day)
+                    .font(model.font(size: 104, weight: .semibold))
+                    .monospacedDigit()
+                    .lineLimit(1)
 
-            Text(weekday)
-                .font(model.font(size: 11, weight: .medium))
-                .tracking(2.5)
-                .foregroundStyle(model.palette.sub.opacity(0.8))
-                .padding(.top, 6)
+                Text(parts.monthYear)
+                    .font(model.font(size: 22, weight: .bold))
+                    .tracking(4.5)
+                    .padding(.top, 10)
 
-            Capsule()
-                .fill(model.palette.accent.opacity(0.45))
-                .frame(width: 36, height: 2)
-                .padding(.vertical, 22)
+                Text(parts.weekday)
+                    .font(model.font(size: 12, weight: .medium))
+                    .tracking(2.4)
+                    .foregroundStyle(model.palette.sub.opacity(0.75))
+                    .padding(.top, 8)
 
-            ShareBodyText(model: model, centered: true)
+                Capsule()
+                    .fill(model.palette.accent.opacity(0.45))
+                    .frame(width: 42, height: 2)
+                    .padding(.top, 26)
+                    .padding(.bottom, 32)
 
-            if let quoteText = model.quoteText {
-                ShareQuoteBlock(quote: quoteText, model: model, centered: true)
-                    .padding(.top, 20)
+                ShareBodyText(model: model, centered: true)
+
+                if let quoteText = model.quoteText {
+                    ShareQuoteBlock(quote: quoteText, model: model, centered: true)
+                        .padding(.top, 28)
+                }
+
+                ShareAttributionBlock(model: model, centered: true)
+                    .padding(.top, 28)
             }
 
-            ShareAttributionBlock(model: model, centered: true)
-                .padding(.top, 22)
+            Spacer(minLength: 0)
 
             if model.prefs.brand != .off {
                 ShareBrandMark(model: model, alignment: .center)
-                    .padding(.top, 20)
+                    .padding(.top, 24)
             }
         }
-        .padding(.horizontal, 28)
-        .padding(.vertical, 32)
-        .frame(maxWidth: .infinity, minHeight: 320)
+        .padding(.horizontal, 40)
+        .padding(.vertical, 44)
+        .frame(maxWidth: .infinity, minHeight: 360)
     }
 }
 
@@ -558,55 +729,62 @@ private struct InkShareCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ShareInkBarView(accent: model.palette.accent)
-                .padding(.bottom, 22)
+            Spacer(minLength: 0)
 
-            if model.isIdea {
-                ShareIdentityHeader(model: model, stacked: false, showAvatar: true, customDateText: model.writtenAtCnText)
-                    .padding(.bottom, 18)
-                Divider().overlay(model.palette.watermark.opacity(0.4))
-                    .padding(.bottom, 18)
-            } else {
-                ShareVerticalHeader(model: model, showSeal: true)
-                    .padding(.bottom, 24)
+            VStack(alignment: .leading, spacing: 0) {
+                ShareInkBarView(accent: model.palette.accent)
+                    .padding(.bottom, 28)
+
+                if model.isIdea {
+                    ShareIdentityHeader(model: model, stacked: false, showAvatar: false, customDateText: model.writtenAtCnText)
+                    Divider().overlay(model.palette.watermark.opacity(0.4))
+                        .padding(.vertical, 26)
+                } else {
+                    ShareVerticalHeader(model: model, showSeal: true)
+                        .padding(.bottom, 36)
+                }
+
+                ShareBodyText(model: model, centered: false)
+
+                if let quoteText = model.quoteText {
+                    ShareQuoteBlock(quote: quoteText, model: model, centered: false)
+                        .padding(.top, 28)
+                }
+
+                if model.isIdea {
+                    ShareAttributionBlock(model: model, centered: false)
+                        .padding(.top, 26)
+                } else if let chapter = model.source.chapter, !chapter.isEmpty {
+                    Text(chapter)
+                        .font(model.font(size: 13))
+                        .foregroundStyle(model.palette.sub.opacity(0.78))
+                        .padding(.top, 20)
+                }
             }
 
-            ShareBodyText(model: model, centered: false)
-
-            if let quoteText = model.quoteText {
-                ShareQuoteBlock(quote: quoteText, model: model, centered: false)
-                    .padding(.top, 20)
-            }
-
-            if model.isIdea {
-                ShareAttributionBlock(model: model, centered: false)
-                    .padding(.top, 20)
-            } else if let chapter = model.source.chapter, !chapter.isEmpty {
-                Text(chapter)
-                    .font(model.font(size: 12))
-                    .foregroundStyle(model.palette.sub.opacity(0.8))
-                    .padding(.top, 18)
-            }
+            Spacer(minLength: 0)
 
             footer
         }
-        .padding(.horizontal, 26)
-        .padding(.vertical, 30)
-        .frame(maxWidth: .infinity, minHeight: 300, alignment: .leading)
+        .padding(.horizontal, 36)
+        .padding(.vertical, 44)
+        .frame(maxWidth: .infinity, minHeight: 360, alignment: .leading)
     }
 
     private var footer: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             if model.isIdea {
-                Divider().overlay(model.palette.watermark.opacity(0.4))
-                ShareBrandMark(model: model, alignment: .leading)
+                if model.prefs.brand != .off {
+                    Divider().overlay(model.palette.watermark.opacity(0.4))
+                    ShareBrandMark(model: model, alignment: .leading)
+                }
                 ShareInkBarView(accent: model.palette.accent)
             } else {
                 ShareInkBarView(accent: model.palette.accent)
                 ShareBrandMark(model: model, alignment: .trailing)
             }
         }
-        .padding(.top, 20)
+        .padding(.top, 24)
     }
 }
 
@@ -616,50 +794,55 @@ private struct LetterShareCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             innerContent
-                .padding(.horizontal, 20)
-                .padding(.vertical, 26)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 32)
+                .frame(maxWidth: .infinity, minHeight: 310, alignment: .leading)
                 .overlay(
                     Rectangle()
-                        .strokeBorder(model.palette.accent.opacity(0.45), lineWidth: 0.75)
+                        .strokeBorder(model.palette.accent.opacity(0.5), lineWidth: 0.75)
                 )
-                .padding(5)
+                .padding(6)
                 .overlay(
                     Rectangle()
-                        .strokeBorder(model.palette.accent.opacity(0.85), lineWidth: 1.5)
+                        .strokeBorder(model.palette.accent.opacity(0.88), lineWidth: 1.5)
                 )
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, minHeight: 300, alignment: .leading)
+        .padding(20)
+        .frame(maxWidth: .infinity, minHeight: 350, alignment: .leading)
     }
 
     private var innerContent: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if model.isIdea {
-                ShareIdentityHeader(model: model, stacked: false, showAvatar: true, customDateText: nil)
-                    .padding(.bottom, 18)
-                Divider().overlay(model.palette.watermark.opacity(0.4))
-                    .padding(.bottom, 18)
+            Spacer(minLength: 0)
+
+            VStack(alignment: .leading, spacing: 0) {
+                if model.isIdea {
+                    ShareIdentityHeader(model: model, stacked: false, showAvatar: true, customDateText: nil)
+                    Divider().overlay(model.palette.watermark.opacity(0.4))
+                        .padding(.vertical, 24)
+                }
+
+                ShareBodyText(model: model, centered: false)
+
+                if let quoteText = model.quoteText {
+                    ShareQuoteBlock(quote: quoteText, model: model, centered: false)
+                        .padding(.top, 26)
+                }
+
+                ShareAttributionBlock(model: model, centered: false)
+                    .padding(.top, 26)
             }
 
-            ShareBodyText(model: model, centered: false)
+            Spacer(minLength: 0)
 
-            if let quoteText = model.quoteText {
-                ShareQuoteBlock(quote: quoteText, model: model, centered: false)
-                    .padding(.top, 20)
-            }
-
-            ShareAttributionBlock(model: model, centered: false)
-                .padding(.top, 22)
-
-            if model.isIdea || model.prefs.brand != .off {
+            if model.prefs.brand != .off {
                 VStack(spacing: 12) {
                     if model.isIdea {
                         Divider().overlay(model.palette.watermark.opacity(0.4))
                     }
                     ShareBrandMark(model: model, alignment: .leading)
                 }
-                .padding(.top, 20)
+                .padding(.top, 22)
             }
         }
     }
@@ -670,47 +853,53 @@ private struct BrocadeShareCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 14) {
-                Rectangle()
-                    .fill(model.palette.accent.opacity(0.3))
-                    .frame(width: 2)
-                ShareVerticalHeader(model: model, showSeal: false)
+            Spacer(minLength: 0)
+
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top, spacing: 16) {
+                    Rectangle()
+                        .fill(model.palette.accent.opacity(0.3))
+                        .frame(width: 2)
+                    ShareVerticalHeader(model: model, showSeal: false)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, model.isIdea ? 28 : 40)
+
+                if model.isIdea {
+                    ShareIdentityHeader(model: model, stacked: false, showAvatar: false, customDateText: nil)
+                        .padding(.bottom, 24)
+                }
+
+                ShareBodyText(model: model, centered: false)
+
+                if let quoteText = model.quoteText {
+                    ShareQuoteBlock(quote: quoteText, model: model, centered: false)
+                        .padding(.top, 26)
+                }
+
+                if let chapter = model.source.chapter, !chapter.isEmpty {
+                    Text(chapter)
+                        .font(model.font(size: 13))
+                        .foregroundStyle(model.palette.sub.opacity(0.78))
+                        .padding(.top, model.isIdea ? 16 : 20)
+                }
             }
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.bottom, model.isIdea ? 22 : 28)
 
-            if model.isIdea {
-                ShareIdentityHeader(model: model, stacked: false, showAvatar: false, customDateText: nil)
-                    .padding(.bottom, 18)
-            }
+            Spacer(minLength: 0)
 
-            ShareBodyText(model: model, centered: false)
-
-            if let quoteText = model.quoteText {
-                ShareQuoteBlock(quote: quoteText, model: model, centered: false)
-                    .padding(.top, 20)
-            }
-
-            if let chapter = model.source.chapter, !chapter.isEmpty {
-                Text(chapter)
-                    .font(model.font(size: 12))
-                    .foregroundStyle(model.palette.sub.opacity(0.8))
-                    .padding(.top, 18)
-            }
-
-            if model.isIdea || model.prefs.brand != .off {
-                VStack(spacing: 12) {
+            if model.prefs.brand != .off {
+                VStack(spacing: 14) {
                     if model.isIdea {
                         Divider().overlay(model.palette.watermark.opacity(0.4))
                     }
                     ShareBrandMark(model: model, alignment: model.isIdea ? .leading : .trailing)
                 }
-                .padding(.top, 20)
+                .padding(.top, 24)
             }
         }
-        .padding(.horizontal, 30)
-        .padding(.vertical, 32)
-        .frame(maxWidth: .infinity, minHeight: 300, alignment: .leading)
+        .padding(.horizontal, 42)
+        .padding(.vertical, 44)
+        .frame(maxWidth: .infinity, minHeight: 360, alignment: .leading)
     }
 }
 
@@ -719,11 +908,16 @@ private struct ShareBodyText: View {
     let centered: Bool
 
     var body: some View {
-        Text(model.bodyText)
-            .font(model.font(size: model.bodyFontSize))
-            .lineSpacing(model.bodyFontSize * 0.52)
-            .multilineTextAlignment(centered ? .center : .leading)
-            .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+        VStack(alignment: centered ? .center : .leading, spacing: model.bodyFontSize * 0.82) {
+            ForEach(Array(model.bodyParagraphs.enumerated()), id: \.offset) { _, paragraph in
+                Text(paragraph)
+                    .font(model.font(size: model.bodyFontSize))
+                    .tracking(model.bodyLetterSpacing)
+                    .lineSpacing(model.bodyLineSpacing)
+                    .multilineTextAlignment(centered ? .center : .leading)
+                    .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+            }
+        }
     }
 }
 
@@ -733,14 +927,14 @@ private struct ShareQuoteBlock: View {
     let centered: Bool
 
     var body: some View {
-        VStack(alignment: centered ? .center : .leading, spacing: 8) {
+        VStack(alignment: centered ? .center : .leading, spacing: 10) {
             Image(systemName: "quote.opening")
-                .font(.caption.weight(.semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(model.palette.watermark)
 
             Text(quote)
-                .font(model.font(size: 14.5))
-                .lineSpacing(6)
+                .font(model.font(size: 15.5))
+                .lineSpacing(7.5)
                 .foregroundStyle(model.palette.sub)
                 .multilineTextAlignment(centered ? .center : .leading)
                 .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
@@ -753,20 +947,27 @@ private struct ShareAttributionBlock: View {
     let centered: Bool
 
     var body: some View {
-        VStack(alignment: centered ? .center : .leading, spacing: 4) {
-            HStack(spacing: 4) {
+        VStack(alignment: centered ? .center : .leading, spacing: 5) {
+            if let chapter = model.source.chapter, !chapter.isEmpty {
+                (Text(model.source.title)
+                    .font(model.font(size: 14.5, weight: .semibold))
+                    .foregroundStyle(model.palette.text)
+                + Text(" · \(chapter)")
+                    .font(model.font(size: 12))
+                    .foregroundStyle(model.palette.sub.opacity(0.68)))
+                    .multilineTextAlignment(centered ? .center : .leading)
+            } else {
                 Text(model.source.title)
-                    .font(model.font(size: 13.5, weight: .semibold))
-                if let chapter = model.source.chapter, !chapter.isEmpty {
-                    Text("· \(chapter)")
-                        .font(model.font(size: 12))
-                        .foregroundStyle(model.palette.sub.opacity(0.75))
-                }
+                    .font(model.font(size: 14.5, weight: .semibold))
+                    .foregroundStyle(model.palette.text)
+                    .multilineTextAlignment(centered ? .center : .leading)
             }
             if let author = model.source.author, !author.isEmpty {
                 Text(author)
                     .font(model.font(size: 12))
-                    .foregroundStyle(model.palette.sub.opacity(0.85))
+                    .tracking(0.6)
+                    .foregroundStyle(model.palette.sub.opacity(0.82))
+                    .multilineTextAlignment(centered ? .center : .leading)
             }
         }
         .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
@@ -780,10 +981,11 @@ private struct ShareIdentityHeader: View {
     let customDateText: String?
 
     private var name: String {
-        if let authorName = model.source.authorName, !authorName.isEmpty {
+        if let authorName = model.source.authorName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !authorName.isEmpty {
             return authorName
         }
-        return bookDockText("我的想法")
+        return bookDockText("读者")
     }
 
     private var dateLabel: String? {
@@ -791,40 +993,61 @@ private struct ShareIdentityHeader: View {
     }
 
     var body: some View {
-        if stacked {
-            VStack(alignment: .leading, spacing: 10) {
-                if showAvatar { avatarBadge }
+        if !showAvatar {
+            VStack(alignment: .leading, spacing: 8) {
                 Text(name)
-                    .font(model.font(size: 17, weight: .semibold))
+                    .font(model.font(size: 20, weight: .semibold))
                 if let dateLabel {
                     Text(dateLabel)
-                        .font(model.font(size: 12.5))
-                        .foregroundStyle(model.palette.sub.opacity(0.8))
+                        .font(model.font(size: 13.5))
+                        .foregroundStyle(model.palette.sub.opacity(0.78))
+                }
+            }
+        } else if stacked {
+            VStack(alignment: .leading, spacing: 12) {
+                avatarBadge
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(name)
+                        .font(model.font(size: 20, weight: .semibold))
+                    if let dateLabel {
+                        Text(dateLabel)
+                            .font(model.font(size: 13.5))
+                            .foregroundStyle(model.palette.sub.opacity(0.78))
+                    }
                 }
             }
         } else {
             HStack(spacing: 12) {
-                if showAvatar { avatarBadge }
+                avatarBadge
                 VStack(alignment: .leading, spacing: 3) {
                     Text(name)
-                        .font(model.font(size: 16, weight: .semibold))
+                        .font(model.font(size: 17.5, weight: .semibold))
                     if let dateLabel {
                         Text(dateLabel)
-                            .font(model.font(size: 12))
-                            .foregroundStyle(model.palette.sub.opacity(0.8))
+                            .font(model.font(size: 12.5))
+                            .foregroundStyle(model.palette.sub.opacity(0.78))
                     }
                 }
             }
         }
     }
 
+    @ViewBuilder
     private var avatarBadge: some View {
-        let initial = name.first.map(String.init) ?? "书"
-        return Text(initial)
-            .font(model.font(size: 16, weight: .medium))
-            .foregroundStyle(model.palette.text)
-            .frame(width: 38, height: 38)
-            .background(model.palette.watermark.opacity(0.24), in: Circle())
+        if let image = model.resolvedAvatarImage {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 42, height: 42)
+                .clipShape(Circle())
+        } else {
+            let initial = name.first.map { String($0).uppercased() } ?? "书"
+            Text(initial)
+                .font(model.font(size: 16, weight: .medium))
+                .foregroundStyle(model.palette.text)
+                .frame(width: 42, height: 42)
+                .background(model.palette.watermark.opacity(0.24), in: Circle())
+        }
     }
 }
 
@@ -833,20 +1056,20 @@ private struct ShareVerticalHeader: View {
     let showSeal: Bool
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
+        HStack(alignment: .top, spacing: 16) {
             VerticalTextColumn(
                 text: model.source.title,
-                font: model.font(size: 22, weight: .semibold),
+                font: model.font(size: 28, weight: .semibold),
                 color: model.palette.text
             )
 
             if (model.source.author?.isEmpty == false) || showSeal {
-                VStack(spacing: 8) {
+                VStack(spacing: 10) {
                     if let author = model.source.author, !author.isEmpty {
                         VerticalTextColumn(
                             text: author,
-                            font: model.font(size: 13, weight: .regular),
-                            color: model.palette.sub.opacity(0.85)
+                            font: model.font(size: 14, weight: .regular),
+                            color: model.palette.sub.opacity(0.82)
                         )
                     }
                     if showSeal {
@@ -862,7 +1085,7 @@ private struct ShareVerticalHeader: View {
         let sealText = String(raw.prefix(2))
         return VerticalTextColumn(
             text: sealText,
-            font: .system(size: 10, weight: .medium, design: .serif),
+            font: .system(size: 10.5, weight: .medium, design: .serif),
             color: Color(red: 1.0, green: 0.98, blue: 0.94)
         )
         .padding(.horizontal, 4)
@@ -907,7 +1130,7 @@ private struct ShareInkBarView: View {
                 context.fill(circle, with: .color(.black))
             }
         }
-        .frame(height: 6)
+        .frame(height: 6.5)
         .compositingGroup()
     }
 }
@@ -919,9 +1142,9 @@ private struct ShareBrandMark: View {
     var body: some View {
         if model.prefs.brand != .off {
             Text(model.prefs.brand == .zh ? "书坞" : "BOOKDOCK")
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                 .tracking(2.4)
-                .foregroundStyle(model.palette.watermark.opacity(0.75))
+                .foregroundStyle(model.palette.watermark.opacity(0.7))
                 .frame(maxWidth: .infinity, alignment: alignment)
         }
     }
@@ -934,7 +1157,7 @@ private struct VerticalTextColumn: View {
 
     private var columns: [[Character]] {
         let chars = Array(text)
-        let maxPerColumn = 11
+        let maxPerColumn = 10
         guard chars.count > maxPerColumn else { return [chars] }
         return stride(from: 0, to: chars.count, by: maxPerColumn).map {
             Array(chars[$0..<min($0 + maxPerColumn, chars.count)])

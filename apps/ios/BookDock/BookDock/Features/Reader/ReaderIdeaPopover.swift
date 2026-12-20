@@ -10,6 +10,7 @@ struct ReaderIdeaPopoverItem: Identifiable, Equatable {
     let rect: CGRect?
     let own: Bool
     let authorName: String?
+    var authorAvatarKey: String? = nil
     let likeCount: Int
     let commentCount: Int
     let isShared: Bool

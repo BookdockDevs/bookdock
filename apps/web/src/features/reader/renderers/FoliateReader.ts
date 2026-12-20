@@ -2459,6 +2459,21 @@ export class FoliateReader implements BookReader {
 
   private updateMarginals() {
     if (!this.view?.renderer?.setMarginals) return
+    const hideEndPageMarginals = this.readingMode === 'page' && this.view.renderer.atEnd === true
+    if (hideEndPageMarginals) {
+      try {
+        this.view.renderer.setMarginals({
+          header: ['', '', ''],
+          footer: ['', '', ''],
+          fontSize: this.marginalConfig.fontSize,
+          configuredHeader: this.marginalConfig.header.map((field) => field !== 'none'),
+          configuredFooter: this.marginalConfig.footer.map((field) => field !== 'none'),
+        })
+      } catch {
+        // renderer not ready
+      }
+      return
+    }
     const ctx = {
       bookTitle: this.bookTitle(),
       chapterTitle: this.lastTocLabel,
@@ -5480,6 +5495,7 @@ export class FoliateReader implements BookReader {
           doc.body.appendChild(mountEl)
         }
         mountEl.className = 'bookdock-end-of-book-mount'
+        mountEl.dataset.readingMode = this.readingMode
         if (mountEl !== this.endOfBookMountEl) {
           this.endOfBookResizeObserver?.disconnect()
           this.endOfBookMountEl = mountEl
@@ -6549,6 +6565,26 @@ export class FoliateReader implements BookReader {
       .bookdock-end-of-book-mount {
         display: flow-root !important;
       }
+      .bookdock-end-of-book-mount[data-reading-mode="page"] .bookdock-end-of-book {
+        min-height: calc(100vh - ${Math.max(96, vPad * 2 + 48)}px) !important;
+        margin: 0 auto !important;
+        padding: 12px 16px 7vh !important;
+        justify-content: center !important;
+      }
+      .bookdock-end-of-book-mount[data-reading-mode="scroll"] .bookdock-end-of-book {
+        margin: 56px auto 24px !important;
+        padding: 8px 16px 24px !important;
+      }
+      .bookdock-eob-divider {
+        display: none !important;
+      }
+      .bookdock-end-of-book-mount[data-reading-mode="scroll"] .bookdock-eob-divider {
+        display: block !important;
+        width: 44px !important;
+        height: 1px !important;
+        margin: 0 auto 28px !important;
+        background: ${isDarkTheme ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.12)'} !important;
+      }
       .bookdock-end-of-book-mount:has(> .bookdock-end-of-book) {
         break-before: column !important;
         -webkit-column-break-before: always !important;
@@ -6650,7 +6686,25 @@ export class FoliateReader implements BookReader {
         align-items: center !important;
         text-align: center !important;
         margin: 0 !important;
-        padding: 0 !important;
+        padding: 6px 4px !important;
+        border: none !important;
+        border-radius: 10px !important;
+        background: transparent !important;
+        color: inherit !important;
+        font: inherit !important;
+        transition: background 0.15s !important;
+      }
+      .bookdock-eob-col:disabled {
+        cursor: default !important;
+      }
+      .bookdock-eob-col-interactive {
+        cursor: pointer !important;
+      }
+      .bookdock-eob-col-interactive:hover {
+        background: ${isDarkTheme ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.04)'} !important;
+      }
+      .bookdock-eob-placeholder {
+        opacity: 0.45 !important;
       }
       .bookdock-eob-label {
         font-size: 12px !important;
@@ -6819,6 +6873,9 @@ export class FoliateReader implements BookReader {
     this.syncRepairedStyles()
     for (const content of this.view.renderer.getContents?.() ?? []) {
       this.ensureDocumentStyles(content.doc)
+    }
+    if (this.endOfBookMountEl) {
+      this.endOfBookMountEl.dataset.readingMode = this.readingMode
     }
   }
 

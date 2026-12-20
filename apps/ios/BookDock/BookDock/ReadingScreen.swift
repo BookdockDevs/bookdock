@@ -13,10 +13,42 @@ struct ReadingCompletionSummary {
     let hasCompleteStatistics: Bool
 }
 
+private struct ReaderEndOfBookState: Encodable {
+    let title: String
+    let finished: Bool
+    let finishedTitle: String
+    let endTitle: String
+    let achievementLabel: String
+    let finishedRankPrefix: String
+    let finishedRankText: String
+    let durationLabel: String
+    let daysLabel: String
+    let notesLabel: String
+    let hoursUnit: String
+    let minutesUnit: String
+    let daysUnit: String
+    let notesUnit: String
+    let finishLabel: String
+    let busyLabel: String
+    let closeLabel: String
+    let durationHours: Int
+    let durationMinutes: Int
+    let readingDays: Int
+    let annotationCount: Int
+    let statsPending: Bool
+    let startedText: String?
+    let canReview: Bool
+    let reviewRating: Double?
+    let reviewTitle: String?
+    let reviewLabel: String
+    let busy: Bool
+}
+
 struct ReadingScreen: View {
     let publication: ReadingPublication
     let server: BookDockServer?
     let remoteStore: RemoteReadingStore?
+    var shareAuthor: ShareAuthorIdentity = .fallback
     var systemColorScheme: ColorScheme? = nil
     var automaticTimingEnabled = true
     var initiallyShowingLoadingIndicator = false
@@ -92,13 +124,16 @@ struct ReadingScreen: View {
     @State private var timerFocusID = UUID()
     @State private var pendingReadingJump: ReaderAnchor?
     @State private var completionLedger: BookDockServer.ReadingBookOverview.Ledger?
+    @State private var completionFinishedBooksCount: Int?
+    @State private var completionReviewContext: InstanceReviewContext?
+    @State private var completionDeviceReview: DeviceBookReview?
+    @State private var endReviewEditor: EndReviewEditorPresentation?
     @State private var bookOverview: BookDockServer.ReadingBookOverview?
     @State private var completionRequest = UUID()
     @State private var readingWordsPerMinute: Double?
     @State private var finishAfterSavingTime = false
     @State private var autoReadingPrefs = ReaderPreferencesStore.loadAutoReadingPreferences()
     @State private var speechPrefs = ReaderPreferencesStore.loadSpeechPreferences()
-    @State private var dismissedEndOfBook = false
 
     private let timerLog = Logger(subsystem: "BookDock", category: "ReadingTimer")
     private let readerLog = Logger(subsystem: "BookDock", category: "Reader")
@@ -119,6 +154,11 @@ struct ReadingScreen: View {
     private enum Panel: String, Identifiable {
         case contents, appearance, trialEditor, notes, data, autoReading, speech, ai
         var id: String { rawValue }
+    }
+
+    private struct EndReviewEditorPresentation: Identifiable {
+        let id = UUID()
+        let mode: BookReviewEditorSheet.Mode
     }
 
     private struct IdeaListPresentation: Identifiable {
@@ -201,8 +241,12 @@ struct ReadingScreen: View {
     var annotationCommands: AnnotationCommands { AnnotationCommands(content: publication.content, remote: remoteStore) }
     private var bookmarkActive: Bool { controls.ready && controls.bookmarkState?.id != nil }
 
+    private var nearBookEnd: Bool {
+        controls.atBookEnd || controls.inLastSection
+    }
+
     var completionSummary: ReadingCompletionSummary? {
-        guard controls.atBookEnd else { return nil }
+        guard nearBookEnd else { return nil }
         let totals = ReaderTime.dailyTotals(records.sessions)
         return ReadingCompletionSummary(
             status: records.status,
@@ -228,6 +272,104 @@ struct ReadingScreen: View {
 
     private var globalBackgroundCacheKey: String {
         "bookdock.reader.lastGlobalBg.\(effectiveSystemDark ? "dark" : "light")"
+    }
+
+    private var endOfBookStateKey: String {
+        let reviewTag: String
+        if isRemote {
+            let own = completionReviewContext?.own
+            reviewTag = "\(completionReviewContext?.composer.bookVersionId ?? ""):\(own?.id ?? ""):\(own?.updatedAt ?? 0)"
+        } else {
+            reviewTag = "device:\(completionDeviceReview?.updatedAt ?? 0):\(completionDeviceReview?.ratingHalves ?? -1)"
+        }
+        return [
+            controls.ready ? "ready" : "loading",
+            nearBookEnd ? "end" : "body",
+            records.status.rawValue,
+            String(records.sessions.count),
+            String(records.marks.count),
+            String(completionLedger?.totalSeconds ?? -1),
+            String(completionLedger?.readingDays ?? -1),
+            String(completionFinishedBooksCount ?? -1),
+            reviewTag,
+            busy ? "busy" : "idle",
+        ].joined(separator: "-")
+    }
+
+    private func formatEndOfBookDate(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let parts = raw.split(separator: "-")
+        if parts.count == 3, let month = Int(parts[1]), let day = Int(parts[2]), month >= 1, day >= 1 {
+            let template = bookDockText("%lld月%lld日")
+            return String(format: template, month, day)
+        }
+        return raw
+    }
+
+    private func syncEndOfBookState() {
+        guard controls.ready else { return }
+        let summary = completionSummary
+        let total = max(0, summary?.durationSeconds ?? 0)
+        let hours = total / 3_600
+        let rawMinutes = (total % 3_600) / 60
+        let effectiveMinutes = hours > 0 ? rawMinutes : (total > 0 ? max(1, rawMinutes) : 0)
+        let isFinished = summary?.status == .finished
+        let finishedCount = completionFinishedBooksCount ?? 0
+        let finishedRank = max(1, finishedCount + (isFinished ? 0 : 1))
+        let rankUnit = bookDockText("本")
+        let isChinese = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") ?? true
+        let finishedRankText = isChinese ? "\(finishedRank) \(rankUnit)" : "\(finishedRank)"
+
+        let canReview: Bool
+        let reviewRating: Double?
+        let reviewTitle: String?
+        let hasOwnReview: Bool
+        if isRemote {
+            canReview = completionReviewContext?.composer.bookVersionId != nil
+            let own = completionReviewContext?.own
+            hasOwnReview = own != nil
+            reviewRating = own?.rating
+            let trimmedTitle = own?.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+            reviewTitle = trimmedTitle?.isEmpty == false ? trimmedTitle : nil
+        } else {
+            canReview = true
+            hasOwnReview = completionDeviceReview != nil
+            reviewRating = completionDeviceReview?.rating
+            let trimmedTitle = completionDeviceReview?.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            reviewTitle = trimmedTitle?.isEmpty == false ? trimmedTitle : nil
+        }
+
+        let startedFormatted = formatEndOfBookDate(summary?.firstReadingDate)
+        controls.command("setEndOfBookState", ReaderEndOfBookState(
+            title: publication.title,
+            finished: isFinished,
+            finishedTitle: bookDockText("已读完"),
+            endTitle: bookDockText("全书完"),
+            achievementLabel: bookDockText("阅读成就"),
+            finishedRankPrefix: bookDockText("读完的第"),
+            finishedRankText: finishedRankText,
+            durationLabel: bookDockText("累计时长"),
+            daysLabel: bookDockText("阅读天数"),
+            notesLabel: bookDockText("想法笔记"),
+            hoursUnit: bookDockText("小时"),
+            minutesUnit: bookDockText("分钟"),
+            daysUnit: bookDockText("天"),
+            notesUnit: bookDockText("条"),
+            finishLabel: bookDockText("标记为已读完"),
+            busyLabel: bookDockText("正在标记…"),
+            closeLabel: bookDockText("返回书库"),
+            durationHours: hours,
+            durationMinutes: effectiveMinutes,
+            readingDays: summary?.readingDays ?? 0,
+            annotationCount: summary?.annotationCount ?? records.marks.count,
+            statsPending: isRemote && completionLedger == nil,
+            startedText: startedFormatted.map { bookDockText("%@ 开始阅读").replacingOccurrences(of: "%@", with: $0) },
+            canReview: canReview,
+            reviewRating: reviewRating,
+            reviewTitle: reviewTitle,
+            reviewLabel: hasOwnReview ? bookDockText("我的书评") : bookDockText("写书评"),
+            busy: busy
+        ))
     }
 
     private var fallbackBackgroundColor: Color {
@@ -277,6 +419,22 @@ struct ReadingScreen: View {
                         controls.speech.stop()
                         controls.pauseMediaOverlay()
                         mediaPlayback = MediaPlayback(player: AVPlayer(playerItem: item))
+                    },
+                    onEndOfBookAction: { action in
+                        switch action {
+                        case "finish": finishReading()
+                        case "close": close()
+                        case "notes":
+                            chromeVisible = false
+                            panel = .notes
+                        case "stats":
+                            chromeVisible = false
+                            panel = .data
+                        case "review":
+                            chromeVisible = false
+                            openEndReviewEditor()
+                        default: break
+                        }
                     },
                     active: scenePhase == .active,
                     replacementRules: replacementRules,
@@ -420,8 +578,10 @@ struct ReadingScreen: View {
                     onShare: {
                         shareDraft = ShareDraft(source: ReaderShareSource(
                             title: publication.title,
+                            author: publication.author,
                             chapter: selection.chapter,
-                            excerpt: selection.text ?? ""
+                            excerpt: selection.text ?? "",
+                            identity: shareAuthor
                         ))
                         controls.clearSelection()
                     }
@@ -473,9 +633,12 @@ struct ReadingScreen: View {
                 onShare: { mark in
                     queuedPopoverAction = .share(ShareDraft(source: ReaderShareSource(
                         title: publication.title,
+                        author: publication.author,
                         chapter: mark.chapter,
                         excerpt: mark.text,
-                        note: mark.note
+                        note: mark.note,
+                        identity: shareAuthor,
+                        createdAt: mark.createdAt
                     )))
                     controls.dismissIdeaPopover()
                 },
@@ -559,18 +722,6 @@ struct ReadingScreen: View {
                 }
             }
 
-            if let summary = completionSummary, !dismissedEndOfBook {
-                ReaderEndOfBookOverlay(
-                    bookTitle: publication.title,
-                    summary: summary,
-                    busy: busy,
-                    onMarkFinished: finishReading,
-                    onReturnToBook: { dismissedEndOfBook = true },
-                    onCloseBook: close
-                )
-                .transition(.opacity)
-            }
-
             if trial != nil {
                 VStack {
                     Spacer()
@@ -626,8 +777,9 @@ struct ReadingScreen: View {
         .animation(.snappy(duration: 0.2), value: controls.selection != nil)
         .statusBarHidden(!chromeVisible && controls.ready)
         .task { await load() }
-        .task(id: controls.atBookEnd) { await loadCompletionLedger() }
+        .task(id: nearBookEnd) { await loadCompletionContext() }
         .task(id: records.sessions.count) { await loadReadingWordsPerMinute() }
+        .task(id: endOfBookStateKey) { syncEndOfBookState() }
         .onAppear {
             readerVisible = true
             controls.command("setPrefetchActive", scenePhase == .active)
@@ -811,11 +963,6 @@ struct ReadingScreen: View {
         .onChange(of: searchHighlightsVisible) { _, visible in
             controls.command("setSearchHighlightsVisible", visible)
         }
-        .onChange(of: controls.atBookEnd) { _, atEnd in
-            if atEnd {
-                dismissedEndOfBook = false
-            }
-        }
         .onChange(of: reduceMotion) { _, value in
             appearance.reduceMotion = value
         }
@@ -964,12 +1111,22 @@ struct ReadingScreen: View {
                         draft = MarkDraft(anchor: nil, existing: item.mark, text: item.mark.note ?? "")
                     } : nil,
                     onShareIdea: {
+                        let identity = item.own
+                            ? shareAuthor
+                            : ShareAuthorIdentity.current(
+                                displayName: item.authorName ?? "",
+                                avatarKey: item.authorAvatarKey,
+                                localAvatarImage: nil
+                            )
                         viewingIdea = nil
                         shareDraft = ShareDraft(source: ReaderShareSource(
                             title: publication.title,
+                            author: publication.author,
                             chapter: item.mark.chapter,
                             excerpt: item.mark.text,
-                            note: item.mark.note
+                            note: item.mark.note,
+                            identity: identity,
+                            createdAt: item.mark.createdAt
                         ))
                     },
                     onDeleteIdea: item.own ? {
@@ -1079,6 +1236,11 @@ struct ReadingScreen: View {
                         finishAfterSavingTime = false
                     }
                 )
+            }
+        }
+        .sheet(item: $endReviewEditor) { item in
+            BookReviewEditorSheet(mode: item.mode) {
+                await loadCompletionContext(force: true)
             }
         }
         .alert(bookDockText("无法读取此章节，请重试。"), isPresented: $navigationFailed) {
@@ -1209,7 +1371,13 @@ struct ReadingScreen: View {
             },
             onDeleteMark: requestDelete,
             onShareMark: { mark in
-                queuedShareDraft = ShareDraft(source: ReaderShareSource(title: publication.title, mark: mark))
+                guard mark.type != .bookmark else { return }
+                queuedShareDraft = ShareDraft(source: ReaderShareSource(
+                    title: publication.title,
+                    author: publication.author,
+                    mark: mark,
+                    identity: shareAuthor
+                ))
                 panel = nil
             }
         )
@@ -2385,6 +2553,7 @@ struct ReadingScreen: View {
                     rect: hit.rect,
                     own: false,
                     authorName: friendIdea.author.name,
+                    authorAvatarKey: friendIdea.author.avatarKey,
                     likeCount: friendIdea.likeCount,
                     commentCount: friendIdea.commentCount,
                     isShared: true,
@@ -3083,7 +3252,7 @@ struct ReadingScreen: View {
     }
 
     func finishReading() {
-        guard controls.atBookEnd, !busy else { return }
+        guard nearBookEnd, !busy else { return }
         controls.stopAutoReading()
         if timerStart != nil { stopTimer() }
         if pendingTime != nil {
@@ -3094,26 +3263,78 @@ struct ReadingScreen: View {
         run { try await markReadingFinished() }
     }
 
+    private func openEndReviewEditor() {
+        if isRemote {
+            guard let server,
+                  let context = completionReviewContext,
+                  let versionID = context.composer.bookVersionId else { return }
+            endReviewEditor = EndReviewEditorPresentation(
+                mode: .server(bookVersionID: versionID, composer: context.composer, existing: context.own, server: server)
+            )
+            return
+        }
+        let existing = (try? deviceRecords.review()) ?? completionDeviceReview
+        endReviewEditor = EndReviewEditorPresentation(
+            mode: .device(content: publication.content, existing: existing)
+        )
+    }
+
     private func markReadingFinished() async throws {
         guard settleAutomatic() else { throw CocoaError(.fileWriteUnknown) }
         if isRemote {
             guard let remoteStore else { throw ServerError.status(401) }
             try await remoteStore.finishReading(publication.content, using: connection())
             try loadRemoteSnapshot()
-            await loadCompletionLedger()
+            await loadCompletionContext(force: true)
         } else {
             records = try deviceRecords.apply(.status(.finished))
+            await loadCompletionContext(force: true)
         }
     }
 
-    private func loadCompletionLedger() async {
-        guard controls.atBookEnd, let server = try? connection() else { return }
+    private func loadCompletionContext(force: Bool = false) async {
+        guard nearBookEnd else { return }
         let request = UUID()
         completionRequest = request
-        if let ledger = try? await server.readingCompletionLedger(for: publication.content),
-           controls.atBookEnd, completionRequest == request, !Task.isCancelled {
-            completionLedger = ledger
+
+        if !isRemote {
+            let review = try? deviceRecords.review()
+            let finishedCount: Int = {
+                guard let books = try? DeviceBook.list(includeRemoved: true) else {
+                    return records.status == .finished ? 1 : 0
+                }
+                var count = 0
+                for book in books where book.removeReadingData != true {
+                    if let rec = try? DeviceReadingRecords(content: book.content).load(), rec.status == .finished {
+                        count += 1
+                    }
+                }
+                return count
+            }()
+            guard nearBookEnd, completionRequest == request, !Task.isCancelled else { return }
+            completionDeviceReview = review
+            completionFinishedBooksCount = finishedCount
+            return
         }
+
+        guard let server = try? connection() else { return }
+        let versionID: String? = {
+            if case let .server(_, _, id, _) = publication.content { return id }
+            return nil
+        }()
+        let today = ReaderTime.dateString(Int(Date.now.timeIntervalSince1970 * 1000), in: .current)
+        async let ledgerTask: BookDockServer.ReadingBookOverview.Ledger? = try? server.readingCompletionLedger(for: publication.content)
+        async let summaryTask: BookDockServer.ReadingSummary? = try? server.readingSummary(today: today)
+        async let reviewTask: InstanceReviewContext? = {
+            guard let versionID else { return nil }
+            return try? await server.cachedReviewContext(bookVersionID: versionID, force: force)
+        }()
+
+        let (ledger, summary, review) = await (ledgerTask, summaryTask, reviewTask)
+        guard nearBookEnd, completionRequest == request, !Task.isCancelled else { return }
+        if let ledger { completionLedger = ledger }
+        if let finished = summary?.scope?.finishedBooks { completionFinishedBooksCount = finished }
+        if let review { completionReviewContext = review }
     }
 
     private func loadReadingWordsPerMinute() async {

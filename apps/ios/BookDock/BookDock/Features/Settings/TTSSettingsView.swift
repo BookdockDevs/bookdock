@@ -147,7 +147,7 @@ struct TTSSettingsView: View {
         }
         .listStyle(.insetGrouped)
         .environment(\.editMode, $editMode)
-        .navigationTitle(bookDockText("朗读服务"))
+        .navigationTitle(bookDockText("朗读"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -210,9 +210,10 @@ struct TTSSettingsView: View {
                 }
             )
         }
-        .alert(
+        .confirmationDialog(
             bookDockText("删除朗读服务？"),
             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+            titleVisibility: .visible,
             presenting: pendingDelete
         ) { target in
             Button(bookDockText("删除"), role: .destructive) {
@@ -241,15 +242,16 @@ struct TTSSettingsView: View {
         } message: {
             Text(statusMessage ?? "")
         }
-        .tint(.primary)
     }
 
     @ViewBuilder
     private var servicesSection: some View {
         Section {
             if isLoggedIn && !hasCloudSnapshot && cloudLoadError == nil {
-                ProgressView()
-                    .frame(maxWidth: .infinity, alignment: .center)
+                DelayedLoadingView(active: true) {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
             } else {
                 if isLoggedIn {
                     ForEach(resolvedServerServices) { service in

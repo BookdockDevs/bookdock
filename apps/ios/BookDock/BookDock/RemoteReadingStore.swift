@@ -26,6 +26,15 @@ final class RemoteReadingStore: ObservableObject {
             if case .automaticTime = self { return true }
             return false
         }
+
+        var isUserAuthoredNote: Bool {
+            switch self {
+            case .create(let mark), .edit(let mark):
+                return mark.type == .note || !(mark.note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            default:
+                return false
+            }
+        }
     }
 
     struct Operation: Codable, Identifiable {
@@ -94,6 +103,7 @@ final class RemoteReadingStore: ObservableObject {
     let account: ServerAccount
     @Published private(set) var changeCount = 0
     private(set) var automaticReceiptCount = 0
+    var onUserNotesRejected: ((Int) -> Void)?
     private var flushing = false
     private var active = true
     private var writeVersion: UInt64 = 0
@@ -247,7 +257,7 @@ final class RemoteReadingStore: ObservableObject {
            local.observedRevision == nil || local.observedRevision == cached.revision,
            let content = try? server.readingContent(for: saved, accountID: account.id),
            let manifest = server.cachedPublicationManifest(cached.manifest, content: content) {
-            return ReadingPublication(title: saved.title, content: content, readStatus: saved.readStatus, format: saved.format,
+            return ReadingPublication(title: saved.title, author: saved.displayAuthor, content: content, readStatus: saved.readStatus, format: saved.format,
                 coverKey: saved.coverKey, manifest: manifest, cacheGeneration: generation, refreshOpeningProgress: true,
                 revalidateOpeningAccess: true, replacements: ReadingRules.cachedReplacements(for: content, server: server),
                 ideaLibraryID: saved.ideaLibraryID ?? book.ideaLibraryID, ideaListingID: saved.ideaListingID ?? book.ideaListingID)
@@ -275,7 +285,7 @@ final class RemoteReadingStore: ObservableObject {
             }
             if download == nil, cached?.revision == content.revisionID, let cached,
                let manifest = server.cachedPublicationManifest(cached.manifest, content: content) {
-                return ReadingPublication(title: detail.title, content: content, readStatus: detail.readStatus, format: detail.format,
+                return ReadingPublication(title: detail.title, author: detail.displayAuthor, content: content, readStatus: detail.readStatus, format: detail.format,
                     coverKey: detail.coverKey, manifest: manifest, cacheGeneration: generation, refreshOpeningProgress: opening == nil,
                     replacements: ReadingRules.cachedReplacements(for: content, server: server),
                     ideaLibraryID: detail.ideaLibraryID ?? book.ideaLibraryID, ideaListingID: detail.ideaListingID ?? book.ideaListingID)
@@ -283,7 +293,7 @@ final class RemoteReadingStore: ObservableObject {
             async let progress: Void = refreshLegacyProgressIfNeeded(opening, content: content, server: server, status: detail.readStatus ?? .reading)
             var publication: ReadingPublication
             if let manifest = opening?.manifest {
-                publication = ReadingPublication(title: detail.title, content: content, readStatus: detail.readStatus,
+                publication = ReadingPublication(title: detail.title, author: detail.displayAuthor, content: content, readStatus: detail.readStatus,
                     format: detail.format, coverKey: detail.coverKey, manifest: manifest,
                     ideaLibraryID: detail.ideaLibraryID ?? book.ideaLibraryID, ideaListingID: detail.ideaListingID ?? book.ideaListingID)
             } else if opening?.useFile == true {
@@ -675,6 +685,12 @@ final class RemoteReadingStore: ObservableObject {
         guard !pendingBooks.isEmpty else { return }
         let policy = try FailurePolicy.load()
         let syncVersion = try await server.requireReadingSync()
+        var newlyRejectedUserNotes = 0
+        defer {
+            if newlyRejectedUserNotes > 0 && active {
+                onUserNotesRejected?(newlyRejectedUserNotes)
+            }
+        }
         for stored in pendingBooks {
             try require(server)
             let bookID = stored.bookID
@@ -685,7 +701,10 @@ final class RemoteReadingStore: ObservableObject {
                 try await removeDownload(bookID)
                 server.discardPublicationEntries()
                 var book = try state(bookID)
-                for i in book.operations.indices where book.operations[i].rejection == nil { book.operations[i].rejection = .permission }
+                for i in book.operations.indices where book.operations[i].rejection == nil {
+                    if book.operations[i].change.isUserAuthoredNote { newlyRejectedUserNotes += 1 }
+                    book.operations[i].rejection = .permission
+                }
                 try save(book)
                 continue
             }
@@ -693,6 +712,7 @@ final class RemoteReadingStore: ObservableObject {
             guard let revision = detail.revisionId else { continue }
             for i in book.operations.indices where book.operations[i].rejection == nil &&
                 book.operations[i].revision != revision && !book.operations[i].change.isAutomaticTime {
+                if book.operations[i].change.isUserAuthoredNote { newlyRejectedUserNotes += 1 }
                 book.operations[i].rejection = .revisionChanged
             }
             try save(book)
@@ -715,16 +735,22 @@ final class RemoteReadingStore: ObservableObject {
                     guard let reason = policy.rejection(error) else { throw error }
                     var rejected = try state(bookID)
                     guard let index = rejected.operations.firstIndex(where: { $0.id == operation.id }) else { continue }
+                    if rejected.operations[index].rejection == nil && rejected.operations[index].change.isUserAuthoredNote {
+                        newlyRejectedUserNotes += 1
+                    }
                     rejected.operations[index].rejection = reason
                     for other in rejected.operations.indices where rejected.operations[other].revision == revision &&
                         rejected.operations[other].rejection == nil {
                         if reason == .revisionChanged {
+                            if rejected.operations[other].change.isUserAuthoredNote { newlyRejectedUserNotes += 1 }
                             rejected.operations[other].rejection = reason
                         } else if reason == .progressConflict, case .progress = rejected.operations[other].change {
                             rejected.operations[other].rejection = reason
                         } else if case let .create(mark) = operation.change {
                             switch rejected.operations[other].change {
-                            case .edit(let value) where value.id == mark.id: rejected.operations[other].rejection = reason
+                            case .edit(let value) where value.id == mark.id:
+                                if rejected.operations[other].change.isUserAuthoredNote { newlyRejectedUserNotes += 1 }
+                                rejected.operations[other].rejection = reason
                             case .delete(let id) where id == mark.id: rejected.operations[other].rejection = reason
                             default: break
                             }
@@ -907,7 +933,7 @@ final class RemoteReadingStore: ObservableObject {
         guard let revision = download.book.revisionId else { return nil }
         let url = fileURL(download.file)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return ReadingPublication(title: download.book.title, input: url,
+        return ReadingPublication(title: download.book.title, author: download.book.displayAuthor, input: url,
             content: .server(instance: account.instance, accountID: account.id, bookVersionID: download.book.id, revisionID: revision),
             readStatus: download.book.readStatus, usingDownload: offline, format: download.book.format, coverKey: download.book.coverKey,
             ideaLibraryID: download.book.ideaLibraryID, ideaListingID: download.book.ideaListingID)

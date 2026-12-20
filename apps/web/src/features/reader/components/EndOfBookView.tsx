@@ -18,17 +18,19 @@ interface EndOfBookViewProps {
   guestReadOnly?: boolean
   onMarkFinished: () => void
   isMarkingFinished?: boolean
+  onOpenNotes?: () => void
+  onOpenStats?: () => void
 }
 
 const STAR_PATH = 'M12 2.5l2.95 5.98 6.6.96-4.78 4.66 1.13 6.58L12 17.57l-5.9 3.11 1.13-6.58L2.45 9.44l6.6-.96L12 2.5z'
 
-function StarRatingDisplay({ value, size = 15 }: { value: number; size?: number }) {
+function StarRatingDisplay({ value, size = 15, ariaLabel }: { value: number; size?: number; ariaLabel: string }) {
   const steps = [1, 2, 3, 4, 5]
   return (
     <span
       className="bookdock-eob-stars"
       role="img"
-      aria-label={`${value.toFixed(1)} 星`}
+      aria-label={ariaLabel}
     >
       {steps.map((whole) => {
         const fill = Math.min(Math.max(value - (whole - 1), 0), 1)
@@ -62,14 +64,19 @@ function StarRatingDisplay({ value, size = 15 }: { value: number; size?: number 
   )
 }
 
-function formatDate(dateStr: string | null | undefined): string | null {
+function formatDate(
+  dateStr: string | null | undefined,
+  format: (month: number, day: number) => string,
+): string | null {
   if (!dateStr) return null
   try {
     const parts = dateStr.split('-')
     if (parts.length === 3) {
       const month = Number(parts[1])
       const day = Number(parts[2])
-      return `${month}月${day}日`
+      if (Number.isFinite(month) && Number.isFinite(day) && month >= 1 && day >= 1) {
+        return format(month, day)
+      }
     }
     return dateStr
   } catch {
@@ -84,6 +91,8 @@ export default function EndOfBookView({
   guestReadOnly = false,
   onMarkFinished,
   isMarkingFinished = false,
+  onOpenNotes,
+  onOpenStats,
 }: EndOfBookViewProps) {
   const local = useLocalReader()
   const _ = useTranslation()
@@ -92,6 +101,7 @@ export default function EndOfBookView({
 
   const ledgerQuery = useReadingLedger(bookId, { enabled: !guestReadOnly })
   const ledger = guestReadOnly ? undefined : ledgerQuery.data?.data
+  const statsPending = !guestReadOnly && ledgerQuery.isLoading && !ledger
 
   const summaryQuery = useReadingSummary(undefined, undefined, undefined, { enabled: !guestReadOnly })
   const finishedBooksCount = guestReadOnly ? 0 : summaryQuery.data?.data?.scope?.finishedBooks ?? 0
@@ -121,13 +131,20 @@ export default function EndOfBookView({
     onMarkFinished()
   }
 
-  const startDateFormatted = formatDate(ledger?.earliestDate)
+  const startDateFormatted = formatDate(ledger?.earliestDate, (month, day) =>
+    _('reader.endOfBookDateFormat', { month, day }),
+  )
 
   // Duration components with split number and unit
   const totalSeconds = ledger?.totalSeconds ?? 0
   const durationHours = Math.floor(totalSeconds / 3600)
   const durationMinutes = Math.floor((totalSeconds % 3600) / 60)
   const effectiveMinutes = durationHours > 0 ? durationMinutes : (totalSeconds > 0 ? Math.max(1, durationMinutes) : 0)
+  const readingDays = ledger?.readingDays ?? 0
+  const rankUnit = _('reader.endOfBookFinishedRankUnit')
+  const notesUnit = _('reader.endOfBookNotesUnit')
+  const canOpenStats = !guestReadOnly && Boolean(onOpenStats)
+  const canOpenNotes = !guestReadOnly && Boolean(onOpenNotes)
 
   return (
     <div
@@ -136,6 +153,7 @@ export default function EndOfBookView({
       onClick={(e) => e.stopPropagation()}
       className="bookdock-end-of-book"
     >
+      <div className="bookdock-eob-divider" aria-hidden="true" />
       <h2 className="bookdock-eob-title">
         {isFinished ? _('reader.endOfBookFinishedTitle') : _('reader.endOfBookTitle')}
       </h2>
@@ -146,11 +164,13 @@ export default function EndOfBookView({
       )}
 
       {/* Finished State Hero Badge (only shown when marked finished) */}
-      {isFinished && (
+      {isFinished && !guestReadOnly && (
         <div className="bookdock-eob-badge-wrap">
           <div className="bookdock-eob-circle bookdock-eob-circle-finished">
-            <span className="bookdock-eob-circle-sub">读完的第</span>
-            <span className="bookdock-eob-circle-main">{finishedRank} 本</span>
+            <span className="bookdock-eob-circle-sub">{_('reader.endOfBookFinishedRankPrefix')}</span>
+            <span className="bookdock-eob-circle-main">
+              {rankUnit ? `${finishedRank} ${rankUnit}` : String(finishedRank)}
+            </span>
           </div>
           <span className="bookdock-eob-badge-label">
             {_('reader.endOfBookFinishedBadge')}
@@ -165,46 +185,69 @@ export default function EndOfBookView({
       >
         <div className="bookdock-eob-grid-three">
           {/* Column 1: Duration */}
-          <div className="bookdock-eob-col">
+          <button
+            type="button"
+            disabled={!canOpenStats}
+            onClick={() => onOpenStats?.()}
+            className={`bookdock-eob-col ${canOpenStats ? 'bookdock-eob-col-interactive' : ''}`}
+          >
             <div className="bookdock-eob-label">{_('reader.endOfBookDuration')}</div>
             <div className="bookdock-eob-val">
-              {durationHours > 0 ? (
+              {statsPending ? (
+                <span className="bookdock-eob-num bookdock-eob-placeholder">—</span>
+              ) : durationHours > 0 ? (
                 <>
                   <span className="bookdock-eob-num">{durationHours}</span>
-                  <span className="bookdock-eob-unit">小时</span>
+                  <span className="bookdock-eob-unit">{_('reader.endOfBookHoursUnit')}</span>
                   {effectiveMinutes > 0 && (
                     <>
                       <span className="bookdock-eob-num" style={{ marginLeft: 3 }}>{effectiveMinutes}</span>
-                      <span className="bookdock-eob-unit">分钟</span>
+                      <span className="bookdock-eob-unit">{_('reader.endOfBookMinutesUnit')}</span>
                     </>
                   )}
                 </>
               ) : (
                 <>
                   <span className="bookdock-eob-num">{effectiveMinutes}</span>
-                  <span className="bookdock-eob-unit">分钟</span>
+                  <span className="bookdock-eob-unit">{_('reader.endOfBookMinutesUnit')}</span>
                 </>
               )}
             </div>
-          </div>
+          </button>
 
           {/* Column 2: Reading Days */}
-          <div className="bookdock-eob-col">
+          <button
+            type="button"
+            disabled={!canOpenStats}
+            onClick={() => onOpenStats?.()}
+            className={`bookdock-eob-col ${canOpenStats ? 'bookdock-eob-col-interactive' : ''}`}
+          >
             <div className="bookdock-eob-label">{_('reader.endOfBookDays')}</div>
             <div className="bookdock-eob-val">
-              <span className="bookdock-eob-num">{ledger?.readingDays ?? 1}</span>
-              <span className="bookdock-eob-unit">天</span>
+              {statsPending ? (
+                <span className="bookdock-eob-num bookdock-eob-placeholder">—</span>
+              ) : (
+                <>
+                  <span className="bookdock-eob-num">{readingDays}</span>
+                  <span className="bookdock-eob-unit">{_('reader.endOfBookDaysUnit')}</span>
+                </>
+              )}
             </div>
-          </div>
+          </button>
 
-          {/* Column 3: Total Notes (想法笔记) */}
-          <div className="bookdock-eob-col">
+          {/* Column 3: Total Notes */}
+          <button
+            type="button"
+            disabled={!canOpenNotes}
+            onClick={() => onOpenNotes?.()}
+            className={`bookdock-eob-col ${canOpenNotes ? 'bookdock-eob-col-interactive' : ''}`}
+          >
             <div className="bookdock-eob-label">{_('reader.endOfBookNotes')}</div>
             <div className="bookdock-eob-val">
               <span className="bookdock-eob-num">{annotationsCount}</span>
-              <span className="bookdock-eob-unit">条</span>
+              {notesUnit && <span className="bookdock-eob-unit">{notesUnit}</span>}
             </div>
-          </div>
+          </button>
         </div>
 
         {startDateFormatted && (
@@ -248,7 +291,11 @@ export default function EndOfBookView({
                 <div className="bookdock-eob-review-meta">
                   {ownReview?.rating && (
                     <div className="bookdock-eob-stars-row">
-                      <StarRatingDisplay value={ownReview.rating} size={15} />
+                      <StarRatingDisplay
+                        value={ownReview.rating}
+                        size={15}
+                        ariaLabel={_('reader.endOfBookRatingAria', { value: ownReview.rating.toFixed(1) })}
+                      />
                       <span className="bookdock-eob-rating-num">{ownReview.rating.toFixed(1)}</span>
                     </div>
                   )}

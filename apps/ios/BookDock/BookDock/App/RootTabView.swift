@@ -85,7 +85,8 @@ struct RootTabView: View {
                 model.closeReader()
             }) {
                 if let book = model.publication {
-                    ReadingScreen(publication: book, server: model.server, remoteStore: model.remoteStore, systemColorScheme: effectiveColorScheme,
+                    ReadingScreen(publication: book, server: model.server, remoteStore: model.remoteStore,
+                                  shareAuthor: model.shareAuthorIdentity, systemColorScheme: effectiveColorScheme,
                                   automaticTimingEnabled: model.appPreferences.automaticReadingTimer,
                                   initiallyShowingLoadingIndicator: showOpeningIndicator) {
                         model.dismissReader()

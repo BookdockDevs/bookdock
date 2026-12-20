@@ -120,12 +120,12 @@ struct NotificationsView: View {
                 }
             } else if resolvedLoaded && resolvedEntries.isEmpty && errorMessage == nil {
                 ContentUnavailableView(
-                    unreadOnly ? bookDockText("暂无未读通知") : bookDockText("暂无消息通知"),
+                    unreadOnly ? bookDockText("暂无未读通知") : bookDockText("暂无通知"),
                     systemImage: unreadOnly ? "tray" : "bell.slash"
                 )
             }
         }
-        .navigationTitle(unreadOnly ? bookDockText("未读通知") : bookDockText("消息通知"))
+        .navigationTitle(unreadOnly ? bookDockText("未读通知") : bookDockText("通知"))
         .navigationBarTitleDisplayMode(.inline)
         .tint(.primary)
         .toolbar {

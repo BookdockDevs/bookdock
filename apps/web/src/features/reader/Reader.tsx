@@ -2557,6 +2557,18 @@ export default function Reader() {
                 guestReadOnly={isGuest}
                 onMarkFinished={handleMarkFinished}
                 isMarkingFinished={updateBookMutation.isPending}
+                onOpenNotes={isGuest ? undefined : () => {
+                  const state = useReaderState.getState()
+                  state.setActiveNavTab('notes')
+                  useUiStore.getState().setNavTabRemembered('notes')
+                  state.setSidebarOpen(true)
+                }}
+                onOpenStats={isGuest ? undefined : () => {
+                  const state = useReaderState.getState()
+                  state.setActiveNavTab('stats')
+                  useUiStore.getState().setNavTabRemembered('stats')
+                  state.setSidebarOpen(true)
+                }}
               />,
               endOfBookMount
             )}

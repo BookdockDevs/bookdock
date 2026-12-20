@@ -681,12 +681,15 @@ struct BookArchiveView: View {
                 }
             },
             onShareMark: { mark in
-                let bookmark = mark.type == .bookmark ? mark.bookmarkText : nil
+                guard mark.type != .bookmark else { return }
                 shareDraft = ShareArchiveDraft(source: ReaderShareSource(
                     title: entry.title,
+                    author: entry.author,
                     chapter: mark.chapter,
-                    excerpt: bookmark?.excerpt ?? mark.text,
-                    note: mark.type == .note ? mark.note : nil
+                    excerpt: mark.text,
+                    note: mark.type == .note ? mark.note : nil,
+                    identity: model.shareAuthorIdentity,
+                    createdAt: mark.createdAt
                 ))
             },
             onCopyText: { payload in

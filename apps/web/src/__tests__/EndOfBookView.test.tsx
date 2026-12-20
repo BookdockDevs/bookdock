@@ -142,4 +142,25 @@ describe('EndOfBookView', () => {
     fireEvent.click(screen.getByText('Save Record'))
     expect(useManualTimerStore.getState().sessions['book-1']).toBeUndefined()
   })
+
+  it('opens notes and stats panels from interactive end-of-book metrics', () => {
+    const onOpenNotes = vi.fn()
+    const onOpenStats = vi.fn()
+
+    render(
+      <EndOfBookView
+        bookId="book-1"
+        readStatus="reading"
+        onMarkFinished={vi.fn()}
+        onOpenNotes={onOpenNotes}
+        onOpenStats={onOpenStats}
+      />
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /累计时长/ }))
+    fireEvent.click(screen.getByRole('button', { name: /阅读天数/ }))
+    fireEvent.click(screen.getByRole('button', { name: /想法笔记/ }))
+    expect(onOpenStats).toHaveBeenCalledTimes(2)
+    expect(onOpenNotes).toHaveBeenCalledTimes(1)
+  })
 })

@@ -162,6 +162,7 @@ final class ReaderControls: ObservableObject {
     @Published var currentChapterHref: String?
     fileprivate var searchMatchIDs: Set<String> = []
     @Published fileprivate(set) var atBookEnd = false
+    @Published fileprivate(set) var inLastSection = false
     @Published fileprivate(set) var canGoBack = false
     @Published fileprivate(set) var canGoForward = false
     @Published fileprivate(set) var footnoteOpen = false
@@ -214,6 +215,7 @@ final class ReaderControls: ObservableObject {
         sectionLoading = false
         bookmarkState = nil
         atBookEnd = false
+        inLastSection = false
         canGoBack = false
         canGoForward = false
         footnoteOpen = false
@@ -659,6 +661,7 @@ struct PublicationReader: UIViewRepresentable {
     var onNavigationFailure: (() -> Void)? = nil
     var onInlineMediaFailure: (() -> Void)? = nil
     var onPlayMedia: ((AVPlayerItem) -> Void)? = nil
+    var onEndOfBookAction: ((String) -> Void)? = nil
     var active = true
     var replacementRules: [ReaderReplacementRule]? = nil
     var readingWordsPerMinute: Double? = nil
@@ -1341,6 +1344,7 @@ struct PublicationReader: UIViewRepresentable {
                         reader.controls.view?.tintColor = tint
                     }
                     reader.controls.atBookEnd = body["atBookEnd"] as? Bool == true
+                    reader.controls.inLastSection = body["inLastSection"] as? Bool == true
                     reader.controls.conversionPosition = nil
                     reader.controls.searchHistory = UserDefaults.standard.stringArray(forKey: reader.publication.searchHistoryKey) ?? []
                     reader.controls.ready = true
@@ -1360,6 +1364,7 @@ struct PublicationReader: UIViewRepresentable {
                     reader.controls.currentChapterHref = body["chapterHref"] as? String
                     reader.controls.position = anchor
                     reader.controls.atBookEnd = body["atBookEnd"] as? Bool == true
+                    reader.controls.inLastSection = body["inLastSection"] as? Bool == true
                     let activity = (body["activity"] as? String).flatMap(AutomaticReadingTimer.Activity.init(rawValue:)) ?? .passive
                     reader.controls.readingActivity.send((anchor, activity))
                     UserDefaults.standard.set(position, forKey: reader.publication.positionKey)
@@ -1513,6 +1518,11 @@ struct PublicationReader: UIViewRepresentable {
                 case "navigation-history":
                     reader.controls.canGoBack = body["canGoBack"] as? Bool == true
                     reader.controls.canGoForward = body["canGoForward"] as? Bool == true
+                case "end-of-book-action":
+                    if let action = body["action"] as? String,
+                       ["finish", "close", "review", "notes", "stats"].contains(action) {
+                        reader.onEndOfBookAction?(action)
+                    }
                 case "tap":
                     if let raw = body["zone"] as? String, let zone = TapZone(rawValue: raw) {
                         reader.onTapZone?(zone)

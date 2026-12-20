@@ -24,6 +24,12 @@ nonisolated struct DeviceBook: Codable, Identifiable {
     var contentRevision: String? = nil
 
     var directory: URL { Self.directory(for: id) }
+    var displayAuthor: String? {
+        let list = (authors ?? editedMetadata?.authors ?? fileMetadata?.authors ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return list.isEmpty ? nil : list.joined(separator: " / ")
+    }
     static func directory(for id: UUID) -> URL { library.appendingPathComponent(id.uuidString, isDirectory: true) }
     var content: ReadingContent { .device(bookID: id, revisionID: contentRevision ?? "initial") }
     var activePublicationDirectory: URL {
@@ -109,6 +115,7 @@ nonisolated struct ReadingPublication: Identifiable {
     static let maxFileSize = BookDockShareInbox.maxBytes
     let id = UUID()
     let title: String
+    var author: String? = nil
     var input: URL? = nil
     let content: ReadingContent
     var positionKey: String { content.positionKey }
@@ -170,7 +177,7 @@ nonisolated struct DevicePublicationImport {
     var wordCountOnly = false
 
     func validationPublication(normalizeTitle: Bool) -> ReadingPublication {
-        ReadingPublication(title: book.title, input: input, content: book.content,
+        ReadingPublication(title: book.title, author: book.displayAuthor, input: input, content: book.content,
                            conversion: book.format == "txt" ? book : nil, normalizeTitle: normalizeTitle, format: book.format,
                            tocRule: tocRule, conversionOnly: conversionOnly, wordCountOnly: wordCountOnly)
     }
@@ -225,7 +232,7 @@ nonisolated struct DevicePublicationImport {
         prepared.fileMetadata = metadata
         try JSONEncoder().encode(prepared).write(to: directory.appendingPathComponent("book.json"), options: .atomic)
         try FileManager.default.moveItem(at: directory, to: prepared.directory)
-        return ReadingPublication(title: prepared.title, input: prepared.directory.appendingPathComponent("book.epub"), content: prepared.content, format: prepared.format)
+        return ReadingPublication(title: prepared.title, author: prepared.displayAuthor, input: prepared.directory.appendingPathComponent("book.epub"), content: prepared.content, format: prepared.format)
     }
 }
 

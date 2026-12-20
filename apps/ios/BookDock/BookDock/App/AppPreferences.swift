@@ -196,6 +196,7 @@ nonisolated func bookDockText(_ value: String.LocalizationValue) -> String {
 struct AppBuildInformation {
     let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+    let repositoryURL = URL(string: "https://github.com/BookdockDevs/bookdock")
     let feedbackURL = URL(string: "https://github.com/BookdockDevs/bookdock/issues")
     var licenses: [(name: String, url: URL)] {
         [

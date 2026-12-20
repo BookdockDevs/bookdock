@@ -8,6 +8,7 @@ import { isAppliedAnnotationDelete, readingSyncRejection } from '@bookdock/share
 
 import { ApiError, apiDelete, apiGet, apiPost, apiPut, apiUpload } from '@/api/client'
 import { retryReadingRecords } from '@/features/reader/lib/reading-record-queue'
+import { notify } from '@/lib/notifications'
 import { queryClient } from '@/lib/query-client'
 import { withReveal } from '@/lib/reveal-hidden'
 import { useAuthStore } from '@/stores/auth.store'
@@ -153,6 +154,16 @@ export function flushRemotePendingProgress(
   return started
 }
 
+function isUserAuthoredNoteOp(op: OfflineNoteOp): boolean {
+  if (op.type === 'create') {
+    return op.body.type === 'note' || Boolean(op.body.note?.trim())
+  }
+  if (op.type === 'update') {
+    return Boolean(op.body.note?.trim())
+  }
+  return false
+}
+
 export async function flushRemoteOfflineOutbox(
   accountId: string,
   targetBookId?: string,
@@ -164,6 +175,7 @@ export async function flushRemoteOfflineOutbox(
   if (inFlightFlushes.has(scopeKey)) return
   inFlightFlushes.add(scopeKey)
 
+  let rejectedUserNotes = 0
   try {
     void retryReadingRecords()
     const summary = await repository.getOutboxSummary(scopeKey)
@@ -259,6 +271,7 @@ export async function flushRemoteOfflineOutbox(
               }
               const reason = readingSyncRejection(status, error.code)
               if (reason) {
+                if (isUserAuthoredNoteOp(op)) rejectedUserNotes += 1
                 ops = await repository.finishNoteOp(scopeKey, bookId, op, reason)
                 continue
               }
@@ -276,6 +289,9 @@ export async function flushRemoteOfflineOutbox(
       }
     }
     await useRemoteCacheStore.getState().refreshPendingSync(accountId, repository)
+    if (rejectedUserNotes > 0 && useAuthStore.getState().user?.id === accountId) {
+      notify.warning({ key: 'reader.offlineNotesRejected', params: { count: rejectedUserNotes } })
+    }
   } finally {
     inFlightFlushes.delete(scopeKey)
   }

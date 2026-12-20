@@ -307,6 +307,13 @@ struct LibraryView: View {
             }
 
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if let activeLibrary = model.activeLibrary, !model.viewingRecentlyDeleted {
+                    NavigationLink {
+                        LibraryActivityView(model: model, library: activeLibrary)
+                    } label: {
+                        Label(bookDockText("书库动态"), systemImage: "newspaper")
+                    }
+                }
                 filterMenu
                     .disabled(model.visibleBooks.isEmpty && !model.hasActiveFilters)
                 if !model.viewingRecentlyDeleted {

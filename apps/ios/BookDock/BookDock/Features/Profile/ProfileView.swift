@@ -692,7 +692,12 @@ struct ProfileView: View {
             } else {
                 LazyVStack(spacing: 10) {
                     ForEach(resolvedActivities) { item in
-                        activityCard(item)
+                        ActivityCardView(
+                            item: item,
+                            scope: .personal,
+                            model: model,
+                            server: activeServer
+                        )
                             .onAppear {
                                 if item.id == resolvedActivities.last?.id,
                                    activityNextCursor != nil,
@@ -709,133 +714,6 @@ struct ProfileView: View {
                     }
                 }
             }
-        }
-    }
-
-    @ViewBuilder
-    private func activityCard(_ item: ActivityItem) -> some View {
-        switch item.payload {
-        case let .idea(target, content):
-            NavigationLink {
-                AnyView(DiscussionDetailView(
-                    target: .idea(id: target.ideaId, revisionID: target.revisionId),
-                    server: activeServer
-                ))
-            } label: {
-                VStack(alignment: .leading, spacing: 8) {
-                    activityHeaderRow(
-                        label: bookDockText("想法"),
-                        isPrivate: item.visibility == "private",
-                        occurredAt: item.occurredAt
-                    )
-
-                    if !content.excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text(content.excerpt)
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
-                            .lineLimit(4)
-                            .multilineTextAlignment(.leading)
-                    }
-
-                    HStack(spacing: 4) {
-                        Text(content.workTitle.isEmpty ? bookDockText("来源不可用") : content.workTitle)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        if let chapter = content.chapter, !chapter.isEmpty {
-                            Text("· \(chapter)")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
-                        }
-                    }
-
-                    if let libraryName = content.libraryName, !libraryName.isEmpty {
-                        Text(libraryName)
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-            .buttonStyle(.plain)
-
-        case let .review(target, content):
-            NavigationLink {
-                AnyView(DiscussionDetailView(
-                    target: .review(id: target.reviewId),
-                    server: activeServer
-                ))
-            } label: {
-                VStack(alignment: .leading, spacing: 8) {
-                    activityHeaderRow(
-                        label: bookDockText("书评"),
-                        isPrivate: item.visibility == "private",
-                        occurredAt: item.occurredAt
-                    )
-
-                    if content.rating != nil || (content.title?.isEmpty == false) {
-                        HStack(spacing: 8) {
-                            if let rating = content.rating {
-                                StarRatingView(rating: rating, starSize: 13)
-                            }
-                            if let title = content.title, !title.isEmpty {
-                                Text(title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-
-                    if !content.excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text(content.excerpt)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(4)
-                            .multilineTextAlignment(.leading)
-                    }
-
-                    HStack(spacing: 6) {
-                        Text(content.workTitle.isEmpty ? bookDockText("来源不可用") : content.workTitle)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        if let libraryName = content.libraryName, !libraryName.isEmpty {
-                            Text("· \(libraryName)")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-            .buttonStyle(.plain)
-
-        case .other:
-            EmptyView()
-        }
-    }
-
-    private func activityHeaderRow(label: String, isPrivate: Bool, occurredAt: Int) -> some View {
-        HStack(spacing: 6) {
-            Text(label)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-            if isPrivate {
-                Image(systemName: "lock.fill")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
-            Spacer()
-            Text(RelativeTimeFormatting.relativeString(fromMs: occurredAt))
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
         }
     }
 

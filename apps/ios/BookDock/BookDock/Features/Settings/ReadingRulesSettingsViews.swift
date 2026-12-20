@@ -86,8 +86,10 @@ struct TocRulesSettingsView: View {
                 ResourceOrderRetry(orderKey: orderKey, write: orderWriter)
             }
             if loading && rules.isEmpty {
-                ProgressView()
-                    .frame(maxWidth: .infinity, alignment: .center)
+                DelayedLoadingView(active: true) {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
             } else if rules.isEmpty {
                 ContentUnavailableView(
                     bookDockText("暂无目录规则"),
@@ -161,7 +163,7 @@ struct TocRulesSettingsView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle(bookDockText("TXT 目录规则"))
+        .navigationTitle(bookDockText("目录规则"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -293,7 +295,6 @@ struct TocRulesSettingsView: View {
         } message: {
             Text(errorMessage ?? "")
         }
-        .tint(.primary)
     }
 
     private func rows(_ device: ReadingRules.DeviceRules, _ remoteRules: [InstanceTocRule], account: ServerAccount?) -> [DisplayRule] {
@@ -846,8 +847,10 @@ struct ReplacementsSettingsView: View {
                 ResourceOrderRetry(orderKey: orderKey, write: orderWriter)
             }
             if loading && rules.isEmpty {
-                ProgressView()
-                    .frame(maxWidth: .infinity, alignment: .center)
+                DelayedLoadingView(active: true) {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
             } else if rules.isEmpty {
                 ContentUnavailableView(
                     bookDockText("暂无替换规则"),
@@ -1080,7 +1083,6 @@ struct ReplacementsSettingsView: View {
         } message: {
             Text(errorMessage ?? "")
         }
-        .tint(.primary)
     }
 
     private func trimmedName(for rule: ReaderReplacementRule) -> String? {

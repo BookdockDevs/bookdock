@@ -57,8 +57,28 @@ struct AISettingsView: View {
     @State private var loadID = UUID()
     @State private var busy = false
 
+    private enum PendingDeleteConnection: Identifiable {
+        case server(InstanceAIConnection)
+        case device(DeviceAIConnection)
+
+        var id: String {
+            switch self {
+            case .server(let connection): return "server:\(connection.id)"
+            case .device(let connection): return "device:\(connection.id.uuidString)"
+            }
+        }
+
+        var name: String {
+            switch self {
+            case .server(let connection): return connection.name.isEmpty ? connection.provider : connection.name
+            case .device(let connection): return connection.name
+            }
+        }
+    }
+
     @State private var creatingPreset: AIProviderPreset?
     @State private var showProviderPicker = false
+    @State private var pendingDeleteConnection: PendingDeleteConnection?
     @State private var editingCommand: (command: ReaderAICommand, isServer: Bool)?
     @State private var creatingCommand = false
     @State private var statusMessage: String?
@@ -118,10 +138,17 @@ struct AISettingsView: View {
         .navigationTitle(bookDockText("AI 助手"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 if busy || loading {
                     ProgressView()
                 }
+                Button {
+                    showProviderPicker = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .disabled(busy)
+                .accessibilityLabel(bookDockText("添加供应商"))
             }
         }
         .task {
@@ -186,6 +213,19 @@ struct AISettingsView: View {
                 await reload()
             }
         }
+        .confirmationDialog(
+            bookDockText("删除 AI 供应商？"),
+            isPresented: Binding(get: { pendingDeleteConnection != nil }, set: { if !$0 { pendingDeleteConnection = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingDeleteConnection
+        ) { target in
+            Button(bookDockText("删除"), role: .destructive) {
+                deleteConnection(target)
+            }
+            Button(bookDockText("取消"), role: .cancel) {}
+        } message: { target in
+            Text(target.name)
+        }
         .alert(bookDockText("书坞"), isPresented: Binding(get: { statusMessage != nil }, set: { if !$0 { statusMessage = nil } })) {
             Button(bookDockText("好"), role: .cancel) { statusMessage = nil }
         } message: {
@@ -196,7 +236,6 @@ struct AISettingsView: View {
         } message: {
             Text(errorMessage ?? "")
         }
-        .tint(.primary)
     }
 
     private var visibleDeviceConnections: [DeviceAIConnection] {
@@ -211,9 +250,13 @@ struct AISettingsView: View {
         Section {
             if serverConnections.isEmpty && visibleDeviceConnections.isEmpty && localLoaded
                 && (!isLoggedIn || resolvedCloudConfiguration != nil) && localLoadError == nil && cloudLoadError == nil {
-                Text(bookDockText("暂无 AI 供应商"))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                ContentUnavailableView {
+                    Label(bookDockText("暂无 AI 供应商"), systemImage: "sparkles")
+                } description: {
+                    Text(bookDockText("添加 AI 供应商后，可在阅读器中使用 AI 问答与划词解析。"))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
             } else {
                 ForEach(serverConnections) { connection in
                     let models = serverModels.filter { $0.connectionId == connection.id }
@@ -241,15 +284,7 @@ struct AISettingsView: View {
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         if connection.mine {
                             Button(bookDockText("删除"), role: .destructive) {
-                                runBusy {
-                                    guard let server else { return }
-                                    let _: ServiceJSON? = try await server.manageReaderService(
-                                        .aiConnections,
-                                        method: "DELETE",
-                                        path: [connection.id]
-                                    )
-                                    await reload()
-                                }
+                                pendingDeleteConnection = .server(connection)
                             }
                         }
                     }
@@ -280,10 +315,7 @@ struct AISettingsView: View {
                     }
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button(bookDockText("删除"), role: .destructive) {
-                            runBusy {
-                                try ReaderAI.shared.deleteConnection(connection.id)
-                                await reload()
-                            }
+                            pendingDeleteConnection = .device(connection)
                         }
                     }
                 }
@@ -292,7 +324,10 @@ struct AISettingsView: View {
             if let error = cloudLoadError ?? localLoadError {
                 loadFailure(error)
             } else if !localLoaded || (isLoggedIn && resolvedCloudConfiguration == nil) {
-                ProgressView()
+                DelayedLoadingView(active: true) {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
             }
 
             Button {
@@ -302,6 +337,24 @@ struct AISettingsView: View {
             }
         } header: {
             Text(bookDockText("AI 供应商"))
+        }
+    }
+
+    private func deleteConnection(_ target: PendingDeleteConnection) {
+        pendingDeleteConnection = nil
+        runBusy {
+            switch target {
+            case .server(let connection):
+                guard let server else { return }
+                let _: ServiceJSON? = try await server.manageReaderService(
+                    .aiConnections,
+                    method: "DELETE",
+                    path: [connection.id]
+                )
+            case .device(let connection):
+                try ReaderAI.shared.deleteConnection(connection.id)
+            }
+            await reload()
         }
     }
 
@@ -919,7 +972,6 @@ struct AIConnectionDetailView: View {
         } message: {
             Text(errorMessage ?? "")
         }
-        .tint(.primary)
     }
 
     private var connectionSection: some View {

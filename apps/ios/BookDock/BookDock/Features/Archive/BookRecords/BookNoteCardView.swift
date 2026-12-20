@@ -158,7 +158,7 @@ struct BookNoteCardView: View {
                     }
                 }
 
-                if canShare, copyablePayload != nil, let onShare {
+                if canShare, mark.type != .bookmark, copyablePayload != nil, let onShare {
                     Button(action: onShare) {
                         Label(bookDockText("分享"), systemImage: "square.and.arrow.up")
                     }

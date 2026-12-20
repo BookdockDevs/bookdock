@@ -43,6 +43,15 @@ nonisolated struct ServerBook: Codable, Identifiable, Hashable, Sendable {
     var meta: CatalogMetadata? = nil
     var source: BookSource? = nil
 
+    var displayAuthor: String? {
+        let list = (authors ?? sharedMetadata?.authors ?? meta?.bookmeta?.authors ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !list.isEmpty { return list.joined(separator: " / ") }
+        let trimmed = author?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     var readable: Bool { ["epub", "txt"].contains(format) }
     var ideaLibraryID: String? { source?.libraryId ?? sharedLibraryId }
     var ideaListingID: String? { source?.libraryBookVersionId ?? sharedVersionLinkId }
@@ -1030,6 +1039,7 @@ final class BookDockServer {
     private let notificationsCache = KeyedSessionCache<Bool, InteractionPage<ReaderNotification>>(maxAge: .seconds(30), limit: 2)
     private let readerProfileCache = KeyedSessionCache<String, ReaderProfile>(maxAge: .seconds(60), limit: 16)
     private let personalActivityCache = KeyedSessionCache<String, ActivityPage>(maxAge: .seconds(45), limit: 16)
+    private let libraryActivityCache = KeyedSessionCache<String, ActivityPage>(maxAge: .seconds(45), limit: 24)
     private let bookDetailCache = KeyedSessionCache<String, ServerBookDetail>(maxAge: .seconds(60), limit: 32)
     private let sharedWorkCache = KeyedSessionCache<String, CatalogPage.Work>(maxAge: .seconds(60), limit: 32)
     private let reviewContextCache = KeyedSessionCache<String, InstanceReviewContext>(maxAge: .seconds(60), limit: 32)
@@ -1599,7 +1609,7 @@ final class BookDockServer {
         if manifest.formatVersion != 1 {
             return try await downloadPublication(for: book, content: content)
         }
-        return ReadingPublication(title: book.title, content: content, readStatus: book.readStatus, format: book.format, coverKey: book.coverKey,
+        return ReadingPublication(title: book.title, author: book.displayAuthor, content: content, readStatus: book.readStatus, format: book.format, coverKey: book.coverKey,
                                   manifest: ServerPublicationManifest(data: data, entries: manifest.entries, size: manifest.size),
                                   ideaLibraryID: book.ideaLibraryID, ideaListingID: book.ideaListingID)
     }
@@ -1912,7 +1922,7 @@ final class BookDockServer {
             try? FileManager.default.removeItem(at: directory)
             throw error
         }
-        return ReadingPublication(title: book.title, input: input, content: content,
+        return ReadingPublication(title: book.title, author: book.displayAuthor, input: input, content: content,
             temporaryDirectory: directory, readStatus: book.readStatus, format: book.format, coverKey: book.coverKey,
             ideaLibraryID: book.ideaLibraryID, ideaListingID: book.ideaListingID)
     }
@@ -2833,6 +2843,21 @@ extension BookDockServer {
     @MainActor func invalidateProfileCaches(discard: Bool = false) {
         readerProfileCache.invalidateAll(discard: discard)
         personalActivityCache.invalidateAll(discard: discard)
+        libraryActivityCache.invalidateAll(discard: discard)
+    }
+
+    @MainActor func cachedLibraryActivityValue(libraryID: String, type: LibraryActivityFilter) -> ActivityPage? {
+        account == nil ? nil : libraryActivityCache.cachedValue(for: "\(libraryID):\(type.rawValue)")
+    }
+
+    @MainActor func cachedLibraryActivity(libraryID: String, type: LibraryActivityFilter, force: Bool = false) async throws -> ActivityPage {
+        try await keyedSessionRead(libraryActivityCache, key: "\(libraryID):\(type.rawValue)", force: force) {
+            try await self.libraryActivity(libraryID: libraryID, type: type)
+        }
+    }
+
+    @MainActor func invalidateLibraryActivityCache(discard: Bool = false) {
+        libraryActivityCache.invalidateAll(discard: discard)
     }
 
     @MainActor func cachedBookDetail(for bookID: String) -> ServerBookDetail? {
@@ -2870,6 +2895,7 @@ extension BookDockServer {
 
     @MainActor func invalidateSharedWorkCache(libraryID: String, workID: String, discard: Bool = false) {
         sharedWorkCache.invalidate(for: "\(libraryID):\(workID)", discard: discard)
+        libraryActivityCache.invalidateAll(discard: discard)
     }
 
     @MainActor func cachedReviewContext(bookVersionID: String) -> InstanceReviewContext? {

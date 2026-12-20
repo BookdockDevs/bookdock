@@ -99,7 +99,12 @@ struct DictionariesSettingsView: View {
                 allowsMultipleSelection: true,
                 onCompletion: handleImport
             )
-            .alert(bookDockText("删除词典？"), isPresented: deletingPresented, presenting: deleting) { item in
+            .confirmationDialog(
+                bookDockText("删除词典？"),
+                isPresented: deletingPresented,
+                titleVisibility: .visible,
+                presenting: deleting
+            ) { item in
                 Button(bookDockText("删除"), role: .destructive) { perform { try await store.remove(item) } }
                 Button(bookDockText("取消"), role: .cancel) {}
             } message: { item in
@@ -117,12 +122,18 @@ struct DictionariesSettingsView: View {
         List {
             statusSection
             if !store.ready && error == nil {
-                ProgressView()
-                    .frame(maxWidth: .infinity, alignment: .center)
+                DelayedLoadingView(active: true) {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
             } else if items.isEmpty {
-                Text(bookDockText("暂无词典"))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                ContentUnavailableView {
+                    Label(bookDockText("暂无词典"), systemImage: "character.book.closed")
+                } description: {
+                    Text(bookDockText("点击右上角添加在线词典或导入本地 MDX 词典。"))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
             } else {
                 ForEach(items) { item in
                     dictionaryRow(item, locked: !item.bundle && store.offline)
