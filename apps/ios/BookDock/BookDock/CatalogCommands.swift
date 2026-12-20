@@ -240,6 +240,133 @@ struct MetadataSearchCandidate: Decodable, Identifiable {
     let tags: [String]?
 }
 
+enum BookMetadataSourceField: String, CaseIterable, Hashable {
+    case title, authors, description, publisher, published, language, isbn, subjects, series, seriesIndex
+
+    static let privateAll: [BookMetadataSourceField] = [
+        .title, .authors, .description, .publisher, .published, .language, .isbn, .subjects, .series, .seriesIndex
+    ]
+    static let collectedShared: [BookMetadataSourceField] = [.title, .authors]
+}
+
+struct BookMetadataSource: Decodable, Equatable {
+    struct Values: Decodable, Equatable {
+        var title: String?
+        var authors: [String]?
+        var description: String?
+        var publisher: String?
+        var published: String?
+        var language: String?
+        var isbn: String?
+        var subjects: [String]?
+        var series: String?
+        var seriesIndex: Double?
+    }
+
+    let kind: String
+    let format: String?
+    let values: Values
+    let provenance: [String: String]
+
+    var isShared: Bool { kind == "shared" }
+
+    func isRestorableProvenance(for field: BookMetadataSourceField) -> Bool {
+        if isShared {
+            return field == .title || field == .authors
+        }
+        return provenance[field.rawValue] == "file"
+    }
+
+    func textValue(for field: BookMetadataSourceField) -> String {
+        switch field {
+        case .title: values.title ?? ""
+        case .authors: (values.authors ?? []).joined(separator: "、")
+        case .description: values.description ?? ""
+        case .publisher: values.publisher ?? ""
+        case .published: values.published ?? ""
+        case .language: values.language ?? ""
+        case .isbn: values.isbn ?? ""
+        case .subjects: (values.subjects ?? []).joined(separator: ", ")
+        case .series: values.series ?? ""
+        case .seriesIndex:
+            values.seriesIndex.flatMap { value in
+                guard value.isFinite else { return nil }
+                return Int(exactly: value).map(String.init) ?? String(value)
+            } ?? ""
+        }
+    }
+
+    func hasValue(for field: BookMetadataSourceField) -> Bool {
+        switch field {
+        case .title: !(values.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        case .authors: (values.authors ?? []).contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        case .description: !(values.description?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        case .publisher: !(values.publisher?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        case .published: !(values.published?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        case .language: !(values.language?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        case .isbn: !(values.isbn?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        case .subjects: (values.subjects ?? []).contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        case .series: !(values.series?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        case .seriesIndex: values.seriesIndex.map(\.isFinite) ?? false
+        }
+    }
+
+    func differs(field: BookMetadataSourceField, current: String) -> Bool {
+        let sourceText = textValue(for: field)
+        let listSeparators = CharacterSet(charactersIn: ",，、;；\n")
+        switch field {
+        case .authors, .subjects:
+            let a = current.components(separatedBy: listSeparators)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let b = sourceText.components(separatedBy: listSeparators)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            return a != b
+        case .seriesIndex:
+            let a = current.trimmingCharacters(in: .whitespacesAndNewlines)
+            if a.isEmpty && sourceText.isEmpty { return false }
+            if let an = Double(a), let bn = Double(sourceText) { return an != bn }
+            return a != sourceText
+        case .description:
+            return current != sourceText
+        default:
+            return current.trimmingCharacters(in: .whitespacesAndNewlines)
+                != sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    func canRestore(_ field: BookMetadataSourceField, current: String) -> Bool {
+        hasValue(for: field) && isRestorableProvenance(for: field) && differs(field: field, current: current)
+    }
+
+    func hasAnyRestorableField(in fields: [BookMetadataSourceField], currentValue: (BookMetadataSourceField) -> String) -> Bool {
+        fields.contains { canRestore($0, current: currentValue($0)) }
+    }
+
+    static func fromDeviceBook(_ book: DeviceBook) -> BookMetadataSource? {
+        guard book.format.lowercased() == "epub", let meta = book.fileMetadata else { return nil }
+        let values = Values(
+            title: meta.title,
+            authors: meta.authors,
+            description: meta.description,
+            publisher: meta.publisher,
+            published: meta.published,
+            language: meta.language,
+            isbn: meta.isbn,
+            subjects: meta.subjects,
+            series: meta.series,
+            seriesIndex: meta.seriesIndex
+        )
+        var provenance: [String: String] = [:]
+        for field in BookMetadataSourceField.privateAll {
+            let temp = BookMetadataSource(kind: "file", format: "epub", values: values, provenance: [:])
+            provenance[field.rawValue] = temp.hasValue(for: field) ? "file" : "missing"
+        }
+        return BookMetadataSource(kind: "file", format: "epub", values: values, provenance: provenance)
+    }
+}
+
 struct PersonalMetadataSource: Decodable, Identifiable {
     enum Origin: String, Decodable { case github, zip }
     let sourceId: String
@@ -364,8 +491,12 @@ extension BookDockServer {
         return CatalogFile(url: destination, filename: filename)
     }
 
-    func bookMetadataSource(_ id: String) async throws -> ServiceJSON {
+    func bookMetadataSource(_ id: String) async throws -> BookMetadataSource {
         try await get(["books", id, "metadata-source"])
+    }
+
+    func catalogVersionMetadataSource(libraryID: String, workID: String, versionID: String) async throws -> BookMetadataSource {
+        try await get(["libraries", libraryID, "books", workID, "versions", versionID, "metadata-source"])
     }
 
     func resetBookMetadata(_ id: String) async throws -> ServerBook {
@@ -373,6 +504,10 @@ extension BookDockServer {
     }
 
     func saveBookWithCover(_ id: String, fields: [String: Any], cover: URL) async throws -> ServerBook {
+        try await saveBookWithCoverReceipt(id, fields: fields, cover: cover).data
+    }
+
+    func saveBookWithCoverReceipt(_ id: String, fields: [String: Any], cover: URL) async throws -> CatalogReceipt<ServerBook> {
         let access = cover.startAccessingSecurityScopedResource()
         defer { if access { cover.stopAccessingSecurityScopedResource() } }
         guard let source = CGImageSourceCreateWithURL(cover as CFURL, nil),
@@ -382,8 +517,8 @@ extension BookDockServer {
         }
         var payload = fields
         payload["cover"] = "replace"
-        return try await uploadCatalogForm(["books", id, "save"], jsonField: "payload", values: payload,
-                                          files: [CatalogUploadPart(name: "cover", file: cover, mime: mime)])
+        return try await uploadCatalogFormReceipt(["books", id, "save"], jsonField: "payload", values: payload,
+                                                  files: [CatalogUploadPart(name: "cover", file: cover, mime: mime)])
     }
 
     func metadataConfiguration() async throws -> MetadataLookupConfiguration {
@@ -391,8 +526,12 @@ extension BookDockServer {
     }
 
     func updateMetadataConfiguration(provider: String, key: String?) async throws -> MetadataLookupConfiguration {
-        try await readingMutation("PUT", ["integrations", "metadata-lookup", "config"],
-                                  ["provider": provider, "key": key as Any? ?? NSNull()])
+        let updated: MetadataLookupConfiguration = try await readingMutation(
+            "PUT", ["integrations", "metadata-lookup", "config"],
+            ["provider": provider, "key": key as Any? ?? NSNull()]
+        )
+        await MainActor.run { invalidateMetadataLookupCaches(discard: true) }
+        return updated
     }
 
     func searchMetadata(provider: String, query: String, weReadScope: String? = nil) async throws -> [MetadataSearchCandidate] {
@@ -426,13 +565,21 @@ extension BookDockServer {
     }
 
     func installMetadataSource(githubURL: URL) async throws -> PersonalMetadataSource {
-        try await readingMutation("POST", ["integrations", "personal-sources", "install", "github"],
-                                  ["url": githubURL.absoluteString])
+        let installed: PersonalMetadataSource = try await readingMutation(
+            "POST", ["integrations", "personal-sources", "install", "github"],
+            ["url": githubURL.absoluteString]
+        )
+        await MainActor.run { invalidateMetadataLookupCaches(discard: true) }
+        return installed
     }
 
     func installMetadataSource(zip: URL) async throws -> PersonalMetadataSource {
-        try await uploadCatalogForm(["integrations", "personal-sources", "install", "zip"],
-                                    files: [CatalogUploadPart(name: "file", file: zip, mime: "application/zip")])
+        let installed: PersonalMetadataSource = try await uploadCatalogForm(
+            ["integrations", "personal-sources", "install", "zip"],
+            files: [CatalogUploadPart(name: "file", file: zip, mime: "application/zip")]
+        )
+        await MainActor.run { invalidateMetadataLookupCaches(discard: true) }
+        return installed
     }
 
     func metadataSourceIcon(_ id: String) async throws -> Data {
@@ -446,6 +593,7 @@ extension BookDockServer {
 
     func removeMetadataSource(_ id: String) async throws {
         try await bookLifecycle("DELETE", ["integrations", "personal-sources", id])
+        await MainActor.run { invalidateMetadataLookupCaches(discard: true) }
     }
 }
 

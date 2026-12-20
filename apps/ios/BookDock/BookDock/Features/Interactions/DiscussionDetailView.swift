@@ -42,6 +42,7 @@ struct DiscussionDetailView: View {
     var onDeleteIdea: (() -> Void)? = nil
     private let previewData: DiscussionPreviewData?
 
+    @Environment(\.dismiss) private var dismiss
     @State private var selectedTab: Tab
     @State private var review: InstanceReview?
     @State private var idea: ReaderIdea?
@@ -51,6 +52,17 @@ struct DiscussionDetailView: View {
     @State private var loading = false
     @State private var errorMessage: String?
     @State private var mutating = false
+
+    @State private var editingReviewTarget: ReviewEditTarget?
+    @State private var confirmingDeleteReview = false
+
+    private struct ReviewEditTarget: Identifiable {
+        let id: String
+        let bookVersionID: String
+        let composer: InstanceReviewContext.Composer
+        let existing: InstanceReview
+        let server: BookDockServer
+    }
 
     @State private var inputText = ""
     @State private var replyToComment: InteractionComment?
@@ -108,6 +120,12 @@ struct DiscussionDetailView: View {
 
     private var isLiked: Bool {
         review?.liked ?? idea?.liked ?? false
+    }
+
+    private var isSharedSubject: Bool {
+        if let review { return review.visibility == .shared }
+        if let idea { return idea.annotation.visibility == .shared }
+        return false
     }
 
     var body: some View {
@@ -178,7 +196,7 @@ struct DiscussionDetailView: View {
                         .padding(.top, 36)
                     }
 
-                    if review != nil || idea != nil {
+                    if isSharedSubject {
                         Picker("", selection: $selectedTab) {
                             Text("\(bookDockText("评论")) \(commentCount)").tag(Tab.comments)
                             Text("\(bookDockText("赞")) \(likeCount)").tag(Tab.likes)
@@ -205,12 +223,13 @@ struct DiscussionDetailView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if server != nil && selectedTab == .comments && (review != nil || idea != nil) {
+            if server != nil && selectedTab == .comments && isSharedSubject {
                 composerBar
             }
         }
         .navigationTitle(review != nil ? bookDockText("书评详情") : bookDockText("想法详情"))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .tint(.primary)
         .toolbar {
             if (localMark != nil || idea?.own == true),
@@ -240,7 +259,44 @@ struct DiscussionDetailView: View {
                         }
                     }
                 }
+            } else if let review, server != nil, review.own || review.canDelete {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if review.own {
+                        Button(bookDockText("编辑")) {
+                            openReviewEditor(for: review)
+                        }
+                    }
+                    if review.canDelete {
+                        Menu {
+                            Button(role: .destructive) {
+                                confirmingDeleteReview = true
+                            } label: {
+                                Label(bookDockText("删除书评"), systemImage: "trash")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                    }
+                }
             }
+        }
+        .sheet(item: $editingReviewTarget) { target in
+            BookReviewEditorSheet(mode: .server(
+                bookVersionID: target.bookVersionID,
+                composer: target.composer,
+                existing: target.existing,
+                server: target.server
+            )) {
+                target.server.invalidateReviewContextCache()
+                target.server.invalidateProfileCaches()
+                await reload()
+            }
+        }
+        .alert(bookDockText("删除书评？"), isPresented: $confirmingDeleteReview) {
+            Button(bookDockText("删除"), role: .destructive) {
+                deleteCurrentReview()
+            }
+            Button(bookDockText("取消"), role: .cancel) {}
         }
         .task {
             guard previewData == nil else { return }
@@ -271,9 +327,22 @@ struct DiscussionDetailView: View {
     private func reviewSubjectHeader(_ item: InstanceReview) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Text(item.author.name)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
+                NavigationLink {
+                    AnyView(ProfileView(server: server, userID: item.author.id, initialAuthor: item.author))
+                } label: {
+                    HStack(spacing: 8) {
+                        UserAvatarView(
+                            avatarKey: item.author.avatarKey,
+                            name: item.author.name,
+                            server: server,
+                            size: 32
+                        )
+                        Text(item.author.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                    }
+                }
+                .buttonStyle(.plain)
 
                 if item.own {
                     badgeText(bookDockText("我"))
@@ -299,9 +368,6 @@ struct DiscussionDetailView: View {
 
             if let body = item.body, !body.isEmpty {
                 renderedMarkdown(body, format: item.bodyFormat)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                    .lineSpacing(5)
                     .textSelection(.enabled)
             }
 
@@ -328,9 +394,22 @@ struct DiscussionDetailView: View {
     private func ideaSubjectHeader(_ item: ReaderIdea) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Text(item.author.name)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
+                NavigationLink {
+                    AnyView(ProfileView(server: server, userID: item.author.id, initialAuthor: item.author))
+                } label: {
+                    HStack(spacing: 8) {
+                        UserAvatarView(
+                            avatarKey: item.author.avatarKey,
+                            name: item.author.name,
+                            server: server,
+                            size: 32
+                        )
+                        Text(item.author.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                    }
+                }
+                .buttonStyle(.plain)
 
                 if item.own {
                     badgeText(bookDockText("我"))
@@ -421,22 +500,24 @@ struct DiscussionDetailView: View {
 
             Spacer()
 
-            Button {
-                toggleSubjectLike()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: isLiked ? "heart.fill" : "heart")
-                        .foregroundStyle(isLiked ? .red : .secondary)
-                    Text("\(likeCount)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+            if isSharedSubject {
+                Button {
+                    toggleSubjectLike()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: isLiked ? "heart.fill" : "heart")
+                            .foregroundStyle(isLiked ? .red : .secondary)
+                        Text("\(likeCount)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color(.tertiarySystemFill), in: Capsule())
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Color(.tertiarySystemFill), in: Capsule())
+                .buttonStyle(.plain)
+                .disabled(server == nil || mutating)
             }
-            .buttonStyle(.plain)
-            .disabled(server == nil || mutating)
         }
     }
 
@@ -461,10 +542,23 @@ struct DiscussionDetailView: View {
     private func commentRow(_ comment: InteractionComment) -> some View {
         let isFocused = focusCommentID == comment.id
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(comment.author.name)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
+            HStack(spacing: 8) {
+                NavigationLink {
+                    AnyView(ProfileView(server: server, userID: comment.author.id, initialAuthor: comment.author))
+                } label: {
+                    HStack(spacing: 6) {
+                        UserAvatarView(
+                            avatarKey: comment.author.avatarKey,
+                            name: comment.author.name,
+                            server: server,
+                            size: 24
+                        )
+                        Text(comment.author.name)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                    }
+                }
+                .buttonStyle(.plain)
 
                 if comment.author.id == hostAuthorID {
                     badgeText(bookDockText("作者"))
@@ -580,17 +674,28 @@ struct DiscussionDetailView: View {
         } else {
             LazyVStack(spacing: 8) {
                 ForEach(likers) { liker in
-                    HStack(spacing: 10) {
-                        Image(systemName: "person.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(.secondary)
-                        Text(liker.name)
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
-                        Spacer()
+                    NavigationLink {
+                        AnyView(ProfileView(server: server, userID: liker.id, initialAuthor: liker))
+                    } label: {
+                        HStack(spacing: 10) {
+                            UserAvatarView(
+                                avatarKey: liker.avatarKey,
+                                name: liker.name,
+                                server: server,
+                                size: 32
+                            )
+                            Text(liker.name)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(12)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-                    .padding(12)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -680,25 +785,18 @@ struct DiscussionDetailView: View {
 
     @ViewBuilder
     private func renderedMarkdown(_ body: String, format: ReviewBodyFormat) -> some View {
-        if format == .markdown,
-           let attributed = try? AttributedString(
-               markdown: body,
-               options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-           ) {
-            Text(attributed)
+        if format == .markdown {
+            MarkdownBlockView(content: body, bodyFont: .body, server: server)
         } else {
             Text(body)
+                .font(.body)
+                .foregroundStyle(.primary)
+                .lineSpacing(5)
         }
     }
 
     private func formatTimestamp(_ ms: Int) -> String {
-        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
-        var components = Locale.Components(locale: .current)
-        components.hourCycle = .zeroToTwentyThree
-        return date.formatted(
-            Date.FormatStyle(locale: Locale(components: components))
-                .month().day().hour(.twoDigits(amPM: .omitted)).minute()
-        )
+        RelativeTimeFormatting.relativeString(fromMs: ms)
     }
 
     private func reload() async {
@@ -739,6 +837,46 @@ struct DiscussionDetailView: View {
            let data = try? await server.contentImageData(img),
            let uiImage = UIImage(data: data) {
             ideaImages[img.id] = uiImage
+        }
+    }
+
+    private func openReviewEditor(for item: InstanceReview) {
+        guard let server else { return }
+        let versionID = item.provenance?.bookVersionId ?? ""
+        let canShare = item.source != nil
+        let composer = InstanceReviewContext.Composer(
+            anchor: canShare ? "source" : "private",
+            eligible: true,
+            sourceReadable: item.provenance?.available ?? false,
+            canPublishShared: canShare,
+            defaultVisibility: item.visibility,
+            existing: item,
+            bookVersionId: versionID.isEmpty ? nil : versionID
+        )
+        editingReviewTarget = ReviewEditTarget(
+            id: item.id,
+            bookVersionID: versionID,
+            composer: composer,
+            existing: item,
+            server: server
+        )
+    }
+
+    private func deleteCurrentReview() {
+        guard let server, let review, !mutating else { return }
+        mutating = true
+        Task { @MainActor in
+            defer { mutating = false }
+            do {
+                try await server.deleteReview(review.id)
+                server.invalidateReviewContextCache()
+                server.invalidateProfileCaches()
+                dismiss()
+            } catch {
+                if !BookDockServer.isCancellation(error) {
+                    errorMessage = BookDockServer.userFacingMessage(for: error)
+                }
+            }
         }
     }
 

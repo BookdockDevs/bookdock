@@ -4,6 +4,7 @@ struct NotificationsView: View {
     @Bindable var model: AppModel
     private let previewEntries: [ReaderNotification]?
 
+    @State private var unreadOnly = false
     @State private var entries: [ReaderNotification] = []
     @State private var page = 1
     @State private var hasMore = false
@@ -15,6 +16,7 @@ struct NotificationsView: View {
     @State private var errorMessage: String?
     @State private var unavailableAlert = false
     @State private var resolvedDestination: NotificationDestination?
+    @State private var selectedAuthor: InteractionAuthor?
 
     init(model: AppModel, previewEntries: [ReaderNotification]? = nil) {
         self.model = model
@@ -22,7 +24,7 @@ struct NotificationsView: View {
         if let previewEntries {
             _entries = State(initialValue: previewEntries)
             _loaded = State(initialValue: true)
-        } else if let cached = model.server?.cachedNotifications {
+        } else if let cached = model.server?.cachedNotifications(unreadOnly: false) {
             _entries = State(initialValue: cached.entries)
             _page = State(initialValue: cached.page)
             _hasMore = State(initialValue: cached.hasMore)
@@ -39,12 +41,26 @@ struct NotificationsView: View {
     }
 
     private var resolvedLoaded: Bool {
-        loaded || (previewEntries == nil && model.server?.cachedNotifications != nil)
+        if loaded || previewEntries != nil { return true }
+        if model.server?.cachedNotifications(unreadOnly: unreadOnly) != nil { return true }
+        if unreadOnly, let allCached = model.server?.cachedNotifications(unreadOnly: false), !allCached.hasMore {
+            return true
+        }
+        return false
     }
 
     private var resolvedEntries: [ReaderNotification] {
-        if loaded || previewEntries != nil { return entries }
-        return model.server?.cachedNotifications?.entries ?? entries
+        if let previewEntries {
+            return unreadOnly ? previewEntries.filter { $0.readAt == nil } : previewEntries
+        }
+        if loaded { return entries }
+        if let cached = model.server?.cachedNotifications(unreadOnly: unreadOnly) {
+            return cached.entries
+        }
+        if unreadOnly, let allCached = model.server?.cachedNotifications(unreadOnly: false) {
+            return allCached.entries.filter { $0.readAt == nil }
+        }
+        return entries
     }
 
     private var hasUnread: Bool {
@@ -52,101 +68,86 @@ struct NotificationsView: View {
     }
 
     var body: some View {
-        Group {
-            if !resolvedLoaded && errorMessage == nil {
-                DelayedLoadingView(active: true) {
-                    List {
-                        Section {
-                            ForEach(0..<6, id: \.self) { _ in
-                                VStack(alignment: .leading, spacing: 6) {
-                                    HStack {
-                                        Text("读者昵称 回复了你的想法")
-                                            .font(.subheadline.weight(.medium))
-                                        Spacer()
-                                        Text("刚刚")
-                                            .font(.caption2)
-                                            .foregroundStyle(.tertiary)
-                                    }
-                                    Text("这里是一条互动通知的正文内容占位文案。")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(2)
+        List {
+            if !resolvedEntries.isEmpty {
+                Section {
+                    ForEach(resolvedEntries) { entry in
+                        notificationRow(entry)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(bookDockText("删除"), role: .destructive) {
+                                    deleteEntry(entry)
                                 }
-                                .padding(.vertical, 4)
+                                Button(entry.readAt == nil ? bookDockText("标为已读") : bookDockText("标为未读")) {
+                                    toggleRead(entry)
+                                }
+                                .tint(.secondary)
                             }
-                        }
-                    }
-                    .listStyle(.insetGrouped)
-                    .skeletonPlaceholder()
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if resolvedLoaded && resolvedEntries.isEmpty && errorMessage == nil {
-                ContentUnavailableView(
-                    bookDockText("暂无消息通知"),
-                    systemImage: "bell.slash"
-                )
-            } else {
-                List {
-                    if !resolvedEntries.isEmpty {
-                        Section {
-                            ForEach(resolvedEntries) { entry in
-                                Button {
-                                    openNotification(entry)
-                                } label: {
-                                    notificationRow(entry)
-                                }
-                                .buttonStyle(.plain)
-                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    Button(bookDockText("删除"), role: .destructive) {
-                                        deleteEntry(entry)
-                                    }
-                                    Button(entry.readAt == nil ? bookDockText("标为已读") : bookDockText("标为未读")) {
-                                        toggleRead(entry)
-                                    }
-                                    .tint(.secondary)
-                                }
-                            }
-
-                            if hasMore {
-                                Button {
+                            .onAppear {
+                                if previewEntries == nil,
+                                   entry.id == resolvedEntries.last?.id,
+                                   hasMore,
+                                   !loadingMore {
                                     Task { await loadNextPage() }
-                                } label: {
-                                    HStack {
-                                        Spacer()
-                                        if loadingMore {
-                                            ProgressView()
-                                        } else {
-                                            Text(bookDockText("加载更多"))
-                                        }
-                                        Spacer()
-                                    }
                                 }
-                                .disabled(loadingMore)
                             }
-                        }
                     }
 
-                    if let errorMessage {
-                        Section {
-                            Text(errorMessage)
-                                .font(.footnote)
-                                .foregroundStyle(.red)
-                            Button(bookDockText("重试")) { Task { await reload(force: true) } }
-                                .disabled(loading)
+                    if loadingMore {
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                            Spacer()
                         }
                     }
                 }
-                .listStyle(.insetGrouped)
+            }
+
+            if let errorMessage {
+                Section {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                    Button(bookDockText("重试")) { Task { await reload(force: true) } }
+                        .disabled(loading)
+                }
             }
         }
-        .navigationTitle(bookDockText("消息通知"))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(bookDockText("全部已读")) {
-                    markAllRead()
+        .listStyle(.insetGrouped)
+        .overlay {
+            if !resolvedLoaded && errorMessage == nil {
+                DelayedLoadingView(active: true) {
+                    ProgressView()
                 }
-                .disabled(!hasUnread || mutating)
+            } else if resolvedLoaded && resolvedEntries.isEmpty && errorMessage == nil {
+                ContentUnavailableView(
+                    unreadOnly ? bookDockText("暂无未读通知") : bookDockText("暂无消息通知"),
+                    systemImage: unreadOnly ? "tray" : "bell.slash"
+                )
+            }
+        }
+        .navigationTitle(unreadOnly ? bookDockText("未读通知") : bookDockText("消息通知"))
+        .navigationBarTitleDisplayMode(.inline)
+        .tint(.primary)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if hasUnread {
+                    Button {
+                        markAllRead()
+                    } label: {
+                        Image(systemName: "checkmark.circle")
+                    }
+                    .tint(.primary)
+                    .disabled(mutating)
+                    .accessibilityLabel(bookDockText("全部已读"))
+                }
+
+                Button {
+                    toggleUnreadFilter()
+                } label: {
+                    Image(systemName: unreadOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                }
+                .tint(.primary)
+                .accessibilityLabel(unreadOnly ? bookDockText("显示全部通知") : bookDockText("仅看未读通知"))
             }
         }
         .navigationDestination(item: $resolvedDestination) { dest in
@@ -158,6 +159,9 @@ struct NotificationsView: View {
                 focusCommentID: dest.focusCommentID,
                 initialTab: dest.initialTab
             )
+        }
+        .navigationDestination(item: $selectedAuthor) { author in
+            AnyView(ProfileView(server: model.server, userID: author.id, initialAuthor: author))
         }
         .alert(bookDockText("无法打开"), isPresented: $unavailableAlert) {
             Button(bookDockText("好"), role: .cancel) {}
@@ -174,40 +178,82 @@ struct NotificationsView: View {
         }
     }
 
+    private func toggleUnreadFilter() {
+        let next = !unreadOnly
+        unreadOnly = next
+        guard previewEntries == nil else { return }
+        if let cached = model.server?.cachedNotifications(unreadOnly: next) {
+            entries = cached.entries
+            page = cached.page
+            hasMore = cached.hasMore
+            loaded = true
+        } else if next, let allCached = model.server?.cachedNotifications(unreadOnly: false) {
+            entries = allCached.entries.filter { $0.readAt == nil }
+            page = 1
+            hasMore = allCached.hasMore
+            loaded = true
+        }
+        Task { await reload(force: false) }
+    }
+
     private func notificationRow(_ entry: ReaderNotification) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            Circle()
-                .fill(entry.readAt == nil ? Color.blue : Color.clear)
-                .frame(width: 8, height: 8)
-                .padding(.top, 6)
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 4) {
-                    Text(entry.actor.name)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Text(actionCopy(for: entry))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+            Button {
+                selectedAuthor = entry.actor
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    UserAvatarView(
+                        avatarKey: entry.actor.avatarKey,
+                        name: entry.actor.name,
+                        server: model.server,
+                        size: 36
+                    )
+                    if entry.readAt == nil {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 9, height: 9)
+                            .overlay(
+                                Circle()
+                                    .stroke(Color(.secondarySystemGroupedBackground), lineWidth: 1.5)
+                            )
+                            .offset(x: 2, y: -1)
+                    }
                 }
-                .lineLimit(2)
-
-                if !entry.preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(entry.preview)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-
-                Text(formatTimestamp(entry.createdAt))
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
             }
+            .buttonStyle(.plain)
 
-            Spacer()
+            Button {
+                openNotification(entry)
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(entry.actor.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text(actionCopy(for: entry))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+                        Text(RelativeTimeFormatting.relativeString(fromMs: entry.createdAt))
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .lineLimit(2)
+
+                    if !entry.preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(entry.preview)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
         .padding(.vertical, 3)
-        .contentShape(Rectangle())
     }
 
     private func actionCopy(for entry: ReaderNotification) -> String {
@@ -224,24 +270,15 @@ struct NotificationsView: View {
         return isIdea ? bookDockText("评论了你的想法") : bookDockText("评论了你的书评")
     }
 
-    private func formatTimestamp(_ ms: Int) -> String {
-        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
-        var components = Locale.Components(locale: .current)
-        components.hourCycle = .zeroToTwentyThree
-        return date.formatted(
-            Date.FormatStyle(locale: Locale(components: components))
-                .month().day().hour(.twoDigits(amPM: .omitted)).minute()
-        )
-    }
-
     private func reload(force: Bool = false) async {
         guard let server = model.server else { return }
         let id = UUID()
+        let filterUnread = unreadOnly
         reloadID = id
         loading = true
         defer { if reloadID == id { loading = false } }
         do {
-            let result = try await server.notificationInbox(force: force)
+            let result = try await server.notificationInbox(unreadOnly: filterUnread, force: force)
             guard reloadID == id, model.server === server, !Task.isCancelled else { return }
             entries = result.entries
             page = result.page
@@ -263,12 +300,15 @@ struct NotificationsView: View {
     private func loadNextPage() async {
         guard let server = model.server, hasMore, !loading, !loadingMore else { return }
         let id = reloadID
+        let filterUnread = unreadOnly
         loadingMore = true
         defer { loadingMore = false }
         do {
-            let result = try await server.notifications(page: page + 1, unreadOnly: false)
+            let result = try await server.notifications(page: page + 1, unreadOnly: filterUnread)
             guard reloadID == id, model.server === server, !Task.isCancelled else { return }
-            entries.append(contentsOf: result.entries)
+            let existingIDs = Set(entries.map(\.id))
+            let fresh = result.entries.filter { !existingIDs.contains($0.id) }
+            entries.append(contentsOf: fresh)
             page = result.page
             hasMore = result.hasMore
         } catch {
@@ -329,12 +369,16 @@ struct NotificationsView: View {
         let previousEntries = entries
         if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
             let old = entries[idx]
-            entries[idx] = ReaderNotification(
-                id: old.id, domain: old.domain, event: old.event,
-                targetId: old.targetId, commentId: old.commentId,
-                actor: old.actor, preview: old.preview,
-                createdAt: old.createdAt, readAt: targetRead ? AutomaticReadingTimer.now : nil
-            )
+            if unreadOnly && targetRead {
+                entries.remove(at: idx)
+            } else {
+                entries[idx] = ReaderNotification(
+                    id: old.id, domain: old.domain, event: old.event,
+                    targetId: old.targetId, commentId: old.commentId,
+                    actor: old.actor, preview: old.preview,
+                    createdAt: old.createdAt, readAt: targetRead ? AutomaticReadingTimer.now : nil
+                )
+            }
         }
         mutating = true
         Task { @MainActor in
@@ -378,13 +422,17 @@ struct NotificationsView: View {
         guard let server = model.server, !mutating else { return }
         let previousEntries = entries
         let now = AutomaticReadingTimer.now
-        entries = entries.map { old in
-            old.readAt != nil ? old : ReaderNotification(
-                id: old.id, domain: old.domain, event: old.event,
-                targetId: old.targetId, commentId: old.commentId,
-                actor: old.actor, preview: old.preview,
-                createdAt: old.createdAt, readAt: now
-            )
+        if unreadOnly {
+            entries = []
+        } else {
+            entries = entries.map { old in
+                old.readAt != nil ? old : ReaderNotification(
+                    id: old.id, domain: old.domain, event: old.event,
+                    targetId: old.targetId, commentId: old.commentId,
+                    actor: old.actor, preview: old.preview,
+                    createdAt: old.createdAt, readAt: now
+                )
+            }
         }
         mutating = true
         Task { @MainActor in
@@ -406,6 +454,7 @@ struct NotificationsView: View {
 
 #if DEBUG
 #Preview("Notifications") {
+    let now = Int(Date().timeIntervalSince1970 * 1000)
     let entries = [
         ReaderNotification(
             id: "n1",
@@ -415,7 +464,7 @@ struct NotificationsView: View {
             commentId: "c2",
             actor: InteractionAuthor(id: "u2", name: "周作人", avatarKey: nil),
             preview: "面壁者与破壁人的心理博弈写得太精彩了。",
-            createdAt: 1_700_002_000_000,
+            createdAt: now - 15 * 60 * 1000,
             readAt: nil
         ),
         ReaderNotification(
@@ -426,8 +475,8 @@ struct NotificationsView: View {
             commentId: nil,
             actor: InteractionAuthor(id: "u3", name: "鲁迅", avatarKey: nil),
             preview: "给岁月以文明，而不是给文明以岁月。",
-            createdAt: 1_700_001_000_000,
-            readAt: 1_700_001_500_000
+            createdAt: now - 5 * 3600 * 1000,
+            readAt: now - 4 * 3600 * 1000
         ),
     ]
     return NavigationStack {

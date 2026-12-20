@@ -2,7 +2,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-struct ReaderContentImage: Codable, Equatable, Hashable, Identifiable {
+nonisolated struct ReaderContentImage: Codable, Equatable, Hashable, Identifiable, Sendable {
     static let maxBytes = 5 * 1024 * 1024
     static let maxIdeaCount = 20
     let id: String
@@ -93,7 +93,15 @@ extension BookDockServer {
     func contentImageData(_ image: ReaderContentImage) async throws -> Data {
         guard let account else { throw ServerError.status(401) }
         guard image.kind == "image", image.url == "/api/v1/content-files/\(image.id)" else { throw ReaderServiceError.invalidInput }
-        let (data, response) = try await session.data(for: request(["content-files", image.id]))
+        return try await contentImageData(id: image.id)
+    }
+
+    func contentImageData(id: String) async throws -> Data {
+        guard let account else { throw ServerError.status(401) }
+        guard id.range(of: #"^cfile_[A-Za-z0-9_-]{21}$"#, options: .regularExpression) != nil else {
+            throw ReaderServiceError.invalidInput
+        }
+        let (data, response) = try await session.data(for: request(["content-files", id]))
         try check(response, data: data)
         guard self.account == account, !Task.isCancelled else { throw CancellationError() }
         guard data.count <= ReaderContentImage.maxBytes else { throw PublicationError.size }

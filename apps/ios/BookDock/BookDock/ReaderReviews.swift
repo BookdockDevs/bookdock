@@ -1,6 +1,6 @@
 import Foundation
 
-enum ReviewBodyFormat: String, Codable {
+nonisolated enum ReviewBodyFormat: String, Codable, Sendable {
     case plain, markdown
 }
 
@@ -43,14 +43,14 @@ struct DeviceBookReview: Codable, Equatable {
     var rating: Double? { ratingHalves.map { Double($0) / 2 } }
 }
 
-struct InstanceReview: Decodable, Identifiable {
-    struct Source: Decodable {
+nonisolated struct InstanceReview: Decodable, Identifiable, Sendable {
+    struct Source: Decodable, Sendable {
         let libraryId: String
         let libraryBookId: String
         let libraryName: String?
     }
 
-    struct Provenance: Decodable {
+    struct Provenance: Decodable, Sendable {
         let listingId: String?
         let bookVersionId: String?
         let revisionId: String?
@@ -106,10 +106,12 @@ struct InstanceReviewContext: Decodable {
     let reviews: [InstanceReview]
 }
 
-struct MyInstanceReview: Decodable {
+nonisolated struct MyInstanceReview: Decodable, Identifiable, Sendable {
     let review: InstanceReview
     let sourceStatus: String
     let workTitle: String?
+
+    var id: String { review.id }
 }
 
 extension DeviceReadingRecords {

@@ -644,6 +644,17 @@ export interface TtsServiceRes {
   updatedAt: number
 }
 
+/** Personal TTS service material provisioned to an authenticated native device. */
+export interface TtsDeviceCredentialRes {
+  serviceId: string
+  provider: TtsProvider
+  baseUrl: string | null
+  model: string | null
+  defaultVoice: string | null
+  options: Record<string, string | number | boolean>
+  secrets: Record<string, string>
+}
+
 export interface TtsServiceCreateReq {
   name: string
   provider: TtsProvider

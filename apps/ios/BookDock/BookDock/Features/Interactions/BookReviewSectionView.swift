@@ -11,7 +11,6 @@ struct BookReviewSectionView: View {
     @State private var editorMode: EditorTarget?
     @State private var deletingDeviceReview = false
     @State private var deletingServerReview: InstanceReview?
-    @State private var expandedReviewIDs: Set<String> = []
     @State private var errorMessage: String?
 
     init(
@@ -75,6 +74,7 @@ struct BookReviewSectionView: View {
                     server: activeServer
                 )) {
                     activeServer.invalidateReviewContextCache()
+                    activeServer.invalidateProfileCaches()
                     await reload(force: true)
                 }
             }
@@ -157,11 +157,16 @@ struct BookReviewSectionView: View {
                         .foregroundStyle(.primary)
                 }
 
-                if !review.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(review.body)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineSpacing(4)
+                let trimmedBody = review.body.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedBody.isEmpty {
+                    if review.bodyFormat == .markdown {
+                        MarkdownBlockView(content: review.body, bodyFont: .subheadline, server: nil)
+                    } else {
+                        Text(trimmedBody)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineSpacing(4)
+                    }
                 }
             }
             .padding(14)
@@ -178,9 +183,15 @@ struct BookReviewSectionView: View {
         let context = previewContext ?? serverContext ?? book.serverBook.flatMap { server?.cachedReviewContext(bookVersionID: $0.id) }
         let summary = context?.summary
         let own = context?.own
-        let others = context.map { ctx in
-            own.map { o in ctx.reviews.filter { $0.id != o.id } } ?? ctx.reviews
-        } ?? []
+        let allVisible: [InstanceReview] = {
+            guard let context else { return [] }
+            var list = context.reviews
+            if let own, !list.contains(where: { $0.id == own.id }) {
+                list.insert(own, at: 0)
+            }
+            return list
+        }()
+        let featured = pickFeaturedReview(from: allVisible, own: own)
 
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
@@ -188,19 +199,13 @@ struct BookReviewSectionView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
 
-                if let summary, summary.count > 0, let avg = summary.average {
-                    StarRatingView(rating: (avg * 2).rounded() / 2, starSize: 13)
-                    Text(String(format: "%.1f", avg))
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.primary)
-                    Text("(\(summary.count))")
-                        .font(.caption.monospacedDigit())
+                if allVisible.count > 1 {
+                    Text("\(allVisible.count)")
+                        .font(.caption2.weight(.medium).monospacedDigit())
                         .foregroundStyle(.secondary)
-                } else if summary == nil, let rating = own?.rating {
-                    StarRatingView(rating: rating, starSize: 13)
-                    Text(String(format: "%.1f", rating))
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color(.tertiarySystemFill), in: Capsule())
                 }
 
                 Spacer()
@@ -218,6 +223,23 @@ struct BookReviewSectionView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
+
+                if allVisible.count > 1, let context {
+                    NavigationLink {
+                        AllReviewsView(book: book, server: server, initialContext: context) {
+                            await reload(force: true)
+                        }
+                    } label: {
+                        HStack(spacing: 2) {
+                            Text(bookDockText("查看全部"))
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
 
             if context == nil && loading {
@@ -225,21 +247,34 @@ struct BookReviewSectionView: View {
                     reviewCardPlaceholder
                 }
             } else {
-                if let own, let context {
-                    serverReviewCard(own, composer: context.composer)
+                if let summary, summary.count > 0 {
+                    RatingDistributionView(summary: summary)
                 }
 
-                if !others.isEmpty, let context {
-                    ForEach(others) { item in
-                        serverReviewCard(item, composer: context.composer)
-                    }
-                } else if own == nil && !loading {
+                if let featured, let context {
+                    serverReviewCard(featured, composer: context.composer)
+                } else if !loading {
                     Text(bookDockText("还没有书评"))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
             }
         }
+    }
+
+    private func pickFeaturedReview(from reviews: [InstanceReview], own: InstanceReview?) -> InstanceReview? {
+        guard !reviews.isEmpty else { return nil }
+        if let own, !(own.body?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+            return own
+        }
+        let withBody = reviews.filter { !($0.body?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
+        if let best = withBody.max(by: { lhs, rhs in
+            if lhs.likeCount != rhs.likeCount { return lhs.likeCount < rhs.likeCount }
+            return lhs.createdAt < rhs.createdAt
+        }) {
+            return best
+        }
+        return own ?? reviews.first
     }
 
     private var reviewCardPlaceholder: some View {
@@ -267,31 +302,51 @@ struct BookReviewSectionView: View {
     }
 
     private func serverReviewCard(_ review: InstanceReview, composer: InstanceReviewContext.Composer) -> some View {
-        let body = review.body?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let isLong = body.count > 220
-        let isExpanded = expandedReviewIDs.contains(review.id)
-        let displayedBody = (isLong && !isExpanded) ? String(body.prefix(220)) + "…" : body
+        let excerpt = review.body.map {
+            MarkdownBlockView.plainTextExcerpt($0, format: review.bodyFormat, maxLength: 220)
+        } ?? ""
 
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Text(review.author.name)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
+            HStack(alignment: .center, spacing: 8) {
+                NavigationLink {
+                    AnyView(ProfileView(server: server, userID: review.author.id, initialAuthor: review.author))
+                } label: {
+                    HStack(spacing: 8) {
+                        UserAvatarView(
+                            avatarKey: review.author.avatarKey,
+                            name: review.author.name,
+                            server: server,
+                            size: 32
+                        )
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Text(review.author.name)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
 
-                if review.own {
-                    Text(bookDockText("我"))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color(.tertiarySystemFill), in: Capsule())
-                }
+                                if review.own {
+                                    Text(bookDockText("我"))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color(.tertiarySystemFill), in: Capsule())
+                                }
 
-                if review.visibility == .private {
-                    Image(systemName: "lock.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                                if review.visibility == .private {
+                                    Image(systemName: "lock.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Text(RelativeTimeFormatting.relativeString(fromMs: review.createdAt))
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
                 }
+                .buttonStyle(.plain)
 
                 Spacer()
 
@@ -331,11 +386,12 @@ struct BookReviewSectionView: View {
                             .multilineTextAlignment(.leading)
                     }
 
-                    if !displayedBody.isEmpty {
-                        Text(displayedBody)
+                    if !excerpt.isEmpty {
+                        Text(excerpt)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .lineSpacing(4)
+                            .lineLimit(4)
                             .multilineTextAlignment(.leading)
                     }
                 }
@@ -344,49 +400,39 @@ struct BookReviewSectionView: View {
             }
             .buttonStyle(.plain)
 
-            if isLong {
-                Button(isExpanded ? bookDockText("收起") : bookDockText("展开")) {
-                    if isExpanded {
-                        expandedReviewIDs.remove(review.id)
-                    } else {
-                        expandedReviewIDs.insert(review.id)
+            if review.visibility == .shared {
+                HStack(spacing: 16) {
+                    Button {
+                        toggleLike(review)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: review.liked ? "heart.fill" : "heart")
+                                .font(.caption)
+                                .foregroundStyle(review.liked ? .red : .secondary)
+                            Text("\(review.likeCount)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                }
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-            }
+                    .buttonStyle(.plain)
+                    .disabled(server == nil)
 
-            HStack(spacing: 16) {
-                Button {
-                    toggleLike(review)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: review.liked ? "heart.fill" : "heart")
-                            .font(.caption)
-                            .foregroundStyle(review.liked ? .red : .secondary)
-                        Text("\(review.likeCount)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                    NavigationLink {
+                        DiscussionDetailView(target: .review(id: review.id), server: server)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "bubble.right")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text("\(review.commentCount)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                }
-                .buttonStyle(.plain)
-                .disabled(server == nil)
+                    .buttonStyle(.plain)
 
-                NavigationLink {
-                    DiscussionDetailView(target: .review(id: review.id), server: server)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "bubble.right")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text("\(review.commentCount)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
+                    Spacer()
                 }
-                .buttonStyle(.plain)
-
-                Spacer()
             }
         }
         .padding(14)
@@ -431,6 +477,7 @@ struct BookReviewSectionView: View {
             do {
                 try await server.deleteReview(review.id)
                 server.invalidateReviewContextCache()
+                server.invalidateProfileCaches()
                 await reload(force: true)
             } catch {
                 if !BookDockServer.isCancellation(error) {
@@ -474,8 +521,8 @@ struct BookReviewSectionView: View {
         likeCount: 8,
         liked: true,
         commentCount: 3,
-        createdAt: 1_700_000_000_000,
-        updatedAt: 1_700_000_000_000,
+        createdAt: Int(Date().timeIntervalSince1970 * 1000) - 7200 * 1000,
+        updatedAt: Int(Date().timeIntervalSince1970 * 1000) - 7200 * 1000,
         editedAt: nil,
         files: nil
     )
@@ -490,7 +537,12 @@ struct BookReviewSectionView: View {
             bookVersionId: "bv1"
         ),
         own: ownReview,
-        summary: .init(average: 4.5, count: 1, distribution: []),
+        summary: .init(average: 4.6, count: 12, distribution: [
+            .init(rating: 5.0, count: 7),
+            .init(rating: 4.5, count: 3),
+            .init(rating: 4.0, count: 1),
+            .init(rating: 3.0, count: 1),
+        ]),
         reviews: [ownReview]
     )
     let serverBook = ServerBook(id: "bv1", title: "三体Ⅱ·黑暗森林", format: "epub", revisionId: "r1", size: 1024)

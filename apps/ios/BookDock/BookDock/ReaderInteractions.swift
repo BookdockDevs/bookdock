@@ -1,10 +1,10 @@
 import Foundation
 
-enum ReaderVisibility: String, Codable {
+nonisolated enum ReaderVisibility: String, Codable, Sendable {
     case `private`, shared
 }
 
-nonisolated struct InteractionAuthor: Decodable, Identifiable, Sendable {
+nonisolated struct InteractionAuthor: Decodable, Identifiable, Hashable, Sendable {
     let id: String
     let name: String
     let avatarKey: String?

@@ -328,7 +328,7 @@ struct ReadingScreen: View {
                 }
             }
 
-            if let selection = controls.selection {
+            if let selection = controls.selection, dictionaryDraft == nil, translationDraft == nil {
                 let selectedSearchText = (selection.text ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
                 let existingMark = controls.selectedMarkID.flatMap { id in
                     records.marks.first { $0.id == id }
@@ -393,11 +393,9 @@ struct ReadingScreen: View {
                         openContents(.search)
                     } : nil,
                     onDictionary: {
-                        controls.clearSelection()
                         dictionaryDraft = SelectionDraft(selection: selection)
                     },
                     onTranslate: {
-                        controls.clearSelection()
                         translationDraft = SelectionDraft(selection: selection)
                     },
                     onAskAI: {
@@ -1030,7 +1028,9 @@ struct ReadingScreen: View {
                 }
             )
         }
-        .sheet(item: $dictionaryDraft) { item in
+        .sheet(item: $dictionaryDraft, onDismiss: {
+            controls.clearSelection()
+        }) { item in
             ReaderDictionarySheet(selection: item.selection.text ?? "", server: server)
                 .id(item.id)
         }
@@ -1039,12 +1039,25 @@ struct ReadingScreen: View {
             aiChatStore = nil
         }
         .onChange(of: server.map(ObjectIdentifier.init)) { dictionaryDraft = nil }
-        .sheet(item: $translationDraft) { item in
+        .sheet(item: $translationDraft, onDismiss: {
+            controls.clearSelection()
+        }) { item in
             ReaderTranslationSheet(
                 selection: item.selection,
                 content: publication.content,
                 server: server
             )
+        }
+        .task(id: server.map(ObjectIdentifier.init), priority: .utility) {
+            guard let server, let account = server.account else { return }
+            async let aiStatus: Void = { _ = try? await server.readerAIStatus(force: false) }()
+            async let translationPrefs: Void = { _ = try? await server.translationPreferences() }()
+            async let speechSync: Void = {
+                if let services = try? await server.speechServices(force: false) {
+                    await DeviceTTSStore.shared.syncPersonalServices(services: services, account: account, server: server)
+                }
+            }()
+            _ = await (aiStatus, translationPrefs, speechSync)
         }
         .sheet(isPresented: Binding(
             get: { pendingTime != nil && panel != .notes && panel != .data && !busy },
@@ -2867,8 +2880,16 @@ struct ReadingScreen: View {
         case .system:
             return .system(voiceID: speechPrefs.voiceID)
         case .edge:
-            guard let server, let account = server.account else { return nil }
-            return .edge(server: server, account: account, voice: speechPrefs.voiceID)
+            return .edge(server: server, account: server?.account, voice: speechPrefs.voiceID)
+        case .deviceService:
+            guard let idString = speechPrefs.serviceID,
+                  let uuid = UUID(uuidString: idString),
+                  let service = DeviceTTSStore.shared.service(id: uuid),
+                  service.enabled,
+                  DeviceTTSStore.shared.hasCredentials(for: service) else {
+                return nil
+            }
+            return .device(service: service, voice: speechPrefs.voiceID)
         case .service:
             guard let server, let account = server.account, let serviceID = speechPrefs.serviceID, !serviceID.isEmpty else {
                 return nil
@@ -2897,14 +2918,18 @@ struct ReadingScreen: View {
             controls.speech.fail(ReaderSpeech.PlaybackError.unavailable)
             return false
         }
-        if case let .instance(server, _, serviceID, _) = engine {
+        if case let .instance(server, account, serviceID, _) = engine {
             Task { @MainActor in
-                _ = try? await server.speechServices()
+                if let services = try? await server.speechServices() {
+                    await DeviceTTSStore.shared.syncPersonalServices(services: services, account: account, server: server)
+                }
                 _ = try? await server.speechVoices(serviceID: serviceID)
             }
-        } else if case let .edge(server, _, _) = engine {
+        } else if case let .edge(server, account, _) = engine, let server, let account {
             Task { @MainActor in
-                _ = try? await server.speechServices()
+                if let services = try? await server.speechServices() {
+                    await DeviceTTSStore.shared.syncPersonalServices(services: services, account: account, server: server)
+                }
             }
         }
         controls.stopAutoReading()

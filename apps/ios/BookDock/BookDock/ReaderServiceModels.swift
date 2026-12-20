@@ -51,7 +51,7 @@ struct InstanceTranslationUpdate {
 }
 
 struct InstanceSpeechConfiguration {
-    enum Engine: String, Codable { case system, edge, service }
+    enum Engine: String, Codable { case system, edge, service, deviceService }
     var engine: Engine
     var serviceID: String?
     var voiceID: String?
@@ -117,6 +117,16 @@ struct InstanceSpeechVoice: Decodable, Identifiable {
     let id: String
     let name: String
     let lang: String
+}
+
+struct InstanceTTSDeviceCredential: Decodable {
+    let serviceId: String
+    let provider: String
+    let baseUrl: String?
+    let model: String?
+    let defaultVoice: String?
+    let options: [String: InstanceSpeechService.Option]
+    let secrets: [String: String]
 }
 
 struct InstanceSpeechAudio {

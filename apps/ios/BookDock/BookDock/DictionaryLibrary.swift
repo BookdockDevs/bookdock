@@ -126,6 +126,7 @@ struct DictionaryLibrary: Codable {
                 .map { String(format: "%02x", $0) }.joined()
         } else { key = "device" }
         customOrder = UserDefaults.standard.stringArray(forKey: "dictionary.order." + key) ?? []
+        bundles = (try? DictionaryLibrary.read("bundles")) ?? .init()
         if let saved = try? DictionaryLibrary.read(key) {
             library = saved
             ready = true

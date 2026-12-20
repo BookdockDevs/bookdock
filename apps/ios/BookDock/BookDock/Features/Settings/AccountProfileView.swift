@@ -4,105 +4,6 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-@MainActor
-final class AccountAvatarCache {
-    static let shared = AccountAvatarCache()
-    private let cache: NSCache<NSString, UIImage> = {
-        let cache = NSCache<NSString, UIImage>()
-        cache.countLimit = 50
-        cache.totalCostLimit = 16 * 1024 * 1024
-        return cache
-    }()
-    private var inFlight: [String: Task<UIImage?, Never>] = [:]
-
-    func cacheKey(for key: String, account: ServerAccount) -> String {
-        "avatar:" + ReadingContent.hash([account.instance.absoluteString, account.id, key])
-    }
-
-    func image(for key: String) -> UIImage? {
-        cache.object(forKey: key as NSString)
-    }
-
-    func store(_ image: UIImage, for key: String) {
-        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
-        cache.setObject(image, forKey: key as NSString, cost: max(cost, 1))
-    }
-
-    func remove(for key: String) {
-        cache.removeObject(forKey: key as NSString)
-        DiskImageCache.shared.remove(for: key)
-    }
-
-    func load(key: String, server: BookDockServer) async -> UIImage? {
-        guard let account = server.account else { return nil }
-        let scopedKey = cacheKey(for: key, account: account)
-        if let cached = image(for: scopedKey) { return cached }
-        if let existing = inFlight[scopedKey] { return await existing.value }
-
-        let task = Task<UIImage?, Never> { [weak self] in
-            if let diskImage = await DiskImageCache.shared.loadImage(for: scopedKey) {
-                self?.store(diskImage, for: scopedKey)
-                return diskImage
-            }
-            guard server.account == account, let data = try? await server.avatarData(key: key),
-                  server.account == account, let decoded = UIImage(data: data) else {
-                return nil
-            }
-            DiskImageCache.shared.store(data, for: scopedKey)
-            self?.store(decoded, for: scopedKey)
-            return decoded
-        }
-        inFlight[scopedKey] = task
-        let result = await task.value
-        inFlight[scopedKey] = nil
-        return result
-    }
-}
-
-struct AccountAvatarView: View {
-    let avatarKey: String?
-    let server: BookDockServer?
-    var size: CGFloat = 56
-    var overrideImage: UIImage? = nil
-
-    @State private var loadedAvatar: (key: String, image: UIImage)?
-
-    private var cacheKey: String? {
-        guard let avatarKey, let account = server?.account else { return nil }
-        return AccountAvatarCache.shared.cacheKey(for: avatarKey, account: account)
-    }
-
-    private var displayedImage: UIImage? {
-        if let overrideImage { return overrideImage }
-        guard let cacheKey else { return nil }
-        if let loadedAvatar, loadedAvatar.key == cacheKey { return loadedAvatar.image }
-        return AccountAvatarCache.shared.image(for: cacheKey)
-    }
-
-    var body: some View {
-        Group {
-            if let displayedImage {
-                Image(uiImage: displayedImage)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Image(systemName: "person.crop.circle.fill")
-                    .resizable()
-                    .scaledToFit()
-                    .foregroundStyle(.secondary.opacity(0.6))
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(Circle())
-        .task(id: cacheKey) {
-            guard overrideImage == nil, let avatarKey, let server, let cacheKey,
-                  let image = await AccountAvatarCache.shared.load(key: avatarKey, server: server),
-                  !Task.isCancelled, self.cacheKey == cacheKey else { return }
-            loadedAvatar = (cacheKey, image)
-        }
-    }
-}
-
 struct AccountProfileView: View {
     @Bindable var model: AppModel
     private let previewProfile: AccountProfile.Author?
@@ -117,20 +18,43 @@ struct AccountProfileView: View {
     @State private var showingPhotoPicker = false
     @State private var savingProfile = false
     @State private var updatingAvatar = false
+    @State private var updatingPrivacy = false
     @State private var showChangePassword = false
     @State private var errorMessage: String?
+
+    private var isSignedIn: Bool {
+        previewProfile != nil || model.server != nil
+    }
 
     init(model: AppModel, previewProfile: AccountProfile.Author? = nil) {
         self.model = model
         self.previewProfile = previewProfile
-        let initialName = previewProfile?.name ?? model.activeAccount?.username ?? ""
-        let initialBio = previewProfile?.bio ?? model.activeAccount?.bio ?? ""
-        let initialAvatarKey = previewProfile?.avatarKey ?? model.activeAccount?.avatarKey
-        _username = State(initialValue: initialName)
-        _bio = State(initialValue: initialBio)
-        _savedUsername = State(initialValue: initialName)
-        _savedBio = State(initialValue: initialBio)
-        _avatarKey = State(initialValue: initialAvatarKey)
+        if let previewProfile {
+            _username = State(initialValue: previewProfile.name)
+            _bio = State(initialValue: previewProfile.bio ?? "")
+            _savedUsername = State(initialValue: previewProfile.name)
+            _savedBio = State(initialValue: previewProfile.bio ?? "")
+            _avatarKey = State(initialValue: previewProfile.avatarKey)
+            _avatarImage = State(initialValue: nil)
+        } else if model.server != nil {
+            let initialName = model.activeAccount?.username ?? ""
+            let initialBio = model.activeAccount?.bio ?? ""
+            _username = State(initialValue: initialName)
+            _bio = State(initialValue: initialBio)
+            _savedUsername = State(initialValue: initialName)
+            _savedBio = State(initialValue: initialBio)
+            _avatarKey = State(initialValue: model.activeAccount?.avatarKey)
+            _avatarImage = State(initialValue: nil)
+        } else {
+            let initialName = model.localProfile.displayName
+            let initialBio = model.localProfile.bio
+            _username = State(initialValue: initialName)
+            _bio = State(initialValue: initialBio)
+            _savedUsername = State(initialValue: initialName)
+            _savedBio = State(initialValue: initialBio)
+            _avatarKey = State(initialValue: nil)
+            _avatarImage = State(initialValue: model.localAvatarImage)
+        }
     }
 
     private var hasProfileChanges: Bool {
@@ -139,9 +63,33 @@ struct AccountProfileView: View {
     }
 
     private var canSaveProfile: Bool {
-        hasProfileChanges
-            && !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !savingProfile
+        guard hasProfileChanges, !savingProfile else { return false }
+        let trimmedBio = bio.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedBio.count <= 500 else { return false }
+        if isSignedIn {
+            return !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return true
+    }
+
+    private var hasCustomAvatar: Bool {
+        isSignedIn ? (avatarKey != nil) : (avatarImage != nil)
+    }
+
+    private var isPublicProfile: Bool {
+        model.profilePreferences.isPublic != false
+    }
+
+    private var showPublicStats: Bool {
+        model.profilePreferences.showPublicStats ?? (model.profilePreferences.showStats != false)
+    }
+
+    private var showPublicShowcase: Bool {
+        model.profilePreferences.showPublicShowcase ?? (model.profilePreferences.showShowcase != false)
+    }
+
+    private var showPublicActivity: Bool {
+        model.profilePreferences.showPublicActivity == true
     }
 
     var body: some View {
@@ -149,7 +97,10 @@ struct AccountProfileView: View {
             avatarSection
             profileSection
             bioSection
-            securitySection
+            if isSignedIn {
+                privacySection
+                securitySection
+            }
 
             if let errorMessage {
                 Section {
@@ -159,8 +110,9 @@ struct AccountProfileView: View {
                 }
             }
         }
-        .navigationTitle(bookDockText("账号资料"))
+        .navigationTitle(bookDockText("个人资料"))
         .navigationBarTitleDisplayMode(.inline)
+        .tint(.primary)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 if savingProfile {
@@ -170,6 +122,7 @@ struct AccountProfileView: View {
                         saveProfile()
                     }
                     .fontWeight(.semibold)
+                    .tint(.blue)
                     .disabled(!canSaveProfile)
                 }
             }
@@ -178,13 +131,13 @@ struct AccountProfileView: View {
         .onChange(of: selectedPhoto) { _, item in
             guard let item else { return }
             selectedPhoto = nil
-            Task { await uploadPickedAvatar(item) }
+            Task { await handlePickedAvatar(item) }
         }
         .sheet(isPresented: $showChangePassword) {
             ChangePasswordSheet(model: model)
         }
         .task {
-            guard previewProfile == nil else { return }
+            guard previewProfile == nil, isSignedIn else { return }
             await loadProfile()
         }
     }
@@ -193,7 +146,13 @@ struct AccountProfileView: View {
         Section {
             VStack(spacing: 12) {
                 ZStack {
-                    AccountAvatarView(avatarKey: avatarKey, server: model.server, size: 88, overrideImage: avatarImage)
+                    UserAvatarView(
+                        avatarKey: isSignedIn ? avatarKey : nil,
+                        name: username.isEmpty ? model.effectiveDisplayName : username,
+                        server: model.server,
+                        size: 88,
+                        overrideImage: avatarImage
+                    )
 
                     if updatingAvatar {
                         Circle()
@@ -203,7 +162,7 @@ struct AccountProfileView: View {
                     }
                 }
 
-                if avatarKey != nil {
+                if hasCustomAvatar {
                     Menu {
                         Button {
                             showingPhotoPicker = true
@@ -238,19 +197,75 @@ struct AccountProfileView: View {
 
     private var profileSection: some View {
         Section {
-            LabeledContent(bookDockText("用户名")) {
-                TextField(bookDockText("用户名"), text: $username)
-                    .multilineTextAlignment(.trailing)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+            LabeledContent(isSignedIn ? bookDockText("用户名") : bookDockText("昵称")) {
+                TextField(
+                    isSignedIn ? bookDockText("用户名") : bookDockText("读者"),
+                    text: $username
+                )
+                .multilineTextAlignment(.trailing)
+                .textInputAutocapitalization(isSignedIn ? .never : .sentences)
+                .autocorrectionDisabled(isSignedIn)
             }
         }
     }
 
     private var bioSection: some View {
-        Section(bookDockText("个人简介")) {
+        Section {
             TextField(bookDockText("介绍一下自己"), text: $bio, axis: .vertical)
                 .lineLimit(3...5)
+        } header: {
+            Text(bookDockText("个人简介"))
+        } footer: {
+            HStack {
+                Spacer()
+                Text("\(bio.count) / 500")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(bio.count > 500 ? .red : .secondary)
+            }
+        }
+    }
+
+    private var privacySection: some View {
+        Section {
+            Toggle(
+                bookDockText("公开个人主页"),
+                isOn: Binding(
+                    get: { isPublicProfile },
+                    set: { value in updatePrivacy(isPublic: value) }
+                )
+            )
+            .disabled(updatingPrivacy)
+
+            Toggle(
+                bookDockText("展示阅读概览"),
+                isOn: Binding(
+                    get: { showPublicStats },
+                    set: { value in updatePrivacy(showPublicStats: value) }
+                )
+            )
+            .disabled(!isPublicProfile || updatingPrivacy)
+
+            Toggle(
+                bookDockText("展示正在读"),
+                isOn: Binding(
+                    get: { showPublicShowcase },
+                    set: { value in updatePrivacy(showPublicShowcase: value) }
+                )
+            )
+            .disabled(!isPublicProfile || updatingPrivacy)
+
+            Toggle(
+                bookDockText("展示公开动态"),
+                isOn: Binding(
+                    get: { showPublicActivity },
+                    set: { value in updatePrivacy(showPublicActivity: value) }
+                )
+            )
+            .disabled(!isPublicProfile || updatingPrivacy)
+        } header: {
+            Text(bookDockText("主页隐私"))
+        } footer: {
+            Text(bookDockText("关闭公开主页后，其他读者将无法查看你的统计、正在读和动态。"))
         }
     }
 
@@ -277,7 +292,19 @@ struct AccountProfileView: View {
     private func saveProfile() {
         let trimmedName = username.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedBio = bio.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty, !savingProfile else { return }
+        guard !savingProfile else { return }
+
+        if !isSignedIn {
+            model.updateLocalProfile(displayName: trimmedName, bio: trimmedBio)
+            username = trimmedName
+            bio = trimmedBio
+            savedUsername = trimmedName
+            savedBio = trimmedBio
+            model.showToast(.success, bookDockText("已保存个人资料"))
+            return
+        }
+
+        guard !trimmedName.isEmpty else { return }
         savingProfile = true
         errorMessage = nil
 
@@ -294,27 +321,59 @@ struct AccountProfileView: View {
                 bio = finalBio
                 savedUsername = finalName
                 savedBio = finalBio
+                model.showToast(.success, bookDockText("已更新账号资料"))
             } catch {
                 errorMessage = BookDockServer.userFacingMessage(for: error)
             }
         }
     }
 
-    private func uploadPickedAvatar(_ item: PhotosPickerItem) async {
+    private func updatePrivacy(
+        isPublic: Bool? = nil,
+        showPublicStats: Bool? = nil,
+        showPublicShowcase: Bool? = nil,
+        showPublicActivity: Bool? = nil
+    ) {
+        guard !updatingPrivacy else { return }
+        updatingPrivacy = true
+        errorMessage = nil
+        Task { @MainActor in
+            defer { updatingPrivacy = false }
+            do {
+                try await model.updateProfilePreferences(
+                    isPublic: isPublic,
+                    showPublicStats: showPublicStats,
+                    showPublicShowcase: showPublicShowcase,
+                    showPublicActivity: showPublicActivity
+                )
+            } catch {
+                errorMessage = BookDockServer.userFacingMessage(for: error)
+            }
+        }
+    }
+
+    private func handlePickedAvatar(_ item: PhotosPickerItem) async {
         updatingAvatar = true
         defer { updatingAvatar = false }
         errorMessage = nil
 
         do {
             guard let rawData = try await item.loadTransferable(type: Data.self) else { return }
+            if !isSignedIn {
+                try model.saveLocalAvatar(rawData)
+                avatarImage = model.localAvatarImage
+                model.showToast(.success, bookDockText("已更新头像"))
+                return
+            }
+
             let ext = Self.imageExtension(for: rawData)
             let outputData: Data
             let outputExt: String
             if let ext {
-                outputData = rawData
-                outputExt = ext
+                outputData = LocalProfile.compressToMaxSide(rawData, maxSide: 512)
+                outputExt = ext == "png" || ext == "webp" ? "jpg" : ext
             } else if let uiImage = UIImage(data: rawData), let jpeg = uiImage.jpegData(compressionQuality: 0.88) {
-                outputData = jpeg
+                outputData = LocalProfile.compressToMaxSide(jpeg, maxSide: 512)
                 outputExt = "jpg"
             } else {
                 throw ReaderServiceError.invalidInput
@@ -332,12 +391,20 @@ struct AccountProfileView: View {
                 let cacheKey = AccountAvatarCache.shared.cacheKey(for: key, account: account)
                 AccountAvatarCache.shared.store(decoded, for: cacheKey)
             }
+            model.showToast(.success, bookDockText("已更新头像"))
         } catch {
             errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
     private func removeAvatar() {
+        if !isSignedIn {
+            model.removeLocalAvatar()
+            avatarImage = nil
+            model.showToast(.success, bookDockText("已移除头像"))
+            return
+        }
+
         updatingAvatar = true
         errorMessage = nil
         Task { @MainActor in
@@ -351,6 +418,7 @@ struct AccountProfileView: View {
                 }
                 avatarKey = updated.avatarKey
                 avatarImage = nil
+                model.showToast(.success, bookDockText("已移除头像"))
             } catch {
                 errorMessage = BookDockServer.userFacingMessage(for: error)
             }
@@ -450,9 +518,16 @@ private struct ChangePasswordSheet: View {
                 id: "u1",
                 name: "bookdock_reader",
                 avatarKey: nil,
-                bio: "夜读三体，昼写代码。"
+                bio: "夜读三体，昼写代码。",
+                createdAt: 1_700_000_000_000
             )
         )
+    }
+}
+
+#Preview("Local Profile") {
+    NavigationStack {
+        AccountProfileView(model: .preview())
     }
 }
 #endif

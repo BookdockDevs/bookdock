@@ -239,4 +239,42 @@ describe('tts routes', () => {
     expect(response.status).toBe(400)
     expect(await response.json()).toMatchObject({ error: { code: 'VALIDATION_ERROR' } })
   })
+
+  it('provisions decrypted device credentials only for the service owner', async () => {
+    const create = await createApp(owner).request('http://test/api/v1/tts/services', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Shared Azure',
+        provider: 'azure',
+        defaultVoice: 'zh-CN-XiaoxiaoNeural',
+        options: { region: 'eastasia' },
+        secrets: { apiKey: 'azure-secret-key' },
+        availability: 'instance',
+      }),
+    })
+    expect(create.status).toBe(201)
+    const serviceId = (await create.json() as { data: { id: string } }).data.id
+
+    const ownRes = await createApp(owner).request(`http://test/api/v1/tts/services/${serviceId}/device-credential`)
+    expect(ownRes.status).toBe(200)
+    expect(ownRes.headers.get('cache-control')).toBe('no-store')
+    expect(await ownRes.json()).toEqual({
+      data: {
+        serviceId,
+        provider: 'azure',
+        baseUrl: null,
+        model: null,
+        defaultVoice: 'zh-CN-XiaoxiaoNeural',
+        options: { region: 'eastasia' },
+        secrets: { apiKey: 'azure-secret-key' },
+      },
+    })
+
+    const memberRes = await createApp(member).request(`http://test/api/v1/tts/services/${serviceId}/device-credential`)
+    expect(memberRes.status).toBe(404)
+
+    const guestRes = await createApp(guest).request(`http://test/api/v1/tts/services/${serviceId}/device-credential`)
+    expect(guestRes.status).toBe(401)
+  })
 })

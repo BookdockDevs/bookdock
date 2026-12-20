@@ -4,26 +4,25 @@ import UIKit
 
 enum TranslationEngineChoice: Hashable, Identifiable {
     case system
-    case device(connectionID: UUID, modelID: UUID, destinationID: String, name: String)
+    case device(connectionID: UUID, modelID: UUID, destinationID: String, name: String, upstreamID: String? = nil, provider: String? = nil, connectionName: String? = nil)
     case instanceDefault
-    case instance(modelID: String, destinationID: String, name: String)
+    case instance(modelID: String, destinationID: String, name: String, upstreamID: String? = nil, provider: String? = nil, connectionName: String? = nil)
 
     var id: String {
         switch self {
         case .system: return "system"
-        case .device(_, let modelID, _, _): return "device:\(modelID.uuidString)"
+        case .device(_, let modelID, _, _, _, _, _): return "device:\(modelID.uuidString)"
         case .instanceDefault: return "instance:default"
-        case .instance(let modelID, _, _): return "instance:\(modelID)"
+        case .instance(let modelID, _, _, _, _, _): return "instance:\(modelID)"
         }
     }
 
     var label: String {
         switch self {
         case .system: return bookDockText("系统翻译")
-        case .device(_, _, _, let name):
-            return "\(name) · \(bookDockText("本机"))"
-        case .instanceDefault: return bookDockText("实例默认 AI")
-        case .instance(_, _, let name): return "\(name) · \(bookDockText("BookDock 实例"))"
+        case .device(_, _, _, let name, _, _, _): return name
+        case .instanceDefault: return bookDockText("默认 AI")
+        case .instance(_, _, let name, _, _, _): return name
         }
     }
 
@@ -35,8 +34,36 @@ enum TranslationEngineChoice: Hashable, Identifiable {
     }
 
     var modelID: String? {
-        if case let .instance(id, _, _) = self { return id }
+        if case let .instance(id, _, _, _, _, _) = self { return id }
         return nil
+    }
+
+    var brandModelID: String? {
+        switch self {
+        case let .device(_, _, _, _, upstreamID, _, _), let .instance(_, _, _, upstreamID, _, _):
+            return upstreamID
+        case .system, .instanceDefault:
+            return nil
+        }
+    }
+
+    var brandProvider: String? {
+        switch self {
+        case let .device(_, _, _, _, _, provider, connectionName), let .instance(_, _, _, _, provider, connectionName):
+            return provider ?? connectionName
+        case .system, .instanceDefault:
+            return nil
+        }
+    }
+
+    var groupName: String? {
+        switch self {
+        case let .device(_, _, _, _, _, _, connectionName), let .instance(_, _, _, _, _, connectionName):
+            guard let trimmed = connectionName?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+            return trimmed
+        case .system, .instanceDefault:
+            return nil
+        }
     }
 }
 
@@ -66,22 +93,114 @@ struct ReaderTranslationSheet: View {
     var preview: PreviewSeed? = nil
 
     @Environment(\.dismiss) private var dismiss
-    @State private var engines: [TranslationEngineChoice] = []
+    @State private var engines: [TranslationEngineChoice]
     @State private var selectedEngine: TranslationEngineChoice?
-    @State private var targetLang = ReaderTranslation.Language(storedCode: ReaderPreferencesStore.loadTranslationTargetLang()) ?? .simplifiedChinese
+    @State private var targetLang: ReaderTranslation.Language
     @State private var attempt: Attempt?
     @State private var loadedAccount: ServerAccount?
-    @State private var loadingEngines = true
+    @State private var loadingEngines: Bool
     @State private var loadGeneration = 0
     @State private var instanceStatusFailed = false
     @State private var preferenceWriteID: UUID?
     @State private var preferenceError: String?
-    @State private var translating = false
-    @State private var translatedText = ""
+    @State private var translating: Bool
+    @State private var translatedText: String
     @State private var errorMessage: String?
     @State private var showSystemPopup = false
     @State private var copied = false
     @State private var copiedResetTask: Task<Void, Never>?
+
+    init(selection: ReaderAnchor, content: ReadingContent, server: BookDockServer?, preview: PreviewSeed? = nil) {
+        self.selection = selection
+        self.content = content
+        self.server = server
+        self.preview = preview
+
+        if let preview {
+            _engines = State(initialValue: preview.engines)
+            _selectedEngine = State(initialValue: preview.selectedEngine)
+            _targetLang = State(initialValue: ReaderTranslation.Language(storedCode: ReaderPreferencesStore.loadTranslationTargetLang()) ?? .simplifiedChinese)
+            _loadedAccount = State(initialValue: nil)
+            _loadingEngines = State(initialValue: false)
+            _translating = State(initialValue: false)
+            _translatedText = State(initialValue: preview.result)
+            _errorMessage = State(initialValue: preview.error)
+            return
+        }
+
+        let savedID = ReaderPreferencesStore.loadTranslationEngineID()
+        var initialLang = ReaderTranslation.Language(storedCode: ReaderPreferencesStore.loadTranslationTargetLang()) ?? .simplifiedChinese
+        var list = Self.buildBaseEngines()
+        var initialSelected = list.first(where: { $0.id == savedID })
+        var initialAccount: ServerAccount? = nil
+
+        if let server, let account = server.account, let cachedStatus = server.cachedAIStatus {
+            let cachedPrefs = server.cachedTranslationPreferences
+            list.append(contentsOf: Self.buildInstanceEngines(from: cachedStatus))
+            initialAccount = account
+            if initialSelected == nil, savedID.hasPrefix("instance:") {
+                let preferredID: String
+                if savedID == TranslationEngineChoice.instanceDefault.id, let modelID = cachedPrefs?.channel.modelId {
+                    preferredID = "instance:\(modelID)"
+                } else {
+                    preferredID = savedID
+                }
+                if let preferred = list.first(where: { $0.id == preferredID }) {
+                    initialSelected = preferred
+                    if let targetCode = cachedPrefs?.targetLang,
+                       let language = ReaderTranslation.Language(storedCode: targetCode) {
+                        initialLang = language
+                    }
+                } else if cachedPrefs != nil, let fallback = list.first(where: { $0.isInstance }) ?? list.first {
+                    initialSelected = fallback
+                }
+            }
+        }
+
+        _engines = State(initialValue: list)
+        _selectedEngine = State(initialValue: initialSelected)
+        _targetLang = State(initialValue: initialLang)
+        _loadedAccount = State(initialValue: initialAccount)
+        _loadingEngines = State(initialValue: initialSelected == nil)
+        _translating = State(initialValue: initialSelected != nil && initialSelected != .system)
+        _translatedText = State(initialValue: "")
+        _errorMessage = State(initialValue: nil)
+    }
+
+    private static func buildBaseEngines() -> [TranslationEngineChoice] {
+        var list: [TranslationEngineChoice] = ReaderTranslation.canPresentSystemTranslation ? [.system] : []
+        if let deviceOptions = try? ReaderAI.shared.deviceOptions() {
+            for option in deviceOptions {
+                if case let .device(connectionID, destinationID, modelID, upstreamID) = option.destination {
+                    list.append(.device(
+                        connectionID: connectionID,
+                        modelID: modelID,
+                        destinationID: destinationID,
+                        name: option.name,
+                        upstreamID: upstreamID,
+                        provider: option.connectionName,
+                        connectionName: option.connectionName
+                    ))
+                }
+            }
+        }
+        return list
+    }
+
+    private static func buildInstanceEngines(from status: InstanceAIStatus) -> [TranslationEngineChoice] {
+        status.models.compactMap { model in
+            guard model.enabled, model.capabilities?.embedding != true,
+                  let destinationID = model.destinationId, destinationID.count == 64 else { return nil }
+            return .instance(
+                modelID: model.id,
+                destinationID: destinationID,
+                name: model.name,
+                upstreamID: model.upstreamModelId,
+                provider: model.provider,
+                connectionName: model.connectionName
+            )
+        }
+    }
 
     private var sourceText: String {
         selection.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -145,16 +264,56 @@ struct ReaderTranslationSheet: View {
         }
     }
 
+    private var groupedAIEngines: [(group: String?, items: [TranslationEngineChoice])] {
+        let aiEngines = engines.filter { $0 != .system }
+        var order: [String] = []
+        var map: [String: [TranslationEngineChoice]] = [:]
+        var ungrouped: [TranslationEngineChoice] = []
+        for engine in aiEngines {
+            if let group = engine.groupName {
+                if map[group] == nil { order.append(group) }
+                map[group, default: []].append(engine)
+            } else {
+                ungrouped.append(engine)
+            }
+        }
+        var result: [(group: String?, items: [TranslationEngineChoice])] = order.compactMap { name in
+            guard let items = map[name], !items.isEmpty else { return nil }
+            return (name, items)
+        }
+        if !ungrouped.isEmpty {
+            result.append((nil, ungrouped))
+        }
+        return result
+    }
+
     private var enginePickerMenu: some View {
         Menu {
-            ForEach(engines) { engine in
+            if engines.contains(.system) {
                 Button {
-                    selectEngine(engine)
+                    selectEngine(.system)
                 } label: {
-                    if engine == selectedEngine {
-                        Label(engine.label, systemImage: "checkmark")
+                    if selectedEngine == .system {
+                        Label(TranslationEngineChoice.system.label, systemImage: "checkmark")
                     } else {
-                        Text(engine.label)
+                        Text(TranslationEngineChoice.system.label)
+                    }
+                }
+            }
+
+            let groups = groupedAIEngines
+            ForEach(Array(groups.enumerated()), id: \.offset) { _, entry in
+                if let title = entry.group, groups.count > 1 {
+                    Section(title) {
+                        ForEach(entry.items) { engine in
+                            engineMenuButton(engine)
+                        }
+                    }
+                } else {
+                    Section {
+                        ForEach(entry.items) { engine in
+                            engineMenuButton(engine)
+                        }
                     }
                 }
             }
@@ -165,9 +324,35 @@ struct ReaderTranslationSheet: View {
         .accessibilityLabel(bookDockText("翻译引擎"))
     }
 
+    private func engineMenuButton(_ engine: TranslationEngineChoice) -> some View {
+        Button {
+            selectEngine(engine)
+        } label: {
+            if engine == selectedEngine {
+                Label(engine.label, systemImage: "checkmark")
+            } else {
+                Text(engine.label)
+            }
+        }
+    }
+
     @ViewBuilder
     private var toolbarEngineLabel: some View {
-        let content = HStack(spacing: 4) {
+        let content = HStack(spacing: 6) {
+            if let selectedEngine {
+                if selectedEngine == .system {
+                    Image(systemName: "character.bubble")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                } else {
+                    AIBrandIcon(
+                        name: selectedEngine.label,
+                        modelID: selectedEngine.brandModelID,
+                        provider: selectedEngine.brandProvider,
+                        size: 18
+                    )
+                }
+            }
             Text(selectedEngine?.label ?? bookDockText("选择翻译来源"))
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
@@ -427,21 +612,19 @@ struct ReaderTranslationSheet: View {
             return
         }
 
-        loadingEngines = true
+        if selectedEngine == nil {
+            loadingEngines = true
+        }
         defer { if !Task.isCancelled { loadingEngines = false } }
         let savedID = ReaderPreferencesStore.loadTranslationEngineID()
-        var list: [TranslationEngineChoice] = ReaderTranslation.canPresentSystemTranslation ? [.system] : []
-        if let deviceOptions = try? ReaderAI.shared.deviceOptions() {
-            for option in deviceOptions {
-                if case let .device(connectionID, destinationID, modelID, _) = option.destination {
-                    list.append(.device(connectionID: connectionID, modelID: modelID, destinationID: destinationID, name: option.name))
-                }
-            }
+        let baseList = Self.buildBaseEngines()
+        if engines.isEmpty {
+            engines = baseList
         }
-        let baseList = list
-        engines = baseList
         if selectedEngine == nil, let local = baseList.first(where: { $0.id == savedID }) {
             selectedEngine = local
+        }
+        if selectedEngine != nil, attempt == nil {
             triggerTranslation()
         }
 
@@ -481,14 +664,7 @@ struct ReaderTranslationSheet: View {
         savedID: String,
         account: ServerAccount
     ) {
-        var list = baseList
-        let models = status.models.filter { $0.enabled && $0.capabilities?.embedding != true }
-        if !models.isEmpty { list.append(.instanceDefault) }
-        for model in models {
-            if let destinationID = model.destinationId, destinationID.count == 64 {
-                list.append(.instance(modelID: model.id, destinationID: destinationID, name: model.name))
-            }
-        }
+        let list = baseList + Self.buildInstanceEngines(from: status)
         loadedAccount = account
         engines = list
 
@@ -613,7 +789,7 @@ struct ReaderTranslationSheet: View {
         do {
             let response: String
             switch request.engine {
-            case let .device(connectionID, modelID, destinationID, _):
+            case let .device(connectionID, modelID, destinationID, _, _, _, _):
                 let update = try await ReaderTranslation.translateWithDeviceAI(
                     request.selection, connectionID: connectionID, modelID: modelID,
                     destinationID: destinationID, targetLangLabel: request.language.label
@@ -622,7 +798,7 @@ struct ReaderTranslationSheet: View {
             case .instanceDefault, .instance:
                 guard let server, let account = request.account else { throw ReaderServiceError.unavailable }
                 let destinationID: String?
-                if case let .instance(_, destination, _) = request.engine { destinationID = destination }
+                if case let .instance(_, destination, _, _, _, _) = request.engine { destinationID = destination }
                 else { destinationID = nil }
                 response = try await server.translate(
                     request.selection, content: content, preferences: request.preferences,

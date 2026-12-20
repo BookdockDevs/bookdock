@@ -32,7 +32,15 @@ struct ReaderDictionarySheet: View {
         }
         _store = State(initialValue: model)
         _history = State(initialValue: [selection.split(whereSeparator: \.isWhitespace).joined(separator: " ")])
-        _selected = State(initialValue: preview?.selected)
+        let initialSelected: String?
+        if let preview {
+            initialSelected = preview.selected
+        } else if let last = model.last, last == "system" || model.enabled.contains(where: { $0.id == last }) {
+            initialSelected = last
+        } else {
+            initialSelected = model.enabled.first?.id
+        }
+        _selected = State(initialValue: initialSelected)
         _output = State(initialValue: preview?.output)
         _failure = State(initialValue: preview?.failure)
         _fallback = State(initialValue: preview?.fallback)
@@ -45,7 +53,7 @@ struct ReaderDictionarySheet: View {
 
     private var sourceTitle: String {
         if isSystemSelected { return bookDockText("系统词典") }
-        return current?.name ?? bookDockText("系统词典")
+        return current?.name ?? bookDockText("词典")
     }
 
     private func start(refresh: Bool = false) {

@@ -460,12 +460,16 @@ struct BookDetailView: View {
                 initialTags: membership.tags,
                 rawBookmeta: resolvedServerDetail?.rawBookmeta ?? [:],
                 isCollectedShared: resolvedServerDetail?.isCollectedShared ?? false,
+                descriptionOverridden: resolvedServerDetail?.descriptionOverridden ?? false,
                 sharedEdit: sharedEdit,
                 onSharedSaved: { result in
                     guard let context = sharedEdit else { return }
                     applySharedSave(result, libraryID: context.libraryID, connection: context.connection, account: context.account)
                 }
-            ) {
+            ) { undoReceipt in
+                if let undoReceipt, let connection = model.server, let account = connection.account {
+                    registerPrivateUndo(undoReceipt, connection: connection, account: account)
+                }
                 Task { await loadServerDetailIfNeeded(force: true) }
             }
         }
@@ -1441,6 +1445,23 @@ struct BookDetailView: View {
                 do {
                     try await connection.undoCatalogMutation(receipt)
                     await model.refreshSharedLibraryBooks(libraryID, using: connection)
+                    await loadServerDetailIfNeeded(force: true)
+                } catch {
+                    guard model.server === connection, connection.account == account else { return }
+                    model.showError(error)
+                }
+            }
+        }
+    }
+
+    private func registerPrivateUndo(_ receipt: CatalogUndo?, connection: BookDockServer, account: ServerAccount) {
+        guard let receipt else { return }
+        undoManager?.registerUndo(withTarget: model) { model in
+            Task { @MainActor in
+                guard model.server === connection, connection.account == account else { return }
+                do {
+                    try await connection.undoCatalogMutation(receipt)
+                    try await model.reloadActiveContext(using: connection)
                     await loadServerDetailIfNeeded(force: true)
                 } catch {
                     guard model.server === connection, connection.account == account else { return }

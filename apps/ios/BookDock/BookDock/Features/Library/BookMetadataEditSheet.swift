@@ -2,6 +2,69 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
+private let metadataDescriptionMaxLength = 4000
+
+struct MetadataLookupDraft {
+    var title: String
+    var authors: [String]
+    var description: String
+    var categoryPath: [String]?
+    var tags: [String]
+    var publisher: String
+    var published: String
+    var language: String
+    var isbn: String
+    var series: String
+    var seriesIndex: String
+    var subjects: [String]
+    var hasCover: Bool
+}
+
+struct MetadataLookupProviderOption: Identifiable, Hashable {
+    let id: String
+    let label: String
+    let isPersonal: Bool
+    let hasIcon: Bool
+    let hasDetail: Bool
+}
+
+@MainActor
+private func resolveMetadataLookupProviders(
+    usingServer: Bool,
+    server: BookDockServer?,
+    config: MetadataLookupConfiguration?,
+    sources: [PersonalMetadataSource]
+) -> [MetadataLookupProviderOption] {
+    guard usingServer, server != nil else {
+        return [
+            MetadataLookupProviderOption(id: "openlibrary", label: "Open Library", isPersonal: false, hasIcon: false, hasDetail: true),
+            MetadataLookupProviderOption(id: "bangumi", label: "Bangumi", isPersonal: false, hasIcon: false, hasDetail: true)
+        ]
+    }
+    var list: [MetadataLookupProviderOption] = [
+        MetadataLookupProviderOption(id: "douban", label: bookDockText("豆瓣"), isPersonal: false, hasIcon: false, hasDetail: true),
+        MetadataLookupProviderOption(id: "qidian", label: bookDockText("起点"), isPersonal: false, hasIcon: false, hasDetail: true),
+        MetadataLookupProviderOption(id: "openlibrary", label: "Open Library", isPersonal: false, hasIcon: false, hasDetail: true),
+        MetadataLookupProviderOption(id: "bangumi", label: "Bangumi", isPersonal: false, hasIcon: false, hasDetail: true)
+    ]
+    if config?.weread == true {
+        list.insert(MetadataLookupProviderOption(id: "weread", label: bookDockText("微信读书"), isPersonal: false, hasIcon: false, hasDetail: true), at: 1)
+    }
+    if config?.googlebooks == true {
+        list.insert(MetadataLookupProviderOption(id: "googlebooks", label: "Google Books", isPersonal: false, hasIcon: false, hasDetail: false), at: list.count - 2)
+    }
+    for source in sources {
+        let pid = "personal:\(source.sourceId)"
+        list.append(MetadataLookupProviderOption(id: pid, label: source.name, isPersonal: true, hasIcon: source.hasIcon, hasDetail: source.hasDetail))
+    }
+    return list
+}
+
+private struct LookupSheetLaunch: Identifiable {
+    let id = UUID()
+    let provider: String
+}
+
 struct BookMetadataEditSheet: View {
     @Bindable var model: AppModel
     let book: LibraryBookItem
@@ -11,9 +74,10 @@ struct BookMetadataEditSheet: View {
     let initialTags: [String]
     let rawBookmeta: [String: Any]
     let isCollectedShared: Bool
+    let descriptionOverridden: Bool
     let sharedEdit: SharedBookEditContext?
     let onSharedSaved: ((CatalogReceipt<BookDockServer.CatalogPage.Work>) -> Void)?
-    let onSaved: () -> Void
+    let onSaved: (CatalogUndo?) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -41,10 +105,12 @@ struct BookMetadataEditSheet: View {
     @State private var showPhotoPicker = false
     @State private var showPalettePicker = false
 
-    @State private var showLookupSheet = false
-    @State private var confirmingReset = false
-    @State private var resetting = false
+    @State private var metadataSource: BookMetadataSource?
+    @State private var lookupProviders: [MetadataLookupProviderOption] = []
+    @State private var lookupPersonalIcons: [String: UIImage] = [:]
+    @State private var lookupLaunch: LookupSheetLaunch?
     @State private var saving = false
+    @State private var noticeMessage: String?
     @State private var errorMessage: String?
 
     init(
@@ -56,9 +122,10 @@ struct BookMetadataEditSheet: View {
         initialTags: [String] = [],
         rawBookmeta: [String: Any] = [:],
         isCollectedShared: Bool = false,
+        descriptionOverridden: Bool = false,
         sharedEdit: SharedBookEditContext? = nil,
         onSharedSaved: ((CatalogReceipt<BookDockServer.CatalogPage.Work>) -> Void)? = nil,
-        onSaved: @escaping () -> Void
+        onSaved: @escaping (CatalogUndo?) -> Void
     ) {
         self.model = model
         self.book = book
@@ -68,12 +135,13 @@ struct BookMetadataEditSheet: View {
         self.initialTags = initialTags
         self.rawBookmeta = rawBookmeta
         self.isCollectedShared = isCollectedShared
+        self.descriptionOverridden = descriptionOverridden
         self.sharedEdit = sharedEdit
         self.onSharedSaved = onSharedSaved
         self.onSaved = onSaved
 
         _title = State(initialValue: book.title)
-        _authorsText = State(initialValue: initialAuthors.joined(separator: ", "))
+        _authorsText = State(initialValue: initialAuthors.joined(separator: "、"))
         _descriptionText = State(initialValue: initialMetadata.description ?? "")
         _categoryPath = State(initialValue: initialCategoryPath)
         _tags = State(initialValue: initialTags)
@@ -93,8 +161,30 @@ struct BookMetadataEditSheet: View {
         _selectedPaletteId = State(initialValue: book.customPaletteId)
     }
 
+    private var usingServer: Bool {
+        model.isConnected && model.server != nil
+    }
+
+    private var effectiveLookupProviders: [MetadataLookupProviderOption] {
+        if !lookupProviders.isEmpty { return lookupProviders }
+        return resolveMetadataLookupProviders(
+            usingServer: usingServer,
+            server: model.server,
+            config: model.server?.cachedMetadataConfigurationValue,
+            sources: model.server?.cachedMetadataSourcesValue ?? []
+        )
+    }
+
+    private var isTitleEmpty: Bool {
+        title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var isDescriptionOversized: Bool {
+        descriptionText.count > metadataDescriptionMaxLength
+    }
+
     private var canSave: Bool {
-        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !saving && !resetting
+        !isTitleEmpty && !isDescriptionOversized && !saving
     }
 
     private var hasCoverChange: Bool {
@@ -122,9 +212,55 @@ struct BookMetadataEditSheet: View {
         previewCoverImage != nil || (!isCoverRemoved && hasExistingCoverImage)
     }
 
+    private var allowedSourceFields: [BookMetadataSourceField] {
+        isCollectedShared ? BookMetadataSourceField.collectedShared : BookMetadataSourceField.privateAll
+    }
+
+    private var canRestoreAll: Bool {
+        metadataSource?.hasAnyRestorableField(in: allowedSourceFields, currentValue: draftValue(for:)) ?? false
+    }
+
+    private var currentLookupDraft: MetadataLookupDraft {
+        MetadataLookupDraft(
+            title: title,
+            authors: splitList(authorsText),
+            description: descriptionText,
+            categoryPath: categoryPath,
+            tags: tags,
+            publisher: publisher,
+            published: published,
+            language: language,
+            isbn: isbn,
+            series: series,
+            seriesIndex: seriesIndexText,
+            subjects: splitList(subjectsText),
+            hasCover: hasActiveImageCover
+        )
+    }
+
     var body: some View {
         NavigationStack {
             Form {
+                if let noticeMessage {
+                    Section {
+                        HStack(spacing: 8) {
+                            Image(systemName: "info.circle")
+                                .foregroundStyle(.secondary)
+                            Text(noticeMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                self.noticeMessage = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
                 if let sharedEdit, sharedEdit.work.versions.count > 1 {
                     Section(bookDockText("版本")) {
                         TextField(bookDockText("版本名称"), text: $versionName)
@@ -149,7 +285,9 @@ struct BookMetadataEditSheet: View {
                 } else {
                     publishingSection
                     seriesSection
-                    actionsSection
+                }
+                if canRestoreAll {
+                    restoreSection
                 }
             }
             .navigationTitle(bookDockText("编辑书籍信息"))
@@ -159,9 +297,19 @@ struct BookMetadataEditSheet: View {
                     Button(bookDockText("取消")) {
                         dismiss()
                     }
-                    .disabled(saving || resetting)
+                    .disabled(saving)
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    // Only show toolbar scrape menu when cover section is hidden (collected shared books)
+                    // so normal books never display two duplicate scrape entries on the same screen.
+                    if isCollectedShared {
+                        scrapeProviderMenu {
+                            Image(systemName: "sparkles")
+                        }
+                        .accessibilityLabel(bookDockText("在线刮削"))
+                        .disabled(saving)
+                    }
+
                     Button(bookDockText("保存")) {
                         save()
                     }
@@ -170,23 +318,26 @@ struct BookMetadataEditSheet: View {
                     .disabled(!canSave)
                 }
             }
+            .task {
+                async let sourceTask: Void = loadMetadataSource()
+                async let providersTask: Void = preloadLookupProviders()
+                _ = await (sourceTask, providersTask)
+            }
             .photosPicker(isPresented: $showPhotoPicker, selection: $pickedCoverItem, matching: .images)
             .onChange(of: pickedCoverItem) { _, item in
                 guard let item else { return }
                 Task { await loadPickedCover(item) }
             }
-            .sheet(isPresented: $showLookupSheet) {
-                BookMetadataLookupSheet(model: model, initialQuery: title) { selection in
+            .sheet(item: $lookupLaunch) { launch in
+                BookMetadataLookupSheet(
+                    model: model,
+                    initialQuery: title,
+                    initialProvider: launch.provider,
+                    currentDraft: currentLookupDraft,
+                    limited: isCollectedShared
+                ) { selection in
                     applyLookupSelection(selection)
                 }
-            }
-            .alert(bookDockText("恢复原文件元数据？"), isPresented: $confirmingReset) {
-                Button(bookDockText("恢复"), role: .destructive) {
-                    Task { await resetMetadata() }
-                }
-                Button(bookDockText("取消"), role: .cancel) {}
-            } message: {
-                Text(bookDockText("将清除手动修改和刮削信息，恢复书籍原始元数据。"))
             }
             .alert(bookDockText("书坞"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
                 Button(bookDockText("好"), role: .cancel) {}
@@ -200,6 +351,58 @@ struct BookMetadataEditSheet: View {
         .tint(.primary)
     }
 
+    private func scrapeProviderMenu<LabelContent: View>(@ViewBuilder label: () -> LabelContent) -> some View {
+        Menu {
+            ForEach(effectiveLookupProviders) { option in
+                Button {
+                    MetadataLookupPrefs.lastProvider = option.id
+                    lookupLaunch = LookupSheetLaunch(provider: option.id)
+                } label: {
+                    if let icon = Self.menuIconImage(for: option, personalIcons: lookupPersonalIcons, server: model.server) {
+                        Label {
+                            Text(option.label)
+                        } icon: {
+                            Image(uiImage: icon)
+                        }
+                    } else {
+                        Label(option.label, systemImage: "globe")
+                    }
+                }
+            }
+        } label: {
+            label()
+        }
+        .id(lookupPersonalIcons.count)
+    }
+
+    private static func menuIconImage(
+        for option: MetadataLookupProviderOption,
+        personalIcons: [String: UIImage],
+        server: BookDockServer?
+    ) -> UIImage? {
+        let source: UIImage?
+        if option.isPersonal {
+            if let loaded = personalIcons[option.id] {
+                source = loaded
+            } else if option.id.hasPrefix("personal:"),
+                      let data = server?.cachedMetadataSourceIconValue(String(option.id.dropFirst("personal:".count))) {
+                source = UIImage(data: data)
+            } else {
+                source = nil
+            }
+        } else {
+            source = UIImage(named: "metadata-\(option.id)")
+        }
+        guard let source else { return nil }
+        let size = CGSize(width: 18, height: 18)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let rendered = renderer.image { _ in
+            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 4).addClip()
+            source.draw(in: CGRect(origin: .zero, size: size))
+        }
+        return rendered.withRenderingMode(.alwaysOriginal)
+    }
+
     private var coverSection: some View {
         Section {
             VStack(spacing: 12) {
@@ -208,47 +411,70 @@ struct BookMetadataEditSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .shadow(color: .black.opacity(colorScheme == .dark ? 0.38 : 0.14), radius: 10, y: 5)
 
-                Menu {
-                    Button {
-                        showPhotoPicker = true
-                    } label: {
-                        Label(bookDockText("选择照片"), systemImage: "photo")
-                    }
-
-                    if !hasActiveImageCover && sharedEdit == nil {
+                HStack(spacing: 10) {
+                    Menu {
                         Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                showPalettePicker.toggle()
+                            showPhotoPicker = true
+                        } label: {
+                            Label(bookDockText("选择照片"), systemImage: "photo")
+                        }
+
+                        if !hasActiveImageCover && sharedEdit == nil {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    showPalettePicker.toggle()
+                                }
+                            } label: {
+                                Label(bookDockText("封面颜色"), systemImage: "paintpalette")
                             }
-                        } label: {
-                            Label(bookDockText("封面颜色"), systemImage: "paintpalette")
                         }
-                    }
 
-                    if hasCoverChange {
-                        Button {
-                            coverChange = .unchanged
-                            previewCoverImage = nil
-                            pickedCoverItem = nil
-                        } label: {
-                            Label(bookDockText("还原封面"), systemImage: "arrow.uturn.backward")
+                        if hasCoverChange {
+                            Button {
+                                coverChange = .unchanged
+                                previewCoverImage = nil
+                                pickedCoverItem = nil
+                            } label: {
+                                Label(bookDockText("还原封面"), systemImage: "arrow.uturn.backward")
+                            }
+                        } else if hasExistingCoverImage {
+                            Button(role: .destructive) {
+                                coverChange = .remove
+                                previewCoverImage = nil
+                                pickedCoverItem = nil
+                            } label: {
+                                Label(bookDockText("移除封面"), systemImage: "trash")
+                            }
                         }
-                    } else if hasExistingCoverImage {
-                        Button(role: .destructive) {
-                            coverChange = .remove
-                            previewCoverImage = nil
-                            pickedCoverItem = nil
-                        } label: {
-                            Label(bookDockText("移除封面"), systemImage: "trash")
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "photo")
+                                .font(.caption.weight(.medium))
+                            Text(bookDockText("编辑封面"))
                         }
-                    }
-                } label: {
-                    Text(bookDockText("编辑"))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
                         .background(Color(.tertiarySystemFill), in: Capsule())
+                    }
+
+                    scrapeProviderMenu {
+                        HStack(spacing: 5) {
+                            Image(systemName: "sparkles")
+                                .font(.caption.weight(.medium))
+                            Text(bookDockText("在线刮削"))
+                            Image(systemName: "chevron.down")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(Color(.tertiarySystemFill), in: Capsule())
+                    }
+                    .disabled(saving)
                 }
 
                 if showPalettePicker && !hasActiveImageCover {
@@ -320,7 +546,7 @@ struct BookMetadataEditSheet: View {
                         .background(fg.opacity(0.12), in: Capsule())
                         .foregroundStyle(fg.opacity(0.85))
                     Spacer(minLength: 4)
-                    Text(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? book.title : title)
+                    Text(isTitleEmpty ? book.title : title)
                         .font(.system(.subheadline, design: .serif, weight: .semibold))
                         .foregroundStyle(fg)
                         .lineLimit(3)
@@ -336,24 +562,58 @@ struct BookMetadataEditSheet: View {
 
     private var basicSection: some View {
         Section(bookDockText("基础信息")) {
-            LabeledContent(bookDockText("书名")) {
-                TextField(bookDockText("必填"), text: $title)
-                    .multilineTextAlignment(.trailing)
+            VStack(alignment: .leading, spacing: 4) {
+                LabeledContent(bookDockText("书名")) {
+                    HStack(spacing: 6) {
+                        TextField(bookDockText("必填"), text: $title)
+                            .multilineTextAlignment(.trailing)
+                        fieldRestoreButton(for: .title)
+                    }
+                }
+                if isTitleEmpty {
+                    Text(bookDockText("请填写书名"))
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
             }
 
             LabeledContent(bookDockText("作者")) {
-                TextField(bookDockText("多位作者可用逗号分隔"), text: $authorsText)
-                    .multilineTextAlignment(.trailing)
+                HStack(spacing: 6) {
+                    TextField(bookDockText("多位作者可用顿号或逗号分隔"), text: $authorsText)
+                        .multilineTextAlignment(.trailing)
+                    fieldRestoreButton(for: .authors)
+                }
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text(bookDockText("简介"))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                TextEditor(text: $descriptionText)
-                    .frame(minHeight: 100)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text(bookDockText("简介"))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    if isCollectedShared && descriptionOverridden && !descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button(bookDockText("恢复共享库简介")) {
+                            descriptionText = ""
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.orange)
+                        .buttonStyle(.plain)
+                        .disabled(saving)
+                    }
+                    Spacer()
+                    fieldRestoreButton(for: .description)
+                }
+                TextField(bookDockText("填写书籍简介（选填）"), text: $descriptionText, axis: .vertical)
+                    .lineLimit(4...10)
+                    .font(.body)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if isDescriptionOversized {
+                    Text(bookDockText("简介不能超过 \(metadataDescriptionMaxLength) 字（当前 \(descriptionText.count) 字）"))
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
             }
-            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 2)
         }
     }
 
@@ -384,22 +644,34 @@ struct BookMetadataEditSheet: View {
     private var publishingSection: some View {
         Section(bookDockText("出版信息")) {
             LabeledContent(bookDockText("出版社")) {
-                TextField(bookDockText("选填"), text: $publisher)
-                    .multilineTextAlignment(.trailing)
+                HStack(spacing: 6) {
+                    TextField(bookDockText("选填"), text: $publisher)
+                        .multilineTextAlignment(.trailing)
+                    fieldRestoreButton(for: .publisher)
+                }
             }
             LabeledContent(bookDockText("出版日期")) {
-                TextField(bookDockText("例如 2024-05"), text: $published)
-                    .multilineTextAlignment(.trailing)
+                HStack(spacing: 6) {
+                    TextField(bookDockText("例如 2024-05"), text: $published)
+                        .multilineTextAlignment(.trailing)
+                    fieldRestoreButton(for: .published)
+                }
             }
             LabeledContent(bookDockText("语言")) {
-                TextField(bookDockText("例如 zh-CN"), text: $language)
-                    .multilineTextAlignment(.trailing)
-                    .textInputAutocapitalization(.never)
+                HStack(spacing: 6) {
+                    TextField(bookDockText("例如 zh-CN"), text: $language)
+                        .multilineTextAlignment(.trailing)
+                        .textInputAutocapitalization(.never)
+                    fieldRestoreButton(for: .language)
+                }
             }
             LabeledContent("ISBN") {
-                TextField(bookDockText("选填"), text: $isbn)
-                    .multilineTextAlignment(.trailing)
-                    .textInputAutocapitalization(.never)
+                HStack(spacing: 6) {
+                    TextField(bookDockText("选填"), text: $isbn)
+                        .multilineTextAlignment(.trailing)
+                        .textInputAutocapitalization(.never)
+                    fieldRestoreButton(for: .isbn)
+                }
             }
         }
     }
@@ -407,38 +679,166 @@ struct BookMetadataEditSheet: View {
     private var seriesSection: some View {
         Section(bookDockText("系列与主题")) {
             LabeledContent(bookDockText("系列")) {
-                TextField(bookDockText("选填"), text: $series)
-                    .multilineTextAlignment(.trailing)
+                HStack(spacing: 6) {
+                    TextField(bookDockText("选填"), text: $series)
+                        .multilineTextAlignment(.trailing)
+                    fieldRestoreButton(for: .series)
+                }
             }
             LabeledContent(bookDockText("系列序号")) {
-                TextField(bookDockText("数字，选填"), text: $seriesIndexText)
-                    .multilineTextAlignment(.trailing)
-                    .keyboardType(.decimalPad)
+                HStack(spacing: 6) {
+                    TextField(bookDockText("数字，选填"), text: $seriesIndexText)
+                        .multilineTextAlignment(.trailing)
+                        .keyboardType(.decimalPad)
+                    fieldRestoreButton(for: .seriesIndex)
+                }
             }
             LabeledContent(bookDockText("书籍主题")) {
-                TextField(bookDockText("多个主题可用逗号分隔"), text: $subjectsText)
-                    .multilineTextAlignment(.trailing)
+                HStack(spacing: 6) {
+                    TextField(bookDockText("多个主题可用逗号分隔"), text: $subjectsText)
+                        .multilineTextAlignment(.trailing)
+                    fieldRestoreButton(for: .subjects)
+                }
             }
         }
     }
 
-    private var actionsSection: some View {
+    private var restoreSection: some View {
         Section {
             Button {
-                showLookupSheet = true
+                restoreAllFromSource()
             } label: {
-                Label(bookDockText("刮削书籍信息"), systemImage: "sparkles")
+                Label(
+                    bookDockText(metadataSource?.isShared == true ? "恢复为共享库原值" : "恢复原文件元数据"),
+                    systemImage: "arrow.counterclockwise"
+                )
             }
-            .disabled(saving || resetting)
+            .disabled(saving)
+        } footer: {
+            Text(bookDockText("仅更新当前编辑草稿，点击右上角「保存」后生效。"))
+        }
+    }
 
-            if sharedEdit == nil {
-                Button(role: .destructive) {
-                    confirmingReset = true
-                } label: {
-                    Label(bookDockText("恢复原文件元数据"), systemImage: "arrow.counterclockwise")
-                }
-                .disabled(saving || resetting)
+    @ViewBuilder
+    private func fieldRestoreButton(for field: BookMetadataSourceField) -> some View {
+        if let source = metadataSource,
+           allowedSourceFields.contains(field),
+           source.canRestore(field, current: draftValue(for: field)) {
+            Button {
+                restoreFieldFromSource(field)
+            } label: {
+                Image(systemName: "arrow.uturn.backward.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
+            .buttonStyle(.plain)
+            .disabled(saving)
+            .accessibilityLabel(bookDockText(source.isShared ? "恢复为共享库原值" : "恢复为原文件值"))
+        }
+    }
+
+    private func draftValue(for field: BookMetadataSourceField) -> String {
+        switch field {
+        case .title: title
+        case .authors: authorsText
+        case .description: descriptionText
+        case .publisher: publisher
+        case .published: published
+        case .language: language
+        case .isbn: isbn
+        case .subjects: subjectsText
+        case .series: series
+        case .seriesIndex: seriesIndexText
+        }
+    }
+
+    private func setDraftValue(_ value: String, for field: BookMetadataSourceField) {
+        switch field {
+        case .title: title = value
+        case .authors: authorsText = value
+        case .description: descriptionText = value
+        case .publisher: publisher = value
+        case .published: published = value
+        case .language: language = value
+        case .isbn: isbn = value
+        case .subjects: subjectsText = value
+        case .series: series = value
+        case .seriesIndex: seriesIndexText = value
+        }
+    }
+
+    private func restoreFieldFromSource(_ field: BookMetadataSourceField) {
+        guard let source = metadataSource else { return }
+        setDraftValue(source.textValue(for: field), for: field)
+    }
+
+    private func restoreAllFromSource() {
+        guard let source = metadataSource else { return }
+        for field in allowedSourceFields {
+            setDraftValue(source.textValue(for: field), for: field)
+        }
+    }
+
+    private func preloadLookupProviders() async {
+        guard usingServer, let server = model.server else {
+            lookupProviders = resolveMetadataLookupProviders(usingServer: false, server: nil, config: nil, sources: [])
+            return
+        }
+        async let config = try? server.cachedMetadataConfiguration()
+        async let sources = try? server.cachedMetadataSources()
+        let (resolvedConfig, resolvedSources) = await (config, sources)
+        let sourceList = resolvedSources ?? []
+        lookupProviders = resolveMetadataLookupProviders(
+            usingServer: true,
+            server: server,
+            config: resolvedConfig,
+            sources: sourceList
+        )
+        for source in sourceList where source.hasIcon {
+            let pid = "personal:\(source.sourceId)"
+            if let cached = server.cachedMetadataSourceIconValue(source.sourceId), let img = UIImage(data: cached) {
+                lookupPersonalIcons[pid] = img
+            }
+        }
+        let missingIcons = sourceList.filter { $0.hasIcon && lookupPersonalIcons["personal:\($0.sourceId)"] == nil }
+        guard !missingIcons.isEmpty else { return }
+        await withTaskGroup(of: (String, UIImage?).self) { group in
+            for source in missingIcons {
+                let sourceId = source.sourceId
+                let pid = "personal:\(sourceId)"
+                group.addTask {
+                    let data = try? await server.cachedMetadataSourceIcon(sourceId)
+                    return (pid, data.flatMap(UIImage.init(data:)))
+                }
+            }
+            for await (pid, img) in group {
+                if let img {
+                    lookupPersonalIcons[pid] = img
+                }
+            }
+        }
+    }
+
+    private func loadMetadataSource() async {
+        do {
+            if let sharedEdit {
+                metadataSource = try await sharedEdit.connection.catalogVersionMetadataSource(
+                    libraryID: sharedEdit.libraryID,
+                    workID: sharedEdit.work.id,
+                    versionID: sharedEdit.version.id
+                )
+            } else {
+                switch book {
+                case .server(let serverBook, _):
+                    if let server = model.server {
+                        metadataSource = try await server.bookMetadataSource(serverBook.id)
+                    }
+                case .device(let deviceBook, _):
+                    metadataSource = BookMetadataSource.fromDeviceBook(deviceBook)
+                }
+            }
+        } catch {
+            // Source restoration is an optional enhancement; keep editing available if unavailable.
         }
     }
 
@@ -476,40 +876,41 @@ struct BookMetadataEditSheet: View {
 
     private func applyLookupSelection(_ selection: MetadataLookupSelection) {
         if let value = selection.title, !value.isEmpty { title = value }
-        if let value = selection.authors, !value.isEmpty { authorsText = value.joined(separator: ", ") }
+        if let value = selection.authors, !value.isEmpty { authorsText = value.joined(separator: "、") }
         if let value = selection.description { descriptionText = value }
-        if let value = selection.publisher { publisher = value }
-        if let value = selection.published { published = value }
-        if let value = selection.language { language = value }
-        if let value = selection.isbn { isbn = value }
-        if let value = selection.series { series = value }
-        if let value = selection.seriesIndex { seriesIndexText = value }
-        if let value = selection.subjects, !value.isEmpty {
-            subjectsText = value.joined(separator: ", ")
-        }
-        if let newTags = selection.tags, !newTags.isEmpty {
-            for tag in newTags where !tags.contains(tag) {
-                tags.append(tag)
+        if !isCollectedShared {
+            if let value = selection.publisher { publisher = value }
+            if let value = selection.published { published = value }
+            if let value = selection.language { language = value }
+            if let value = selection.isbn { isbn = value }
+            if let value = selection.series { series = value }
+            if let value = selection.seriesIndex { seriesIndexText = value }
+            if let value = selection.subjects, !value.isEmpty {
+                subjectsText = value.joined(separator: ", ")
+            }
+            if let data = selection.coverData,
+               let image = UIImage(data: data),
+               let jpeg = image.jpegData(compressionQuality: 0.9),
+               let url = try? writeTempCover(jpeg) {
+                previewCoverImage = image
+                coverChange = .set(url)
             }
         }
-        if let data = selection.coverData,
-           let image = UIImage(data: data),
-           let jpeg = image.jpegData(compressionQuality: 0.9),
-           let url = try? writeTempCover(jpeg) {
-            previewCoverImage = image
-            coverChange = .set(url)
+        if let cat = selection.category?.trimmingCharacters(in: .whitespacesAndNewlines), !cat.isEmpty {
+            categoryPath = [cat]
         }
-    }
-
-    private func resetMetadata() async {
-        resetting = true
-        defer { resetting = false }
-        do {
-            try await model.resetBookMetadata(for: book)
-            onSaved()
-            dismiss()
-        } catch {
-            errorMessage = BookDockServer.userFacingMessage(for: error)
+        if let newTags = selection.tags, !newTags.isEmpty {
+            for tag in newTags {
+                let clean = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty && !tags.contains(clean) {
+                    tags.append(clean)
+                }
+            }
+        }
+        if selection.coverDownloadFailed {
+            noticeMessage = bookDockText("封面下载失败，其他所选字段已填充到草稿。")
+        } else {
+            noticeMessage = nil
         }
     }
 
@@ -523,7 +924,7 @@ struct BookMetadataEditSheet: View {
 
     private func save() {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedTitle.isEmpty, !saving else { return }
+        guard !trimmedTitle.isEmpty, !isDescriptionOversized, !saving else { return }
         let trimmedIndex = seriesIndexText.trimmingCharacters(in: .whitespacesAndNewlines)
         let parsedIndex: Double?
         if isCollectedShared || trimmedIndex.isEmpty {
@@ -535,7 +936,7 @@ struct BookMetadataEditSheet: View {
             return
         }
 
-        let authors = authorsText == initialAuthors.joined(separator: ", ") ? initialAuthors : splitList(authorsText)
+        let authors = authorsText == initialAuthors.joined(separator: "、") ? initialAuthors : splitList(authorsText)
         let initialSubjects = initialMetadata.subjects ?? []
         let subjects = subjectsText == initialSubjects.joined(separator: ", ") ? initialSubjects : splitList(subjectsText)
         let metadata = DeviceBookMetadata(
@@ -559,7 +960,7 @@ struct BookMetadataEditSheet: View {
                     dismiss()
                     return
                 }
-                _ = try await model.updateBookMetadata(
+                let result = try await model.updateBookMetadata(
                     for: book,
                     title: trimmedTitle,
                     authors: authors,
@@ -572,7 +973,7 @@ struct BookMetadataEditSheet: View {
                     cover: isCollectedShared ? .unchanged : coverChange,
                     coverPaletteId: isCollectedShared || selectedPaletteId == book.customPaletteId ? .unchanged : .set(selectedPaletteId)
                 )
-                onSaved()
+                onSaved(result.undo)
                 dismiss()
             } catch {
                 errorMessage = BookDockServer.userFacingMessage(for: error)
@@ -637,23 +1038,76 @@ struct MetadataLookupSelection {
     var series: String?
     var seriesIndex: String?
     var subjects: [String]?
+    var category: String?
     var tags: [String]?
     var coverData: Data?
+    var coverDownloadFailed: Bool = false
+}
+
+@MainActor
+private final class LookupCoverMemoryCache {
+    static let shared = LookupCoverMemoryCache()
+    private var entries: [String: Data] = [:]
+    private var order: [String] = []
+    private let limit = 40
+
+    func data(for key: String) -> Data? {
+        entries[key]
+    }
+
+    func store(_ data: Data, for key: String) {
+        if entries[key] == nil {
+            order.append(key)
+        }
+        entries[key] = data
+        while order.count > limit {
+            let evicted = order.removeFirst()
+            entries.removeValue(forKey: evicted)
+        }
+    }
+
+    static func key(provider: String, url: URL) -> String {
+        "\(provider)|\(url.absoluteString)"
+    }
+}
+
+private enum MetadataLookupPrefs {
+    private static let providerKey = "bd.ios.metadataLookup.provider"
+    private static let weReadScopeKey = "bd.ios.metadataLookup.weReadScope"
+    private static let replaceKey = "bd.ios.metadataLookup.replaceExisting"
+    private static let updateCoverKey = "bd.ios.metadataLookup.updateCover"
+
+    static var lastProvider: String? {
+        get { UserDefaults.standard.string(forKey: providerKey) }
+        set { UserDefaults.standard.set(newValue, forKey: providerKey) }
+    }
+
+    static var weReadScope: String {
+        get { UserDefaults.standard.string(forKey: weReadScopeKey) == "ebooks" ? "ebooks" : "all" }
+        set { UserDefaults.standard.set(newValue, forKey: weReadScopeKey) }
+    }
+
+    static var replaceExisting: Bool {
+        get { UserDefaults.standard.bool(forKey: replaceKey) }
+        set { UserDefaults.standard.set(newValue, forKey: replaceKey) }
+    }
+
+    static func updateCover(default defaultValue: Bool) -> Bool {
+        guard UserDefaults.standard.object(forKey: updateCoverKey) != nil else { return defaultValue }
+        return UserDefaults.standard.bool(forKey: updateCoverKey)
+    }
+
+    static func setUpdateCover(_ value: Bool) {
+        UserDefaults.standard.set(value, forKey: updateCoverKey)
+    }
 }
 
 struct BookMetadataLookupSheet: View {
-    fileprivate struct ProviderOption: Identifiable, Hashable {
-        let id: String
-        let label: String
-        let isPersonal: Bool
-        let hasIcon: Bool
-        let hasDetail: Bool
-    }
-
     fileprivate struct UnifiedCandidate: Identifiable, Hashable {
         static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
         func hash(into hasher: inout Hasher) { hasher.combine(id) }
         let id: String
+        let rawId: String
         let provider: String
         let title: String
         let authors: [String]
@@ -667,11 +1121,13 @@ struct BookMetadataLookupSheet: View {
         let series: String?
         let seriesIndex: String?
         let subjects: [String]?
+        let category: String?
         let tags: [String]?
         let deviceCandidate: DeviceMetadataLookup.Candidate?
 
         init(server candidate: MetadataSearchCandidate) {
             self.id = "\(candidate.provider):\(candidate.id)"
+            self.rawId = candidate.id
             self.provider = candidate.provider
             self.title = candidate.title
             self.authors = candidate.authors
@@ -685,12 +1141,14 @@ struct BookMetadataLookupSheet: View {
             self.series = candidate.series
             self.seriesIndex = candidate.seriesIndex
             self.subjects = nil
+            self.category = candidate.category
             self.tags = candidate.tags
             self.deviceCandidate = nil
         }
 
         init(device candidate: DeviceMetadataLookup.Candidate) {
             self.id = "\(candidate.provider.rawValue):\(candidate.id)"
+            self.rawId = candidate.id
             self.provider = candidate.provider.rawValue
             self.title = candidate.metadata.title ?? ""
             self.authors = candidate.metadata.authors ?? []
@@ -704,55 +1162,144 @@ struct BookMetadataLookupSheet: View {
             self.series = candidate.metadata.series
             self.seriesIndex = candidate.metadata.seriesIndex.map { Int(exactly: $0).map(String.init) ?? String($0) }
             self.subjects = candidate.metadata.subjects
+            self.category = nil
             self.tags = candidate.tags.isEmpty ? nil : candidate.tags
             self.deviceCandidate = candidate
+        }
+
+        var asServerCandidate: MetadataSearchCandidate {
+            MetadataSearchCandidate(
+                id: rawId,
+                provider: provider,
+                title: title,
+                authors: authors,
+                description: description,
+                publisher: publisher,
+                published: published,
+                isbn: isbn,
+                language: language,
+                coverUrl: coverURL?.absoluteString,
+                sourceUrl: sourceURL?.absoluteString ?? "",
+                series: series,
+                seriesIndex: seriesIndex,
+                category: category,
+                tags: tags
+            )
+        }
+
+        /// Merge non-empty detail fields onto the search result so partial detail responses
+        /// (especially from personal sources) never erase fields already returned by search.
+        func merging(detail: MetadataSearchCandidate) -> UnifiedCandidate {
+            func pick(_ primary: String?, _ fallback: String?) -> String? {
+                if let text = primary?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty { return primary }
+                return fallback
+            }
+            let detailTitle = detail.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let mergedSource: String = {
+                if detail.sourceUrl == "https://weread.qq.com/" || detail.sourceUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return sourceURL?.absoluteString ?? detail.sourceUrl
+                }
+                return detail.sourceUrl
+            }()
+            let merged = MetadataSearchCandidate(
+                id: rawId,
+                provider: provider,
+                title: detailTitle.isEmpty ? title : detail.title,
+                authors: detail.authors.isEmpty ? authors : detail.authors,
+                description: pick(detail.description, description),
+                publisher: pick(detail.publisher, publisher),
+                published: pick(detail.published, published),
+                isbn: pick(detail.isbn, isbn),
+                language: pick(detail.language, language),
+                coverUrl: pick(detail.coverUrl, coverURL?.absoluteString),
+                sourceUrl: mergedSource,
+                series: pick(detail.series, series),
+                seriesIndex: pick(detail.seriesIndex, seriesIndex),
+                category: pick(detail.category, category),
+                tags: (detail.tags?.isEmpty == false) ? detail.tags : tags
+            )
+            return UnifiedCandidate(server: merged)
         }
     }
 
     @Bindable var model: AppModel
     let initialQuery: String
+    let currentDraft: MetadataLookupDraft
+    let limited: Bool
     let onApply: (MetadataLookupSelection) -> Void
 
     @Environment(\.dismiss) private var dismiss
 
     @State private var query: String
-    @State private var selectedProvider: String = "douban"
-    @State private var weReadScope: String = "all"
-    @State private var providers: [ProviderOption] = []
+    @State private var selectedProvider: String
+    @State private var weReadScope: String
+    @State private var providers: [MetadataLookupProviderOption] = []
     @State private var personalIcons: [String: UIImage] = [:]
     @State private var results: [UnifiedCandidate] = []
+    @State private var deviceSearchCache: [String: [UnifiedCandidate]] = [:]
+    @State private var deviceDetailCache: [String: UnifiedCandidate] = [:]
+    @State private var hasLoadedInitial = false
     @State private var searched = false
     @State private var searching = false
-    @State private var loadingDetail = false
+    @State private var loadingDetailID: String?
     @State private var selectedDetail: UnifiedCandidate?
-    @State private var errorMessage: String?
+    @State private var detailFallbackNotice: String?
+    @State private var searchError: String?
+
+    @State private var searchTask: Task<Void, Never>?
+    @State private var detailTask: Task<Void, Never>?
+    @State private var searchGeneration = 0
+    @State private var detailGeneration = 0
 
     private let isPreviewSeeded: Bool
 
-    init(model: AppModel, initialQuery: String, onApply: @escaping (MetadataLookupSelection) -> Void) {
+    init(
+        model: AppModel,
+        initialQuery: String,
+        initialProvider: String? = nil,
+        currentDraft: MetadataLookupDraft? = nil,
+        limited: Bool = false,
+        onApply: @escaping (MetadataLookupSelection) -> Void
+    ) {
         self.model = model
         self.initialQuery = initialQuery
+        self.currentDraft = currentDraft ?? MetadataLookupDraft(
+            title: initialQuery, authors: [], description: "", categoryPath: nil, tags: [],
+            publisher: "", published: "", language: "", isbn: "", series: "", seriesIndex: "", subjects: [], hasCover: false
+        )
+        self.limited = limited
         self.onApply = onApply
         self.isPreviewSeeded = false
         _query = State(initialValue: initialQuery)
+        _selectedProvider = State(initialValue: initialProvider ?? MetadataLookupPrefs.lastProvider ?? "douban")
+        _weReadScope = State(initialValue: MetadataLookupPrefs.weReadScope)
     }
 
     fileprivate init(
         model: AppModel,
         initialQuery: String,
-        previewProviders: [ProviderOption],
+        currentDraft: MetadataLookupDraft? = nil,
+        limited: Bool = false,
+        previewProviders: [MetadataLookupProviderOption],
         previewResults: [UnifiedCandidate],
         onApply: @escaping (MetadataLookupSelection) -> Void
     ) {
         self.model = model
         self.initialQuery = initialQuery
+        self.currentDraft = currentDraft ?? MetadataLookupDraft(
+            title: initialQuery, authors: [], description: "", categoryPath: nil, tags: [],
+            publisher: "", published: "", language: "", isbn: "", series: "", seriesIndex: "", subjects: [], hasCover: false
+        )
+        self.limited = limited
         self.onApply = onApply
         self.isPreviewSeeded = true
         _query = State(initialValue: initialQuery)
         _selectedProvider = State(initialValue: previewProviders.first?.id ?? "douban")
+        _weReadScope = State(initialValue: "all")
         _providers = State(initialValue: previewProviders)
         _results = State(initialValue: previewResults)
         _searched = State(initialValue: !previewResults.isEmpty)
+        _hasLoadedInitial = State(initialValue: true)
     }
 
     private var usingServer: Bool {
@@ -762,11 +1309,7 @@ struct BookMetadataLookupSheet: View {
     var body: some View {
         NavigationStack {
             lookupContent
-            .searchable(text: $query, prompt: bookDockText("输入书名、作者或 ISBN"))
-            .onSubmit(of: .search) {
-                Task { await performSearch() }
-            }
-            .navigationTitle(bookDockText("刮削书籍信息"))
+            .navigationTitle(bookDockText("在线刮削"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -774,39 +1317,35 @@ struct BookMetadataLookupSheet: View {
                         dismiss()
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(bookDockText("搜索")) {
-                        Task { await performSearch() }
-                    }
-                    .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || searching)
-                }
             }
             .task {
-                if !isPreviewSeeded {
-                    await loadProviders()
+                // Guard against SwiftUI NavigationStack re-running .task when popping back from detail view.
+                guard !isPreviewSeeded, !hasLoadedInitial else { return }
+                hasLoadedInitial = true
+                await loadProviders()
+                if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    startSearch(force: false)
+                }
+            }
+            .onDisappear {
+                // Only cancel in-flight tasks when the sheet itself is dismissed (not on navigation push).
+                if selectedDetail == nil {
+                    searchTask?.cancel()
+                    detailTask?.cancel()
                 }
             }
             .navigationDestination(item: $selectedDetail) { candidate in
                 MetadataLookupDetailView(
                     model: model,
                     candidate: candidate,
-                    usingServer: usingServer
+                    currentDraft: currentDraft,
+                    limited: limited,
+                    usingServer: usingServer,
+                    fallbackNotice: detailFallbackNotice
                 ) { selection in
                     onApply(selection)
                     dismiss()
                 }
-            }
-            .overlay {
-                if loadingDetail {
-                    ProgressView()
-                        .padding(20)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-            }
-            .alert(bookDockText("书坞"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
-                Button(bookDockText("好"), role: .cancel) {}
-            } message: {
-                Text(errorMessage ?? "")
             }
         }
         .tint(.primary)
@@ -814,11 +1353,44 @@ struct BookMetadataLookupSheet: View {
 
     private var lookupContent: some View {
         VStack(spacing: 0) {
+            inlineSearchBar
             providerStrip
             weReadScopePicker
             Divider()
             resultsContent
         }
+    }
+
+    private var inlineSearchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            TextField(bookDockText("输入书名、作者或 ISBN"), text: $query)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .onSubmit {
+                    startSearch(force: true)
+                }
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(bookDockText("清空"))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 2)
     }
 
     @ViewBuilder
@@ -831,86 +1403,130 @@ struct BookMetadataLookupSheet: View {
             .pickerStyle(.segmented)
             .padding(.horizontal, 16)
             .padding(.bottom, 10)
-            .onChange(of: weReadScope) { _, _ in
+            .onChange(of: weReadScope) { _, next in
+                MetadataLookupPrefs.weReadScope = next
                 if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Task { await performSearch() }
+                    startSearch(force: false)
                 }
             }
         }
     }
 
     private var providerStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(providers) { option in
-                    let isSelected = selectedProvider == option.id
-                    Button {
-                        selectedProvider = option.id
-                        if searched && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Task { await performSearch() }
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if let icon = personalIcons[option.id] {
-                                Image(uiImage: icon)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: 14, height: 14)
-                                    .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                            } else if !option.isPersonal {
-                                Image("metadata-\(option.id)")
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(width: 14, height: 14)
-                                    .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(providers) { option in
+                        let isSelected = selectedProvider == option.id
+                        Button {
+                            guard selectedProvider != option.id else { return }
+                            selectedProvider = option.id
+                            MetadataLookupPrefs.lastProvider = option.id
+                            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                startSearch(force: false)
                             }
-                            Text(option.label)
+                        } label: {
+                            HStack(spacing: 6) {
+                                if let icon = personalIcons[option.id] {
+                                    Image(uiImage: icon)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: 14, height: 14)
+                                        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                                } else if !option.isPersonal {
+                                    Image("metadata-\(option.id)")
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(width: 14, height: 14)
+                                        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                                }
+                                Text(option.label)
+                            }
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(
+                                isSelected ? Color.primary : Color(.tertiarySystemFill),
+                                in: Capsule()
+                            )
+                            .foregroundStyle(isSelected ? Color(.systemBackground) : Color.primary)
                         }
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(
-                            isSelected ? Color.primary : Color(.tertiarySystemFill),
-                            in: Capsule()
-                        )
-                        .foregroundStyle(isSelected ? Color(.systemBackground) : Color.primary)
+                        .id(option.id)
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .onAppear {
+                proxy.scrollTo(selectedProvider, anchor: .center)
+            }
+            .onChange(of: providers.count) { _, _ in
+                proxy.scrollTo(selectedProvider, anchor: .center)
+            }
         }
     }
 
     @ViewBuilder
     private var resultsContent: some View {
         if searching {
-            VStack(spacing: 12) {
-                ProgressView()
-                Text(bookDockText("正在搜索…"))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+            List(0..<5, id: \.self) { _ in
+                HStack(alignment: .top, spacing: 12) {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color(.tertiarySystemFill))
+                        .frame(width: 46, height: 64)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("书名占位文本示例标题")
+                            .font(.body.weight(.medium))
+                        Text("作者名占位")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Text("出版社 · 2024")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .padding(.vertical, 4)
+                .redacted(reason: .placeholder)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .listStyle(.plain)
+            .disabled(true)
+        } else if let searchError {
+            ContentUnavailableView {
+                Label(bookDockText("搜索失败"), systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(searchError)
+            } actions: {
+                Button(bookDockText("重试")) {
+                    startSearch(force: true)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.blue)
+            }
         } else if results.isEmpty {
             ContentUnavailableView {
                 Label(
-                    bookDockText(searched ? "未找到匹配结果" : "选择刮削源并搜索"),
+                    bookDockText(searched ? "未找到匹配结果" : "输入关键词并搜索"),
                     systemImage: searched ? "magnifyingglass" : "sparkles"
                 )
             } description: {
-                Text(bookDockText(searched ? "可以尝试更换关键词或切换其他刮削源。" : "支持从内置源或已安装的个人刮削源获取书籍详情和封面。"))
+                Text(bookDockText(searched ? "可以尝试简化书名或切换上方其他刮削源。" : "支持从内置源或已安装的个人刮削源获取书籍详情和封面。"))
             }
         } else {
             List(results) { item in
+                let isLoadingItem = loadingDetailID == item.id
                 Button {
-                    Task { await openCandidate(item) }
+                    startOpenCandidate(item)
                 } label: {
                     HStack(alignment: .top, spacing: 12) {
-                        LookupCandidateThumbnail(url: item.coverURL, provider: item.provider, server: usingServer ? model.server : nil)
-                            .frame(width: 46, height: 64)
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        LookupCandidateThumbnail(
+                            url: item.coverURL,
+                            provider: item.provider,
+                            server: usingServer ? model.server : nil,
+                            deviceCandidate: item.deviceCandidate
+                        )
+                        .frame(width: 46, height: 64)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
 
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.title)
@@ -935,55 +1551,57 @@ struct BookMetadataLookupSheet: View {
                                     .foregroundStyle(.tertiary)
                                     .lineLimit(1)
                             }
+
+                            if let desc = item.description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
+                                Text(desc)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                         }
 
                         Spacer(minLength: 4)
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                            .padding(.top, 4)
+                        if isLoadingItem {
+                            ProgressView()
+                                .controlSize(.small)
+                                .padding(.top, 4)
+                        } else {
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .padding(.top, 4)
+                        }
                     }
                     .padding(.vertical, 4)
                 }
                 .buttonStyle(.plain)
             }
             .listStyle(.plain)
+            .refreshable {
+                startSearch(force: true)
+            }
         }
     }
 
-    private func loadProviders() async {
-        guard usingServer, let server = model.server else {
-            providers = [
-                ProviderOption(id: "openlibrary", label: "Open Library", isPersonal: false, hasIcon: false, hasDetail: true),
-                ProviderOption(id: "bangumi", label: "Bangumi", isPersonal: false, hasIcon: false, hasDetail: true)
-            ]
-            if !providers.contains(where: { $0.id == selectedProvider }) {
-                selectedProvider = "openlibrary"
-            }
-            return
-        }
-
-        let config = try? await server.metadataConfiguration()
-        let sources = (try? await server.metadataSources()) ?? []
-
-        var list: [ProviderOption] = [
-            ProviderOption(id: "douban", label: bookDockText("豆瓣"), isPersonal: false, hasIcon: false, hasDetail: true),
-            ProviderOption(id: "qidian", label: bookDockText("起点"), isPersonal: false, hasIcon: false, hasDetail: true),
-            ProviderOption(id: "openlibrary", label: "Open Library", isPersonal: false, hasIcon: false, hasDetail: true),
-            ProviderOption(id: "bangumi", label: "Bangumi", isPersonal: false, hasIcon: false, hasDetail: true)
-        ]
-        if config?.weread == true {
-            list.insert(ProviderOption(id: "weread", label: bookDockText("微信读书"), isPersonal: false, hasIcon: false, hasDetail: true), at: 1)
-        }
-        if config?.googlebooks == true {
-            list.insert(ProviderOption(id: "googlebooks", label: "Google Books", isPersonal: false, hasIcon: false, hasDetail: false), at: list.count - 2)
-        }
-        for source in sources {
-            let pid = "personal:\(source.sourceId)"
-            list.append(ProviderOption(id: pid, label: source.name, isPersonal: true, hasIcon: source.hasIcon, hasDetail: source.hasDetail))
-            if source.hasIcon {
+    private func applyProviders(
+        config: MetadataLookupConfiguration?,
+        sources: [PersonalMetadataSource],
+        server: BookDockServer?
+    ) {
+        let list = resolveMetadataLookupProviders(
+            usingServer: usingServer,
+            server: server,
+            config: config,
+            sources: sources
+        )
+        if let server {
+            for source in sources where source.hasIcon {
+                let pid = "personal:\(source.sourceId)"
+                if let cached = server.cachedMetadataSourceIconValue(source.sourceId), let image = UIImage(data: cached) {
+                    personalIcons[pid] = image
+                }
                 Task {
-                    if let data = try? await server.metadataSourceIcon(source.sourceId),
+                    if let data = try? await server.cachedMetadataSourceIcon(source.sourceId),
                        let image = UIImage(data: data) {
                         personalIcons[pid] = image
                     }
@@ -996,59 +1614,157 @@ struct BookMetadataLookupSheet: View {
         }
     }
 
-    private func performSearch() async {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !searching else { return }
-        searching = true
-        defer { searching = false }
-        errorMessage = nil
+    private func loadProviders() async {
+        guard usingServer, let server = model.server else {
+            applyProviders(config: nil, sources: [], server: nil)
+            return
+        }
 
-        do {
-            if usingServer, let server = model.server {
-                let candidates = try await server.searchMetadata(
-                    provider: selectedProvider,
-                    query: trimmed,
-                    weReadScope: selectedProvider == "weread" ? weReadScope : nil
-                )
-                results = candidates.map(UnifiedCandidate.init(server:))
-            } else {
-                let provider = DeviceMetadataLookup.Provider(rawValue: selectedProvider) ?? .openlibrary
-                let candidates = try await DeviceMetadataLookup.shared.search(trimmed, in: provider)
-                results = candidates.map(UnifiedCandidate.init(device:))
+        // Render cached providers immediately on frame 0 if available, then revalidate silently.
+        if server.cachedMetadataConfigurationValue != nil || server.cachedMetadataSourcesValue != nil {
+            applyProviders(
+                config: server.cachedMetadataConfigurationValue,
+                sources: server.cachedMetadataSourcesValue ?? [],
+                server: server
+            )
+        }
+
+        async let fetchedConfig = try? server.cachedMetadataConfiguration()
+        async let fetchedSources = try? server.cachedMetadataSources()
+        let (config, sources) = await (fetchedConfig, fetchedSources)
+        applyProviders(config: config, sources: sources ?? [], server: server)
+    }
+
+    private func startSearch(force: Bool) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        searchTask?.cancel()
+        detailTask?.cancel()
+        loadingDetailID = nil
+        detailFallbackNotice = nil
+        searchError = nil
+
+        let targetProvider = selectedProvider
+        let targetScope = targetProvider == "weread" ? weReadScope : nil
+        let useServer = usingServer
+        let server = model.server
+
+        // Reuse session-cached search results on provider switch or re-open for instant, zero-flash UX.
+        if !force {
+            if useServer, let server,
+               let cached = server.cachedMetadataSearch(provider: targetProvider, query: trimmed, weReadScope: targetScope) {
+                results = cached.map(UnifiedCandidate.init(server:))
+                searched = true
+                searching = false
+                return
             }
-            searched = true
-        } catch {
-            errorMessage = BookDockServer.userFacingMessage(for: error)
+            if !useServer, let cached = deviceSearchCache["\(targetProvider)|\(trimmed)"] {
+                results = cached
+                searched = true
+                searching = false
+                return
+            }
+        }
+
+        results = []
+        searched = false
+        searching = true
+
+        searchGeneration += 1
+        let gen = searchGeneration
+
+        searchTask = Task {
+            do {
+                let mapped: [UnifiedCandidate]
+                if useServer, let server {
+                    let candidates = try await server.searchMetadata(
+                        provider: targetProvider,
+                        query: trimmed,
+                        weReadScope: targetScope
+                    )
+                    guard !Task.isCancelled, searchGeneration == gen else { return }
+                    server.storeMetadataSearch(candidates, provider: targetProvider, query: trimmed, weReadScope: targetScope)
+                    mapped = candidates.map(UnifiedCandidate.init(server:))
+                } else {
+                    let provider = DeviceMetadataLookup.Provider(rawValue: targetProvider) ?? .openlibrary
+                    let candidates = try await DeviceMetadataLookup.shared.search(trimmed, in: provider)
+                    guard !Task.isCancelled, searchGeneration == gen else { return }
+                    mapped = candidates.map(UnifiedCandidate.init(device:))
+                    deviceSearchCache["\(targetProvider)|\(trimmed)"] = mapped
+                }
+                results = mapped
+                searched = true
+                searching = false
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, searchGeneration == gen else { return }
+                searching = false
+                searched = true
+                searchError = BookDockServer.userFacingMessage(for: error)
+            }
         }
     }
 
-    private func openCandidate(_ item: UnifiedCandidate) async {
+    private func startOpenCandidate(_ item: UnifiedCandidate) {
         let option = providers.first(where: { $0.id == item.provider })
         let needsDetail = item.deviceCandidate != nil
             || ["douban", "weread", "qidian"].contains(item.provider)
             || (option?.isPersonal == true && option?.hasDetail == true)
 
-        guard needsDetail else {
+        if !needsDetail {
+            detailFallbackNotice = nil
             selectedDetail = item
             return
         }
 
-        loadingDetail = true
-        defer { loadingDetail = false }
+        if usingServer, let server = model.server,
+           let cached = server.cachedMetadataDetail(provider: item.provider, id: item.rawId) {
+            detailFallbackNotice = nil
+            selectedDetail = item.merging(detail: cached)
+            return
+        }
+        if !usingServer, let cached = deviceDetailCache[item.id] {
+            detailFallbackNotice = nil
+            selectedDetail = cached
+            return
+        }
 
-        do {
-            if let deviceCandidate = item.deviceCandidate {
-                let detailed = try await DeviceMetadataLookup.shared.detail(for: deviceCandidate)
-                selectedDetail = UnifiedCandidate(device: detailed)
-            } else if usingServer, let server = model.server {
-                let rawID = item.id.split(separator: ":", maxSplits: 1).dropFirst().first.map(String.init) ?? item.id
-                let detailed = try await server.metadataDetail(provider: item.provider, id: rawID)
-                selectedDetail = UnifiedCandidate(server: detailed)
-            } else {
+        detailTask?.cancel()
+        detailGeneration += 1
+        let gen = detailGeneration
+        loadingDetailID = item.id
+        detailFallbackNotice = nil
+        let useServer = usingServer
+        let server = model.server
+
+        detailTask = Task {
+            do {
+                let resolved: UnifiedCandidate
+                if let deviceCandidate = item.deviceCandidate {
+                    let detailed = try await DeviceMetadataLookup.shared.detail(for: deviceCandidate)
+                    resolved = UnifiedCandidate(device: detailed)
+                    guard !Task.isCancelled, detailGeneration == gen else { return }
+                    deviceDetailCache[item.id] = resolved
+                } else if useServer, let server {
+                    let detailed = try await server.metadataDetail(provider: item.provider, id: item.rawId)
+                    resolved = item.merging(detail: detailed)
+                    guard !Task.isCancelled, detailGeneration == gen else { return }
+                    server.storeMetadataDetail(resolved.asServerCandidate, provider: item.provider, id: item.rawId)
+                } else {
+                    resolved = item
+                }
+                loadingDetailID = nil
+                selectedDetail = resolved
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, detailGeneration == gen else { return }
+                loadingDetailID = nil
+                detailFallbackNotice = bookDockText("获取完整详情失败，已展示搜索摘要。")
                 selectedDetail = item
             }
-        } catch {
-            selectedDetail = item
         }
     }
 }
@@ -1057,6 +1773,7 @@ private struct LookupCandidateThumbnail: View {
     let url: URL?
     let provider: String
     let server: BookDockServer?
+    let deviceCandidate: DeviceMetadataLookup.Candidate?
 
     @State private var image: UIImage?
 
@@ -1075,13 +1792,21 @@ private struct LookupCandidateThumbnail: View {
         }
         .task(id: url) {
             guard let url else { return }
+            let cacheKey = LookupCoverMemoryCache.key(provider: provider, url: url)
+            if let cached = LookupCoverMemoryCache.shared.data(for: cacheKey), let loaded = UIImage(data: cached) {
+                image = loaded
+                return
+            }
+            let data: Data?
             if let server {
-                if let data = try? await server.metadataCover(provider: provider, url: url),
-                   let loaded = UIImage(data: data) {
-                    image = loaded
-                }
-            } else if let (data, _) = try? await URLSession.shared.data(from: url),
-                      let loaded = UIImage(data: data) {
+                data = try? await server.metadataCover(provider: provider, url: url)
+            } else if let deviceCandidate {
+                data = try? await DeviceMetadataLookup.shared.cover(for: deviceCandidate)
+            } else {
+                data = nil
+            }
+            if let data, let loaded = UIImage(data: data) {
+                LookupCoverMemoryCache.shared.store(data, for: cacheKey)
                 image = loaded
             }
         }
@@ -1089,145 +1814,348 @@ private struct LookupCandidateThumbnail: View {
 }
 
 private struct MetadataLookupDetailView: View {
+    private struct MetaCell: Identifiable {
+        let id: String
+        let label: String
+        let value: String
+    }
+
     @Bindable var model: AppModel
     let candidate: BookMetadataLookupSheet.UnifiedCandidate
+    let currentDraft: MetadataLookupDraft
+    let limited: Bool
     let usingServer: Bool
+    let fallbackNotice: String?
     let onApply: (MetadataLookupSelection) -> Void
 
-    @State private var applyCover = true
-    @State private var applyTitle = true
-    @State private var applyAuthors = true
-    @State private var applyDescription = true
-    @State private var applyPublisher = true
-    @State private var applyPublished = true
-    @State private var applyLanguage = true
-    @State private var applyISBN = true
-    @State private var applySeries = true
-    @State private var applyTags = true
+    @State private var replaceExisting: Bool
+    @State private var applyCover: Bool
     @State private var applying = false
-    @State private var errorMessage: String?
 
-    var body: some View {
-        Form {
-            headerSection
-            fieldsSection
-            applySection
-        }
-        .navigationTitle(bookDockText("刮削结果详情"))
-        .navigationBarTitleDisplayMode(.inline)
-        .alert(bookDockText("书坞"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
-            Button(bookDockText("好"), role: .cancel) {}
-        } message: {
-            Text(errorMessage ?? "")
+    init(
+        model: AppModel,
+        candidate: BookMetadataLookupSheet.UnifiedCandidate,
+        currentDraft: MetadataLookupDraft,
+        limited: Bool,
+        usingServer: Bool,
+        fallbackNotice: String?,
+        onApply: @escaping (MetadataLookupSelection) -> Void
+    ) {
+        self.model = model
+        self.candidate = candidate
+        self.currentDraft = currentDraft
+        self.limited = limited
+        self.usingServer = usingServer
+        self.fallbackNotice = fallbackNotice
+        self.onApply = onApply
+        _replaceExisting = State(initialValue: MetadataLookupPrefs.replaceExisting)
+        _applyCover = State(initialValue: !limited && candidate.coverURL != nil && MetadataLookupPrefs.updateCover(default: !currentDraft.hasCover))
+    }
+
+    private func shouldApplyText(_ candidateValue: String?, current: String, exact: Bool = false) -> Bool {
+        guard let raw = candidateValue, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let currentTrimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        let differs = exact ? (raw != current) : (raw.trimmingCharacters(in: .whitespacesAndNewlines) != currentTrimmed)
+        return differs && (replaceExisting || currentTrimmed.isEmpty)
+    }
+
+    private func shouldApplyList(_ candidateValues: [String]?, current: [String]) -> Bool {
+        guard let candidateValues else { return false }
+        let cleanCandidate = candidateValues.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !cleanCandidate.isEmpty else { return false }
+        let cleanCurrent = current.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        return cleanCandidate != cleanCurrent && (replaceExisting || cleanCurrent.isEmpty)
+    }
+
+    private var shouldApplyCategory: Bool {
+        guard let raw = candidate.category?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return false }
+        let currentEmpty = currentDraft.categoryPath?.isEmpty ?? true
+        return currentDraft.categoryPath != [raw] && (replaceExisting || currentEmpty)
+    }
+
+    private var shouldApplyTags: Bool {
+        guard let tags = candidate.tags else { return false }
+        return tags.contains { tag in
+            let clean = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !clean.isEmpty && !currentDraft.tags.contains(clean)
         }
     }
 
-    private var headerSection: some View {
-        Section {
-            HStack(alignment: .top, spacing: 14) {
-                LookupCandidateThumbnail(url: candidate.coverURL, provider: candidate.provider, server: usingServer ? model.server : nil)
-                    .frame(width: 68, height: 96)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    private var willApplyCover: Bool {
+        !limited && applyCover && candidate.coverURL != nil
+    }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(candidate.title)
-                        .font(.headline)
-                    if !candidate.authors.isEmpty {
-                        Text(candidate.authors.joined(separator: "、"))
-                            .font(.subheadline)
+    private var applicableFieldCount: Int {
+        var count = willApplyCover ? 1 : 0
+        if shouldApplyText(candidate.title, current: currentDraft.title) { count += 1 }
+        if shouldApplyList(candidate.authors, current: currentDraft.authors) { count += 1 }
+        if shouldApplyText(candidate.description, current: currentDraft.description, exact: true) { count += 1 }
+        if shouldApplyCategory { count += 1 }
+        if shouldApplyTags { count += 1 }
+        if !limited {
+            if shouldApplyText(candidate.publisher, current: currentDraft.publisher) { count += 1 }
+            if shouldApplyText(candidate.published, current: currentDraft.published) { count += 1 }
+            if shouldApplyText(candidate.language, current: currentDraft.language) { count += 1 }
+            if shouldApplyText(candidate.isbn, current: currentDraft.isbn) { count += 1 }
+            if shouldApplyText(candidate.series, current: currentDraft.series)
+                || shouldApplyText(candidate.seriesIndex, current: currentDraft.seriesIndex) { count += 1 }
+            if shouldApplyList(candidate.subjects, current: currentDraft.subjects) { count += 1 }
+        }
+        return count
+    }
+
+    private var metaCells: [MetaCell] {
+        guard !limited else { return [] }
+        var cells: [MetaCell] = []
+        if let publisher = candidate.publisher?.trimmingCharacters(in: .whitespacesAndNewlines), !publisher.isEmpty {
+            cells.append(MetaCell(id: "publisher", label: bookDockText("出版社"), value: publisher))
+        }
+        if let published = candidate.published?.trimmingCharacters(in: .whitespacesAndNewlines), !published.isEmpty {
+            cells.append(MetaCell(id: "published", label: bookDockText("出版日期"), value: published))
+        }
+        if let isbn = candidate.isbn?.trimmingCharacters(in: .whitespacesAndNewlines), !isbn.isEmpty {
+            cells.append(MetaCell(id: "isbn", label: "ISBN", value: isbn))
+        }
+        if let language = candidate.language?.trimmingCharacters(in: .whitespacesAndNewlines), !language.isEmpty {
+            cells.append(MetaCell(id: "language", label: bookDockText("语言"), value: language))
+        }
+        if let series = candidate.series?.trimmingCharacters(in: .whitespacesAndNewlines), !series.isEmpty {
+            let display = if let idx = candidate.seriesIndex?.trimmingCharacters(in: .whitespacesAndNewlines), !idx.isEmpty {
+                "\(series) (\(idx))"
+            } else { series }
+            cells.append(MetaCell(id: "series", label: bookDockText("系列"), value: display))
+        }
+        if let subjects = candidate.subjects, !subjects.isEmpty {
+            cells.append(MetaCell(id: "subjects", label: bookDockText("书籍主题"), value: subjects.joined(separator: "、")))
+        }
+        return cells
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                if let fallbackNotice {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .foregroundStyle(.secondary)
+                        Text(fallbackNotice)
+                            .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
-                    if let publisher = candidate.publisher, !publisher.isEmpty {
-                        Text(publisher)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                heroSection
+
+                if !metaCells.isEmpty {
+                    metaGridSection
+                }
+
+                if let desc = candidate.description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
+                    descriptionSection(desc)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 28)
+        }
+        .background(Color(.systemBackground))
+        .navigationTitle(bookDockText("结果详情"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let sourceURL = candidate.sourceURL {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Link(destination: sourceURL) {
+                        Image(systemName: "safari")
+                    }
+                    .accessibilityLabel(bookDockText("查看原网页"))
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            bottomApplyBar
+        }
+    }
+
+    private var heroSection: some View {
+        HStack(alignment: .top, spacing: 16) {
+            LookupCandidateThumbnail(
+                url: candidate.coverURL,
+                provider: candidate.provider,
+                server: usingServer ? model.server : nil,
+                deviceCandidate: candidate.deviceCandidate
+            )
+            .frame(width: 84, height: 118)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(candidate.title)
+                    .font(.system(.title3, design: .serif, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !candidate.authors.isEmpty {
+                    Text(candidate.authors.joined(separator: "、"))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+
+                let subtitle = [candidate.publisher, candidate.published].compactMap { value -> String? in
+                    guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+                    return trimmed
+                }.joined(separator: " · ")
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+
+                classificationChips
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var classificationChips: some View {
+        let category = candidate.category?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tags = (candidate.tags ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if (category?.isEmpty == false) || !tags.isEmpty {
+            let visibleTags = Array(tags.prefix(4))
+            let overflow = max(0, tags.count - visibleTags.count)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    if let category, !category.isEmpty {
+                        HStack(spacing: 4) {
+                            Image(systemName: "folder")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Text(category)
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    ForEach(visibleTags, id: \.self) { tag in
+                        Text(tag)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    if overflow > 0 {
+                        Text("+\(overflow)")
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                     }
                 }
             }
-            .padding(.vertical, 4)
-
-            if candidate.coverURL != nil {
-                Toggle(bookDockText("应用封面"), isOn: $applyCover)
-                    .tint(nil as Color?)
-            }
+            .padding(.top, 2)
         }
     }
 
-    private var fieldsSection: some View {
-        Section(bookDockText("选择要应用的字段")) {
-            if !candidate.title.isEmpty {
-                Toggle(isOn: $applyTitle) {
-                    LabeledContent(bookDockText("书名"), value: candidate.title)
+    private var metaGridSection: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), alignment: .topLeading), GridItem(.flexible(), alignment: .topLeading)], spacing: 14) {
+            ForEach(metaCells) { cell in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(cell.label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(cell.value)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if !candidate.authors.isEmpty {
-                Toggle(isOn: $applyAuthors) {
-                    LabeledContent(bookDockText("作者"), value: candidate.authors.joined(separator: "、"))
+        }
+        .padding(14)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func descriptionSection(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(bookDockText("简介"))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(text)
+                .font(.body)
+                .foregroundStyle(.primary)
+                .lineSpacing(5)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var bottomApplyBar: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 14) {
+                optionCheckButton(
+                    title: bookDockText("覆盖已有"),
+                    isSelected: replaceExisting
+                ) {
+                    replaceExisting.toggle()
+                    MetadataLookupPrefs.replaceExisting = replaceExisting
                 }
-            }
-            if let desc = candidate.description, !desc.isEmpty {
-                Toggle(isOn: $applyDescription) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(bookDockText("简介"))
-                        Text(desc)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(3)
+
+                if !limited && candidate.coverURL != nil {
+                    optionCheckButton(
+                        title: bookDockText("更新封面"),
+                        isSelected: applyCover
+                    ) {
+                        applyCover.toggle()
+                        MetadataLookupPrefs.setUpdateCover(applyCover)
                     }
                 }
-            }
-            if let publisher = candidate.publisher, !publisher.isEmpty {
-                Toggle(isOn: $applyPublisher) {
-                    LabeledContent(bookDockText("出版社"), value: publisher)
-                }
-            }
-            if let published = candidate.published, !published.isEmpty {
-                Toggle(isOn: $applyPublished) {
-                    LabeledContent(bookDockText("出版日期"), value: published)
-                }
-            }
-            if let language = candidate.language, !language.isEmpty {
-                Toggle(isOn: $applyLanguage) {
-                    LabeledContent(bookDockText("语言"), value: language)
-                }
-            }
-            if let isbn = candidate.isbn, !isbn.isEmpty {
-                Toggle(isOn: $applyISBN) {
-                    LabeledContent("ISBN", value: isbn)
-                }
-            }
-            if let series = candidate.series, !series.isEmpty {
-                Toggle(isOn: $applySeries) {
-                    LabeledContent(bookDockText("系列"), value: series)
-                }
-            }
-            if let tags = candidate.tags, !tags.isEmpty {
-                Toggle(isOn: $applyTags) {
-                    LabeledContent(bookDockText("标签"), value: tags.joined(separator: " · "))
-                }
-            }
-        }
-        .tint(nil as Color?)
-    }
 
-    private var applySection: some View {
-        Section {
-            Button {
-                Task { await applySelected() }
-            } label: {
-                HStack {
-                    Spacer()
+                Spacer(minLength: 4)
+
+                Button {
+                    Task { await applySelected() }
+                } label: {
                     if applying {
                         ProgressView()
+                            .tint(.white)
+                            .frame(minWidth: 64)
                     } else {
-                        Text(bookDockText("应用所选字段"))
-                            .fontWeight(.semibold)
+                        Text(applicableFieldCount > 0 ? bookDockText("应用（\(applicableFieldCount)）") : bookDockText("已是最新"))
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minWidth: 64)
                     }
-                    Spacer()
                 }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.regular)
+                .tint(.blue)
+                .disabled(applying || applicableFieldCount == 0)
             }
-            .disabled(applying)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
         }
+        .background(.regularMaterial)
+    }
+
+    private func optionCheckButton(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.subheadline)
+                    .foregroundStyle(isSelected ? Color.blue : Color.secondary)
+                Text(title)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(applying)
     }
 
     private func applySelected() async {
@@ -1235,32 +2163,45 @@ private struct MetadataLookupDetailView: View {
         defer { applying = false }
 
         var coverData: Data?
-        if applyCover, let url = candidate.coverURL {
-            do {
-                if usingServer, let server = model.server {
-                    coverData = try await server.metadataCover(provider: candidate.provider, url: url)
-                } else if let deviceCandidate = candidate.deviceCandidate {
-                    coverData = try await DeviceMetadataLookup.shared.cover(for: deviceCandidate)
+        var coverDownloadFailed = false
+        if willApplyCover, let url = candidate.coverURL {
+            let cacheKey = LookupCoverMemoryCache.key(provider: candidate.provider, url: url)
+            if let cached = LookupCoverMemoryCache.shared.data(for: cacheKey) {
+                coverData = cached
+            } else {
+                do {
+                    if usingServer, let server = model.server {
+                        let loaded = try await server.metadataCover(provider: candidate.provider, url: url)
+                        LookupCoverMemoryCache.shared.store(loaded, for: cacheKey)
+                        coverData = loaded
+                    } else if let deviceCandidate = candidate.deviceCandidate {
+                        let loaded = try await DeviceMetadataLookup.shared.cover(for: deviceCandidate)
+                        LookupCoverMemoryCache.shared.store(loaded, for: cacheKey)
+                        coverData = loaded
+                    }
+                } catch {
+                    coverDownloadFailed = true
                 }
-            } catch {
-                errorMessage = BookDockServer.userFacingMessage(for: error)
-                return
             }
         }
 
+        let applySeries = !limited && (shouldApplyText(candidate.series, current: currentDraft.series)
+            || shouldApplyText(candidate.seriesIndex, current: currentDraft.seriesIndex))
         let selection = MetadataLookupSelection(
-            title: applyTitle ? candidate.title : nil,
-            authors: applyAuthors ? candidate.authors : nil,
-            description: applyDescription ? candidate.description : nil,
-            publisher: applyPublisher ? candidate.publisher : nil,
-            published: applyPublished ? candidate.published : nil,
-            language: applyLanguage ? candidate.language : nil,
-            isbn: applyISBN ? candidate.isbn : nil,
+            title: shouldApplyText(candidate.title, current: currentDraft.title) ? candidate.title : nil,
+            authors: shouldApplyList(candidate.authors, current: currentDraft.authors) ? candidate.authors : nil,
+            description: shouldApplyText(candidate.description, current: currentDraft.description, exact: true) ? candidate.description : nil,
+            publisher: (!limited && shouldApplyText(candidate.publisher, current: currentDraft.publisher)) ? candidate.publisher : nil,
+            published: (!limited && shouldApplyText(candidate.published, current: currentDraft.published)) ? candidate.published : nil,
+            language: (!limited && shouldApplyText(candidate.language, current: currentDraft.language)) ? candidate.language : nil,
+            isbn: (!limited && shouldApplyText(candidate.isbn, current: currentDraft.isbn)) ? candidate.isbn : nil,
             series: applySeries ? candidate.series : nil,
             seriesIndex: applySeries ? candidate.seriesIndex : nil,
-            subjects: candidate.subjects,
-            tags: applyTags ? candidate.tags : nil,
-            coverData: coverData
+            subjects: (!limited && shouldApplyList(candidate.subjects, current: currentDraft.subjects)) ? candidate.subjects : nil,
+            category: shouldApplyCategory ? candidate.category : nil,
+            tags: shouldApplyTags ? candidate.tags : nil,
+            coverData: coverData,
+            coverDownloadFailed: coverDownloadFailed
         )
         onApply(selection)
     }
@@ -1281,7 +2222,7 @@ private struct MetadataLookupDetailView: View {
         seriesIndex: 1
     )
     let book = LibraryBookItem.device(
-        DeviceBook(id: UUID(), title: "三体", fileName: "three-body.epub", format: "epub", authors: ["刘慈欣"], fileMetadata: meta),
+        DeviceBook(id: UUID(), title: "三体（精校版）", fileName: "three-body.epub", format: "epub", authors: ["刘慈欣"], fileMetadata: meta),
         readStatus: .reading
     )
     return BookMetadataEditSheet(
@@ -1291,15 +2232,11 @@ private struct MetadataLookupDetailView: View {
         initialMetadata: meta,
         initialCategoryPath: ["小说", "科幻"],
         initialTags: ["经典重读"]
-    ) {}
-}
-
-#Preview("刮削书籍信息") {
-    return BookMetadataLookupSheet(model: .preview(), initialQuery: "三体") { _ in }
+    ) { _ in }
 }
 
 #Preview("刮削 · 搜索结果") {
-    let providers: [BookMetadataLookupSheet.ProviderOption] = [
+    let providers: [MetadataLookupProviderOption] = [
         .init(id: "douban", label: "豆瓣", isPersonal: false, hasIcon: false, hasDetail: true),
         .init(id: "weread", label: "微信读书", isPersonal: false, hasIcon: false, hasDetail: true),
         .init(id: "qidian", label: "起点", isPersonal: false, hasIcon: false, hasDetail: true),
@@ -1318,12 +2255,6 @@ private struct MetadataLookupDetailView: View {
             description: nil, publisher: "重庆出版社", published: "2008-05",
             isbn: "9787536693968", language: "zh-CN", coverUrl: nil, sourceUrl: "https://book.douban.com/subject/3066477/",
             series: "地球往事", seriesIndex: "2", category: "科幻", tags: ["科幻"]
-        )),
-        .init(server: MetadataSearchCandidate(
-            id: "3", provider: "douban", title: "三体Ⅲ·死神永生", authors: ["刘慈欣"],
-            description: nil, publisher: "重庆出版社", published: "2010-11",
-            isbn: "9787229030933", language: "zh-CN", coverUrl: nil, sourceUrl: "https://book.douban.com/subject/5363767/",
-            series: "地球往事", seriesIndex: "3", category: "科幻", tags: ["科幻"]
         ))
     ]
     return BookMetadataLookupSheet(
@@ -1342,8 +2273,30 @@ private struct MetadataLookupDetailView: View {
         coverUrl: nil, sourceUrl: "https://book.douban.com/subject/2567698/",
         series: "地球往事", seriesIndex: "1", category: "科幻", tags: ["科幻", "雨果奖"]
     ))
+    let draft = MetadataLookupDraft(
+        title: "三体",
+        authors: ["刘慈欣"],
+        description: "旧版简介内容",
+        categoryPath: ["科幻"],
+        tags: ["经典重读"],
+        publisher: "",
+        published: "2008",
+        language: "",
+        isbn: "",
+        series: "",
+        seriesIndex: "",
+        subjects: [],
+        hasCover: false
+    )
     return NavigationStack {
-        MetadataLookupDetailView(model: .preview(), candidate: candidate, usingServer: false) { _ in }
+        MetadataLookupDetailView(
+            model: .preview(),
+            candidate: candidate,
+            currentDraft: draft,
+            limited: false,
+            usingServer: false,
+            fallbackNotice: nil
+        ) { _ in }
     }
     .tint(.primary)
 }

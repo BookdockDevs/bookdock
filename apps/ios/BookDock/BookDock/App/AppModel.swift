@@ -434,6 +434,8 @@ final class AppModel {
     private(set) var deviceBooks: [DeviceBook] = []
     private(set) var deviceReadStatuses: [UUID: ReaderReadStatus] = [:]
     var appPreferences = AppPreferences.load() { didSet { appPreferences.save() } }
+    private(set) var localProfile = LocalProfile.load()
+    private(set) var localAvatarImage: UIImage? = LocalProfile.loadAvatarImage()
     private(set) var deviceTimerExpiry: Int?
     private(set) var serverPreferences: BookDockServer.Preferences? {
         didSet {
@@ -2051,7 +2053,7 @@ final class AppModel {
         tags: FieldUpdate<[String]> = .unchanged,
         cover: BookCoverChange = .unchanged,
         coverPaletteId: FieldUpdate<String?> = .unchanged
-    ) async throws -> ServerBook? {
+    ) async throws -> (book: ServerBook?, undo: CatalogUndo?) {
         var organization: [String: Any] = [:]
         if case .set(let path) = categoryPath { organization["categoryPath"] = path as Any? ?? NSNull() }
         if case .set(let names) = tags { organization["tags"] = names }
@@ -2077,7 +2079,7 @@ final class AppModel {
                 }
             }
             reloadDeviceBooks()
-            return nil
+            return (nil, nil)
         case .server(let serverBook, _):
             guard let server else { throw ServerError.status(401) }
             let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2124,13 +2126,13 @@ final class AppModel {
                 }
                 bookPayload["bookmeta"] = merged
             }
-            let updated = try await server.savePrivateBook(serverBook.id, book: bookPayload,
+            let receipt = try await server.savePrivateBookReceipt(serverBook.id, book: bookPayload,
                 organization: organization.isEmpty ? nil : organization, cover: cover)
             guard self.server === server else { throw CancellationError() }
-            replaceServerBook(updated)
+            replaceServerBook(receipt.data)
             applyFilters()
             if !organization.isEmpty { await refreshServerTaxonomySilently() }
-            return updated
+            return (receipt.data, receipt.undo)
         }
     }
 
@@ -2267,12 +2269,83 @@ final class AppModel {
         }
     }
 
+    var effectiveDisplayName: String {
+        if let server {
+            let name = activeAccount?.username ?? server.accountInfo?.username ?? ""
+            if !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return name }
+            return bookDockText("读者")
+        }
+        let localName = localProfile.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return localName.isEmpty ? bookDockText("读者") : localName
+    }
+
+    var effectiveBio: String {
+        if server != nil {
+            return activeAccount?.bio?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        return localProfile.bio.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var effectiveAvatarKey: String? {
+        server != nil ? activeAccount?.avatarKey : nil
+    }
+
+    var effectiveAvatarOverride: UIImage? {
+        server == nil ? localAvatarImage : nil
+    }
+
+    var profilePreferences: BookDockServer.ProfilePreferences {
+        serverPreferences?.profile ?? BookDockServer.ProfilePreferences()
+    }
+
+    func updateLocalProfile(displayName: String, bio: String) {
+        localProfile.displayName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        localProfile.bio = bio.trimmingCharacters(in: .whitespacesAndNewlines)
+        localProfile.save()
+    }
+
+    func saveLocalAvatar(_ rawData: Data) throws {
+        localAvatarImage = try LocalProfile.saveAvatarImageData(rawData)
+    }
+
+    func removeLocalAvatar() {
+        LocalProfile.removeAvatarImage()
+        localAvatarImage = nil
+    }
+
+    private func resetLocalProfile() {
+        LocalProfile.reset()
+        localProfile = LocalProfile()
+        localAvatarImage = nil
+    }
+
+    func updateProfilePreferences(
+        isPublic: Bool? = nil,
+        showPublicStats: Bool? = nil,
+        showPublicShowcase: Bool? = nil,
+        showPublicActivity: Bool? = nil
+    ) async throws {
+        guard let connection = server, let account = connection.account else {
+            throw ServerError.status(401)
+        }
+        let updated = try await connection.updateProfilePreferences(
+            isPublic: isPublic,
+            showPublicStats: showPublicStats,
+            showPublicShowcase: showPublicShowcase,
+            showPublicActivity: showPublicActivity
+        )
+        if server === connection, connection.account == account {
+            serverPreferences = updated
+        }
+    }
+
     func login(address: String, username: String, password: String) async {
         var activated: BookDockServer?
         await runBusy {
             let connection = try BookDockServer(address: address)
             try await connection.login(username: username, password: password)
             try self.activate(connection)
+            self.resetLocalProfile()
             activated = connection
         }
         guard let connection = activated, self.server === connection else { return }
@@ -2296,7 +2369,10 @@ final class AppModel {
     func logout() async {
         guard let server else { return }
         await runBusy {
-            if let account = server.account { try? ReaderAI.shared.clearPersonalConnections(for: account) }
+            if let account = server.account {
+                try? ReaderAI.shared.clearPersonalConnections(for: account)
+                DeviceTTSStore.shared.clearPersonalServices(for: account)
+            }
             try ServerSession.clear()
             self.resetAccountState()
             self.showToast(.info, bookDockText("已退出登录"))
@@ -2385,6 +2461,7 @@ final class AppModel {
         self.selectedTag = nil
         if self.sourceFilter == .server || self.sourceFilter == .downloaded { self.sourceFilter = .all }
         self.activeAccount = nil
+        self.resetLocalProfile()
         self.unreadNotificationCount = 0
         self.instance = nil
         self.instanceVersion = nil
@@ -3109,7 +3186,10 @@ final class AppModel {
     private func activate(_ connection: BookDockServer) throws {
         guard let account = connection.account else { throw ServerError.status(401) }
         if let previous = server, previous !== connection {
-            if let previousAccount = previous.account { try? ReaderAI.shared.clearPersonalConnections(for: previousAccount) }
+            if let previousAccount = previous.account {
+                try? ReaderAI.shared.clearPersonalConnections(for: previousAccount)
+                DeviceTTSStore.shared.clearPersonalServices(for: previousAccount)
+            }
             resetAccountState()
         }
         remoteStore?.stop()

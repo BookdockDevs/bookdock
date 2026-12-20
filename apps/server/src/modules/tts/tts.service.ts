@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 
 import type {
+  TtsDeviceCredentialRes,
   TtsProvider,
   TtsProviderRes,
   TtsServiceCreateReq,
@@ -320,6 +321,21 @@ export function updateTtsService(userId: string, serviceId: string, input: TtsSe
 export function deleteTtsService(userId: string, serviceId: string) {
   getOwnedServiceRow(userId, serviceId)
   getDb().delete(ttsServices).where(and(eq(ttsServices.id, serviceId), eq(ttsServices.userId, userId))).run()
+}
+
+/** Returns caller-owned TTS credentials for native secure-store provisioning. */
+export function getTtsDeviceCredential(userId: string, serviceId: string): TtsDeviceCredentialRes {
+  const row = getOwnedServiceRow(userId, serviceId)
+  const service = serviceConfig(row)
+  return {
+    serviceId: row.id,
+    provider: service.provider,
+    baseUrl: service.baseUrl,
+    model: service.model,
+    defaultVoice: service.defaultVoice,
+    options: service.options,
+    secrets: service.secrets,
+  }
 }
 
 /**

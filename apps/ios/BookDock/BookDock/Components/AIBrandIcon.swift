@@ -10,12 +10,13 @@ struct AIBrandIcon: View {
     }
 
     private static let rules: [BrandRule] = [
+        BrandRule(assetName: "ai-azure", pattern: #"azure"#, monochrome: false),
         BrandRule(assetName: "ai-openai", pattern: #"openai|gpt(?:-|\s|$)|\bo[1-9](?:-|\s|$)"#, monochrome: true),
         BrandRule(assetName: "ai-gemini-color", pattern: #"gemini"#, monochrome: false),
         BrandRule(assetName: "ai-claude-color", pattern: #"claude"#, monochrome: false),
         BrandRule(assetName: "ai-anthropic", pattern: #"anthropic"#, monochrome: true),
         BrandRule(assetName: "ai-deepseek-color", pattern: #"deepseek"#, monochrome: false),
-        BrandRule(assetName: "ai-qwen-color", pattern: #"qwen|qwq|qvq"#, monochrome: false),
+        BrandRule(assetName: "ai-qwen-color", pattern: #"qwen|qwq|qvq|dashscope"#, monochrome: false),
         BrandRule(assetName: "ai-doubao-color", pattern: #"doubao|豆包"#, monochrome: false),
         BrandRule(assetName: "ai-zhipu-color", pattern: #"zhipu|智谱|glm"#, monochrome: false),
         BrandRule(assetName: "ai-kimi-color", pattern: #"kimi|moonshot|月之暗面"#, monochrome: false),
@@ -26,9 +27,8 @@ struct AIBrandIcon: View {
         BrandRule(assetName: "ai-mimo", pattern: #"mimo|xiaomi|小米"#, monochrome: true),
         BrandRule(assetName: "ai-ollama", pattern: #"ollama"#, monochrome: true),
         BrandRule(assetName: "ai-mistral-color", pattern: #"mistral"#, monochrome: false),
-        BrandRule(assetName: "ai-azure", pattern: #"azure"#, monochrome: true),
-        BrandRule(assetName: "ai-alibabacloud", pattern: #"alibaba|aliyun|dashscope|百炼"#, monochrome: true),
-        BrandRule(assetName: "ai-volcengine", pattern: #"volcengine|火山"#, monochrome: true),
+        BrandRule(assetName: "ai-alibabacloud", pattern: #"alibaba|aliyun|百炼"#, monochrome: false),
+        BrandRule(assetName: "ai-volcengine", pattern: #"volcengine|火山"#, monochrome: false),
     ]
 
     let name: String?

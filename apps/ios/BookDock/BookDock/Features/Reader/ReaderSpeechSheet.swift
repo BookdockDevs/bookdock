@@ -74,11 +74,18 @@ struct ReaderSpeechPill: View {
 
 struct ReaderSpeechSheet: View {
     private static let edgeVoices: [(id: String, name: String)] = [
-        ("zh-CN-XiaoxiaoNeural", "晓晓 (zh-CN)"),
-        ("zh-CN-YunxiNeural", "云希 (zh-CN)"),
-        ("zh-CN-YunjianNeural", "云健 (zh-CN)"),
-        ("en-US-JennyNeural", "Jenny (en-US)"),
+        ("zh-CN-XiaoxiaoNeural", "Xiaoxiao (zh-CN)"),
+        ("zh-CN-YunxiNeural", "Yunxi (zh-CN)"),
+        ("zh-CN-YunjianNeural", "Yunjian (zh-CN)"),
+        ("zh-CN-XiaoyiNeural", "Xiaoyi (zh-CN)"),
+        ("zh-CN-liaoning-XiaobeiNeural", "Xiaobei (zh-CN)"),
+        ("zh-TW-HsiaoChenNeural", "HsiaoChen (zh-TW)"),
+        ("en-US-AriaNeural", "Aria (en-US)"),
         ("en-US-GuyNeural", "Guy (en-US)"),
+        ("en-US-JennyNeural", "Jenny (en-US)"),
+        ("en-GB-SoniaNeural", "Sonia (en-GB)"),
+        ("ja-JP-NanamiNeural", "Nanami (ja-JP)"),
+        ("ko-KR-SunHiNeural", "SunHi (ko-KR)"),
     ]
 
     let state: ReaderSpeech.State
@@ -93,6 +100,7 @@ struct ReaderSpeechSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var services: [InstanceSpeechService]? = nil
+    @State private var deviceServices: [DeviceTTSService] = DeviceTTSStore.shared.standaloneServices()
     @State private var serviceVoices: [InstanceSpeechVoice]? = nil
     @State private var loadingServices = false
     @State private var loadingVoices = false
@@ -100,6 +108,7 @@ struct ReaderSpeechSheet: View {
     @State private var serviceListFailed = false
     @State private var voiceListFailed = false
     @State private var voiceReload = 0
+    @State private var showingServiceManager = false
 
     private var isActive: Bool {
         state == .preparing || state == .playing || state == .paused
@@ -119,16 +128,26 @@ struct ReaderSpeechSheet: View {
         effectiveServices.filter { $0.enabled && $0.credentialsConfigured }
     }
 
+    private var deviceServiceOptions: [DeviceTTSService] {
+        deviceServices.filter { $0.enabled && DeviceTTSStore.shared.hasCredentials(for: $0) }
+    }
+
     private var hasKnownServices: Bool {
         loadedServices || server?.cachedSpeechServices != nil
     }
 
     private var sourceUnavailable: Bool {
-        guard preferences.engine != .system else { return false }
-        guard server?.account != nil else { return true }
-        guard preferences.engine == .service else { return false }
-        guard let id = preferences.serviceID, !id.isEmpty else { return true }
-        return hasKnownServices && !serviceOptions.contains { $0.id == id }
+        switch preferences.engine {
+        case .system, .edge:
+            return false
+        case .deviceService:
+            guard let id = preferences.serviceID, let uuid = UUID(uuidString: id) else { return true }
+            return !deviceServiceOptions.contains { $0.id == uuid }
+        case .service:
+            guard server?.account != nil else { return true }
+            guard let id = preferences.serviceID, !id.isEmpty else { return true }
+            return hasKnownServices && !serviceOptions.contains { $0.id == id }
+        }
     }
 
     private var primaryTitle: String {
@@ -154,10 +173,41 @@ struct ReaderSpeechSheet: View {
         }
     }
 
+    private var selectedEngineTitle: String {
+        switch preferences.engine {
+        case .system:
+            return bookDockText("系统语音")
+        case .edge:
+            return "Edge TTS"
+        case .service:
+            if let match = serviceOptions.first(where: { $0.id == preferences.serviceID }) {
+                return match.name
+            }
+            return bookDockText("已选朗读来源")
+        case .deviceService:
+            if let match = deviceServiceOptions.first(where: { $0.id.uuidString == preferences.serviceID }) {
+                return match.name
+            }
+            return bookDockText("已选朗读来源")
+        }
+    }
+
+    private var selectedEngineProvider: String? {
+        switch preferences.engine {
+        case .system, .edge:
+            return nil
+        case .service:
+            return serviceOptions.first(where: { $0.id == preferences.serviceID })?.provider
+        case .deviceService:
+            return deviceServiceOptions.first(where: { $0.id.uuidString == preferences.serviceID })?.canonicalProvider
+        }
+    }
+
     private var engineSelectionKey: String {
         switch preferences.engine {
         case .system: return "system"
         case .edge: return "edge"
+        case .deviceService: return "device:\(preferences.serviceID ?? "")"
         case .service: return "service:\(preferences.serviceID ?? "")"
         }
     }
@@ -191,21 +241,78 @@ struct ReaderSpeechSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Picker(bookDockText("朗读引擎"), selection: Binding(
-                        get: { engineSelectionKey },
-                        set: { key in updateEngine(from: key) }
-                    )) {
-                        Text(bookDockText("系统语音")).tag("system")
-                        if server?.account != nil {
-                            Text("Edge TTS").tag("edge")
-                            ForEach(serviceOptions) { service in
-                                Text(service.name).tag("service:\(service.id)")
+                    HStack {
+                        Text(bookDockText("朗读引擎"))
+                        Spacer()
+                        Menu {
+                            Button {
+                                updateEngine(from: "system")
+                            } label: {
+                                if engineSelectionKey == "system" {
+                                    Label(bookDockText("系统语音"), systemImage: "checkmark")
+                                } else {
+                                    Text(bookDockText("系统语音"))
+                                }
+                            }
+                            Button {
+                                updateEngine(from: "edge")
+                            } label: {
+                                if engineSelectionKey == "edge" {
+                                    Label("Edge TTS", systemImage: "checkmark")
+                                } else {
+                                    Text("Edge TTS")
+                                }
+                            }
+                            if server?.account != nil, !serviceOptions.isEmpty {
+                                Section {
+                                    ForEach(serviceOptions) { service in
+                                        let key = "service:\(service.id)"
+                                        Button {
+                                            updateEngine(from: key)
+                                        } label: {
+                                            if engineSelectionKey == key {
+                                                Label(service.name, systemImage: "checkmark")
+                                            } else {
+                                                Text(service.name)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if !deviceServiceOptions.isEmpty {
+                                Section {
+                                    ForEach(deviceServiceOptions) { service in
+                                        let key = "device:\(service.id.uuidString)"
+                                        Button {
+                                            updateEngine(from: key)
+                                        } label: {
+                                            if engineSelectionKey == key {
+                                                Label(service.name, systemImage: "checkmark")
+                                            } else {
+                                                Text(service.name)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if let provider = selectedEngineProvider {
+                                    AIBrandIcon(name: selectedEngineTitle, provider: provider, size: 20)
+                                } else {
+                                    Image(systemName: preferences.engine == .edge ? "globe" : "waveform")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(selectedEngineTitle)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
                             }
                         }
-                        if sourceUnavailable || (preferences.engine == .service
-                            && !serviceOptions.contains { $0.id == preferences.serviceID }) {
-                            Text(bookDockText("已选朗读来源")).tag(engineSelectionKey)
-                        }
+                        .tint(.primary)
                     }
 
                     voicePickerRow
@@ -277,17 +384,44 @@ struct ReaderSpeechSheet: View {
             .navigationTitle(bookDockText("朗读"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(bookDockText("管理服务")) {
+                        showingServiceManager = true
+                    }
+                    .foregroundStyle(.primary)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(bookDockText("完成")) {
                         dismiss()
                     }
+                    .foregroundStyle(.primary)
                 }
+            }
+            .sheet(isPresented: $showingServiceManager) {
+                NavigationStack {
+                    TTSSettingsView(server: server) {
+                        deviceServices = DeviceTTSStore.shared.standaloneServices()
+                        Task { await loadServerServices(force: true) }
+                        voiceReload += 1
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button(bookDockText("完成")) {
+                                showingServiceManager = false
+                            }
+                        }
+                    }
+                }
+                .tint(.primary)
             }
         }
         .presentationDetents([.height(fittedDetentHeight), .large])
         .presentationDragIndicator(.visible)
         .presentationBackgroundInteraction(.enabled(upThrough: .height(fittedDetentHeight)))
-        .task { await loadServerServices() }
+        .task {
+            deviceServices = DeviceTTSStore.shared.standaloneServices()
+            await loadServerServices()
+        }
         .task(id: "\(engineSelectionKey):\(voiceReload)") { await loadVoicesIfNeeded() }
     }
 
@@ -357,7 +491,7 @@ struct ReaderSpeechSheet: View {
                     Text(voice.name).tag(voice.id)
                 }
             }
-        case .service:
+        case .service, .deviceService:
             if sourceUnavailable {
                 EmptyView()
             } else if loadingVoices && effectiveServiceVoices.isEmpty {
@@ -373,7 +507,7 @@ struct ReaderSpeechSheet: View {
                 )) {
                     Text(bookDockText("服务默认")).tag("")
                     ForEach(effectiveServiceVoices) { voice in
-                        Text("\(voice.name) (\(voice.lang))").tag(voice.id)
+                        Text(voice.lang.isEmpty ? voice.name : "\(voice.name) (\(voice.lang))").tag(voice.id)
                     }
                     if let id = preferences.voiceID, !effectiveServiceVoices.contains(where: { $0.id == id }) {
                         Text(id).tag(id)
@@ -428,10 +562,18 @@ struct ReaderSpeechSheet: View {
             preferences.engine = .edge
             preferences.serviceID = nil
             preferences.voiceID = nil
+        } else if key.hasPrefix("device:") {
+            let id = String(key.dropFirst(7))
+            let service = deviceServiceOptions.first { $0.id.uuidString == id }
+            preferences.engine = .deviceService
+            preferences.serviceID = id
+            preferences.voiceID = service?.defaultVoice
         } else if key.hasPrefix("service:") {
+            let id = String(key.dropFirst(8))
+            let service = serviceOptions.first { $0.id == id }
             preferences.engine = .service
-            preferences.serviceID = String(key.dropFirst(8))
-            preferences.voiceID = nil
+            preferences.serviceID = id
+            preferences.voiceID = service?.defaultVoice
         }
         onConfigure()
     }
@@ -450,6 +592,7 @@ struct ReaderSpeechSheet: View {
             services = fetched
             loadedServices = true
             serviceListFailed = false
+            await DeviceTTSStore.shared.syncPersonalServices(services: fetched, account: account, server: server)
         } catch is CancellationError {
             return
         } catch {
@@ -461,6 +604,33 @@ struct ReaderSpeechSheet: View {
     private func loadVoicesIfNeeded() async {
         let engineKey = engineSelectionKey
         voiceListFailed = false
+        if preferences.engine == .deviceService {
+            guard let id = preferences.serviceID,
+                  let uuid = UUID(uuidString: id),
+                  let deviceService = deviceServiceOptions.first(where: { $0.id == uuid }) else {
+                serviceVoices = nil
+                loadingVoices = false
+                return
+            }
+            serviceVoices = nil
+            loadingVoices = true
+            defer {
+                if !Task.isCancelled && engineSelectionKey == engineKey {
+                    loadingVoices = false
+                }
+            }
+            do {
+                let fetched = try await DeviceTTSStore.shared.listVoices(for: deviceService)
+                guard !Task.isCancelled, engineSelectionKey == engineKey else { return }
+                serviceVoices = fetched
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, engineSelectionKey == engineKey else { return }
+                voiceListFailed = true
+            }
+            return
+        }
         guard preferences.engine == .service,
               let serviceID = preferences.serviceID,
               let server, let account = server.account else {
@@ -483,7 +653,13 @@ struct ReaderSpeechSheet: View {
             return
         } catch {
             guard !Task.isCancelled, engineSelectionKey == engineKey, server.account == account else { return }
-            if effectiveServiceVoices.isEmpty { voiceListFailed = true }
+            if let synced = DeviceTTSStore.shared.syncedService(forRemoteID: serviceID, account: account),
+               let fallbackVoices = try? await DeviceTTSStore.shared.listVoices(for: synced),
+               !fallbackVoices.isEmpty {
+                serviceVoices = fallbackVoices
+            } else if effectiveServiceVoices.isEmpty {
+                voiceListFailed = true
+            }
         }
     }
 }

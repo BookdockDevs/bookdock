@@ -15,6 +15,7 @@ import { synthesizeEdgeSpeech } from './edge-tts'
 import {
   createTtsService,
   deleteTtsService,
+  getTtsDeviceCredential,
   listTtsProviders,
   listTtsServices,
   listTtsVoices,
@@ -75,6 +76,13 @@ ttsRoutes.delete('/services/:id', (c) => {
   if (!user) return c.json({ error: { code: 'UNAUTHORIZED', message: 'Login required' } }, 401)
   deleteTtsService(user.id, c.req.param('id'))
   return c.json({ data: null })
+})
+
+ttsRoutes.get('/services/:id/device-credential', (c) => {
+  const user = c.get('user')
+  if (!user) return c.json({ error: { code: 'UNAUTHORIZED', message: 'Login required' } }, 401)
+  c.header('Cache-Control', 'no-store')
+  return c.json({ data: getTtsDeviceCredential(user.id, c.req.param('id')) })
 })
 
 ttsRoutes.post('/services/test', async (c) => {

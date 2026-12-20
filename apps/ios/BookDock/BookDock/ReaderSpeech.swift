@@ -13,7 +13,8 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
 
     enum Engine {
         case system(voiceID: String?)
-        case edge(server: BookDockServer, account: ServerAccount, voice: String?)
+        case edge(server: BookDockServer?, account: ServerAccount?, voice: String?)
+        case device(service: DeviceTTSService, voice: String?)
         case instance(server: BookDockServer, account: ServerAccount, serviceID: String, voice: String?)
 
         func matches(_ other: Engine) -> Bool {
@@ -22,6 +23,8 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
                 return lhs == rhs
             case let (.edge(lServer, lAccount, lVoice), .edge(rServer, rAccount, rVoice)):
                 return lServer === rServer && lAccount == rAccount && lVoice == rVoice
+            case let (.device(lService, lVoice), .device(rService, rVoice)):
+                return lService == rService && lVoice == rVoice
             case let (.instance(lServer, lAccount, lService, lVoice), .instance(rServer, rAccount, rService, rVoice)):
                 return lServer === rServer && lAccount == rAccount && lService == rService && lVoice == rVoice
             default:
@@ -145,12 +148,9 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
                     switch engine {
                     case let .system(voiceID):
                         try await playSystem(currentSegment, voiceID: voiceID, rate: activeRate)
-                    case let .edge(server, account, voice):
+                    case .edge, .device, .instance:
                         schedulePrefetch(engine: engine, controls: controls)
-                        try await playInstance(currentSegment, server: server, account: account, serviceID: nil, voice: voice, rate: activeRate)
-                    case let .instance(server, account, serviceID, voice):
-                        schedulePrefetch(engine: engine, controls: controls)
-                        try await playInstance(currentSegment, server: server, account: account, serviceID: serviceID, voice: voice, rate: activeRate)
+                        try await playAudioSegment(currentSegment, engine: engine, rate: activeRate)
                     }
                     candidate = try await controls.speechCommand("next")
                 }
@@ -335,14 +335,14 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         while state == .paused { try await Task.sleep(for: .milliseconds(50)) }
     }
 
-    private func playInstance(_ segment: Segment, server: BookDockServer, account: ServerAccount, serviceID: String?,
-                              voice: String?, rate: Double) async throws {
-        guard server.account == account else { throw PlaybackError.unavailable }
-        let audio = try await fetchInstanceAudio(segment, server: server, account: account, serviceID: serviceID, voice: voice)
+    private func playAudioSegment(_ segment: Segment, engine: Engine, rate: Double) async throws {
+        let audio = try await fetchAudioSegment(segment, engine: engine)
         try Task.checkCancellation()
         while state == .paused { try await Task.sleep(for: .milliseconds(50)) }
         try Task.checkCancellation()
-        guard server.account == account else { throw PlaybackError.unavailable }
+        if case let .instance(server, account, _, _) = engine, server.account != account {
+            throw PlaybackError.unavailable
+        }
         guard let player = try? AVAudioPlayer(data: audio.data) else { throw PlaybackError.audio }
         player.enableRate = true
         player.rate = Float(activeRate)
@@ -361,7 +361,9 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         }
         var index = 0
         while player.isPlaying || state == .paused {
-            guard server.account == account else { throw PlaybackError.unavailable }
+            if case let .instance(server, account, _, _) = engine, server.account != account {
+                throw PlaybackError.unavailable
+            }
             if state == .playing {
                 let start = index
                 while index < boundaries.count && player.currentTime >= boundaries[index].time { index += 1 }
@@ -432,29 +434,18 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
 
     private func pumpPrefetch(engine: Engine, generation targetGeneration: Int) {
         guard generation == targetGeneration else { return }
+        if case .system = engine { return }
         while inFlightPrefetches < Self.maxConcurrentPrefetches, !prefetchQueue.isEmpty {
             let next = prefetchQueue.removeFirst()
             let key = prefetchKey(for: next)
             guard prefetchTasks[key] == nil else { continue }
-            let server: BookDockServer
-            let account: ServerAccount
-            let serviceID: String?
-            let voice: String?
-            switch engine {
-            case .system:
-                return
-            case let .edge(s, a, v):
-                server = s; account = a; serviceID = nil; voice = v
-            case let .instance(s, a, id, v):
-                server = s; account = a; serviceID = id; voice = v
-            }
-            guard server.account == account else {
+            if case let .instance(server, account, _, _) = engine, server.account != account {
                 cancelPrefetch()
                 return
             }
             inFlightPrefetches += 1
             let fetchTask = Task { () throws -> InstanceSpeechAudio in
-                try await server.speech(text: next.text, serviceID: serviceID, voice: voice, rate: 1, for: account)
+                try await Self.synthesizeAudio(text: next.text, engine: engine)
             }
             prefetchTasks[key] = fetchTask
             prefetchOrder.append(key)
@@ -471,8 +462,7 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         }
     }
 
-    private func fetchInstanceAudio(_ segment: Segment, server: BookDockServer, account: ServerAccount,
-                                    serviceID: String?, voice: String?) async throws -> InstanceSpeechAudio {
+    private func fetchAudioSegment(_ segment: Segment, engine: Engine) async throws -> InstanceSpeechAudio {
         let key = prefetchKey(for: segment)
         prefetchQueue.removeAll { prefetchKey(for: $0) == key }
         if let prefetched = prefetchTasks.removeValue(forKey: key) {
@@ -482,8 +472,41 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
             }
             try Task.checkCancellation()
         }
-        guard server.account == account else { throw PlaybackError.unavailable }
-        return try await server.speech(text: segment.text, serviceID: serviceID, voice: voice, rate: 1, for: account)
+        return try await Self.synthesizeAudio(text: segment.text, engine: engine)
+    }
+
+    private static func synthesizeAudio(text: String, engine: Engine) async throws -> InstanceSpeechAudio {
+        switch engine {
+        case .system:
+            throw PlaybackError.unavailable
+        case let .edge(server, account, voice):
+            do {
+                return try await DeviceTTSStore.shared.synthesizeEdge(text: text, voice: voice, rate: 1)
+            } catch {
+                try Task.checkCancellation()
+                if let server, let account, server.account == account {
+                    return try await server.speech(text: text, serviceID: nil, voice: voice, rate: 1, for: account)
+                }
+                throw error
+            }
+        case let .device(service, voice):
+            return try await DeviceTTSStore.shared.synthesize(service: service, text: text, voice: voice, rate: 1)
+        case let .instance(server, account, serviceID, voice):
+            if let synced = DeviceTTSStore.shared.syncedService(forRemoteID: serviceID, account: account),
+               DeviceTTSStore.shared.hasCredentials(for: synced) {
+                do {
+                    return try await DeviceTTSStore.shared.synthesize(service: synced, text: text, voice: voice, rate: 1)
+                } catch {
+                    try Task.checkCancellation()
+                    if server.account == account {
+                        return try await server.speech(text: text, serviceID: serviceID, voice: voice, rate: 1, for: account)
+                    }
+                    throw error
+                }
+            }
+            guard server.account == account else { throw PlaybackError.unavailable }
+            return try await server.speech(text: text, serviceID: serviceID, voice: voice, rate: 1, for: account)
+        }
     }
 
     private func highlight(_ range: NSRange) {

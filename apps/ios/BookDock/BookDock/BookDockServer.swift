@@ -56,6 +56,7 @@ struct ServerBookDetail {
     let wordCount: Int?
     let isCollectedShared: Bool
     let descriptionOverride: String?
+    let descriptionOverridden: Bool
 }
 
 struct ServerLibrary: Codable, Identifiable, Hashable {
@@ -225,9 +226,19 @@ final class BookDockServer {
         var normalizeTitle: Bool?
     }
 
+    struct ProfilePreferences: Codable, Equatable {
+        var isPublic: Bool?
+        var showStats: Bool?
+        var showShowcase: Bool?
+        var showPublicStats: Bool?
+        var showPublicShowcase: Bool?
+        var showPublicActivity: Bool?
+    }
+
     struct Preferences: Codable {
         let library: LibraryPreferences?
         let trash: TrashPreferences?
+        let profile: ProfilePreferences?
         let uploadMaxBytes: Int?
         var ttsEngine: InstanceSpeechConfiguration.Engine? = nil
         var ttsServiceId: String? = nil
@@ -1016,10 +1027,17 @@ final class BookDockServer {
     let ideaComposerCache = KeyedSessionCache<String, IdeaComposer>(maxAge: .seconds(120), limit: 16)
     private let bookOverviewCache = KeyedSessionCache<String, ReadingBookOverview>(maxAge: .seconds(60), limit: 16)
     private var bookOverviewTimezone = TimeZone.current
-    private let notificationsCache = SessionReadCache<InteractionPage<ReaderNotification>>(maxAge: .seconds(30))
+    private let notificationsCache = KeyedSessionCache<Bool, InteractionPage<ReaderNotification>>(maxAge: .seconds(30), limit: 2)
+    private let readerProfileCache = KeyedSessionCache<String, ReaderProfile>(maxAge: .seconds(60), limit: 16)
+    private let personalActivityCache = KeyedSessionCache<String, ActivityPage>(maxAge: .seconds(45), limit: 16)
     private let bookDetailCache = KeyedSessionCache<String, ServerBookDetail>(maxAge: .seconds(60), limit: 32)
     private let sharedWorkCache = KeyedSessionCache<String, CatalogPage.Work>(maxAge: .seconds(60), limit: 32)
     private let reviewContextCache = KeyedSessionCache<String, InstanceReviewContext>(maxAge: .seconds(60), limit: 32)
+    private let metadataConfigCache = SessionReadCache<MetadataLookupConfiguration>(maxAge: .seconds(60))
+    private let personalMetadataSourcesCache = SessionReadCache<[PersonalMetadataSource]>(maxAge: .seconds(30))
+    private let personalMetadataSourceIconsCache = KeyedSessionCache<String, Data>(maxAge: .seconds(300), limit: 32)
+    private let metadataSearchCache = KeyedSessionCache<String, [MetadataSearchCandidate]>(maxAge: .seconds(180), limit: 24)
+    private let metadataDetailCache = KeyedSessionCache<String, MetadataSearchCandidate>(maxAge: .seconds(300), limit: 32)
     private var sharedOpeningGrants: [String: (revision: String, expiresAt: ContinuousClock.Instant)] = [:]
     private var readerEntryProgress: (key: String, cache: SessionReadCache<ReaderProgress?>)?
     private var warmedReaderOpening: (book: String, revision: String?, cache: SessionReadCache<ReaderOpening?>)?
@@ -1149,6 +1167,23 @@ final class BookDockServer {
 
     func setTrashAutoCleanDays(_ days: Int) async throws -> Preferences {
         try await readingMutation("PUT", ["settings"], ["trash": ["autoCleanDays": days]])
+    }
+
+    func updateProfilePreferences(
+        isPublic: Bool? = nil,
+        showPublicStats: Bool? = nil,
+        showPublicShowcase: Bool? = nil,
+        showPublicActivity: Bool? = nil
+    ) async throws -> Preferences {
+        var patch: [String: Any] = [:]
+        if let isPublic { patch["isPublic"] = isPublic }
+        if let showPublicStats { patch["showPublicStats"] = showPublicStats }
+        if let showPublicShowcase { patch["showPublicShowcase"] = showPublicShowcase }
+        if let showPublicActivity { patch["showPublicActivity"] = showPublicActivity }
+        guard !patch.isEmpty else { throw ReaderServiceError.invalidInput }
+        let result: Preferences = try await readingMutation("PUT", ["settings"], ["profile": patch])
+        await MainActor.run { self.invalidateProfileCaches() }
+        return result
     }
 
     func readingSummary(today: String, from: String? = nil, to: String? = nil) async throws -> ReadingSummary {
@@ -1472,6 +1507,7 @@ final class BookDockServer {
             let meta: BookMetaPayload?
             let source: SourceMarker?
             let descriptionOverride: String?
+            let descriptionOverridden: Bool?
         }
 
         let book = try JSONDecoder().decode(Envelope<ServerBook>.self, from: data).data
@@ -1502,12 +1538,18 @@ final class BookDockServer {
             rawBookmeta: rawBookmeta,
             wordCount: extra.meta?.wordCount,
             isCollectedShared: extra.kind.map { $0 == "shared" } ?? (extra.source != nil),
-            descriptionOverride: extra.descriptionOverride
+            descriptionOverride: extra.descriptionOverride,
+            descriptionOverridden: extra.descriptionOverridden ?? (extra.descriptionOverride != nil)
         )
     }
 
     func savePrivateBook(_ bookID: String, book: [String: Any]? = nil, organization: [String: Any]? = nil,
                          cover: BookCoverChange = .unchanged) async throws -> ServerBook {
+        try await savePrivateBookReceipt(bookID, book: book, organization: organization, cover: cover).data
+    }
+
+    func savePrivateBookReceipt(_ bookID: String, book: [String: Any]? = nil, organization: [String: Any]? = nil,
+                                cover: BookCoverChange = .unchanged) async throws -> CatalogReceipt<ServerBook> {
         var payload: [String: Any] = [:]
         if let book { payload["book"] = book }
         if let organization { payload["organization"] = organization }
@@ -1515,9 +1557,9 @@ final class BookDockServer {
         case .unchanged: break
         case .remove: payload["cover"] = "remove"
         case .set(let file):
-            return try await saveBookWithCover(bookID, fields: payload, cover: file)
+            return try await saveBookWithCoverReceipt(bookID, fields: payload, cover: file)
         }
-        return try await readingMutation("POST", ["books", bookID, "save"], payload)
+        return try await catalogMutation("POST", ["books", bookID, "save"], payload)
     }
 
     func updateReadStatus(_ status: ReaderReadStatus, for bookID: String) async throws -> ServerBook {
@@ -2691,6 +2733,10 @@ extension BookDockServer {
 
     func speechProviders() async throws -> [InstanceReaderServiceProvider] { try await get(["tts", "providers"]) }
 
+    func ttsDeviceCredential(_ serviceID: String) async throws -> InstanceTTSDeviceCredential {
+        try await get(["tts", "services", serviceID, "device-credential"])
+    }
+
     @MainActor
     func speechVoices(serviceID: String, force: Bool = false) async throws -> [InstanceSpeechVoice] {
         guard let account else { throw ServerError.status(401) }
@@ -2756,7 +2802,38 @@ extension BookDockServer {
     @MainActor var cachedAIConfiguration: InstanceAIConfiguration? { account == nil ? nil : aiConfigCache.value }
     @MainActor var cachedAIStatus: InstanceAIStatus? { account == nil ? nil : aiStatusCache.value }
     @MainActor var cachedTranslationPreferences: InstanceTranslationPreferences? { account == nil ? nil : translationPrefsCache.value }
-    @MainActor var cachedNotifications: InteractionPage<ReaderNotification>? { account == nil ? nil : notificationsCache.value }
+    @MainActor var cachedNotifications: InteractionPage<ReaderNotification>? {
+        cachedNotifications(unreadOnly: false)
+    }
+
+    @MainActor func cachedNotifications(unreadOnly: Bool) -> InteractionPage<ReaderNotification>? {
+        account == nil ? nil : notificationsCache.cachedValue(for: unreadOnly)
+    }
+
+    @MainActor func cachedReaderProfileValue(userID: String) -> ReaderProfile? {
+        account == nil ? nil : readerProfileCache.cachedValue(for: userID)
+    }
+
+    @MainActor func cachedReaderProfile(userID: String, force: Bool = false) async throws -> ReaderProfile {
+        try await keyedSessionRead(readerProfileCache, key: userID, force: force) {
+            try await self.readerProfile(userID: userID)
+        }
+    }
+
+    @MainActor func cachedPersonalActivityValue(userID: String, type: PersonalActivityFilter) -> ActivityPage? {
+        account == nil ? nil : personalActivityCache.cachedValue(for: "\(userID):\(type.rawValue)")
+    }
+
+    @MainActor func cachedPersonalActivity(userID: String, type: PersonalActivityFilter, force: Bool = false) async throws -> ActivityPage {
+        try await keyedSessionRead(personalActivityCache, key: "\(userID):\(type.rawValue)", force: force) {
+            try await self.personalActivity(userID: userID, type: type)
+        }
+    }
+
+    @MainActor func invalidateProfileCaches(discard: Bool = false) {
+        readerProfileCache.invalidateAll(discard: discard)
+        personalActivityCache.invalidateAll(discard: discard)
+    }
 
     @MainActor func cachedBookDetail(for bookID: String) -> ServerBookDetail? {
         account == nil ? nil : bookDetailCache.cachedValue(for: bookID)
@@ -2871,8 +2948,10 @@ extension BookDockServer {
     }
 
     @MainActor
-    func notificationInbox(force: Bool = false) async throws -> InteractionPage<ReaderNotification> {
-        try await sessionRead(notificationsCache, force: force) { try await self.notifications() }
+    func notificationInbox(unreadOnly: Bool = false, force: Bool = false) async throws -> InteractionPage<ReaderNotification> {
+        try await keyedSessionRead(notificationsCache, key: unreadOnly, force: force) {
+            try await self.notifications(page: 1, unreadOnly: unreadOnly)
+        }
     }
 
     @MainActor
@@ -2898,9 +2977,11 @@ extension BookDockServer {
         ideaComposerCache.invalidateAll(discard: true)
         bookOverviewCache.invalidateAll(discard: true)
         invalidateNotificationInbox()
+        invalidateProfileCaches(discard: true)
         bookDetailCache.invalidateAll(discard: true)
         sharedWorkCache.invalidateAll(discard: true)
         reviewContextCache.invalidateAll(discard: true)
+        invalidateMetadataLookupCaches(discard: true)
         sharedOpeningGrants.removeAll()
         readerEntryProgress?.cache.invalidate(discard: true)
         readerEntryProgress = nil
@@ -2924,7 +3005,82 @@ extension BookDockServer {
 
     @MainActor
     func invalidateNotificationInbox() {
-        notificationsCache.invalidate(discard: true)
+        notificationsCache.invalidateAll(discard: true)
+    }
+
+    @MainActor
+    var cachedMetadataConfigurationValue: MetadataLookupConfiguration? {
+        account != nil ? metadataConfigCache.value : nil
+    }
+
+    @MainActor
+    func cachedMetadataConfiguration(force: Bool = false) async throws -> MetadataLookupConfiguration {
+        try await sessionRead(metadataConfigCache, force: force) {
+            try await self.metadataConfiguration()
+        }
+    }
+
+    @MainActor
+    var cachedMetadataSourcesValue: [PersonalMetadataSource]? {
+        account != nil ? personalMetadataSourcesCache.value : nil
+    }
+
+    @MainActor
+    func cachedMetadataSources(force: Bool = false) async throws -> [PersonalMetadataSource] {
+        try await sessionRead(personalMetadataSourcesCache, force: force) {
+            try await self.metadataSources()
+        }
+    }
+
+    @MainActor
+    func cachedMetadataSourceIconValue(_ id: String) -> Data? {
+        account == nil ? nil : personalMetadataSourceIconsCache.cachedValue(for: id)
+    }
+
+    @MainActor
+    func cachedMetadataSourceIcon(_ id: String, force: Bool = false) async throws -> Data {
+        try await keyedSessionRead(personalMetadataSourceIconsCache, key: id, force: force) {
+            try await self.metadataSourceIcon(id)
+        }
+    }
+
+    @MainActor
+    func cachedMetadataSearch(provider: String, query: String, weReadScope: String? = nil) -> [MetadataSearchCandidate]? {
+        guard account != nil else { return nil }
+        let key = Self.metadataSearchCacheKey(provider: provider, query: query, weReadScope: weReadScope)
+        return metadataSearchCache.cachedValue(for: key)
+    }
+
+    @MainActor
+    func storeMetadataSearch(_ results: [MetadataSearchCandidate], provider: String, query: String, weReadScope: String? = nil) {
+        guard account != nil else { return }
+        let key = Self.metadataSearchCacheKey(provider: provider, query: query, weReadScope: weReadScope)
+        metadataSearchCache.store(results, for: key)
+    }
+
+    @MainActor
+    func cachedMetadataDetail(provider: String, id: String) -> MetadataSearchCandidate? {
+        guard account != nil else { return nil }
+        return metadataDetailCache.cachedValue(for: "\(provider):\(id)")
+    }
+
+    @MainActor
+    func storeMetadataDetail(_ candidate: MetadataSearchCandidate, provider: String, id: String) {
+        guard account != nil else { return }
+        metadataDetailCache.store(candidate, for: "\(provider):\(id)")
+    }
+
+    private nonisolated static func metadataSearchCacheKey(provider: String, query: String, weReadScope: String?) -> String {
+        "\(provider)|\(weReadScope ?? "")|\(query.trimmingCharacters(in: .whitespacesAndNewlines))"
+    }
+
+    @MainActor
+    func invalidateMetadataLookupCaches(discard: Bool = false) {
+        metadataConfigCache.invalidate(discard: discard)
+        personalMetadataSourcesCache.invalidate(discard: discard)
+        personalMetadataSourceIconsCache.invalidateAll(discard: discard)
+        metadataSearchCache.invalidateAll(discard: discard)
+        metadataDetailCache.invalidateAll(discard: discard)
     }
 
     func createAIJob(conversation: ReaderAIConversation, pending: ReaderAIPending, content: ReadingContent) async throws -> InstanceAIJob {

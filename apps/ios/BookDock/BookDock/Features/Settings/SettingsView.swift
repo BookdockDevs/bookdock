@@ -45,8 +45,11 @@ struct SettingsView: View {
                 try? await model.refreshSettingsData()
             }
             .task(id: model.server.map(ObjectIdentifier.init), priority: .utility) {
-                if let server = model.server, server.account != nil {
+                if let server = model.server, let account = server.account {
                     _ = try? await server.aiConfiguration()
+                    if let services = try? await server.speechServices() {
+                        await DeviceTTSStore.shared.syncPersonalServices(services: services, account: account, server: server)
+                    }
                 }
             }
             .alert(bookDockText("退出当前实例？"), isPresented: $confirmingLogout) {
@@ -61,37 +64,45 @@ struct SettingsView: View {
     @ViewBuilder
     private var accountSection: some View {
         Section {
-            if let server = model.server {
-                NavigationLink {
-                    AccountProfileView(model: model)
-                } label: {
-                    HStack(spacing: 14) {
-                        AccountAvatarView(
-                            avatarKey: model.activeAccount?.avatarKey,
-                            server: server,
-                            size: 56
-                        )
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(model.activeAccount?.username ?? server.accountInfo?.username ?? bookDockText("账号资料"))
-                                .font(.title3.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
+            NavigationLink {
+                ProfileView(model: model, userID: nil)
+            } label: {
+                HStack(spacing: 14) {
+                    UserAvatarView(
+                        avatarKey: model.effectiveAvatarKey,
+                        name: model.effectiveDisplayName,
+                        server: model.server,
+                        size: 56,
+                        overrideImage: model.effectiveAvatarOverride
+                    )
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(model.effectiveDisplayName)
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if let server = model.server {
                             Text(server.baseURL.host ?? server.baseURL.absoluteString)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                            if let bio = model.activeAccount?.bio?.trimmingCharacters(in: .whitespacesAndNewlines),
-                               !bio.isEmpty {
-                                Text(bio)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
+                        }
+                        if !model.effectiveBio.isEmpty {
+                            Text(model.effectiveBio)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        } else if model.server == nil {
+                            Text(bookDockText("查看个人主页"))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                     }
-                    .padding(.vertical, 6)
                 }
+                .padding(.vertical, 6)
+            }
 
+            if model.server != nil {
                 NavigationLink {
                     NotificationsView(model: model)
                         .id(model.server.map(ObjectIdentifier.init))
@@ -138,22 +149,24 @@ struct SettingsView: View {
                 Button {
                     showConnectSheet = true
                 } label: {
-                    HStack(spacing: 14) {
-                        Image(systemName: "person.crop.circle.fill")
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 48, height: 48)
-                            .foregroundStyle(.secondary.opacity(0.6))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(bookDockText("登录服务器"))
-                                .font(.headline)
-                                .foregroundStyle(.primary)
-                            Text(bookDockText("同步书库、进度与笔记"))
-                                .font(.caption)
+                    HStack(spacing: 12) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(bookDockText("连接服务器"))
+                                    .foregroundStyle(.primary)
+                                Text(bookDockText("同步书库、进度与笔记"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "icloud")
                                 .foregroundStyle(.secondary)
                         }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
                     }
-                    .padding(.vertical, 4)
                 }
             }
         }
@@ -278,6 +291,13 @@ struct SettingsView: View {
                     .id(model.server.map(ObjectIdentifier.init))
             } label: {
                 Text(bookDockText("词典"))
+            }
+
+            NavigationLink {
+                TTSSettingsView(server: model.server)
+                    .id(model.server.map(ObjectIdentifier.init))
+            } label: {
+                Text(bookDockText("朗读服务"))
             }
 
             NavigationLink {
@@ -522,6 +542,25 @@ struct ThirdPartyServicesSettingsView: View {
         }
     }
 
+    private var resolvedConfig: MetadataLookupConfiguration? {
+        config ?? model.server?.cachedMetadataConfigurationValue
+    }
+
+    private var resolvedSources: [PersonalMetadataSource] {
+        if sourcesLoaded { return personalSources }
+        return model.server?.cachedMetadataSourcesValue ?? personalSources
+    }
+
+    private var hasResolvedSources: Bool {
+        sourcesLoaded || model.server?.cachedMetadataSourcesValue != nil
+    }
+
+    private func resolvedIcon(for sourceID: String) -> UIImage? {
+        if let img = sourceIcons[sourceID] { return img }
+        guard let data = model.server?.cachedMetadataSourceIconValue(sourceID) else { return nil }
+        return UIImage(data: data)
+    }
+
     private var servicesSection: some View {
         Section {
             ForEach(services) { service in
@@ -543,7 +582,7 @@ struct ThirdPartyServicesSettingsView: View {
                         Text(service.title)
                             .foregroundStyle(.primary)
                         Spacer()
-                        Text(config == nil ? bookDockText("读取中…") : bookDockText(configured ? "已配置" : "未配置"))
+                        Text(resolvedConfig == nil ? bookDockText("读取中…") : bookDockText(configured ? "已配置" : "未配置"))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         Image(systemName: "chevron.right")
@@ -561,18 +600,18 @@ struct ThirdPartyServicesSettingsView: View {
 
     private var sourcesSection: some View {
         Section {
-            if !sourcesLoaded && sourcesLoadError == nil {
+            if !hasResolvedSources && sourcesLoadError == nil {
                 HStack {
                     Spacer()
                     ProgressView()
                     Spacer()
                 }
-            } else if sourcesLoaded && personalSources.isEmpty && sourcesLoadError == nil {
+            } else if hasResolvedSources && resolvedSources.isEmpty && sourcesLoadError == nil {
                 Text(bookDockText("暂无已安装的个人刮削源"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(personalSources) { source in
+                ForEach(resolvedSources) { source in
                     HStack(spacing: 12) {
                         sourceIconView(for: source)
                             .frame(width: 32, height: 32)
@@ -616,7 +655,7 @@ struct ThirdPartyServicesSettingsView: View {
                 HStack {
                     Text(sourcesLoadError).font(.footnote).foregroundStyle(.secondary)
                     Spacer()
-                    Button(bookDockText("重试")) { Task { await loadData() } }
+                    Button(bookDockText("重试")) { Task { await loadData(force: true) } }
                         .buttonStyle(.borderless)
                         .disabled(loading)
                 }
@@ -628,7 +667,7 @@ struct ThirdPartyServicesSettingsView: View {
 
     @ViewBuilder
     private func sourceIconView(for source: PersonalMetadataSource) -> some View {
-        if let icon = sourceIcons[source.sourceId] {
+        if let icon = resolvedIcon(for: source.sourceId) {
             Image(uiImage: icon)
                 .resizable()
                 .scaledToFill()
@@ -644,27 +683,27 @@ struct ThirdPartyServicesSettingsView: View {
 
     private func isConfigured(_ id: String) -> Bool {
         switch id {
-        case "weread": return config?.weread == true
-        case "googlebooks": return config?.googlebooks == true
+        case "weread": return resolvedConfig?.weread == true
+        case "googlebooks": return resolvedConfig?.googlebooks == true
         default: return false
         }
     }
 
     private func maskedKey(_ id: String) -> String? {
         switch id {
-        case "weread": return config?.keys?.weread
-        case "googlebooks": return config?.keys?.googlebooks
+        case "weread": return resolvedConfig?.keys?.weread
+        case "googlebooks": return resolvedConfig?.keys?.googlebooks
         default: return nil
         }
     }
 
-    private func loadData() async {
+    private func loadData(force: Bool = false) async {
         guard let server = model.server, !loading else { return }
         loading = true
         defer { loading = false }
 
-        async let cfg = server.metadataConfiguration()
-        async let list = server.metadataSources()
+        async let cfg = server.cachedMetadataConfiguration(force: force)
+        async let list = server.cachedMetadataSources(force: force)
         do {
             let sources = try await list
             guard model.server === server, !Task.isCancelled else { return }
@@ -672,14 +711,20 @@ struct ThirdPartyServicesSettingsView: View {
             sourcesLoaded = true
             sourcesLoadError = nil
             for source in personalSources where source.hasIcon {
+                if let cached = server.cachedMetadataSourceIconValue(source.sourceId),
+                   let image = UIImage(data: cached) {
+                    sourceIcons[source.sourceId] = image
+                }
                 Task {
-                    if let data = try? await server.metadataSourceIcon(source.sourceId),
+                    if let data = try? await server.cachedMetadataSourceIcon(source.sourceId, force: force),
                        model.server === server, personalSources.contains(where: { $0.sourceId == source.sourceId }),
                        let image = UIImage(data: data) {
                         sourceIcons[source.sourceId] = image
                     }
                 }
             }
+        } catch is CancellationError {
+            return
         } catch {
             guard model.server === server, !Task.isCancelled else { return }
             if (error as? ServerError)?.deniesAccess == true {
@@ -692,6 +737,8 @@ struct ThirdPartyServicesSettingsView: View {
         do {
             let configuration = try await cfg
             if model.server === server, !Task.isCancelled { config = configuration }
+        } catch is CancellationError {
+            return
         } catch {
             guard model.server === server, !Task.isCancelled else { return }
             if (error as? ServerError)?.deniesAccess == true { config = nil }

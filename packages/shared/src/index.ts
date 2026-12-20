@@ -172,6 +172,7 @@ export type {
   FontPreferences,
   TtsProviderRes,
   TtsServiceRes,
+  TtsDeviceCredentialRes,
   TtsServiceCreateReq,
   TtsServiceUpdateReq,
   TtsVoiceRes,
