@@ -240,6 +240,14 @@ struct ReaderDeviceRecords: Codable {
     var completions: [DeviceReadingCompletion]? = nil
     var review: DeviceBookReview? = nil
     var deletedMarks: [String: DeletedReaderMark]? = nil
+    /// Undated durations moved from imported archives, keyed by archive entry
+    /// id. Keeping the per-entry contribution makes retrying a mount idempotent
+    /// while totals still add into the book's reading duration.
+    var mountedArchiveDurations: [String: Int]? = nil
+
+    var undatedSeconds: Int {
+        (mountedArchiveDurations ?? [:]).values.reduce(0, +)
+    }
 
     mutating func recordCompletion(at timestamp: Int) {
         var list = completions ?? []
@@ -283,6 +291,7 @@ extension ReaderDeviceRecords {
         automaticDraft = try c.decodeIfPresent(AutomaticReadingDraft.self, forKey: .automaticDraft)
         review = try c.decodeIfPresent(DeviceBookReview.self, forKey: .review)
         deletedMarks = try c.decodeIfPresent([String: DeletedReaderMark].self, forKey: .deletedMarks)
+        mountedArchiveDurations = try c.decodeIfPresent([String: Int].self, forKey: .mountedArchiveDurations)
         if let decoded = try c.decodeIfPresent([DeviceReadingCompletion].self, forKey: .completions) {
             completions = decoded
         } else {
@@ -446,6 +455,7 @@ struct DeviceReadingRecords {
                 records.sessions = []
                 records.completions = nil
                 records.automaticDraft = nil
+                records.mountedArchiveDurations = nil
             }
             if scope != .time {
                 records.marks = []
@@ -471,6 +481,32 @@ struct DeviceReadingRecords {
             for image in oldImages where !retained.contains(image.id) { store.remove(image) }
         }
         return records
+    }
+
+    /// Merges an imported archive's marks and undated duration into this book
+    /// in one atomic records write. Marks are deduplicated by id and duration
+    /// contributions by archive entry id, so replaying a partially completed
+    /// mount cannot duplicate either.
+    func applyImportedArchive(entryID: String, marks: [ReaderMark], durationSeconds: Int) throws -> (inserted: Int, positioned: Int) {
+        let url = try file()
+        guard case let .device(id, _) = content else { throw CocoaError(.fileWriteNoPermission) }
+        let book = try DeviceLibrary.book(id)
+        guard book.deletedAt == nil, book.catalogRemoved != true else { throw CocoaError(.fileNoSuchFile) }
+        var records = try load()
+        let existingIDs = Set(records.marks.map(\.id))
+        let incoming = marks.filter { !existingIDs.contains($0.id) }
+        if !incoming.isEmpty {
+            records.marks.insert(contentsOf: incoming, at: 0)
+        }
+        var durations = records.mountedArchiveDurations ?? [:]
+        durations[entryID] = max(0, durationSeconds)
+        records.mountedArchiveDurations = durations
+        try write(records, to: url)
+        let positioned = incoming.filter { marker in
+            if let cfi = marker.cfiRange { return cfi.hasPrefix("epubcfi(") }
+            return false
+        }.count
+        return (inserted: incoming.count, positioned: positioned)
     }
 
     private func validateImages(of mark: ReaderMark, in records: ReaderDeviceRecords,

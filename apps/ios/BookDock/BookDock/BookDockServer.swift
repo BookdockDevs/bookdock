@@ -57,6 +57,32 @@ nonisolated struct ServerBook: Codable, Identifiable, Hashable, Sendable {
     var ideaListingID: String? { source?.libraryBookVersionId ?? sharedVersionLinkId }
 }
 
+enum BookShareDuration: String, Codable, CaseIterable, Identifiable, Sendable {
+    case hour = "1h"
+    case day = "1d"
+    case week = "7d"
+    case month = "30d"
+    case permanent = "permanent"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .hour: return bookDockText("1 小时")
+        case .day: return bookDockText("1 天")
+        case .week: return bookDockText("7 天")
+        case .month: return bookDockText("30 天")
+        case .permanent: return bookDockText("永久")
+        }
+    }
+}
+
+struct BookShareLink: Codable, Equatable, Sendable {
+    let url: String
+    let duration: BookShareDuration
+    let expiresAt: Int?
+}
+
 struct ServerBookDetail {
     let book: ServerBook
     let authors: [String]
@@ -2484,6 +2510,24 @@ final class BookDockServer {
     struct ServerArchiveRecords: Decodable {
         let annotations: [ServerArchiveAnnotation]
         let reviews: [InstanceReview]?
+    }
+
+    func bookShare(versionID: String, libraryID: String? = nil) async throws -> BookShareLink? {
+        let query = libraryID.map { [URLQueryItem(name: "libraryId", value: $0)] } ?? []
+        let link: BookShareLink? = try await get(["book-shares", "books", versionID], query: query)
+        return link
+    }
+
+    func createBookShare(versionID: String, libraryID: String? = nil, duration: BookShareDuration, replace: Bool = false) async throws -> BookShareLink {
+        var body: [String: Any] = ["duration": duration.rawValue, "replace": replace]
+        if let libraryID { body["libraryId"] = libraryID }
+        let link: BookShareLink = try await readingMutation("POST", ["book-shares", "books", versionID], body)
+        return link
+    }
+
+    func revokeBookShare(versionID: String, libraryID: String? = nil) async throws {
+        let query = libraryID.map { [URLQueryItem(name: "libraryId", value: $0)] } ?? []
+        let _: BookShareLink? = try await readingMutation("DELETE", ["book-shares", "books", versionID], [:], query: query)
     }
 
     func archiveChapters(bookID: String) async throws -> [ArchiveChapter] {

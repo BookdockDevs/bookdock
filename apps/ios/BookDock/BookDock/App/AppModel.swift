@@ -375,6 +375,27 @@ struct ArchiveMarkItem: Identifiable, Hashable {
         guard locationAvailable != false, revisionID == nil || revisionID == revision else { return nil }
         return [cfiRange, cfiAnchor].compactMap { $0 }.first { $0.hasPrefix("epubcfi(") }
     }
+
+    /// Fallback for locally archived marks that only carry chapter metadata or
+    /// whose CFI is absent: resolve the reader section href from the local TOC.
+    func chapterAnchor(in chapters: [ArchiveChapter]) -> String? {
+        guard locationAvailable != false, !chapters.isEmpty else { return nil }
+        let rawHref = chapterHref?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !rawHref.isEmpty {
+            let base = rawHref.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? rawHref
+            if let matched = chapters.first(where: { ($0.href ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == base }) {
+                if rawHref.contains("#"), rawHref.hasPrefix(base) { return rawHref }
+                return matched.href ?? rawHref
+            }
+        }
+        let title = chapter?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !title.isEmpty,
+           let matched = chapters.first(where: { $0.title.trimmingCharacters(in: .whitespacesAndNewlines) == title }),
+           let href = matched.href?.trimmingCharacters(in: .whitespacesAndNewlines), !href.isEmpty {
+            return href
+        }
+        return nil
+    }
 }
 
 struct ArchiveCompletionItem: Identifiable, Hashable {
@@ -1156,7 +1177,7 @@ final class AppModel {
             let record = try DeviceReadingRecords(content: book.content).load()
             records.append(record)
             statisticsBooks.append(deviceStatisticsBook(book, record))
-            let duration = record.sessions.reduce(0) { $0 + $1.durationSeconds }
+            let duration = record.sessions.reduce(record.undatedSeconds) { $0 + $1.durationSeconds }
             let highlights = record.marks.filter { $0.type == .highlight }.count
             let ideas = record.marks.filter { $0.type == .note }.count
             let bookmarks = record.marks.filter { $0.type == .bookmark }.count
@@ -1334,7 +1355,7 @@ final class AppModel {
                 return existing
             }
             guard let record = try? DeviceReadingRecords(content: deviceBook.content).load() else { return nil }
-            let duration = record.sessions.reduce(0) { $0 + $1.durationSeconds }
+            let duration = record.sessions.reduce(record.undatedSeconds) { $0 + $1.durationSeconds }
             guard duration > 0 || !record.marks.isEmpty || record.review != nil else { return nil }
             return ArchiveBookEntry(
                 id: "device:\(deviceBook.id.uuidString)",
@@ -1595,6 +1616,7 @@ final class AppModel {
     private func deviceStatisticsBook(_ book: DeviceBook, _ records: ReaderDeviceRecords) -> DeviceReadingStatistics.Book {
         return .init(id: book.id.uuidString, title: book.title, author: book.authors?.first,
                      membership: deviceMembership(for: book), records: records,
+                     undatedSeconds: records.undatedSeconds,
                      revision: book.content.revisionID, wordCount: DeviceReadingStatistics.contentWordCount(book))
     }
 
@@ -1617,6 +1639,14 @@ final class AppModel {
         return changed
     }
 
+    @discardableResult
+    func mountDeviceHistory(entryID: String, targetBookID: UUID) async throws -> LocalArchiveMountResult {
+        let result = try await LocalArchiveMount.mount(entryID: entryID, targetBookID: targetBookID)
+        archiveBookDetailCache.invalidateAll(discard: true)
+        try refreshReadingSummary()
+        return result
+    }
+
     func clearDeviceHistory(_ entry: ArchiveBookEntry, scope: ArchiveScope) throws -> Bool {
         guard entry.isImported, entry.isDevice else { throw ReaderServiceError.invalidInput }
         let remaining = try DeviceHistoryImport.clear(entry.id, scope: scope)
@@ -1635,17 +1665,37 @@ final class AppModel {
         return "\(scope)|\(entry.id)"
     }
 
+    private func archiveChaptersCacheKey(for entry: ArchiveBookEntry) -> String {
+        if entry.isDevice, let deviceID = entry.deviceBookID, let book = try? DeviceLibrary.book(deviceID) {
+            return "\(archiveBookCacheKey(for: entry))|\(book.content.revisionID)"
+        }
+        return archiveBookCacheKey(for: entry)
+    }
+
     func cachedArchiveDetail(for entry: ArchiveBookEntry) -> ArchiveBookDetailData? {
         archiveBookDetailCache.cachedValue(for: archiveBookCacheKey(for: entry))
     }
 
     func cachedArchiveChapters(for entry: ArchiveBookEntry) -> [ArchiveChapter]? {
-        archiveChaptersCache.cachedValue(for: archiveBookCacheKey(for: entry))
+        archiveChaptersCache.cachedValue(for: archiveChaptersCacheKey(for: entry))
     }
 
     func loadArchiveChapters(for entry: ArchiveBookEntry, force: Bool = false) async throws -> [ArchiveChapter] {
+        if entry.isDevice {
+            guard let deviceID = entry.deviceBookID else { return [] }
+            let key = archiveChaptersCacheKey(for: entry)
+            return try await archiveChaptersCache.read(for: key, force: force) {
+                guard let book = try? DeviceLibrary.book(deviceID),
+                      book.deletedAt == nil, book.catalogRemoved != true,
+                      let chapters = try? LocalPublicationReader.archiveChapters(for: book) else {
+                    return []
+                }
+                guard !Task.isCancelled else { throw CancellationError() }
+                return chapters
+            }
+        }
         guard let server, let serverID = entry.serverBookID else { return [] }
-        let key = archiveBookCacheKey(for: entry)
+        let key = archiveChaptersCacheKey(for: entry)
         let account = server.account
         return try await archiveChaptersCache.read(for: key, force: force) {
             let fetched = try await server.archiveChapters(bookID: serverID)
@@ -1679,7 +1729,7 @@ final class AppModel {
             let marks = record.marks.map(ArchiveMarkItem.init(from:))
             let sessions = record.sessions
             let byDate = ReaderTime.dailyTotals(sessions)
-            let totalSeconds = byDate.values.reduce(0, +)
+            let totalSeconds = byDate.values.reduce(0, +) + record.undatedSeconds
             let days = byDate.values.filter { $0 >= 60 }.count
             let statistics = deviceStatisticsBook(book, record)
             var wordsByDay: [String: Double] = [:]
@@ -2812,7 +2862,11 @@ final class AppModel {
         switch item {
         case .device(let book, _):
             guard let fresh = try? DeviceLibrary.book(book.id), fresh.deletedAt == nil, fresh.catalogRemoved != true else { return }
-            let anchor = archiveMark?.navigation(in: fresh.content.revisionID)
+            let anchor: String? = archiveMark.flatMap { mark in
+                if let cfi = mark.navigation(in: fresh.content.revisionID) { return cfi }
+                let chapters = (try? LocalPublicationReader.archiveChapters(for: fresh)) ?? []
+                return mark.chapterAnchor(in: chapters)
+            }
             if archiveMark != nil && anchor == nil { alertMessage = bookDockText("此位置已不可用。"); return }
             open(ReadingPublication(
                 title: fresh.title,

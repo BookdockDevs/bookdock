@@ -229,13 +229,11 @@ struct SettingsView: View {
                 Text(bookDockText("30 天")).tag(30)
             }
 
-            if model.isConnected && model.server != nil {
-                NavigationLink {
-                    ThirdPartyServicesSettingsView(model: model)
-                        .id(model.server.map(ObjectIdentifier.init))
-                } label: {
-                    Text(bookDockText("三方服务"))
-                }
+            NavigationLink {
+                ThirdPartyServicesSettingsView(model: model)
+                    .id(model.server.map(ObjectIdentifier.init))
+            } label: {
+                Text(bookDockText("三方服务"))
             }
         }
     }

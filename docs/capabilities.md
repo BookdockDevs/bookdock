@@ -67,8 +67,8 @@ Check [Web editor](../apps/web/src/features/content-editor), [device publication
 | Clear a book's notes, time or entire reading archive | Yes | Yes | Yes | Yes | Clearing personal history is independent of deleting the book. |
 | Import a Legado backup ZIP | No | Yes | Yes | Yes | iOS routes the ZIP to the device importer when disconnected and to the instance when connected. |
 | Import WeRead history | No | Yes | No | Yes | The Web and Skill channels use instance services. Skill requires configuration. |
-| Link an imported archive to a book | No | Yes | No | Yes | Server matching and mounting target a server version. Device import alone leaves a standalone archive. |
-| Load chapter structure in the book archive | Yes | Yes | No | Yes | Web [reads device sections](../apps/web/src/features/reader/hooks/useBookChapters.ts). iOS skips the chapter request for device books. Jumping from a saved mark uses a separate path. |
+| Link an imported archive to a book | No | Yes | Yes | Yes | iOS links an imported device archive to an existing local book; the server path targets server versions. |
+| Load chapter structure in the book archive | Yes | Yes | Yes | Yes | Web [reads device sections](../apps/web/src/features/reader/hooks/useBookChapters.ts). iOS loads local EPUB and TXT chapter structures; device marks fall back to chapter navigation when no CFI is available. |
 | Export reading history as structured files | Yes | Yes | Yes | Yes | Guests with vault access and signed-in users export browser records directly; a global export selects the source when both device and account records exist. iOS offers device and instance export. Available formats depend on scope. |
 
 Check [Web archive actions](../apps/web/src/features/archive/components/ReadingDataManagerButton.tsx), [device archive](../apps/web/src/features/local-library/LocalBookArchive.tsx), [device export](../apps/web/src/features/local-library/archive-export.ts), [server imports and matching](../apps/server/src/modules/reading-imports/reading-imports.routes.ts), iOS [source selection](../apps/ios/BookDock/BookDock/Features/Archive/ArchiveView.swift), [device import](../apps/ios/BookDock/BookDock/DeviceHistoryImport.swift), [chapter and link actions](../apps/ios/BookDock/BookDock/Features/Archive/BookArchiveView.swift) and [export](../apps/ios/BookDock/BookDock/ArchiveTransfer.swift).
@@ -79,7 +79,7 @@ Here the columns describe **how the client reaches a service**, independently of
 
 | Task | Web without instance service | iOS without instance service | Through a connected instance |
 | --- | --- | --- | --- |
-| Search for metadata and covers | No | Open Library and Bangumi over the network | Both clients use built-in and installed personal sources. Some providers need credentials. |
+| Search for metadata and covers | No | All six built-in sources over the network; WeRead and Google Books need a local key | Both clients use built-in and installed personal sources. Some providers need credentials. |
 | Install and configure personal metadata sources | No | No | Both clients manage account sources. iOS exposes GitHub and ZIP installation under third-party services when connected. |
 | Look up words in MDX dictionaries | No | Local MDX bundles with optional resources | Both clients query the dictionary service. Upload availability depends on instance policy. |
 | Use online dictionary rules and external links | Yes | Yes | Both support account rules. Direct Web requests depend on browser access to the provider. |
@@ -159,7 +159,6 @@ Keep these differences out of parity requests unless the underlying use case cha
 | Deferred | Web and iOS | Apply replacements while preserving EPUB output from an EPUB input. This would extend both clients beyond current Web export. |
 | Open | iOS | Public library discovery and opening shared or invitation links to join a library. Consider instance selection and sign-in separately from member administration. |
 | Open | iOS | Import WeRead history without a Bookdock instance. Assess authentication and ongoing provider maintenance. |
-| Open | iOS | Expand standalone metadata lookup beyond Open Library and Bangumi. Assess coverage for Chinese titles and provider requirements. |
 
 **Separate Web reliability review.** Evaluate requesting persistent browser storage and explaining site-data removal, origin changes and backup limits in storage settings. These are suggestions outside the alignment targets.
 

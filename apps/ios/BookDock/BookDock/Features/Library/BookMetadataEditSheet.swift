@@ -35,12 +35,20 @@ private func resolveMetadataLookupProviders(
     config: MetadataLookupConfiguration?,
     sources: [PersonalMetadataSource]
 ) -> [MetadataLookupProviderOption] {
-    guard usingServer, server != nil else {
-        return [
-            MetadataLookupProviderOption(id: "openlibrary", label: "Open Library", isPersonal: false, hasIcon: false, hasDetail: true),
-            MetadataLookupProviderOption(id: "bangumi", label: "Bangumi", isPersonal: false, hasIcon: false, hasDetail: true)
-        ]
+    if !usingServer || server == nil {
+        return builtInMetadataProviderOptions(
+            config: config ?? DeviceMetadataCredentials.configuration(),
+            sources: []
+        )
     }
+    return builtInMetadataProviderOptions(config: config, sources: sources)
+}
+
+@MainActor
+private func builtInMetadataProviderOptions(
+    config: MetadataLookupConfiguration?,
+    sources: [PersonalMetadataSource]
+) -> [MetadataLookupProviderOption] {
     var list: [MetadataLookupProviderOption] = [
         MetadataLookupProviderOption(id: "douban", label: bookDockText("豆瓣"), isPersonal: false, hasIcon: false, hasDetail: true),
         MetadataLookupProviderOption(id: "qidian", label: bookDockText("起点"), isPersonal: false, hasIcon: false, hasDetail: true),
@@ -1162,7 +1170,7 @@ struct BookMetadataLookupSheet: View {
             self.series = candidate.metadata.series
             self.seriesIndex = candidate.metadata.seriesIndex.map { Int(exactly: $0).map(String.init) ?? String($0) }
             self.subjects = candidate.metadata.subjects
-            self.category = nil
+            self.category = candidate.category
             self.tags = candidate.tags.isEmpty ? nil : candidate.tags
             self.deviceCandidate = candidate
         }
@@ -1395,7 +1403,7 @@ struct BookMetadataLookupSheet: View {
 
     @ViewBuilder
     private var weReadScopePicker: some View {
-        if selectedProvider == "weread" && usingServer {
+        if selectedProvider == "weread" {
             Picker(bookDockText("范围"), selection: $weReadScope) {
                 Text(bookDockText("全部")).tag("all")
                 Text(bookDockText("仅电子书")).tag("ebooks")
@@ -1647,6 +1655,7 @@ struct BookMetadataLookupSheet: View {
 
         let targetProvider = selectedProvider
         let targetScope = targetProvider == "weread" ? weReadScope : nil
+        let deviceCacheKey = "\(targetProvider)|\(targetScope ?? "")|\(trimmed)"
         let useServer = usingServer
         let server = model.server
 
@@ -1659,7 +1668,7 @@ struct BookMetadataLookupSheet: View {
                 searching = false
                 return
             }
-            if !useServer, let cached = deviceSearchCache["\(targetProvider)|\(trimmed)"] {
+            if !useServer, let cached = deviceSearchCache[deviceCacheKey] {
                 results = cached
                 searched = true
                 searching = false
@@ -1688,10 +1697,14 @@ struct BookMetadataLookupSheet: View {
                     mapped = candidates.map(UnifiedCandidate.init(server:))
                 } else {
                     let provider = DeviceMetadataLookup.Provider(rawValue: targetProvider) ?? .openlibrary
-                    let candidates = try await DeviceMetadataLookup.shared.search(trimmed, in: provider)
+                    let candidates = try await DeviceMetadataLookup.shared.search(
+                        trimmed,
+                        in: provider,
+                        weReadScope: targetScope
+                    )
                     guard !Task.isCancelled, searchGeneration == gen else { return }
                     mapped = candidates.map(UnifiedCandidate.init(device:))
-                    deviceSearchCache["\(targetProvider)|\(trimmed)"] = mapped
+                    deviceSearchCache[deviceCacheKey] = mapped
                 }
                 results = mapped
                 searched = true
@@ -1709,8 +1722,7 @@ struct BookMetadataLookupSheet: View {
 
     private func startOpenCandidate(_ item: UnifiedCandidate) {
         let option = providers.first(where: { $0.id == item.provider })
-        let needsDetail = item.deviceCandidate != nil
-            || ["douban", "weread", "qidian"].contains(item.provider)
+        let needsDetail = ["douban", "weread", "qidian"].contains(item.provider)
             || (option?.isPersonal == true && option?.hasDetail == true)
 
         if !needsDetail {

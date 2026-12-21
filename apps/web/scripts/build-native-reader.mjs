@@ -35,6 +35,10 @@ const results = await Promise.all([
     outfile: join(dirname(outfile), 'native-theme-package.js'), format: 'iife', globalName: 'BookDockThemePackage' }),
   build({ ...options, entryPoints: [fileURLToPath(new URL('../src/reader-core/native-catalog.ts', import.meta.url))],
     outfile: join(dirname(outfile), 'native-catalog.js'), format: 'iife', globalName: 'BookDockCatalog' }),
+  build({ ...options, entryPoints: [fileURLToPath(new URL('../../../packages/shared/src/metadata-sources/native.ts', import.meta.url))],
+    outfile: join(dirname(outfile), 'native-metadata.js'), format: 'iife', globalName: 'BookDockMetadataSources' }),
+  build({ ...options, entryPoints: [fileURLToPath(new URL('../src/reader-core/native-reading-import.ts', import.meta.url))],
+    outfile: join(dirname(outfile), 'native-reading-import.js'), format: 'iife', globalName: 'BookDockReadingImport' }),
   build({
     ...options,
     entryPoints: [fileURLToPath(new URL('../src/features/reader/lib/highlight.worker.ts', import.meta.url))],

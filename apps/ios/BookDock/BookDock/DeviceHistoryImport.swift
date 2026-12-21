@@ -156,6 +156,15 @@ enum DeviceHistoryImport {
         return changes
     }
 
+    @discardableResult
+    static func removeEntry(_ id: String) throws -> Bool {
+        var records = try entries()
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return false }
+        records.remove(at: index)
+        try write(records)
+        return true
+    }
+
     static func clear(_ id: String, scope: ArchiveScope) throws -> Bool {
         var records = try entries()
         guard let index = records.firstIndex(where: { $0.id == id }) else { return false }

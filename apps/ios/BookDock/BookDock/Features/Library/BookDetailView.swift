@@ -66,6 +66,7 @@ struct BookDetailView: View {
     @State private var confirmingDuplicateCleanup = false
     @State private var migrating = false
     @State private var showTocRebuildSheet = false
+    @State private var shareContext: BookShareContext?
 
     private struct ExportedOriginalFile: Identifiable {
         let id = UUID()
@@ -136,6 +137,34 @@ struct BookDetailView: View {
     private var canReadSelectedVersion: Bool {
         guard let work = currentSharedWork, let selectedVersion else { return true }
         return canManageSharedWork || (work.effectiveHidden != true && selectedVersion.status != "unlisted")
+    }
+
+    private func shareContextForBook() -> BookShareContext? {
+        guard model.isConnected, let server = model.server, let account = server.account,
+              let serverBook = book.serverBook, book.deviceBook == nil else { return nil }
+        if isSharedBook {
+            guard canManageSharedWork, let work = currentSharedWork, let version = selectedVersion,
+                  let libraryID = serverBook.sharedLibraryId else { return nil }
+            return BookShareContext(
+                id: "\(libraryID)|\(version.bookVersionId)",
+                versionID: version.bookVersionId,
+                libraryID: libraryID,
+                title: version.effective?.title ?? work.title,
+                versionLabel: versionLabel(version, in: work),
+                format: version.format,
+                userId: account.id
+            )
+        }
+        guard isEditable, serverBook.source == nil, serverBook.collected != false else { return nil }
+        return BookShareContext(
+            id: "private|\(serverBook.id)",
+            versionID: serverBook.id,
+            libraryID: nil,
+            title: resolvedServerDetail?.book.title ?? book.title,
+            versionLabel: nil,
+            format: book.format,
+            userId: account.id
+        )
     }
 
     private var alreadyCollected: Bool {
@@ -483,6 +512,9 @@ struct BookDetailView: View {
                 Task { await loadServerDetailIfNeeded(force: true) }
             }
         }
+        .sheet(item: $shareContext) { context in
+            BookShareSheet(model: model, context: context)
+        }
     }
 
     @ViewBuilder
@@ -559,6 +591,14 @@ struct BookDetailView: View {
         Menu {
             toolbarEditItems
             toolbarArchiveAndTransferItems
+            if canShareBook {
+                Button {
+                    shareContext = shareContextForBook()
+                } label: {
+                    Label(bookDockText("分享"), systemImage: "link")
+                }
+                .disabled(loadingDetail)
+            }
             if isSharedBook {
                 sharedManagementItems
             } else {
@@ -568,6 +608,10 @@ struct BookDetailView: View {
             Image(systemName: "ellipsis")
         }
         .accessibilityLabel(bookDockText("更多操作"))
+    }
+
+    private var canShareBook: Bool {
+        shareContextForBook() != nil
     }
 
     private func versionLabel(_ version: BookDockServer.CatalogPage.Version,
@@ -1540,6 +1584,348 @@ struct BookDetailView: View {
         return lang
     }
 
+}
+
+private struct BookShareContext: Identifiable {
+    let id: String
+    let versionID: String
+    let libraryID: String?
+    let title: String
+    let versionLabel: String?
+    let format: String
+    let userId: String
+
+    var badge: String {
+        [versionLabel, format.uppercased()]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
+}
+
+private struct BookShareSheet: View {
+    private enum Confirmation {
+        case regenerate
+        case revoke
+    }
+
+    @Bindable var model: AppModel
+    let context: BookShareContext
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var link: BookShareLink?
+    @State private var loading = true
+    @State private var loadFailed = false
+    @State private var draft: BookShareDuration?
+    @State private var confirmation: Confirmation?
+    @State private var mutating = false
+    @State private var copiedUrl: String?
+    @State private var copyResetTask: Task<Void, Never>?
+    @State private var lastDuration: BookShareDuration
+
+    init(model: AppModel, context: BookShareContext) {
+        self.model = model
+        self.context = context
+        let saved = UserDefaults.standard.string(forKey: "bd-book-share-duration:\(context.userId)")
+        _lastDuration = State(initialValue: saved.flatMap(BookShareDuration.init(rawValue:)) ?? .week)
+    }
+
+    private static let expiryFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
+    private var active: BookShareLink? {
+        guard let link else { return nil }
+        guard let expiresAt = link.expiresAt else { return link }
+        return expiresAt > Int(Date().timeIntervalSince1970 * 1000) ? link : nil
+    }
+
+    private var duration: BookShareDuration {
+        draft ?? active?.duration ?? lastDuration
+    }
+
+    private var durationBinding: Binding<BookShareDuration> {
+        Binding(get: { duration }, set: { draft = $0 })
+    }
+
+    private var resolvedURL: String? {
+        guard let active else { return nil }
+        guard let base = model.server?.baseURL,
+              let resolved = URL(string: active.url, relativeTo: base)?.absoluteURL else {
+            return active.url
+        }
+        return resolved.absoluteString
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if loading {
+                    Section {
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                            Spacer()
+                        }
+                    }
+                } else if loadFailed {
+                    Section {
+                        Text(bookDockText("无法获取下载链接。"))
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                        Button(bookDockText("重试")) {
+                            Task { await loadLink(showLoading: true) }
+                        }
+                    }
+                } else {
+                    Section {
+                        if !context.badge.isEmpty {
+                            Text(context.badge)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(bookDockText("任何拿到链接的人都可以免登录下载此文件。"))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Picker(bookDockText("有效期"), selection: durationBinding) {
+                            ForEach(BookShareDuration.allCases) { value in
+                                Text(value.label).tag(value)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .disabled(mutating)
+                    }
+
+                    if let active, let url = resolvedURL {
+                        Section(bookDockText("下载链接")) {
+                            Text(url)
+                                .font(.system(.footnote, design: .monospaced))
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack {
+                                Button {
+                                    confirmation = .regenerate
+                                } label: {
+                                    Label(bookDockText("重新生成链接"), systemImage: "arrow.clockwise")
+                                }
+                                .disabled(mutating)
+                                Spacer()
+                                Button {
+                                    copy(url)
+                                } label: {
+                                    Label(copiedUrl == url ? bookDockText("已复制") : bookDockText("复制链接"),
+                                          systemImage: copiedUrl == url ? "checkmark" : "doc.on.doc")
+                                }
+                                .disabled(mutating)
+                            }
+                        }
+                        Section {
+                            Label {
+                                Text(expirationText(active.expiresAt))
+                            } icon: {
+                                Image(systemName: "clock")
+                            }
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            Button(role: .destructive) {
+                                confirmation = .revoke
+                            } label: {
+                                Label(bookDockText("撤销链接"), systemImage: "xmark.circle")
+                            }
+                            .disabled(mutating)
+                        }
+                    } else {
+                        Section {
+                            Button {
+                                Task { await generate(replace: false) }
+                            } label: {
+                                HStack {
+                                    Spacer()
+                                    if mutating {
+                                        ProgressView()
+                                    } else {
+                                        Text(bookDockText("生成链接"))
+                                    }
+                                    Spacer()
+                                }
+                            }
+                            .disabled(mutating)
+                        }
+                    }
+                }
+            }
+            .navigationTitle(bookDockText("分享《\(context.title)》"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(bookDockText("关闭")) { dismiss() }
+                }
+            }
+            .confirmationDialog(
+                confirmationTitle,
+                isPresented: Binding(
+                    get: { confirmation != nil },
+                    set: { if !$0 { confirmation = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: confirmation
+            ) { action in
+                Button(confirmationActionLabel(action), role: .destructive) {
+                    Task { await confirm(action) }
+                }
+                .disabled(mutating)
+                Button(bookDockText("取消"), role: .cancel) {}
+            } message: { action in
+                Text(confirmationMessage(action))
+            }
+        }
+        .tint(.primary)
+        .presentationDetents([.medium, .large])
+        .task {
+            await loadLink(showLoading: true)
+        }
+        .task(id: active?.expiresAt) {
+            await waitForExpiry()
+        }
+        .onDisappear {
+            copyResetTask?.cancel()
+        }
+    }
+
+    private var confirmationTitle: String {
+        switch confirmation {
+        case .regenerate: return bookDockText("重新生成链接")
+        case .revoke: return bookDockText("撤销链接")
+        case nil: return ""
+        }
+    }
+
+    private func confirmationActionLabel(_ action: Confirmation) -> String {
+        switch action {
+        case .regenerate: return bookDockText("重新生成")
+        case .revoke: return bookDockText("确认撤销")
+        }
+    }
+
+    private func confirmationMessage(_ action: Confirmation) -> String {
+        switch action {
+        case .regenerate: return bookDockText("确定要重新生成吗？新链接生成后，旧链接将立即失效。")
+        case .revoke: return bookDockText("确定要撤销吗？撤销后，已收到该链接的人将无法继续下载。")
+        }
+    }
+
+    private func expirationText(_ expiresAt: Int?) -> String {
+        guard let expiresAt else { return bookDockText("永久有效") }
+        let date = Date(timeIntervalSince1970: Double(expiresAt) / 1000)
+        return bookDockText("\(Self.expiryFormatter.string(from: date)) 到期")
+    }
+
+    private func loadLink(showLoading: Bool) async {
+        guard let server = model.server else {
+            link = nil
+            loadFailed = true
+            if showLoading { loading = false }
+            return
+        }
+        if showLoading {
+            loading = true
+            loadFailed = false
+        }
+        defer {
+            if showLoading { loading = false }
+        }
+        do {
+            let result = try await server.bookShare(versionID: context.versionID, libraryID: context.libraryID)
+            guard server === model.server, !Task.isCancelled else { return }
+            link = result
+            loadFailed = false
+        } catch {
+            guard !BookDockServer.isCancellation(error) else { return }
+            guard server === model.server else { return }
+            link = nil
+            loadFailed = true
+        }
+    }
+
+    private func waitForExpiry() async {
+        guard let expiresAt = active?.expiresAt else { return }
+        let remaining = expiresAt - Int(Date().timeIntervalSince1970 * 1000)
+        guard remaining > 0 else { return }
+        let nanoseconds = UInt64(remaining) * 1_000_000
+        try? await Task.sleep(nanoseconds: nanoseconds)
+        guard !Task.isCancelled else { return }
+        await loadLink(showLoading: false)
+    }
+
+    private func copy(_ url: String) {
+        UIPasteboard.general.string = url
+        copiedUrl = url
+        copyResetTask?.cancel()
+        copyResetTask = Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled else { return }
+            if copiedUrl == url { copiedUrl = nil }
+        }
+        model.showToast(.success, bookDockText("已复制"))
+    }
+
+    private func confirm(_ action: Confirmation) async {
+        switch action {
+        case .regenerate:
+            await generate(replace: true)
+        case .revoke:
+            await revoke()
+        }
+        confirmation = nil
+    }
+
+    private func generate(replace: Bool) async {
+        guard !mutating, let server = model.server else { return }
+        mutating = true
+        defer { mutating = false }
+        do {
+            let result = try await server.createBookShare(
+                versionID: context.versionID,
+                libraryID: context.libraryID,
+                duration: duration,
+                replace: replace
+            )
+            guard server === model.server else { return }
+            link = result
+            loadFailed = false
+            draft = nil
+            copiedUrl = nil
+            copyResetTask?.cancel()
+            lastDuration = result.duration
+            UserDefaults.standard.set(result.duration.rawValue, forKey: "bd-book-share-duration:\(context.userId)")
+            model.showToast(.success, bookDockText(replace ? "已生成新的下载链接，旧链接已失效" : "已生成下载链接"))
+        } catch {
+            guard !BookDockServer.isCancellation(error) else { return }
+            model.showError(error)
+        }
+    }
+
+    private func revoke() async {
+        guard !mutating, let server = model.server else { return }
+        mutating = true
+        defer { mutating = false }
+        do {
+            try await server.revokeBookShare(versionID: context.versionID, libraryID: context.libraryID)
+            guard server === model.server else { return }
+            link = nil
+            loadFailed = false
+            draft = nil
+            copiedUrl = nil
+            copyResetTask?.cancel()
+            model.showToast(.success, bookDockText("下载链接已撤销"))
+        } catch {
+            guard !BookDockServer.isCancellation(error) else { return }
+            model.showError(error)
+        }
+    }
 }
 
 private struct BookDetailShareSheet: UIViewControllerRepresentable {

@@ -720,6 +720,7 @@ export type { ClientReplacement } from './client-reading'
 export * from './revision-map'
 export * from './revision-coverage'
 export * from './epub-cfi-position'
+export * from './reading-import-locator'
 export * from './epub-revision-map'
 export * from './revision-anchors'
 export {

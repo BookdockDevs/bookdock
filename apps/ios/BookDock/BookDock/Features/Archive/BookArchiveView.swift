@@ -40,6 +40,7 @@ struct BookArchiveView: View {
     @State private var styles: Set<ReaderHighlightStyle> = []
     @State private var chapters: [ArchiveChapter] = []
     @State private var showLocator = false
+    @State private var showLocalLocator = false
     @State private var editingReview: ReviewEdit?
     @State private var deletingReview: BookNoteRowItem?
     @State private var noteSort: BookNoteSort = BookNoteSort.stored
@@ -297,6 +298,14 @@ struct BookArchiveView: View {
                     }
                 }
             }
+            .sheet(isPresented: $showLocalLocator) {
+                if entry.isDevice && entry.isImported {
+                    ArchiveLocatorSheet(model: model, entry: entry, title: entry.title) {
+                        await model.refreshArchive()
+                        dismiss()
+                    }
+                }
+            }
             .sheet(item: $editingReview) { edit in
                 BookReviewEditorSheet(mode: edit.mode) { await reloadAfterMutation() }
             }
@@ -476,6 +485,14 @@ struct BookArchiveView: View {
                         }
                     }
 
+                    if entry.isDevice && entry.isImported && entry.deviceBookID == nil {
+                        Button {
+                            showLocalLocator = true
+                        } label: {
+                            Label(bookDockText("关联到已有本机书籍"), systemImage: "link")
+                        }
+                    }
+
                     Divider()
 
                     Menu {
@@ -650,7 +667,9 @@ struct BookArchiveView: View {
             server: model.server,
             annotationCommands: commands,
             canJumpMark: { mark in
-                !isPreview && libraryItem != nil && archiveContent.flatMap { mark.navigation(in: $0.revisionID) } != nil
+                guard !isPreview, libraryItem != nil, let content = archiveContent else { return false }
+                if mark.navigation(in: content.revisionID) != nil { return true }
+                return entry.isDevice && mark.chapterAnchor(in: resolvedChapters) != nil
             },
             canViewIdeaDetail: !isPreview,
             canEditMark: { mark in
@@ -962,7 +981,7 @@ struct BookArchiveView: View {
         do {
             async let detailTask = model.loadArchiveDetail(for: entry, force: force)
             async let chaptersTask: [ArchiveChapter]? = {
-                guard !entry.isDevice, entry.serverBookID != nil else { return nil }
+                guard entry.isDevice ? entry.deviceBookID != nil : entry.serverBookID != nil else { return nil }
                 return try? await model.loadArchiveChapters(for: entry, force: force)
             }()
             let loaded = try await detailTask

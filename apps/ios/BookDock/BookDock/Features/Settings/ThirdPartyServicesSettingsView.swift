@@ -18,6 +18,8 @@ struct ThirdPartyServicesSettingsView: View {
     @State private var sourcesLoaded = false
     @State private var sourcesLoadError: String?
     @State private var editingService: ServiceDescriptor?
+    @State private var editingLocalService: ServiceDescriptor?
+    @State private var localServicesRevision = 0
     @State private var showGitHubInstall = false
     @State private var githubURLText = ""
     @State private var showZipImporter = false
@@ -63,34 +65,40 @@ struct ThirdPartyServicesSettingsView: View {
 
     var body: some View {
         List {
-            servicesSection
-            sourcesSection
+            if model.isConnected || isPreviewSeeded {
+                servicesSection
+                sourcesSection
+            }
+            localServicesSection
+                .id(localServicesRevision)
         }
         .listStyle(.insetGrouped)
         .navigationTitle(bookDockText("三方服务"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button {
-                        githubURLText = ""
-                        showGitHubInstall = true
+            if model.isConnected || isPreviewSeeded {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button {
+                            githubURLText = ""
+                            showGitHubInstall = true
+                        } label: {
+                            Label(bookDockText("从 GitHub 安装"), systemImage: "link")
+                        }
+                        Button {
+                            showZipImporter = true
+                        } label: {
+                            Label(bookDockText("从 ZIP 安装"), systemImage: "doc.zipper")
+                        }
                     } label: {
-                        Label(bookDockText("从 GitHub 安装"), systemImage: "link")
+                        if installingSource {
+                            ProgressView()
+                        } else {
+                            Label(bookDockText("添加刮削源"), systemImage: "plus")
+                        }
                     }
-                    Button {
-                        showZipImporter = true
-                    } label: {
-                        Label(bookDockText("从 ZIP 安装"), systemImage: "doc.zipper")
-                    }
-                } label: {
-                    if installingSource {
-                        ProgressView()
-                    } else {
-                        Label(bookDockText("添加刮削源"), systemImage: "plus")
-                    }
+                    .disabled(installingSource)
                 }
-                .disabled(installingSource)
             }
         }
         .task {
@@ -114,6 +122,15 @@ struct ThirdPartyServicesSettingsView: View {
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
+        }
+        .sheet(item: $editingLocalService) { service in
+            if let provider = DeviceMetadataLookup.Provider(rawValue: service.id) {
+                DeviceServiceAPIKeySheet(service: service, provider: provider) {
+                    localServicesRevision += 1
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
         }
         .alert(bookDockText("从 GitHub 安装"), isPresented: $showGitHubInstall) {
             TextField("https://github.com/...", text: $githubURLText)
@@ -203,6 +220,47 @@ struct ThirdPartyServicesSettingsView: View {
             }
         } header: {
             Text(bookDockText("API 密钥"))
+        }
+    }
+
+    private var localServicesSection: some View {
+        Section {
+            ForEach(services) { service in
+                if let provider = DeviceMetadataLookup.Provider(rawValue: service.id) {
+                    let configured = DeviceMetadataCredentials.hasKey(for: provider)
+                    Button {
+                        editingLocalService = service
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                Color(.tertiarySystemFill)
+                                Image(service.assetName)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .padding(service.id == "googlebooks" ? 5 : 4)
+                            }
+                            .frame(width: 32, height: 32)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                            Text(service.title)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text(bookDockText(configured ? "已配置" : "未配置"))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        } header: {
+            Text(bookDockText("本机刮削"))
+        } footer: {
+            Text(bookDockText("未连接服务器时用于刮削本机书籍，密钥仅保存在本机钥匙串。"))
         }
     }
 
@@ -555,6 +613,167 @@ private struct ServiceAPIKeySheet: View {
         do {
             let updated = try await server.updateMetadataConfiguration(provider: service.id, key: key)
             onUpdated(updated)
+            dismiss()
+        } catch {
+            errorMessage = BookDockServer.userFacingMessage(for: error)
+        }
+    }
+}
+
+private struct DeviceServiceAPIKeySheet: View {
+    let service: ThirdPartyServicesSettingsView.ServiceDescriptor
+    let provider: DeviceMetadataLookup.Provider
+    let onUpdated: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var apiKey = ""
+    @State private var revealKey = false
+    @State private var testing = false
+    @State private var saving = false
+    @State private var testFeedback: (ok: Bool, text: String)?
+    @State private var errorMessage: String?
+    private let isConfigured: Bool
+    private let maskedKey: String?
+
+    init(service: ThirdPartyServicesSettingsView.ServiceDescriptor, provider: DeviceMetadataLookup.Provider, onUpdated: @escaping () -> Void) {
+        self.service = service
+        self.provider = provider
+        self.onUpdated = onUpdated
+        self.isConfigured = DeviceMetadataCredentials.hasKey(for: provider)
+        self.maskedKey = DeviceMetadataCredentials.maskedKey(for: provider)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if isConfigured, let maskedKey, !maskedKey.isEmpty {
+                        LabeledContent(bookDockText("当前密钥")) {
+                            Text(maskedKey)
+                                .font(.subheadline.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        if revealKey {
+                            TextField(bookDockText("输入新 API 密钥"), text: $apiKey)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        } else {
+                            SecureField(bookDockText("输入新 API 密钥"), text: $apiKey)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                        Button {
+                            revealKey.toggle()
+                        } label: {
+                            Image(systemName: revealKey ? "eye.slash" : "eye")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } footer: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Link(destination: service.helpURL) {
+                            HStack(spacing: 3) {
+                                Text(bookDockText("查看获取方式"))
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption2)
+                            }
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        }
+                        Text(bookDockText("密钥仅保存在本机钥匙串，用于未连接服务器时的本机刮削。"))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 2)
+                }
+
+                Section {
+                    Button {
+                        Task { await testConnection() }
+                    } label: {
+                        HStack {
+                            Text(bookDockText("测试连接"))
+                            Spacer()
+                            if testing {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                        }
+                    }
+                    .disabled(testing || saving || (apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isConfigured))
+                } footer: {
+                    if let testFeedback {
+                        Label(
+                            testFeedback.text,
+                            systemImage: testFeedback.ok ? "checkmark.circle.fill" : "xmark.circle.fill"
+                        )
+                        .font(.footnote)
+                        .foregroundStyle(testFeedback.ok ? .green : .red)
+                    }
+                }
+
+                if isConfigured {
+                    Section {
+                        Button(bookDockText("清除密钥"), role: .destructive) {
+                            Task { await saveKey(nil) }
+                        }
+                        .disabled(saving || testing)
+                    }
+                }
+            }
+            .navigationTitle(service.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(bookDockText("取消")) {
+                        dismiss()
+                    }
+                    .disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(bookDockText("保存")) {
+                        let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Task { await saveKey(trimmed) }
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(saving || testing || apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .alert(bookDockText("操作失败"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+                Button(bookDockText("好"), role: .cancel) {}
+            } message: {
+                Text(errorMessage ?? "")
+            }
+        }
+    }
+
+    private func testConnection() async {
+        guard !testing else { return }
+        testing = true
+        defer { testing = false }
+        let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let ok = try await DeviceMetadataLookup.shared.testConnection(
+                provider: provider,
+                key: trimmed.isEmpty ? nil : trimmed
+            )
+            testFeedback = (ok, bookDockText(ok ? "连接成功" : "连接失败"))
+        } catch {
+            testFeedback = (false, BookDockServer.userFacingMessage(for: error))
+        }
+    }
+
+    private func saveKey(_ key: String?) async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            try DeviceMetadataCredentials.setKey(key, for: provider)
+            onUpdated()
             dismiss()
         } catch {
             errorMessage = BookDockServer.userFacingMessage(for: error)
