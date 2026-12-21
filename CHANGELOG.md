@@ -6,6 +6,7 @@ All notable changes to Bookdock are documented here.
 
 ### Added
 
+- Web readers, including guests, can export reading time and notes for one or all books stored in the browser, even offline. Signed-in readers can choose between device and server records when exporting across books.
 - AI assistant conversations for device-local books now support reading tools on Web and iOS with streamed replies and source citations: replies follow the selected reading scope, model, and enabled tools, and can use the table of contents, chapter content, and full-book search.
 
 ### Changed
@@ -1707,6 +1708,7 @@ All notable changes to Bookdock are documented here.
 
 #### 新增
 
+- Web 支持离线导出单本或全部本机书籍的阅读时长和笔记，访客也可使用。已登录用户导出全部档案时，可选择本机或服务器数据。
 - Web 和 iOS 端本机书籍的 AI 助手支持阅读工具、流式回复与引用定位：回复按所选的阅读范围、模型与启用的工具执行，可查询目录、读取章节正文并进行全书搜索。
 
 #### 优化

@@ -5,6 +5,7 @@ import type { ArchiveDataExport, ArchiveDeleteRes, ClientReadingLedgerClear, Rea
 
 import { deviceCatalogOperations } from '@/features/local-library/catalog'
 import { localRecordId } from '@/features/local-library/id'
+import { useVaultCapable } from '@/features/reading-data/vault-availability'
 import { getAuthSessionRevision } from '@/stores/auth.store'
 import { apiDelete, apiGet } from '@/api/client'
 import { READING_RECORDS_KEY } from '@/api/hooks/reading-records'
@@ -110,22 +111,21 @@ export default function ReadingDataManagerButton({
   const _ = useTranslation()
   const queryClient = useQueryClient()
   const presence = useLocalArchiveBook(bookId ?? null)
-  // Device operations follow the selected book, not the route: a device book
-  // opened from the unified archive still clears through the vault.
   const isLocalBook = presence.data === true
   const device = useMemo(() => (isLocalBook ? deviceCatalogOperations() : null), [isLocalBook])
+  const vaultCapable = useVaultCapable()
   const account = useAuthStore((state) => state.user)
-  const username = account?.username
+  const guestExport = !bookId && vaultCapable && !account
   const [modalOpen, setModalOpen] = useState(false)
-  // The vault answers whether the selected book is on this device, so device
-  // books always open on 'manage'; otherwise restore the reader's last tab.
+  // An unresolved vault lookup cannot authorize a server operation.
+  const awaitingSource = Boolean(bookId) && vaultCapable && !presence.isSuccess
   const [chosenTab, setChosenTab] = useState<ManagerTab | null>(() => readSavedChoice(MANAGER_TAB_STORAGE_KEY, MANAGER_TABS))
   const rawTab = chosenTab ?? 'import'
-  const activeTab: ManagerTab = device
-    ? 'manage'
-    : (!bookId && rawTab === 'manage')
-      ? 'import'
-      : rawTab
+  let activeTab: ManagerTab | null = rawTab
+  if (awaitingSource) activeTab = null
+  else if (guestExport) activeTab = 'export'
+  else if (device && rawTab === 'import') activeTab = 'manage'
+  else if (!bookId && rawTab === 'manage') activeTab = 'import'
   const [isImportSubpage, setIsImportSubpage] = useState(false)
   const [importSubpageTitle, setImportSubpageTitle] = useState<string | null>(null)
   const [importBackAction, setImportBackAction] = useState<(() => void) | null>(null)
@@ -136,6 +136,13 @@ export default function ReadingDataManagerButton({
   const exportFormat = narrowArchiveExportFormat(exportScope, rawExportFormat)
   const [exportBusy, setExportBusy] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
+  // Global export has two independent sources when both the vault and an
+  // account are present; the picker defaults to the account, like before.
+  const [exportSourceChoice, setExportSourceChoice] = useState<'account' | 'device'>('account')
+  const canChooseExportSource = !bookId && vaultCapable && Boolean(account)
+  const exportSource: 'account' | 'device' = device || guestExport
+    ? 'device'
+    : canChooseExportSource ? exportSourceChoice : 'account'
 
   const [isLocatorSubpage, setIsLocatorSubpage] = useState(false)
   const [locatorSubpageTitle, setLocatorSubpageTitle] = useState<string | null>(null)
@@ -227,17 +234,26 @@ export default function ReadingDataManagerButton({
   }
 
   async function handleExport() {
-    if (device) return
+    if (awaitingSource) return
     setExportBusy(true)
     setExportError(null)
     try {
-      const params = new URLSearchParams({ scope: exportScope })
-      if (bookId) params.set('bookId', bookId)
-      const result = await apiGet<{ data: ArchiveDataExport }>(`/archive/data-export?${params}`)
+      let data: ArchiveDataExport
+      if (exportSource === 'device') {
+        data = await (device ?? deviceCatalogOperations()).exportArchiveData(exportScope, bookId)
+      } else {
+        const params = new URLSearchParams({ scope: exportScope })
+        if (bookId) params.set('bookId', bookId)
+        data = (await apiGet<{ data: ArchiveDataExport }>(`/archive/data-export?${params}`)).data
+      }
       if (activeScope.current !== scope) return
+      const exportedTitle = bookId
+        ? bookTitle ?? data.books?.[0]?.title ?? data.reviews?.[0]?.workTitle ?? data.sessions?.[0]?.title
+        : undefined
+      const username = exportSource === 'device' ? _('readingData.exportSourceDevice') : account?.username
       download(
-        `${archiveExportFilename({ scope: exportScope, bookTitle, username }, _)}.${archiveExportExtension(exportFormat)}`,
-        buildArchiveExportFile(exportFormat, result.data, _),
+        `${archiveExportFilename({ scope: exportScope, bookTitle: exportedTitle, username }, _)}.${archiveExportExtension(exportFormat)}`,
+        buildArchiveExportFile(exportFormat, data, _),
         archiveExportMime(exportFormat),
       )
     } catch (err) {
@@ -324,27 +340,32 @@ export default function ReadingDataManagerButton({
         >
           <div className={cn('flex flex-col gap-4', isSubpage && 'flex-1 min-h-0')}>
             {/* Hide top-level tabs on subpages to preserve full vertical space. */}
-            {!device && !isSubpage && (
+            {awaitingSource && (presence.isError
+              ? <QueryErrorState isRetrying={presence.isFetching} onRetry={() => void presence.refetch()} />
+              : <div role="status" className="py-4 text-center text-sm">{_('common.loading')}</div>)}
+            {!isSubpage && !awaitingSource && !guestExport && (
               <div
                 role="tablist"
                 aria-label={_('readingData.tabsLabel', { defaultValue: '数据管理选项' })}
                 className="grid w-full rounded-xl bg-stone-100 p-1 dark:bg-stone-800/80"
-                style={{ gridTemplateColumns: bookId ? 'repeat(3, minmax(0, 1fr))' : 'repeat(2, minmax(0, 1fr))' }}
+                style={{ gridTemplateColumns: !device && bookId ? 'repeat(3, minmax(0, 1fr))' : 'repeat(2, minmax(0, 1fr))' }}
               >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === 'import'}
-                  onClick={() => selectTab('import')}
-                  className={cn(
-                    'cursor-pointer rounded-lg py-1.5 text-xs font-semibold transition-all',
-                    activeTab === 'import'
-                      ? 'bg-white text-stone-900 shadow-2xs dark:bg-stone-700 dark:text-stone-100'
-                      : 'text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-200',
-                  )}
-                >
-                  {_('readingData.tabImport', { defaultValue: '导入数据' })}
-                </button>
+                {!device && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'import'}
+                    onClick={() => selectTab('import')}
+                    className={cn(
+                      'cursor-pointer rounded-lg py-1.5 text-xs font-semibold transition-all',
+                      activeTab === 'import'
+                        ? 'bg-white text-stone-900 shadow-2xs dark:bg-stone-700 dark:text-stone-100'
+                        : 'text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-200',
+                    )}
+                  >
+                    {_('readingData.tabImport', { defaultValue: '导入数据' })}
+                  </button>
+                )}
                 <button
                   type="button"
                   role="tab"
@@ -391,9 +412,47 @@ export default function ReadingDataManagerButton({
               />
             )}
 
-            {!device && activeTab === 'export' && (
+            {activeTab === 'export' && (
               <div className="flex flex-col gap-4 text-left py-1">
                 <div className="flex flex-col gap-3 rounded-xl border border-stone-200/80 bg-stone-50/40 p-3.5 dark:border-stone-800 dark:bg-stone-900/40">
+                  {canChooseExportSource && (
+                    <>
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-xs font-semibold text-stone-900 dark:text-stone-100">
+                          {_('readingData.exportSourceLabel', { defaultValue: '数据来源' })}
+                        </span>
+                        <div
+                          role="radiogroup"
+                          aria-label={_('readingData.exportSourceLabel', { defaultValue: '数据来源' })}
+                          className="inline-flex rounded-lg bg-stone-200/60 p-0.5 dark:bg-stone-800"
+                        >
+                          {([
+                            ['account', 'library.bookSourceServer', '服务器'],
+                            ['device', 'readingData.exportSourceDevice', '本机'],
+                          ] as const).map(([key, labelKey, fallback]) => (
+                            <button
+                              key={key}
+                              type="button"
+                              role="radio"
+                              aria-checked={exportSource === key}
+                              onClick={() => setExportSourceChoice(key)}
+                              className={cn(
+                                'cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-all',
+                                exportSource === key
+                                  ? 'bg-white text-stone-900 shadow-2xs dark:bg-stone-700 dark:text-stone-100'
+                                  : 'text-stone-600 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-200',
+                              )}
+                            >
+                              {_(labelKey, { defaultValue: fallback })}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="h-px w-full bg-stone-200/60 dark:bg-stone-800" />
+                    </>
+                  )}
+
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-xs font-semibold text-stone-900 dark:text-stone-100">
                       {_('readingData.exportScopeTitle', { defaultValue: '导出范围' })}

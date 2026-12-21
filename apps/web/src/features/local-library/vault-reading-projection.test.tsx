@@ -113,15 +113,33 @@ describe('vault archive and reading projections', () => {
     expect(await repository.getReview(first)).toBeNull()
   })
 
-  it('exposes supported local history clearing through the existing manager without remote transfer or association', async () => {
+  it('opens global device export directly for guests without offering server import', () => {
+    render(<ReadingDataManagerButton />, { wrapper })
+    fireEvent.click(screen.getByRole('button', { name: 'readingData.archiveManagement' }))
+    expect(screen.getByRole('button', { name: /readingData.exportAllArchives/ })).toBeEnabled()
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
+  })
+
+  it('withholds server actions when the device lookup fails and allows retry', async () => {
+    vi.spyOn(repository, 'readCatalog').mockRejectedValueOnce(new Error('Storage unavailable'))
+    render(<ReadingDataManagerButton bookId="First" />, { wrapper })
+    fireEvent.click(screen.getByRole('button', { name: 'readingData.archiveManagement' }))
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
+    const error = await screen.findByRole('alert')
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
+    fireEvent.click(within(error).getByRole('button'))
+    expect(await screen.findByRole('tab', { name: 'readingData.tabExport' })).toBeInTheDocument()
+  })
+
+  it('exposes supported local history clearing and export through the existing manager without remote transfer or association', async () => {
     const onBookDeleted = vi.fn()
     render(<ReadingDataManagerButton bookId="First" bookTitle="First" onBookDeleted={onBookDeleted} />, { wrapper })
     fireEvent.click(screen.getByRole('button', { name: 'readingData.archiveManagement' }))
     // The manager opens on the tab the selected book supports, and the vault
-    // answers that asynchronously: a device book offers clearing only.
+    // answers that asynchronously: a device book offers clearing and export only.
     const timeRadio = await screen.findByRole('radio', { name: 'readingData.scopeTime' })
     expect(screen.queryByRole('tab', { name: 'readingData.tabImport' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('tab', { name: 'readingData.tabExport' })).not.toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'readingData.tabExport' })).toBeInTheDocument()
     expect(screen.queryByText('readingImport.locatorTitle')).not.toBeInTheDocument()
     fireEvent.click(timeRadio)
     const clear = await screen.findByRole('button', { name: 'readingData.deleteTimeAction' })

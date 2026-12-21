@@ -1,9 +1,10 @@
-import type { ArchiveBooksQuery, ReadingRange, EditorEpubSaveReq, EditorTxtSaveReq, ClientReadingLedgerClear, BatchOrganizeReq, ClientBatchSelectionItem, ClientBook, ClientBookRef, ClientDataScope, ClientOrganization, ClientReadingState, ClientShelfItem, LibrarySearchExpression } from '@bookdock/shared'
+import type { ArchiveBooksQuery, ReadingRange, EditorEpubSaveReq, EditorTxtSaveReq, ClientReadingLedgerClear, BatchOrganizeReq, ClientBatchSelectionItem, ClientBook, ClientBookRef, ClientDataScope, ClientOrganization, ClientReadingState, ClientShelfItem, LibrarySearchExpression, ReadingImportScope } from '@bookdock/shared'
 import { PAGINATION, classificationValueKey, compareBookSortValues, createDeviceShelf, deviceCatalogVisibility, matchesCatalogCategory, parseCategoryValueKey, readLibrarySearchExpression } from '@bookdock/shared'
 
 import type { CatalogPage, CatalogQuery } from '../reading-data/catalog'
 import { localCatalogEntry } from '../reading-data/catalog'
 import { assertSourceBook } from '../reading-data/source'
+import { buildLocalArchiveExport } from './archive-export'
 import { LocalLibraryError, LocalLibraryRepository, localLibraryRepository } from './repository'
 import { createCoverThumbnail } from './cover-thumbnail'
 import { LOCAL_VAULT_ID, localRecordId } from './id'
@@ -69,6 +70,9 @@ export function localCatalogOperations(scope: Extract<ClientDataScope, { kind: '
     async getArchiveBooks(query: ArchiveBooksQuery) { return projectLocalArchivePage(await repository.readVaultReadingSnapshot(scope.vaultId), query) },
     /** Ordered rows without pagination: the merged archive slices after merging. */
     async getArchiveBookEntries(query: ArchiveBooksQuery) { return projectLocalArchiveEntries(await repository.readVaultReadingSnapshot(scope.vaultId), query) },
+    async exportArchiveData(exportScope: ReadingImportScope, bookId?: string) {
+      return buildLocalArchiveExport(await repository.readVaultReadingSnapshot(scope.vaultId), { scope: exportScope, bookId })
+    },
     /** Whether this vault holds the book, so the archive can dispatch per book. */
     async hasBook(bookId: string) { return (await repository.readCatalog(scope.vaultId)).books.some(({ book }) => book.ref.bookId === bookId) },
     getCatalogPreferences: () => repository.getCatalogPreferences(scope.vaultId),

@@ -3024,7 +3024,9 @@
     "exportFormatLabel": "Export format",
     "exportFilename": "{{subject}} - archive - {{scope}} - {{timestamp}}",
     "exportReportTitle": "Reading Archive Export",
-    "exportExportedAt": "Exported at"
+    "exportExportedAt": "Exported at",
+    "exportSourceLabel": "Data source",
+    "exportSourceDevice": "This device"
   },
   "editor": {
     "opening": "Opening the editing workspace…",

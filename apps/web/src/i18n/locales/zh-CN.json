@@ -3098,7 +3098,9 @@
     "exportFormatLabel": "导出格式",
     "exportFilename": "{{subject}} - 阅读档案 - {{scope}} - {{timestamp}}",
     "exportReportTitle": "阅读档案导出",
-    "exportExportedAt": "导出时间"
+    "exportExportedAt": "导出时间",
+    "exportSourceLabel": "数据来源",
+    "exportSourceDevice": "本机"
   },
   "editor": {
     "opening": "正在打开编辑工作台…",

@@ -4,6 +4,7 @@
 |---|---|
 | Install, configure, back up or restore an instance | [Deployment](deployment.md) · [Release notes](../CHANGELOG.md) |
 | Understand a product term or ownership rule | [Product vocabulary](../CONTEXT.md) · [Follow a book](architecture.md#follow-a-book-through-the-system) |
+| Compare supported workflows and prerequisites across clients | [Capability matrix](capabilities.md) |
 | Change behavior across clients | [Architecture by domain](architecture.md#architecture-by-domain) · [Decision records](architecture/decisions.md) |
 | Work on a particular client | [iOS](../apps/ios/README.md) · [Extension](../apps/extension/README.md) · [Foliate patches](../apps/web/public/foliate-js/PATCHES.md) |
 | Check contribution requirements | [Project rules](../AGENTS.md) · [iOS rules](../apps/ios/AGENTS.md) |
@@ -34,6 +35,7 @@ Open the Web dev server on port 5173. It proxies API calls to port 18423. The se
 
 ## Documentation maintenance
 
+- Keep the [capability matrix](capabilities.md) current by user task. Split a row when sources, clients or permissions give different outcomes. Check the UI, data destination and service path, including disconnected behavior where relevant. Mark uncertain cases explicitly. Keep implementation details in the owning chapter and release availability in the changelog. Public summaries should link here and describe only verified releases.
 - Keep everything required to build, maintain and verify the project in version control. Check required links and instructions from a clean checkout.
 - Update the owning domain chapter for a changed rule, the glossary for a changed term and the deployment guide for an operator action. Link to the authoritative definition rather than duplicating it.
 - Describe current behavior and the reason a constraint matters. Replace obsolete statements instead of adding dated corrections. Keep release history in the changelog and preserve released migration files, including historical comments.

@@ -47,6 +47,7 @@ Use the [developer entry points](docs/README.md#developer-entry-points) to find 
 
 ### Cross-client compatibility
 
+- Check the [capability matrix](docs/capabilities.md) when changing user-visible support, prerequisites, or platform scope. Update affected rows and evidence links in the same change, including removals. Verify the client entry point and the operation it invokes. Distinguish book ownership from service requirements and record only agreed product decisions. See [documentation maintenance](docs/README.md#documentation-maintenance).
 - When changing a domain rule or contract, trace affected consumers across Web, the browser extension, iOS, Kindle, and external integrations. Check only the paths involved.
 - Preserve compatibility with independently released clients unless a breaking change is explicitly intended. Inspect Swift encoding and decoding when relevant. TypeScript checks do not cover native clients.
 
