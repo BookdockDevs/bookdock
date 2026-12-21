@@ -20,6 +20,13 @@
 			remoteGlobalIDString = B0D202061126000000000006;
 			remoteInfo = BookDockShare;
 		};
+		BD7100000000000000000005 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 4A65885430B6F76900261524 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 4A65885B30B6F76900261524;
+			remoteInfo = BookDock;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -40,6 +47,7 @@
 		4A65885C30B6F76900261524 /* BookDock.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BookDock.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B0D202061126000000000002 /* BookDockShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = BookDockShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		B0D202061126000000000004 /* BookDock/App/BookDockShareInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookDock/App/BookDockShareInbox.swift; sourceTree = SOURCE_ROOT; };
+		BD7100000000000000000001 /* BookDockTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = BookDockTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		D44287FC29644853B8861551 /* foliate-js */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "foliate-js"; path = "../../web/public/foliate-js"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
@@ -52,6 +60,11 @@
 		B0D202061126000000000005 /* BookDockShare */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = BookDockShare;
+			sourceTree = "<group>";
+		};
+		BD7100000000000000000002 /* BookDockTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = BookDockTests;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -73,6 +86,7 @@
 				4A65885E30B6F76900261524 /* BookDock */,
 				D44287FC29644853B8861551 /* foliate-js */,
 				B0D202061126000000000005 /* BookDockShare */,
+				BD7100000000000000000002 /* BookDockTests */,
 				4A65885D30B6F76900261524 /* Products */,
 				4A6589FD30B7689A00261524 /* Recovered References */,
 			);
@@ -83,6 +97,7 @@
 			children = (
 				4A65885C30B6F76900261524 /* BookDock.app */,
 				B0D202061126000000000002 /* BookDockShare.appex */,
+				BD7100000000000000000001 /* BookDockTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -142,6 +157,25 @@
 			productReference = B0D202061126000000000002 /* BookDockShare.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		BD7100000000000000000003 /* BookDockTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BD7100000000000000000007 /* Build configuration list for PBXNativeTarget "BookDockTests" */;
+			buildPhases = (
+				BD7100000000000000000004 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				BD7100000000000000000006 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				BD7100000000000000000002 /* BookDockTests */,
+			);
+			name = BookDockTests;
+			productName = BookDockTests;
+			productReference = BD7100000000000000000001 /* BookDockTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -154,6 +188,9 @@
 				TargetAttributes = {
 					4A65885B30B6F76900261524 = {
 						CreatedOnToolsVersion = 26.3;
+					};
+					BD7100000000000000000003 = {
+						TestTargetID = 4A65885B30B6F76900261524;
 					};
 				};
 			};
@@ -174,6 +211,7 @@
 			targets = (
 				4A65885B30B6F76900261524 /* BookDock */,
 				B0D202061126000000000006 /* BookDockShare */,
+				BD7100000000000000000003 /* BookDockTests */,
 			);
 		};
 /* End PBXProject section */
@@ -244,6 +282,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		BD7100000000000000000004 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -251,6 +296,11 @@
 			isa = PBXTargetDependency;
 			target = B0D202061126000000000006 /* BookDockShare */;
 			targetProxy = B0D20206112600000000000C /* PBXContainerItemProxy */;
+		};
+		BD7100000000000000000006 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 4A65885B30B6F76900261524 /* BookDock */;
+			targetProxy = BD7100000000000000000005 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -489,6 +539,36 @@
 			};
 			name = Release;
 		};
+		BD7100000000000000000008 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = TG3J9892Z5;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = local.bookdock.BookDockTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/BookDock.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/BookDock";
+			};
+			name = Debug;
+		};
+		BD7100000000000000000009 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = TG3J9892Z5;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = local.bookdock.BookDockTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/BookDock.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/BookDock";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -515,6 +595,15 @@
 			buildConfigurations = (
 				B0D20206112600000000000D /* Debug */,
 				B0D20206112600000000000E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BD7100000000000000000007 /* Build configuration list for PBXNativeTarget "BookDockTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BD7100000000000000000008 /* Debug */,
+				BD7100000000000000000009 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

@@ -6,6 +6,7 @@ struct RootTabView: View {
     @State private var model: AppModel
     @State private var showConnectSheet = false
     @State private var showOpeningIndicator = false
+    @State private var preparingDeviceLibrary = true
     private let isPreview: Bool
 
     init(model: AppModel? = nil, isPreview: Bool = false) {
@@ -18,7 +19,13 @@ struct RootTabView: View {
     }
 
     var body: some View {
-        tabContent
+        Group {
+            if preparingDeviceLibrary && !isPreview {
+                ProgressView()
+            } else {
+                tabContent
+            }
+        }
             .environment(\.locale, model.appPreferences.language.locale)
             .environment(\.colorScheme, effectiveColorScheme)
             .overlay(alignment: .top) {
@@ -39,8 +46,17 @@ struct RootTabView: View {
             }
             .onAppear {
                 guard !isPreview else { return }
-                model.reloadDeviceBooks()
                 try? model.reloadIncomingBooks()
+            }
+            .task {
+                guard !isPreview, preparingDeviceLibrary else { return }
+                do {
+                    try await Task.detached(priority: .userInitiated) { try DeviceVaultDatabase.shared.prepare() }.value
+                    model.reloadDeviceBooks()
+                } catch {
+                    model.showError(error)
+                }
+                preparingDeviceLibrary = false
             }
             .onOpenURL { url in Task { await model.receiveExternalBook(url) } }
             .task {

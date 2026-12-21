@@ -3,9 +3,8 @@ import ImageIO
 import UniformTypeIdentifiers
 
 enum DeviceLibrary {
-    nonisolated static func book(_ id: UUID) throws -> DeviceBook {
-        let file = DeviceBook.directory(for: id).appendingPathComponent("book.json")
-        return try JSONDecoder().decode(DeviceBook.self, from: Data(contentsOf: file))
+    nonisolated static func book(_ id: UUID, database: DeviceVaultDatabase = .shared) throws -> DeviceBook {
+        try database.book(id)
     }
 
     static func editMetadata(_ id: UUID, title: String, authors: [String]) throws {
@@ -187,7 +186,8 @@ enum DeviceLibrary {
         UserDefaults.standard.removeObject(forKey: book.content.bookKey + ".deviceSettings")
         if book.removeReadingData == true {
             try DeviceReadingRecords(content: book.content).remove()
-            try fm.removeItem(at: book.directory)
+            if fm.fileExists(atPath: book.directory.path) { try fm.removeItem(at: book.directory) }
+            try DeviceVaultDatabase.shared.removeBook(book.id)
         } else {
             var archived = book
             archived.purgePending = nil
@@ -209,7 +209,7 @@ enum DeviceLibrary {
         return size
     }
 
-    static func save(_ book: DeviceBook) throws {
-        try JSONEncoder().encode(book).write(to: book.directory.appendingPathComponent("book.json"), options: .atomic)
+    static func save(_ book: DeviceBook, database: DeviceVaultDatabase = .shared) throws {
+        try database.updateBook(book)
     }
 }

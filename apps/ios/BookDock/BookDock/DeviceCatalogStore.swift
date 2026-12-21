@@ -75,7 +75,7 @@ struct DeviceCatalogStore {
         let membership: DeviceCatalogMembership
     }
 
-    private let file: URL
+    private let database: DeviceVaultDatabase
     private static let engine: JSValue? = {
         guard let url = Bundle.main.url(forResource: "native-catalog", withExtension: "js"),
               let script = try? String(contentsOf: url, encoding: .utf8), let context = JSContext() else { return nil }
@@ -83,13 +83,13 @@ struct DeviceCatalogStore {
         return context.objectForKeyedSubscript("BookDockCatalog")
     }()
 
-    init(file: URL = DeviceBook.library.appendingPathComponent(".catalog.json")) {
-        self.file = file
+    init(database: DeviceVaultDatabase = .shared) {
+        self.database = database
     }
 
     func load() throws -> Snapshot {
-        do { return try JSONDecoder().decode(Snapshot.self, from: Data(contentsOf: file)) }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return Snapshot() }
+        guard let data = try database.readCatalog() else { return Snapshot() }
+        return try JSONDecoder().decode(Snapshot.self, from: data)
     }
 
     func project(_ snapshot: Snapshot, books: [DeviceBook], accountShelves: [DeviceCatalogOrganization.Shelf] = [],
@@ -280,7 +280,7 @@ struct DeviceCatalogStore {
     }
 
     func setMembership(_ membership: DeviceCatalogMembership, for book: DeviceBook, accountShelfIDs: Set<String> = []) throws {
-        let currentBook = try DeviceLibrary.book(book.id)
+        let currentBook = try DeviceLibrary.book(book.id, database: database)
         guard currentBook.deletedAt == nil, currentBook.catalogRemoved != true else { throw CocoaError(.fileNoSuchFile) }
         var snapshot = try load()
         let validated: DeviceCatalogMembership = try call("validateMembership", membership)
@@ -377,8 +377,7 @@ struct DeviceCatalogStore {
     }
 
     private func save(_ snapshot: Snapshot) throws {
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
+        try database.writeCatalog(JSONEncoder().encode(snapshot))
     }
 
     private func call<Result: Decodable>(_ name: String, _ arguments: any Encodable...) throws -> Result {

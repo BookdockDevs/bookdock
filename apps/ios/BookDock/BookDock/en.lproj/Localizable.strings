@@ -1602,3 +1602,6 @@
 "使用账号配置" = "Use account configuration";
 "手机直连" = "Direct from iPhone";
 "通过服务器查询" = "Via server";
+"无法访问本机书库数据库。请稍后重试。" = "The device library database is unavailable. Try again later.";
+"本机书库由较新版本创建，请更新 BookDock。" = "Update BookDock to open this device library.";
+"无法保存导入书籍，请重新导入。" = "The book could not be saved. Import it again.";

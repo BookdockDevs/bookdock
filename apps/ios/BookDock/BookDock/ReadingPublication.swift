@@ -30,30 +30,25 @@ nonisolated struct DeviceBook: Codable, Identifiable {
             .filter { !$0.isEmpty }
         return list.isEmpty ? nil : list.joined(separator: " / ")
     }
-    static func directory(for id: UUID) -> URL { library.appendingPathComponent(id.uuidString, isDirectory: true) }
+    static func directory(for id: UUID) -> URL { DeviceVaultDatabase.shared.bookDirectory(for: id) }
     var content: ReadingContent { .device(bookID: id, revisionID: contentRevision ?? "initial") }
     var activePublicationDirectory: URL {
         guard let revision = contentRevision else { return directory }
         return directory.appending(component: "editions", directoryHint: .isDirectory).appending(component: revision, directoryHint: .isDirectory)
     }
 
-    static var library: URL {
-        URL.applicationSupportDirectoryCompat.appendingPathComponent("Books", isDirectory: true)
-    }
+    static var library: URL { DeviceVaultDatabase.shared.library }
 
-    static func list(deleted: Bool = false, includeRemoved: Bool = false) throws -> [Self] {
-        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
-        return try FileManager.default.contentsOfDirectory(at: library, includingPropertiesForKeys: nil)
-            .compactMap { directory in
-                guard UUID(uuidString: directory.lastPathComponent) != nil else { return nil }
-                let data = try Data(contentsOf: directory.appendingPathComponent("book.json"))
-                var book = try JSONDecoder().decode(Self.self, from: data)
-                if book.catalogRemoved == true { return includeRemoved ? book : nil }
-                if book.size == nil {
+    static func list(deleted: Bool = false, includeRemoved: Bool = false, database: DeviceVaultDatabase = .shared) throws -> [Self] {
+        try database.books(deleted: deleted, includeRemoved: includeRemoved)
+            .map { book in
+                var book = book
+                if book.catalogRemoved != true, book.size == nil {
                     let original = book.format == "txt" ? "original.txt" : "book.epub"
-                    book.size = try? directory.appendingPathComponent(original).resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    book.size = try? database.bookDirectory(for: book.id).appending(component: original)
+                        .resourceValues(forKeys: [.fileSizeKey]).fileSize
                 }
-                return (book.deletedAt != nil) == deleted ? book : nil
+                return book
             }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
@@ -208,7 +203,7 @@ nonisolated struct DevicePublicationImport {
                               fileName: file.lastPathComponent, format: format,
                               createdAt: Int(Date().timeIntervalSince1970 * 1000), size: size)
         try FileManager.default.createDirectory(at: DeviceBook.library, withIntermediateDirectories: true)
-        let stage = DeviceBook.library.appendingPathComponent(".import-\(book.id.uuidString)", isDirectory: true)
+        let stage = DeviceVaultDatabase.shared.stagingDirectory(for: book.id)
         try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false)
         let input = stage.appendingPathComponent(format == "txt" ? "original.txt" : "book.epub")
         do {
@@ -230,15 +225,8 @@ nonisolated struct DevicePublicationImport {
         prepared.title = metadata.title ?? book.title
         prepared.authors = metadata.authors
         prepared.fileMetadata = metadata
-        try JSONEncoder().encode(prepared).write(to: directory.appendingPathComponent("book.json"), options: .atomic)
-        try FileManager.default.moveItem(at: directory, to: prepared.directory)
+        try DeviceVaultDatabase.shared.publish(prepared, stagedAt: directory)
         return ReadingPublication(title: prepared.title, author: prepared.displayAuthor, input: prepared.directory.appendingPathComponent("book.epub"), content: prepared.content, format: prepared.format)
-    }
-}
-
-private extension URL {
-    nonisolated static var applicationSupportDirectoryCompat: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
     }
 }
 

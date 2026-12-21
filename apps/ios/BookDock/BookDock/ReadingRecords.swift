@@ -103,7 +103,7 @@ enum ReaderReadStatus: String, Codable, CaseIterable {
     }
 }
 
-struct ReaderTime: Codable, Identifiable {
+struct ReaderTime: Codable, Equatable, Identifiable {
     let id: String
     let startedAt: Int?
     var endedAt: Int?
@@ -326,43 +326,64 @@ struct DeviceReadingRecords {
     }
 
     let content: ReadingContent
+    private let database: DeviceVaultDatabase
 
-    private func file() throws -> URL {
-        guard case .device = content else { throw CocoaError(.fileWriteNoPermission) }
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("ReadingRecords", isDirectory: true)
-            .appendingPathComponent(content.bookKey + ".json")
+    init(content: ReadingContent, database: DeviceVaultDatabase = .shared) {
+        self.content = content
+        self.database = database
+    }
+
+    private var bookID: UUID {
+        get throws {
+            guard case .device(let id, _) = content else { throw CocoaError(.fileWriteNoPermission) }
+            return id
+        }
     }
 
     func load() throws -> ReaderDeviceRecords {
-        let url = try file()
+        try load(bookID).records
+    }
+
+    private struct StoredRecords {
         var records: ReaderDeviceRecords
-        do { records = try JSONDecoder().decode(ReaderDeviceRecords.self, from: Data(contentsOf: url)) }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return ReaderDeviceRecords() }
+        let split: Bool
+    }
+
+    private func load(_ id: UUID) throws -> StoredRecords {
+        guard let stored = try database.readReading(id) else {
+            return StoredRecords(records: ReaderDeviceRecords(), split: false)
+        }
+        let decoder = JSONDecoder()
+        var records = try decoder.decode(ReaderDeviceRecords.self, from: stored.state)
+        if stored.split {
+            records.marks = try stored.marks.map { try decoder.decode(ReaderMark.self, from: $0) }
+            records.sessions = try stored.sessions.map { try decoder.decode(ReaderTime.self, from: $0) }
+        }
         if let draft = records.automaticDraft,
            draft.expiresAt <= AutomaticReadingTimer.now || draft.revisionId != content.revisionID {
+            let previous = StoredRecords(records: records, split: stored.split)
             records.automaticDraft = nil
             if let time = draft.settled, !records.sessions.contains(where: { $0.id == time.id }) {
                 records.sessions.insert(time, at: 0)
             }
-            try write(records, to: url)
+            try write(records, replacing: previous, for: id)
+            return StoredRecords(records: records, split: true)
         }
-        return records
+        return StoredRecords(records: records, split: stored.split)
     }
 
     func remove() throws {
-        let url = try file()
-        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        try database.removeReading(bookID)
         let images = ReadingImageStore(content: content).directory
         if FileManager.default.fileExists(atPath: images.path) { try FileManager.default.removeItem(at: images) }
     }
 
     func apply(_ change: Change) throws -> ReaderDeviceRecords {
-        let url = try file()
-        guard case let .device(id, _) = content else { throw CocoaError(.fileWriteNoPermission) }
-        let book = try DeviceLibrary.book(id)
+        let id = try bookID
+        let book = try DeviceLibrary.book(id, database: database)
         guard book.deletedAt == nil, book.catalogRemoved != true else { throw CocoaError(.fileNoSuchFile) }
-        var records = try load()
+        let previous = try load(id)
+        var records = previous.records
         let oldImages = records.marks.flatMap { $0.images ?? [] }
             + (records.deletedMarks ?? [:]).values.flatMap { $0.mark.images ?? [] }
         var deleted = records.deletedMarks ?? [:]
@@ -474,7 +495,7 @@ struct DeviceReadingRecords {
             if let fraction { records.fraction = fraction }
         }
         records.deletedMarks = deleted.isEmpty ? nil : deleted
-        try write(records, to: url)
+        try write(records, replacing: previous, for: id)
         if !oldImages.isEmpty {
             let retained = Set((records.marks.flatMap { $0.images ?? [] } + deleted.values.flatMap { $0.mark.images ?? [] }).map(\.id))
             let store = ReadingImageStore(content: content)
@@ -488,11 +509,11 @@ struct DeviceReadingRecords {
     /// contributions by archive entry id, so replaying a partially completed
     /// mount cannot duplicate either.
     func applyImportedArchive(entryID: String, marks: [ReaderMark], durationSeconds: Int) throws -> (inserted: Int, positioned: Int) {
-        let url = try file()
-        guard case let .device(id, _) = content else { throw CocoaError(.fileWriteNoPermission) }
-        let book = try DeviceLibrary.book(id)
+        let id = try bookID
+        let book = try DeviceLibrary.book(id, database: database)
         guard book.deletedAt == nil, book.catalogRemoved != true else { throw CocoaError(.fileNoSuchFile) }
-        var records = try load()
+        let previous = try load(id)
+        var records = previous.records
         let existingIDs = Set(records.marks.map(\.id))
         let incoming = marks.filter { !existingIDs.contains($0.id) }
         if !incoming.isEmpty {
@@ -501,7 +522,7 @@ struct DeviceReadingRecords {
         var durations = records.mountedArchiveDurations ?? [:]
         durations[entryID] = max(0, durationSeconds)
         records.mountedArchiveDurations = durations
-        try write(records, to: url)
+        try write(records, replacing: previous, for: id)
         let positioned = incoming.filter { marker in
             if let cfi = marker.cfiRange { return cfi.hasPrefix("epubcfi(") }
             return false
@@ -549,8 +570,15 @@ struct DeviceReadingRecords {
         return storedStart < end && start < storedEnd
     }
 
-    private func write(_ records: ReaderDeviceRecords, to url: URL) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(records).write(to: url, options: .atomic)
+    private func write(_ records: ReaderDeviceRecords, replacing previous: StoredRecords, for id: UUID) throws {
+        let encoder = JSONEncoder()
+        let marks = !previous.split || records.marks != previous.records.marks
+            ? try records.marks.map { try encoder.encode($0) } : nil
+        let sessions = !previous.split || records.sessions != previous.records.sessions
+            ? try records.sessions.map { try encoder.encode($0) } : nil
+        var state = records
+        state.marks = []
+        state.sessions = []
+        try database.writeReading(id, state: encoder.encode(state), marks: marks, sessions: sessions)
     }
 }
