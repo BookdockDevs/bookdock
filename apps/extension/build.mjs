@@ -10,20 +10,48 @@ import sharp from 'sharp'
 
 const root = path.dirname(fileURLToPath(import.meta.url))
 const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
-const compiler = await compile(await readFile(path.join(root, 'src/styles.css'), 'utf8'), { base: path.join(root, 'src'), onDependency() {} })
-const sharedUi = [
-  'components/ui/Button.tsx', 'components/ui/Modal.tsx', 'components/ui/ToastStack.tsx',
-  'components/ui/dialog-layout-context.ts', 'stores/toast.store.ts', 'lib/utils.ts', 'lib/error-keys.ts',
-  'features/library/components/UploadFilesPanel.tsx', 'features/library/upload-types.ts',
-  'features/library/upload-feedback.ts', 'i18n/locales/zh-CN.json', 'styles/ui-font.css', 'styles/overlays.css', 'styles/scrollbars.css',
-]
+const webSource = path.resolve(root, '../web/src')
+const browserSources = new Set()
+function recordBrowserSource(file) {
+  const relative = path.relative(webSource, file)
+  if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) browserSources.add(relative)
+}
+
+const buildOptions = {
+  absWorkingDir: root,
+  entryPoints: ['background', 'content', 'popup'].map((name) => `src/${name}.ts`).concat('src/upload.tsx'),
+  bundle: true, format: 'iife', nodePaths: [path.join(root, 'node_modules')],
+  minify: true, legalComments: 'none', jsx: 'automatic',
+  alias: {
+    '@bookdock/browser-ui': path.join(webSource, 'browser-ui'),
+    '@/hooks/useTranslation': path.join(root, 'src/useTranslation.ts'),
+    '@': webSource,
+  },
+  define: { 'process.env.NODE_ENV': '"production"' },
+}
+
+function inlineStyles(css) {
+  return { name: 'styles', setup(plugin) {
+    plugin.onResolve({ filter: /^virtual:styles$/ }, () => ({ path: 'styles', namespace: 'inline-css' }))
+    plugin.onLoad({ filter: /.*/, namespace: 'inline-css' }, () => ({ contents: `export default ${JSON.stringify(css)}`, loader: 'js' }))
+  } }
+}
+
+const dependencies = await build({
+  ...buildOptions, write: false, metafile: true, outdir: 'dist', target: 'chrome120', plugins: [inlineStyles('')],
+})
+for (const input of Object.keys(dependencies.metafile.inputs)) recordBrowserSource(path.resolve(root, input))
+const compiler = await compile(await readFile(path.join(root, 'src/styles.css'), 'utf8'), {
+  base: path.join(root, 'src'), onDependency: recordBrowserSource,
+})
 const scanner = new Scanner({ sources: [
   { base: root, pattern: 'src/**/*.{ts,tsx}', negated: false },
   { base: root, pattern: 'pages/**/*.html', negated: false },
-  ...sharedUi.filter((file) => file.endsWith('.tsx') || file.endsWith('.ts')).map((file) => ({ base: path.resolve(root, '../web/src'), pattern: file, negated: false })),
 ] })
 const candidates = new Set(scanner.scan())
-const sharedSources = await Promise.all(sharedUi.filter((file) => /\.(ts|tsx)$/.test(file)).map(async (file) => ({ content: await readFile(path.resolve(root, '../web/src', file), 'utf8'), extension: path.extname(file).slice(1) })))
+const sharedSources = await Promise.all([...browserSources].filter((file) => /\.(ts|tsx)$/.test(file)).map(async (file) => ({
+  content: await readFile(path.join(webSource, file), 'utf8'), extension: path.extname(file).slice(1),
+})))
 for (const candidate of scanner.scanFiles(sharedSources)) candidates.add(candidate)
 const css = compiler.build([...candidates])
 const icon = await readFile(path.join(root, '../web/public/favicon.svg'))
@@ -33,17 +61,9 @@ for (const browser of ['chrome', 'firefox']) {
   await rm(out, { recursive: true, force: true })
   await mkdir(path.join(out, 'icons'), { recursive: true })
   await build({
-    absWorkingDir: root,
-    entryPoints: ['background', 'content', 'popup'].map((name) => `src/${name}.ts`).concat('src/upload.tsx'),
-    outdir: out, bundle: true, format: 'iife', target: browser === 'chrome' ? 'chrome120' : 'firefox140',
-    nodePaths: [path.join(root, 'node_modules')],
-    minify: true, legalComments: 'none', jsx: 'automatic',
-    alias: { '@/hooks/useTranslation': path.join(root, 'src/useTranslation.ts'), '@': path.resolve(root, '../web/src') },
-    define: { 'process.env.NODE_ENV': '"production"' },
-    plugins: [{ name: 'styles', setup(plugin) {
-      plugin.onResolve({ filter: /^virtual:styles$/ }, () => ({ path: 'styles', namespace: 'inline-css' }))
-      plugin.onLoad({ filter: /.*/, namespace: 'inline-css' }, () => ({ contents: `export default ${JSON.stringify(css)}`, loader: 'js' }))
-    } }],
+    ...buildOptions,
+    outdir: out, target: browser === 'chrome' ? 'chrome120' : 'firefox140',
+    plugins: [inlineStyles(css)],
   })
   for (const file of await readdir(path.join(root, 'pages'))) await copyFile(path.join(root, 'pages', file), path.join(out, file))
   await copyFile(path.join(root, '../../LICENSE'), path.join(out, 'LICENSE'))
@@ -103,7 +123,7 @@ if (process.argv.includes('--pack')) {
   }
   await addSource(root, 'apps/extension')
   await addSource(path.join(workspace, 'packages/shared/src'), 'packages/shared/src')
-  for (const file of sharedUi) sourceZip.file(`apps/web/src/${file}`, await readFile(path.join(workspace, 'apps/web/src', file)))
+  for (const file of [...browserSources].sort()) sourceZip.file(`apps/web/src/${file}`, await readFile(path.join(workspace, 'apps/web/src', file)))
   sourceZip.file('apps/web/public/fonts/InterVariable.woff2', await readFile(path.join(workspace, 'apps/web/public/fonts/InterVariable.woff2')))
   for (const file of ['LICENSE', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.base.json', 'packages/shared/package.json', 'packages/shared/tsconfig.json', 'apps/web/public/favicon.svg']) {
     sourceZip.file(file, await readFile(path.join(workspace, file)))

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
+import { BACKGROUND_OPTIONS, BRAND_OPTIONS, SHARE_CARD_LABELS, SHARE_CARD_TEMPLATES } from '@bookdock/shared/share-card'
+
 import en from '../i18n/locales/en.json'
 import zhCN from '../i18n/locales/zh-CN.json'
 
@@ -37,6 +39,14 @@ describe('i18n locale parity', () => {
     const missingInChinese = missingKeys(zh, english)
     expect(missingInEnglish).toEqual([])
     expect(missingInChinese).toEqual([])
+  })
+
+  it('provides labels for every share card option in both clients', () => {
+    for (const labels of Object.values(SHARE_CARD_LABELS)) {
+      expect(Object.keys(labels.template).sort()).toEqual([...SHARE_CARD_TEMPLATES].sort())
+      expect(Object.keys(labels.bg).sort()).toEqual(BACKGROUND_OPTIONS.map(({ id }) => id).sort())
+      expect(Object.keys(labels.brand).sort()).toEqual([...BRAND_OPTIONS].sort())
+    }
   })
 
   it('keeps interpolated placeholders identical across each plural family', () => {

@@ -83,8 +83,6 @@ final class DeviceWeReadImport {
     private static let wereadOrigin = "https://weread.qq.com"
     private static let gatewayEndpoint = URL(string: "https://i.weread.qq.com/api/agent/gateway")!
     private static let webUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
-    private static let colorMap: [Int: String] = [1: "red", 2: "purple", 3: "blue", 4: "green", 5: "yellow"]
-    private static let maxDaySeconds = 86_400
     private static let maxPages = 400
 
     private let session: URLSession
@@ -388,6 +386,25 @@ final class DeviceWeReadImport {
         return mounted
     }
 
+    private struct ImportedHighlight: Decodable {
+        let markText: String
+        let chapterUid: Int?
+        let chapterIdx: Int?
+        let chapterName: String?
+        let createTime: Int?
+        let color: String?
+    }
+
+    private struct ImportedReview: Decodable {
+        let content: String
+        let abstract: String?
+        let chapterUid: Int?
+        let chapterIdx: Int?
+        let chapterName: String?
+        let createTime: Int?
+        let isThought: Bool
+    }
+
     private func fetchEntry(
         _ item: ArchiveImportBook, identity: ImportIdentity, scope: ArchiveScope, hasNotebook: Bool, requester: Requester
     ) async throws -> DeviceHistoryImport.Entry? {
@@ -410,14 +427,13 @@ final class DeviceWeReadImport {
             if updated == nil && (item.notes > 0 || bmPayload["updated"] != nil) { throw DeviceWeReadError.invalidResponse }
             if let updated {
                 for row in updated {
-                    guard let text = Self.stringValue(row["markText"]), !text.isEmpty else { continue }
-                    let bmID = Self.stringValue(row["bookmarkId"]) ?? ReadingContent.hash([bookID, text])
-                    let chUid = Self.intValue(row["chapterUid"])
-                    let chapter = chUid.flatMap { chapterTitles[$0] } ?? Self.stringValue(row["chapterName"])
-                    let createdAt = Self.intValue(row["createTime"]).map { $0 * 1000 }
-                    let colorCode = Self.intValue(row["colorStyle"]) ?? 0
-                    let color = Self.colorMap[colorCode] ?? "yellow"
-                    let chIdx = Self.intValue(row["chapterIdx"])
+                    let highlight: ImportedHighlight = try NativeDomain.shared.call("normalizeWereadHighlight", [row])
+                    guard !highlight.markText.isEmpty else { continue }
+                    let text = highlight.markText
+                    let identityText = Self.stringValue(row["markText"]) ?? text
+                    let bmID = Self.stringValue(row["bookmarkId"]) ?? ReadingContent.hash([bookID, identityText])
+                    let chapter = highlight.chapterUid.flatMap { chapterTitles[$0] } ?? highlight.chapterName
+                    let createdAt = highlight.createTime.map { $0 * 1000 }
                     marks.append(ReaderMark(
                         id: "\(entryID):hl:\(bmID)",
                         type: .highlight,
@@ -427,7 +443,7 @@ final class DeviceWeReadImport {
                         note: nil,
                         chapter: chapter,
                         style: "highlight",
-                        color: color,
+                        color: highlight.color ?? "yellow",
                         revisionId: nil,
                         locationAvailable: false,
                         createdAt: createdAt,
@@ -436,7 +452,7 @@ final class DeviceWeReadImport {
                         images: nil,
                         contextText: nil,
                         chapterHref: nil,
-                        importChapterIndex: chIdx
+                        importChapterIndex: highlight.chapterIdx
                     ))
                 }
             }
@@ -449,18 +465,16 @@ final class DeviceWeReadImport {
                 guard let reviews = page["reviews"] as? [[String: Any]] else { throw DeviceWeReadError.invalidResponse }
                 for wrapper in reviews {
                     let row = (wrapper["review"] as? [String: Any]) ?? wrapper
-                    let content = Self.stringValue(row["content"]) ?? ""
-                    let abstract = Self.stringValue(row["abstract"]) ?? ""
-                    let chapterUID = Self.intValue(row["chapterUid"])
-                    let chapterIndex = Self.intValue(row["chapterIdx"])
-                    let chapterName = Self.stringValue(row["chapterName"]) ?? Self.stringValue(row["chapterTitle"])
-                    guard !abstract.isEmpty || Self.stringValue(row["range"]) != nil
-                          || chapterUID != nil || chapterIndex != nil || chapterName != nil else { continue }
-                    let displayText = abstract.isEmpty ? content : abstract
+                    let review: ImportedReview = try NativeDomain.shared.call("normalizeWereadReview", [row])
+                    guard review.isThought else { continue }
+                    let content = review.content
+                    let displayText = review.abstract ?? content
                     guard !displayText.isEmpty else { continue }
-                    let revID = Self.stringValue(row["reviewId"]) ?? ReadingContent.hash([bookID, displayText, content])
-                    let chapter = chapterName ?? chapterUID.flatMap { chapterTitles[$0] }
-                    let createdAt = Self.intValue(row["createTime"]).map { $0 * 1000 }
+                    let identityContent = Self.stringValue(row["content"]) ?? ""
+                    let identityText = Self.stringValue(row["abstract"]) ?? identityContent
+                    let revID = Self.stringValue(row["reviewId"]) ?? ReadingContent.hash([bookID, identityText, identityContent])
+                    let chapter = review.chapterName ?? review.chapterUid.flatMap { chapterTitles[$0] }
+                    let createdAt = review.createTime.map { $0 * 1000 }
                     marks.append(ReaderMark(
                         id: "\(entryID):thought:\(revID)",
                         type: .note,
@@ -479,7 +493,7 @@ final class DeviceWeReadImport {
                         images: nil,
                         contextText: nil,
                         chapterHref: nil,
-                        importChapterIndex: chapterIndex
+                        importChapterIndex: review.chapterIdx
                     ))
                 }
                 if Self.intValue(page["hasMore"]) != 1 {
@@ -625,7 +639,8 @@ final class DeviceWeReadImport {
     private func fetchWebReadInfo(bookID: String, identity: ImportIdentity) async throws -> Int {
         try ensureCurrent(identity)
         guard var credential = DeviceWeReadCredentials.load() else { throw DeviceWeReadError.authExpired }
-        var components = URLComponents(string: "https://weread.qq.com/web/book/readinfo")!
+        let endpoint: String = try NativeDomain.shared.call("wereadReadInfoEndpoint")
+        guard var components = URLComponents(string: endpoint) else { throw DeviceWeReadError.invalidResponse }
         components.queryItems = [
             URLQueryItem(name: "bookId", value: bookID),
             URLQueryItem(name: "readingDetail", value: "1"),
@@ -647,18 +662,7 @@ final class DeviceWeReadImport {
         if code == -2012 || code == -2010 { throw DeviceWeReadError.authExpired }
         if code != 0 { throw DeviceWeReadError.apiError(code) }
 
-        var totalSeconds = Self.intValue(json["readingTime"]) ?? 0
-        if totalSeconds <= 0, let detail = json["readDetail"] as? [String: Any],
-           let rawDays = detail["data"] as? [[String: Any]] {
-            var sum = 0
-            for day in rawDays {
-                if let sec = Self.intValue(day["readTime"]), sec > 0, sec <= Self.maxDaySeconds {
-                    sum += sec
-                }
-            }
-            totalSeconds = sum
-        }
-        return max(0, totalSeconds)
+        return try NativeDomain.shared.call("wereadUndatedTotal", [json])
     }
 
     private func loginPost(path: String, body: [String: Any], jar: inout [String: String]) async throws -> [String: Any] {

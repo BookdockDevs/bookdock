@@ -2125,7 +2125,8 @@ private struct ImportBookCoverThumbnail: View {
                 } else {
                     return
                 }
-                guard !Task.isCancelled, let decoded = UIImage(data: data) else { return }
+                let decoded = await DiskImageCache.decodeThumbnailAsync(data: data, maxPixelSize: 360)
+                guard !Task.isCancelled, let decoded else { return }
                 ImportCoverMemoryCache.shared.set(decoded, for: raw)
                 image = decoded
             } catch {

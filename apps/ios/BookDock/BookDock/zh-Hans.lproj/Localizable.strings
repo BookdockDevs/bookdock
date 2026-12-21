@@ -1600,3 +1600,13 @@
 "无法访问本机书库数据库。请稍后重试。" = "无法访问本机书库数据库。请稍后重试。";
 "本机书库由较新版本创建，请更新 BookDock。" = "本机书库由较新版本创建，请更新 BookDock。";
 "无法保存导入书籍，请重新导入。" = "无法保存导入书籍，请重新导入。";
+"导出诊断日志" = "导出诊断日志";
+"导出诊断日志失败" = "导出诊断日志失败";
+"errors.notFound" = "请求的数据不存在";
+"errors.bookNotFound" = "找不到这本书";
+"errors.bookFileMissing" = "书籍文件不存在";
+"errors.forbidden" = "没有权限执行此操作";
+"errors.unauthorized" = "登录状态已失效，请重新登录";
+"errors.uploadTooLarge" = "文件超过大小限制";
+"errors.unsupportedFormat" = "不支持的文件格式";
+"readingImport.webAuthExpired" = "微信读书网页登录已过期，请重新连接";

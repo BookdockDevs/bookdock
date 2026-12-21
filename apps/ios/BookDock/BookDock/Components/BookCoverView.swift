@@ -37,6 +37,13 @@ final class DiskImageCache: @unchecked Sendable {
         return UIImage(data: data)?.preparingForDisplay()
     }
 
+    nonisolated static func decodeThumbnailAsync(data: Data, maxPixelSize: CGFloat = 540) async -> UIImage? {
+        guard !data.isEmpty else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            Self.decodeThumbnail(data: data, maxPixelSize: maxPixelSize)
+        }.value
+    }
+
     private func fileURL(for key: String) -> URL {
         let digest = SHA256.hash(data: Data(key.utf8))
         let hex = digest.map { String(format: "%02x", $0) }.joined()

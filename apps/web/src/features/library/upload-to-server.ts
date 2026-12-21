@@ -1,5 +1,8 @@
 import {
   clientPresetBindingSchema,
+  LOCAL_IMPORT_MAX_IMAGES,
+  LOCAL_IMPORT_MAX_PAYLOAD_BYTES,
+  localBookImportPayloadSchema,
   readerBookSettingsSchema,
   resolveClientPresetBinding,
   type Book,
@@ -173,6 +176,14 @@ export async function uploadLocalBookToServer(
     replacementOverrides: snapshot.replacementOverrides,
   }
 
+  const payloadJson = JSON.stringify(payload)
+  if (new Blob([payloadJson]).size > LOCAL_IMPORT_MAX_PAYLOAD_BYTES || snapshot.noteImages.size > LOCAL_IMPORT_MAX_IMAGES) {
+    throw new ApiError('UPLOAD_TOO_LARGE', 'Local book transfer exceeds the upload limit')
+  }
+  if (!localBookImportPayloadSchema.safeParse(payload).success) {
+    throw new ApiError('VALIDATION_ERROR', 'Local book transfer is invalid')
+  }
+
   const formData = new FormData()
   const rawName = payload.book.fileName ?? `${snapshot.book.title}.${snapshot.book.format}`
   const safeFileName = rawName.toLowerCase().endsWith(`.${snapshot.book.format}`)
@@ -186,7 +197,7 @@ export async function uploadLocalBookToServer(
   for (const [imageId, blob] of snapshot.noteImages) {
     formData.append(`image_${imageId}`, new File([blob], `${imageId}.webp`, { type: blob.type || 'image/webp' }))
   }
-  formData.append('payload', JSON.stringify(payload))
+  formData.append('payload', payloadJson)
 
   const res = await apiUpload<{ data: { book: Book; requestId: string } }>(
     '/books/import-from-local',

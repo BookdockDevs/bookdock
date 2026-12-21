@@ -35,6 +35,12 @@ final class BookTransfer {
     init(directory: URL) { self.directory = directory }
 
     func migrate(_ id: UUID, server: BookDockServer, removeDeviceCopy: Bool = true) async throws -> Result {
+        try await BackgroundTaskGuard.run(name: "BookDock.BookTransfer") {
+            try await performMigrate(id, server: server, removeDeviceCopy: removeDeviceCopy)
+        }
+    }
+
+    private func performMigrate(_ id: UUID, server: BookDockServer, removeDeviceCopy: Bool) async throws -> Result {
         guard let account = server.account else { throw ServerError.status(401) }
         guard active.insert(id).inserted else { throw ReaderServiceError.busy }
         defer { active.remove(id) }
@@ -72,7 +78,7 @@ final class BookTransfer {
         if previous == nil && records.automaticDraft != nil { throw TransferError.automaticReadingPending }
         let payload = try transferPayload(book, records: records, requestID: requestID, account: account)
         let ideaImages = records.marks.filter { $0.type == .note }.map { $0.images ?? [] }
-        guard ideaImages.allSatisfy({ $0.count <= 9 }), ideaImages.reduce(0, { $0 + $1.count }) <= 500 else {
+        guard ideaImages.allSatisfy({ $0.count <= NativeDomain.limits.transferImagesPerNote }), ideaImages.reduce(0, { $0 + $1.count }) <= NativeDomain.limits.transferImages else {
             throw TransferError.tooManyIdeaImages
         }
         let fileHash = try await Task.detached { try Self.fileHash(source) }.value

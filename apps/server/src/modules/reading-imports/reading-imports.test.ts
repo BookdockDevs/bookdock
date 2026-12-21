@@ -384,6 +384,19 @@ describe('reading imports', () => {
     expect(settled.notes.updated).toBe(0)
   })
 
+  it('keeps one Legado duration per source device and title within a backup', async () => {
+    const proposal = await parseLegadoBackup(await legadoBackup({
+      'bookshelf.json': [{ name: 'Book', author: 'Author' }],
+      'readRecord.json': [
+        { bookName: 'Book', deviceId: 'phone', readTime: 3000 },
+        { bookName: 'Book', deviceId: 'phone', readTime: 1000 },
+        { bookName: 'Book', deviceId: 'tablet', readTime: 2000 },
+      ],
+    }))
+    expect(proposal.durationFacts.map(({ sourceBookId, date, seconds }) => ({ sourceBookId, date, seconds })))
+      .toEqual([{ sourceBookId: 'Book::Author', date: null, seconds: 3 }, { sourceBookId: 'Book::Author', date: null, seconds: 2 }])
+  })
+
   it('reports ambiguous legado durations instead of guessing', async () => {
     const proposal = await parseLegadoBackup(await legadoBackup({
       'bookshelf.json': [{ name: '同名书', author: '甲' }, { name: '同名书', author: '乙' }],

@@ -1,5 +1,6 @@
 import Foundation
 import JavaScriptCore
+import OSLog
 import Security
 
 enum DeviceMetadataError: LocalizedError {
@@ -364,9 +365,7 @@ final class DeviceMetadataLookup {
         if message.hasPrefix("Invalid ") || message.contains("could not be read") || message.hasPrefix("Metadata source returned") {
             return .invalidResponse
         }
-        #if DEBUG
-        print("[DeviceMetadataLookup] \(message)")
-        #endif
+        BookDockLog.metadata.error("Metadata lookup failed with an unrecognized source error")
         return .source(bookDockText("元数据源请求失败，请稍后重试。"))
     }
 

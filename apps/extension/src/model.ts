@@ -1,5 +1,7 @@
 import type { ExternalUploadRes } from '@bookdock/shared'
 
+import { formatBytes, supportedFile, uploadFileIssue } from '@bookdock/shared/upload-file'
+
 import { t } from './i18n'
 
 export const CHUNK_BYTES = 256 * 1024
@@ -80,9 +82,7 @@ export function normalizeInstanceUrl(value: string): string {
   return url.origin
 }
 
-export function supportedFile(name: string): boolean {
-  return /\.(epub|txt)$/i.test(name)
-}
+export { formatBytes, supportedFile }
 
 /**
  * Whether a failed job can honestly be retried.
@@ -104,22 +104,9 @@ export function canRetry(job: UploadJob, connectionId?: string): boolean {
 }
 
 export function validateFile(name: string, size: number, maxBytes: number): void {
-  if (!supportedFile(name)) throw new Error(t('error.fileUnsupported'))
-  if (!name || name.length > 1024 || !Number.isSafeInteger(size) || size <= 0) throw new Error(t('error.fileUnsupported'))
-  if (size > maxBytes) throw new Error(t('error.fileTooLarge', { size: formatBytes(maxBytes) }))
-}
-
-/** Same output as the Web's `formatBytes`: one decimal, trailing `.0` trimmed (`100 MB`, not `100.0 MB`). */
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  const units = ['KB', 'MB', 'GB']
-  let value = bytes / 1024
-  let unit = 0
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024
-    unit += 1
-  }
-  return `${parseFloat(value.toFixed(1))} ${units[unit]}`
+  const issue = uploadFileIssue(name, size, maxBytes)
+  if (issue === 'unsupported') throw new Error(t('error.fileUnsupported'))
+  if (issue === 'too-large') throw new Error(t('error.fileTooLarge', { size: formatBytes(maxBytes) }))
 }
 
 export function readerUrl(connection: Pick<Connection, 'baseUrl' | 'userId'>, result: Pick<UploadResult, 'bookVersionId'>): string {

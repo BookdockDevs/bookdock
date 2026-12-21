@@ -2,114 +2,80 @@ import CoreText
 import SwiftUI
 import UIKit
 
+private struct ShareCardSpecification: Decodable {
+    struct Background: Decodable {
+        struct Colors: Decodable {
+            let bg: String
+            let text: String
+            let sub: String
+            let accent: String
+            let watermark: String
+        }
+
+        let id: ShareCardBackground
+        let colors: Colors
+        let dark: Bool?
+    }
+
+    struct Defaults: Decodable {
+        let template: ShareCardTemplate
+        let background: ShareCardBackground
+        let brand: ShareCardBrand
+    }
+
+    struct Labels: Decodable {
+        let template: [String: String]
+        let bg: [String: String]
+        let brand: [String: String]
+    }
+
+    let labels: [String: Labels]
+    let templates: [ShareCardTemplate]
+    let backgrounds: [Background]
+    let brands: [ShareCardBrand]
+    let defaults: Defaults
+
+    static let shared: Self = NativeDomain.shared.required("shareSpecification")
+
+    var localized: Labels {
+        let language = UserDefaults.standard.string(forKey: "bookdock.app.language") ?? Locale.preferredLanguages.first ?? "zh"
+        return labels[language.hasPrefix("zh") ? "zh-CN" : "en"]!
+    }
+}
+
+private func shareDay(_ date: Date) -> [String: Int] {
+    let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day, .weekday], from: date)
+    return ["year": parts.year!, "month": parts.month!, "day": parts.day!, "weekday": parts.weekday! - 1]
+}
+
 enum ShareCardTemplate: String, CaseIterable, Identifiable, Codable {
     case classic, calendar, ink, letter, brocade
+    static var allCases: [Self] { ShareCardSpecification.shared.templates }
     var id: String { rawValue }
 
-    var label: String {
-        switch self {
-        case .classic: return bookDockText("经典")
-        case .calendar: return bookDockText("日历")
-        case .ink: return bookDockText("水墨")
-        case .letter: return bookDockText("信笺")
-        case .brocade: return bookDockText("锦缎")
-        }
-    }
+    var label: String { ShareCardSpecification.shared.localized.template[rawValue] ?? rawValue }
 }
 
 enum ShareCardBackground: String, CaseIterable, Identifiable, Codable {
     case white, cream, pink, green, blue, black, navy, slate
+    static var allCases: [Self] { ShareCardSpecification.shared.backgrounds.map(\.id) }
     var id: String { rawValue }
 
-    var label: String {
-        switch self {
-        case .white: return bookDockText("纯白")
-        case .cream: return bookDockText("米白")
-        case .pink: return bookDockText("浅粉")
-        case .green: return bookDockText("淡绿")
-        case .blue: return bookDockText("浅蓝")
-        case .black: return bookDockText("墨黑")
-        case .navy: return bookDockText("深蓝")
-        case .slate: return bookDockText("石青")
-        }
+    var label: String { ShareCardSpecification.shared.localized.bg[rawValue] ?? rawValue }
+
+    private var specification: ShareCardSpecification.Background {
+        ShareCardSpecification.shared.backgrounds.first { $0.id == self }!
     }
 
-    var isDark: Bool {
-        switch self {
-        case .black, .navy, .slate:
-            return true
-        case .white, .cream, .pink, .green, .blue:
-            return false
-        }
-    }
+    var isDark: Bool { specification.dark == true }
 
     var palette: ShareCardPalette {
-        switch self {
-        case .white:
-            return ShareCardPalette(
-                bg: Color(hex: 0xFFFFFF),
-                text: Color(hex: 0x1C1917),
-                sub: Color(hex: 0x57534E),
-                accent: Color(hex: 0x44403C),
-                watermark: Color(hex: 0x8C857E)
-            )
-        case .cream:
-            return ShareCardPalette(
-                bg: Color(hex: 0xF9F6F0),
-                text: Color(hex: 0x1C1917),
-                sub: Color(hex: 0x57534E),
-                accent: Color(hex: 0x44403C),
-                watermark: Color(hex: 0x8C857E)
-            )
-        case .pink:
-            return ShareCardPalette(
-                bg: Color(hex: 0xFBF3EF),
-                text: Color(hex: 0x1C1917),
-                sub: Color(hex: 0x57534E),
-                accent: Color(hex: 0x44403C),
-                watermark: Color(hex: 0x8C857E)
-            )
-        case .green:
-            return ShareCardPalette(
-                bg: Color(hex: 0xF1F6EF),
-                text: Color(hex: 0x1C1917),
-                sub: Color(hex: 0x57534E),
-                accent: Color(hex: 0x44403C),
-                watermark: Color(hex: 0x8C857E)
-            )
-        case .blue:
-            return ShareCardPalette(
-                bg: Color(hex: 0xEEF4FA),
-                text: Color(hex: 0x1C1917),
-                sub: Color(hex: 0x57534E),
-                accent: Color(hex: 0x44403C),
-                watermark: Color(hex: 0x8C857E)
-            )
-        case .black:
-            return ShareCardPalette(
-                bg: Color(hex: 0x1C1917),
-                text: Color(hex: 0xF5F5F4),
-                sub: Color(hex: 0xD6D3D1),
-                accent: Color(hex: 0xE7E5E4),
-                watermark: Color(hex: 0x8C857E)
-            )
-        case .navy:
-            return ShareCardPalette(
-                bg: Color(hex: 0x1F2A52),
-                text: Color(hex: 0xF5F5F4),
-                sub: Color(hex: 0xD6D3D1),
-                accent: Color(hex: 0xE7E5E4),
-                watermark: Color(hex: 0x8C857E)
-            )
-        case .slate:
-            return ShareCardPalette(
-                bg: Color(hex: 0x586C8A),
-                text: Color(hex: 0xF8FAFC),
-                sub: Color(hex: 0xE2E8F0),
-                accent: Color(hex: 0xE2E8F0),
-                watermark: Color(hex: 0xAEBDD4)
-            )
+        let colors = specification.colors
+        func color(_ hex: String) -> Color {
+            Color(hex: UInt32(hex.dropFirst(), radix: 16)!)
         }
+        return ShareCardPalette(bg: color(colors.bg), text: color(colors.text), sub: color(colors.sub),
+                                accent: color(colors.accent), watermark: color(colors.watermark))
     }
 }
 
@@ -205,15 +171,10 @@ enum ShareCardFontResolver {
 
 enum ShareCardBrand: String, CaseIterable, Identifiable, Codable {
     case en, zh, off
+    static var allCases: [Self] { ShareCardSpecification.shared.brands }
     var id: String { rawValue }
 
-    var label: String {
-        switch self {
-        case .en: return "Bookdock"
-        case .zh: return "书坞"
-        case .off: return bookDockText("隐藏水印")
-        }
-    }
+    var label: String { ShareCardSpecification.shared.localized.brand[rawValue] ?? rawValue }
 
     var shortLabel: String {
         switch self {
@@ -252,32 +213,32 @@ struct ShareAuthorIdentity {
 }
 
 struct ShareCardPrefs: Codable, Equatable {
-    var template: ShareCardTemplate = .classic
-    var background: ShareCardBackground = .cream
+    var template: ShareCardTemplate
+    var background: ShareCardBackground
     var fontId: String = "sans-serif"
-    var brand: ShareCardBrand = .en
+    var brand: ShareCardBrand
 
     private enum CodingKeys: String, CodingKey {
         case template, background, fontId, brand
     }
 
     init(
-        template: ShareCardTemplate = .classic,
-        background: ShareCardBackground = .cream,
+        template: ShareCardTemplate? = nil,
+        background: ShareCardBackground? = nil,
         fontId: String = "sans-serif",
-        brand: ShareCardBrand = .en
+        brand: ShareCardBrand? = nil
     ) {
-        self.template = template
-        self.background = background
+        self.template = template ?? ShareCardSpecification.shared.defaults.template
+        self.background = background ?? ShareCardSpecification.shared.defaults.background
         self.fontId = fontId
-        self.brand = brand
+        self.brand = brand ?? ShareCardSpecification.shared.defaults.brand
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        template = try container.decodeIfPresent(ShareCardTemplate.self, forKey: .template) ?? .classic
-        background = try container.decodeIfPresent(ShareCardBackground.self, forKey: .background) ?? .cream
-        brand = try container.decodeIfPresent(ShareCardBrand.self, forKey: .brand) ?? .en
+        template = try container.decodeIfPresent(ShareCardTemplate.self, forKey: .template) ?? ShareCardSpecification.shared.defaults.template
+        background = try container.decodeIfPresent(ShareCardBackground.self, forKey: .background) ?? ShareCardSpecification.shared.defaults.background
+        brand = try container.decodeIfPresent(ShareCardBrand.self, forKey: .brand) ?? ShareCardSpecification.shared.defaults.brand
         if let decodedFontId = try container.decodeIfPresent(String.self, forKey: .fontId), !decodedFontId.isEmpty {
             fontId = ReaderFontOption.resolvedID(decodedFontId)
         } else {
@@ -385,14 +346,7 @@ struct ReaderShareSource {
     }
 
     func exportFileName(date: Date = Date()) -> String {
-        let forbidden = CharacterSet(charactersIn: "\\/:*?\"<>|")
-        let safe = title.components(separatedBy: forbidden).joined().trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = safe.isEmpty ? "book" : safe
-        let comps = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: date)
-        let y = comps.year ?? 2026
-        let m = String(format: "%02d", comps.month ?? 1)
-        let d = String(format: "%02d", comps.day ?? 1)
-        return "书摘-\(base)-\(y)\(m)\(d).png"
+        NativeDomain.shared.required("shareFileNameForDay", [title, shareDay(date)])
     }
 }
 
@@ -462,9 +416,19 @@ struct ShareCardCanvas: View {
 }
 
 private struct ShareCardRenderModel {
-    static let excerptMaxChars = 600
-    static let noteMaxChars = 600
-    static let quoteMaxChars = 200
+    private struct Copy: Decodable {
+        let paragraphs: [String]
+        let quote: String?
+        let length: Int
+    }
+
+    private struct DateCopy: Decodable {
+        let day: String
+        let monthYear: String
+        let weekday: String
+        let numeric: String
+        let chinese: String
+    }
 
     let source: ReaderShareSource
     let prefs: ShareCardPrefs
@@ -498,13 +462,12 @@ private struct ShareCardRenderModel {
         self.isIdea = idea
 
         let rawBody = idea ? trimmedNote : trimmedExcerpt
-        let truncatedBody = Self.truncate(rawBody, max: idea ? Self.noteMaxChars : Self.excerptMaxChars)
-        let paragraphs = Self.splitParagraphs(truncatedBody)
-        self.bodyParagraphs = paragraphs.isEmpty ? [truncatedBody] : paragraphs
-        self.quoteText = (idea && !trimmedExcerpt.isEmpty) ? Self.truncate(trimmedExcerpt, max: Self.quoteMaxChars) : nil
+        let copy: Copy = NativeDomain.shared.required("shareCopy", [rawBody, trimmedExcerpt, idea])
+        self.bodyParagraphs = copy.paragraphs
+        self.quoteText = copy.quote
 
         // Align typography tiers with Web (500px → 440pt scale factor ~0.88)
-        let count = rawBody.count
+        let count = copy.length
         let baseSize: CGFloat
         let lineHeightFactor: CGFloat
         let trackingRatio: CGFloat
@@ -541,8 +504,9 @@ private struct ShareCardRenderModel {
 
         if let createdAt = source.createdAt, createdAt > 0 {
             let date = Date(timeIntervalSince1970: TimeInterval(createdAt) / 1000)
-            self.writtenAtText = Self.formatShareDate(date)
-            self.writtenAtCnText = Self.formatChineseDate(date)
+            let copy: DateCopy = NativeDomain.shared.required("shareDate", [shareDay(date)])
+            self.writtenAtText = String(format: bookDockText("写于 %@"), copy.numeric)
+            self.writtenAtCnText = String(format: bookDockText("写于 %@"), copy.chinese)
         } else {
             self.writtenAtText = nil
             self.writtenAtCnText = nil
@@ -556,62 +520,9 @@ private struct ShareCardRenderModel {
         return .system(size: size, weight: weight)
     }
 
-    private static func truncate(_ text: String, max: Int) -> String {
-        let chars = Array(text)
-        guard chars.count > max else { return text }
-        return String(chars.prefix(max)) + "……"
-    }
-
-    private static func splitParagraphs(_ text: String) -> [String] {
-        text
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-    }
-
-    /// `写于 2026/5/30` — unpadded, aligned with Web `formatShareDate`.
-    private static func formatShareDate(_ date: Date) -> String {
-        let comps = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: date)
-        guard let y = comps.year, let m = comps.month, let d = comps.day else { return "" }
-        return String(format: bookDockText("写于 %@"), "\(y)/\(m)/\(d)")
-    }
-
-    /// `写于 二〇二六年五月三十日` — aligned with Web `formatChineseDate`.
-    private static func formatChineseDate(_ date: Date) -> String {
-        let comps = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: date)
-        guard let y = comps.year, let m = comps.month, let d = comps.day else { return "" }
-        let digits = ["〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"]
-        let yearCn = String(y).compactMap { ch -> String? in
-            guard let n = Int(String(ch)), n >= 0, n <= 9 else { return nil }
-            return digits[n]
-        }.joined()
-        return String(format: bookDockText("写于 %@年%@月%@日"), yearCn, chineseNumber(m), chineseNumber(d))
-    }
-
-    private static func chineseNumber(_ n: Int) -> String {
-        let units = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九"]
-        if n <= 10 { return n == 10 ? "十" : units[max(0, n)] }
-        if n < 20 { return "十" + units[n % 10] }
-        let tens = n / 10
-        let ones = n % 10
-        return units[tens] + "十" + (ones > 0 ? units[ones] : "")
-    }
-
-    private static let englishMonths = [
-        "JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE",
-        "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER",
-    ]
-    private static let chineseWeekdays = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"]
-
     static func calendarDateParts(date: Date = Date()) -> (day: String, monthYear: String, weekday: String) {
-        let comps = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day, .weekday], from: date)
-        let day = String(comps.day ?? 1)
-        let monthIndex = max(0, min(11, (comps.month ?? 1) - 1))
-        let year = comps.year ?? 2026
-        let weekdayIndex = max(0, min(6, (comps.weekday ?? 1) - 1))
-        return (day, "\(englishMonths[monthIndex]) \(year)", chineseWeekdays[weekdayIndex])
+        let copy: DateCopy = NativeDomain.shared.required("shareDate", [shareDay(date)])
+        return (copy.day, copy.monthYear, copy.weekday)
     }
 }
 

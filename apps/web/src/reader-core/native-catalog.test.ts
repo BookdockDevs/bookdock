@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { emptyClientOrganization } from '../../../../packages/shared/src/client-reading'
 
-import { collectThemeFontRefs, matchingIDs, normalizeThemeLibrary, remapThemeCss, project, reorderDeviceDirectory, ruleGroupCount, themeCssIssues, themeHighlightIssue, updateDeviceValue } from './native-catalog'
+import { collectThemeFontRefs, matchingIDs, normalizeThemeLibrary, remapThemeCss, project, reorderDeviceDirectory, ruleGroupCount, sortBookIDs, themeCssIssues, themeHighlightIssue, updateDeviceValue } from './native-catalog'
 
 describe('native theme drafts', () => {
   it('retains the first 32 CSS images across a library round trip', () => {
@@ -45,6 +45,13 @@ describe('native theme drafts', () => {
 })
 
 describe('native catalog membership', () => {
+  it('matches books without shelves and uses pinyin with a stable empty-last sort', () => {
+    expect(matchingIDs([{ id: 'outside', membership: {} }, { id: 'inside', membership: { shelfId: 's1' } }],
+      { shelfId: 'none' })).toEqual(['outside'])
+    expect(sortBookIDs([{ id: 'z', text: '张' }, { id: 'w', text: '王' }, { id: 'empty' }], 'asc'))
+      .toEqual(['w', 'z', 'empty'])
+  })
+
   it('combines shared-library category and tag filters using canonical paths', () => {
     const rows = [
       { id: 'tagged-child', membership: { categoryPath: ['Fiction', 'Adventure'], tags: ['Favorites'] } },

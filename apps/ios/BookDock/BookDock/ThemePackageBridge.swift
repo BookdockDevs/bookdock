@@ -30,7 +30,7 @@ final class ThemePackageBridge: NSObject, WKURLSchemeHandler, WKScriptMessageHan
         let stage = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: stage) }
         _ = try await ThemePackageBridge(directory: stage, input: file, legado: true).run()
-        return try DeviceHistoryImport.preview(directory: stage)
+        return try await DeviceHistoryImport.preview(directory: stage)
     }
 
     static func importPackage(_ file: URL) async throws {
@@ -176,7 +176,7 @@ final class ThemePackageBridge: NSObject, WKURLSchemeHandler, WKScriptMessageHan
                     throw PublicationError.invalid
                 }
                 let limit: Int
-                if legado && ["bookshelf.json", "bookmark.json", "readRecord.json"].contains(name) { limit = 64 * 1024 * 1024 }
+                if legado && ["bookshelf.json", "bookmark.json", "readRecord.json"].contains(name) { limit = NativeDomain.limits.legadoEntryBytes }
                 else if !legado && name.range(of: #"^hash-[0-9]{1,6}$"#, options: .regularExpression) != nil { limit = 20 * 1024 * 1024 }
                 else if input == nil && name == "package.zip" { limit = 256 * 1024 * 1024 }
                 else if !legado && input != nil && name.range(of: #"^device-[a-f0-9]{64}$"#, options: .regularExpression) != nil {

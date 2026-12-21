@@ -12,9 +12,7 @@ function union(intervals: Array<[number, number]>): Array<[number, number]> {
 const length = (intervals: Array<[number, number]>) => union(intervals).reduce((sum, [start, end]) => sum + end - start, 0)
 const wordState = (known: boolean, unknown: boolean): ReadingWordState => unknown ? known ? 'partial' : 'unknown' : 'known'
 
-export function projectLocalReadingBook(snapshot: ClientReadingBookSnapshot, input: ReadingRange = {}) {
-  const range = readingRangeSchema.parse(input)
-  const inRange = (date: string) => (!range.from || date >= range.from) && (!range.to || date <= range.to)
+export function localReadingContributions(snapshot: ClientReadingBookSnapshot) {
   const revision = snapshot.book.content?.contentId
   const epubWordCounts = new Map(snapshot.book.epubWordCounts?.map(({ contentId, wordCount }) => [contentId, wordCount]))
   const groups = new Map<string, ClientReadingSession[]>()
@@ -54,6 +52,15 @@ export function projectLocalReadingBook(snapshot: ClientReadingBookSnapshot, inp
   })
   logical.sort((a, b) => b.session.date.localeCompare(a.session.date) || (b.session.startedAt ?? 0) - (a.session.startedAt ?? 0) || a.session.id.localeCompare(b.session.id))
 
+  return logical
+}
+
+export function projectLocalReadingBook(snapshot: ClientReadingBookSnapshot, input: ReadingRange = {}) {
+  const range = readingRangeSchema.parse(input)
+  const inRange = (date: string) => (!range.from || date >= range.from) && (!range.to || date <= range.to)
+  const revision = snapshot.book.content?.contentId
+  const epubWordCounts = new Map(snapshot.book.epubWordCounts?.map(({ contentId, wordCount }) => [contentId, wordCount]))
+  const logical = localReadingContributions(snapshot)
   const daily = new Map<string, { seconds: number; words: number; known: boolean; unknown: boolean; progress: number }>()
   const hours = Array.from({ length: 24 }, () => ({ seconds: 0, dates: new Set<string>() }))
   let scopedKnown = false

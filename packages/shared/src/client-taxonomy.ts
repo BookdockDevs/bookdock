@@ -33,6 +33,25 @@ export function matchesCatalogCategory(path: readonly string[] | null, selected:
   return path !== null && selected.every((name, index) => path[index] === name)
 }
 
+export interface CatalogMembershipFilter {
+  shelfId?: string | null
+  categoryPath?: readonly string[] | 'none' | null
+  tag?: string | null
+  directCategory?: boolean
+}
+
+export function matchesCatalogMembership(
+  catalog: Pick<ClientCatalogAttributes, 'shelfId' | 'categoryPath' | 'tags'> | undefined,
+  { shelfId, categoryPath, tag, directCategory }: CatalogMembershipFilter,
+): boolean {
+  const selected = categoryPath?.length === 0 ? 'none' : categoryPath ?? null
+  const path = catalog?.categoryPath?.length ? catalog.categoryPath : null
+  return (!shelfId || (shelfId === 'none' ? !catalog?.shelfId : catalog?.shelfId === shelfId))
+    && matchesCatalogCategory(path, selected)
+    && (!directCategory || !Array.isArray(selected) || path?.length === selected.length)
+    && (!tag || catalog?.tags?.includes(tag) === true)
+}
+
 export function createDeviceShelf(organization: ClientOrganization, id: string, name: string, now: number) {
   return clientShelfItemSchema.parse({ id, name, pinned: false, hidden: false,
     sortOrder: Math.max(-1, ...organization.shelves.map((shelf) => shelf.sortOrder)) + 1, createdAt: now, updatedAt: now })

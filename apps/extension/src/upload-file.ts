@@ -1,6 +1,6 @@
 import type { ExternalUploadRes } from '@bookdock/shared'
 
-import { getErrorKeyByCode } from '../../web/src/lib/error-keys'
+import { getErrorKeyByCode, isPermanentUploadError } from '@bookdock/shared/error-keys'
 
 import { testConnectionOnce } from './connection'
 import { t } from './i18n'
@@ -17,15 +17,6 @@ function uploadError(status: number, code?: string): string {
   if (key) return translate(key)
   if (status >= 500) return t('error.instanceDown', { status })
   return translate('library.uploadFailed')
-}
-
-/**
- * Verdicts about the file itself. The bytes that would be re-sent are identical,
- * so a retry can only produce the same answer; the row offers "re-add" instead.
- * Transient conditions (network, 5xx, a stale token) stay retryable.
- */
-function permanentVerdict(status: number, code?: string): boolean {
-  return status === 413 || code === 'UPLOAD_TOO_LARGE' || code === 'UNSUPPORTED_FORMAT' || code === 'VALIDATION_ERROR'
 }
 
 class UploadFailure extends Error {
@@ -67,7 +58,7 @@ export async function uploadFile(id: string, onProgress: (progress: number) => v
         const response = xhr.response as { data?: ExternalUploadRes; error?: { code?: string } } | null
         try {
           if (xhr.status === 201 && response?.data && new URL(xhr.responseURL).origin === new URL(claimed.connection.baseUrl).origin) resolve(response.data)
-          else reject(new UploadFailure(uploadError(xhr.status, response?.error?.code), !permanentVerdict(xhr.status, response?.error?.code)))
+          else reject(new UploadFailure(uploadError(xhr.status, response?.error?.code), !isPermanentUploadError(xhr.status, response?.error?.code)))
         } catch { reject(new Error(t('error.instanceBadResponse'))) }
       }
       xhr.onerror = () => reject(new Error(t('error.uploadInterrupted')))

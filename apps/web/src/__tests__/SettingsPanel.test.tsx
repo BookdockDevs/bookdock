@@ -1,5 +1,6 @@
 import { Blob as NativeBlob } from 'node:buffer'
 
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { IDBFactory } from 'fake-indexeddb'
@@ -73,6 +74,15 @@ const deviceFont: DeviceFontMeta = {
 const ONLY_DEVICE_ENABLED = Object.fromEntries([
   ...FONT_OPTIONS.map((font) => font.id), ...BUILTIN_FONTS.map((font) => font.id),
 ].map((id) => [id, { enabled: false }]))
+
+function renderReadingThemesSettings() {
+  const queryClient = new QueryClient()
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <ReadingThemesSettingsSection />
+    </QueryClientProvider>,
+  )
+}
 
 describe('SettingsPanel', () => {
   afterEach(() => {
@@ -159,7 +169,7 @@ describe('SettingsPanel', () => {
     const read = Promise.withResolvers<ArrayBuffer>()
     const file = new File([bytes], 'themes.zip', { type: 'application/zip' })
     Object.defineProperty(file, 'arrayBuffer', { value: () => read.promise })
-    const { container } = render(<ReadingThemesSettingsSection />)
+    const { container } = renderReadingThemesSettings()
     fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } })
     const edited = { ...INITIAL_THEME_LIBRARY.palettes[0]!, id: 'saved-during-import', name: 'Saved during import' }
     act(() => useUiStore.getState().setThemeLibrary({
@@ -209,7 +219,7 @@ describe('SettingsPanel', () => {
       themes: [...INITIAL_THEME_LIBRARY.themes, custom],
       css: [{ id: 'css-a', name: '暗纹', contentCss: '', uiCss: '', assets: [] }],
     })
-    render(<ReadingThemesSettingsSection />)
+    renderReadingThemesSettings()
     fireEvent.click(screen.getByRole('button', { name: /编辑模式/ }))
     const themes = screen.getByRole('region', { name: '主题' })
 
@@ -240,7 +250,7 @@ describe('SettingsPanel', () => {
     })
 
     try {
-      const view = render(<ReadingThemesSettingsSection />)
+      const view = renderReadingThemesSettings()
       fireEvent.click(screen.getByRole('button', { name: '共享配色' }))
       const dialog = within(screen.getByRole('dialog'))
       const scope = within(dialog.getByRole('group', { name: i18n.t('settings.resourceScope') }))
@@ -284,7 +294,7 @@ describe('SettingsPanel', () => {
         ...INITIAL_THEME_LIBRARY,
         css: [{ id: 'temporary', name: 'Temporary CSS', contentCss: '', uiCss: '', assets: [] }],
       })
-      render(<ReadingThemesSettingsSection />)
+      renderReadingThemesSettings()
       fireEvent.click(screen.getByRole('button', { name: /编辑模式/ }))
       fireEvent.click(screen.getByRole('button', { name: 'Temporary CSS' }))
       fireEvent.click(screen.getByRole('button', { name: '删除所选' }))

@@ -2602,29 +2602,7 @@
     "font": "Font",
     "cjkFont": "CJK",
     "background": "Background",
-    "brandLabel": "Brand",
-    "brand": {
-      "off": "Hidden",
-      "en": "Bookdock",
-      "zh": "书坞"
-    },
-    "template": {
-      "classic": "Classic",
-      "calendar": "Calendar",
-      "ink": "Ink",
-      "letter": "Letter",
-      "brocade": "Brocade"
-    },
-    "bg": {
-      "white": "White",
-      "cream": "Cream",
-      "pink": "Pink",
-      "green": "Green",
-      "blue": "Blue",
-      "black": "Black",
-      "navy": "Navy",
-      "slate": "Slate"
-    }
+    "brandLabel": "Brand"
   },
   "stats": {
     "totalNotes": "Notes",

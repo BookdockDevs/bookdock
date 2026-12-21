@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryObserverResult } from '@tanstack/react-query'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 
+import { uploadFileIssue } from '@bookdock/shared/upload-file'
+
 import { applyBookUpdateReceipt } from '@/features/reading-data/write-receipt-calibration'
 import { readCatalogBookDetail } from '@/features/reading-data/catalog-repository'
 
@@ -1834,11 +1836,10 @@ export function useHiddenLibraries() {
   }
 }
 
-export const UPLOAD_ACCEPTED_EXTENSIONS = ['.epub', '.txt']
+export { UPLOAD_ACCEPTED_EXTENSIONS } from '@bookdock/shared/upload-file'
 
 export function isAcceptedUploadFile(file: File): boolean {
-  const name = file.name.toLowerCase()
-  return UPLOAD_ACCEPTED_EXTENSIONS.some((ext) => name.endsWith(ext))
+  return uploadFileIssue(file.name, file.size, Infinity) !== 'unsupported'
 }
 
 export { extractVersionNameFromFileName } from '@bookdock/shared'
@@ -2066,8 +2067,9 @@ export function useUploadBooks(target: UploadTarget = PRIVATE_UPLOAD_TARGET) {
       const operationId = `upload-${Date.now()}-${interactionRequestId()}`
       const list = Array.from(files)
       const accepted = list.filter(isAcceptedUploadFile)
-      const oversized = opts?.maxBytes ? accepted.filter((f) => f.size > opts.maxBytes!) : []
-      const inRange = accepted.filter((f) => !opts?.maxBytes || f.size <= opts.maxBytes!)
+      const max = opts?.maxBytes || Infinity
+      const oversized = accepted.filter((file) => uploadFileIssue(file.name, file.size, max) === 'too-large')
+      const inRange = accepted.filter((file) => !uploadFileIssue(file.name, file.size, max))
       const rejected = list.length - inRange.length - oversized.length
       // Picking files stages them for an explicit "upload" click, so a file
       // chosen by mistake is never sent; several picks stage as one batch and

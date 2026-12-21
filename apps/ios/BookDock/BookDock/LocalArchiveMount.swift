@@ -1,5 +1,6 @@
 import Foundation
 import JavaScriptCore
+import OSLog
 
 nonisolated enum LocalArchiveMountError: LocalizedError {
     case archiveNotFound
@@ -251,24 +252,22 @@ enum LocalArchiveMount {
             throw LocalArchiveMountError.locatorUnavailable
         }
         let value = module.invokeMethod("locate", withArguments: [inputJSON])
-        if let exception = context.exception {
+        if context.exception != nil {
             context.exception = nil
-            throw failedLocator(exception)
+            throw failedLocator("JavaScript exception")
         }
         guard let value, value.isString, let text = value.toString() else {
-            throw failedLocator(nil)
+            throw failedLocator("invalid result type")
         }
         do {
             return try JSONDecoder().decode(LocalArchiveLocatorResult.self, from: Data(text.utf8))
         } catch {
-            throw failedLocator(error)
+            throw failedLocator("result decoding failed")
         }
     }
 
-    nonisolated private static func failedLocator(_ underlying: Any?) -> LocalArchiveMountError {
-        #if DEBUG
-        if let underlying { print("[LocalArchiveMount] locator error: \(underlying)") }
-        #endif
+    nonisolated private static func failedLocator(_ reason: String) -> LocalArchiveMountError {
+        BookDockLog.storage.error("LocalArchiveMount locator error: \(reason, privacy: .public)")
         return LocalArchiveMountError.locatorUnavailable
     }
 }

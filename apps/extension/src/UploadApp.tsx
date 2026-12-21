@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 
-import { Button } from '../../web/src/components/ui/Button'
-import { ToastStack } from '../../web/src/components/ui/ToastStack'
-import UploadFilesPanel from '../../web/src/features/library/components/UploadFilesPanel'
-import { uploadFeedback } from '../../web/src/features/library/upload-feedback'
-import type { UploadItemView } from '../../web/src/features/library/upload-types'
-import { useToastStore } from '../../web/src/stores/toast.store'
+import { Button, ToastStack, UploadFilesPanel, uploadFeedback, useToastStore } from '@bookdock/browser-ui/upload'
+import type { UploadItemView } from '@bookdock/browser-ui/upload'
+
+import { uploadFileIssue } from '@bookdock/shared/upload-file'
 
 import { t } from './i18n'
-import { CHUNK_BYTES, canRetry, readerUrl, supportedFile } from './model'
+import { CHUNK_BYTES, canRetry, readerUrl } from './model'
 import type { UploadJob } from './model'
 import { extension } from './platform'
 import { appendChunk, cancelBatch, createJobs, finishTransfer, getConnection, interruptTransfer, listJobs, queueBatch, removeBatch, removeJob, sweepJobs } from './store'
@@ -129,8 +127,8 @@ export default function UploadApp() {
     if (!connection) { useToastStore.getState().addToast(t('upload.notConnected'), 'error'); return }
     setAdding(true)
     stopped.current = false
-    const accepted = files.filter((file) => supportedFile(file.name))
-    const inRange = accepted.filter((file) => file.size <= connection.uploadMaxBytes)
+    const accepted = files.filter((file) => uploadFileIssue(file.name, file.size, Infinity) !== 'unsupported')
+    const inRange = accepted.filter((file) => !uploadFileIssue(file.name, file.size, connection.uploadMaxBytes))
     if (files.length !== accepted.length) useToastStore.getState().addToast({ key: 'library.uploadIgnored', params: { count: files.length - accepted.length } }, 'info')
     if (accepted.length !== inRange.length) useToastStore.getState().addToast({ key: 'library.uploadOversized', params: { count: accepted.length - inRange.length } }, 'info')
     try {

@@ -1,5 +1,5 @@
 import type { ArchiveBooksQuery, ReadingRange, EditorEpubSaveReq, EditorTxtSaveReq, ClientReadingLedgerClear, BatchOrganizeReq, ClientBatchSelectionItem, ClientBook, ClientBookRef, ClientDataScope, ClientOrganization, ClientReadingState, ClientShelfItem, LibrarySearchExpression, ReadingImportScope } from '@bookdock/shared'
-import { PAGINATION, classificationValueKey, compareBookSortValues, createDeviceShelf, deviceCatalogVisibility, matchesCatalogCategory, parseCategoryValueKey, readLibrarySearchExpression } from '@bookdock/shared'
+import { PAGINATION, classificationValueKey, compareBookSortValues, createDeviceShelf, deviceCatalogVisibility, matchesCatalogCategory, matchesCatalogMembership, parseCategoryValueKey, readLibrarySearchExpression } from '@bookdock/shared'
 
 import type { CatalogPage, CatalogQuery } from '../reading-data/catalog'
 import { localCatalogEntry } from '../reading-data/catalog'
@@ -160,9 +160,7 @@ export function localCatalogOperations(scope: Extract<ClientDataScope, { kind: '
         if (!query.showHidden && deviceCatalogVisibility(catalog, organization).hiddenReason) return false
         if (expression && !matchesExpression(book, state, expression)) return false
         if (!expression && query.search && !`${book.title} ${book.authors.join(' ')}`.toLocaleLowerCase().includes(query.search.toLocaleLowerCase())) return false
-        if (query.shelfId && !(query.shelfId === 'none' ? !catalog?.shelfId : catalog?.shelfId === query.shelfId)) return false
-        if (!matchesCatalogCategory(catalog?.categoryPath ?? null, target)) return false
-        if (query.tag && !catalog?.tags?.includes(query.tag)) return false
+        if (!matchesCatalogMembership(catalog, { shelfId: query.shelfId, categoryPath: target, tag: query.tag })) return false
         if (query.author && !book.authors.includes(query.author)) return false
         if (query.series && catalog?.metadata?.series !== query.series) return false
         if (query.format && book.format !== query.format) return false

@@ -19,6 +19,9 @@ export const BOOK_SORT_DEFAULT_DIR: Record<BookSortPrefField, SortDir> = {
   lastReadAt: 'desc',
 }
 
+const catalogCollator = new Intl.Collator('zh-Hans-u-co-pinyin')
+const compareID = (left: string, right: string) => left < right ? -1 : left > right ? 1 : 0
+
 export function compareBookSortValues(
   left: string | number | null,
   right: string | number | null,
@@ -27,10 +30,10 @@ export function compareBookSortValues(
   direction: SortDir,
 ): number {
   if (left === null || right === null) {
-    return left === right ? leftId.localeCompare(rightId) : left === null ? 1 : -1
+    return left === right ? compareID(leftId, rightId) : left === null ? 1 : -1
   }
-  const compared = typeof left === 'number' && typeof right === 'number' ? left - right : String(left).localeCompare(String(right))
-  return (direction === 'asc' ? compared : -compared) || leftId.localeCompare(rightId)
+  const compared = typeof left === 'number' && typeof right === 'number' ? left - right : catalogCollator.compare(String(left), String(right))
+  return (direction === 'asc' ? compared : -compared) || compareID(leftId, rightId)
 }
 
 /** Manual mode never flips: a mirrored manual view turned into a drag would
@@ -70,7 +73,7 @@ export function sortSidebarItems<T extends SidebarSortableItem>(
     if (!pref || pref.mode === 'manual') return 0
     const sign = sidebarSortDir(pref) === 'asc' ? 1 : -1
     switch (pref.mode) {
-      case 'name': return sign * a.name.localeCompare(b.name)
+      case 'name': return sign * catalogCollator.compare(a.name, b.name)
       case 'bookCount': return sign * (a.bookCount - b.bookCount)
       case 'recentlyAdded': return sign * (a.createdAt - b.createdAt)
       case 'recentlyUpdated': return sign * (a.updatedAt - b.updatedAt)

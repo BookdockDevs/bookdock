@@ -6,6 +6,7 @@
     "noEmit": true,
     "jsx": "react-jsx",
     "paths": {
+      "@bookdock/browser-ui/*": ["../web/src/browser-ui/*"],
       "@/hooks/useTranslation": ["./src/useTranslation.ts"],
       "@/*": ["../web/src/*"]
     }

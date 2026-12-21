@@ -1,3 +1,4 @@
+import { normalizeWereadReadInfo, WEREAD_READINFO_ENDPOINT, type WereadBookReadInfo } from '@bookdock/shared/weread-import'
 import { AppError } from '../../middleware/error'
 import { describeNetworkCause } from '../integrations/metadata-http'
 
@@ -6,40 +7,15 @@ import { describeNetworkCause } from '../integrations/metadata-http'
  * header cannot smuggle unrelated session cookies into storage. */
 const REQUIRED_COOKIES = ['wr_vid', 'wr_skey'] as const
 
-const READINFO_ENDPOINT = 'https://weread.qq.com/web/book/readinfo'
-
 /** The web API answers a plain browser, so it must be asked as one. */
 const WEB_USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15'
 
-/** A day cannot hold more than this; anything larger is a unit change or a
- * corrupt row, not reading. Same guard as the key channel (0.12 step 1). */
-const MAX_DAY_SECONDS = 86_400
-
-/** readDate is the epoch second of 00:00 on that day in UTC+8, so the date key
- * has to be derived in that zone rather than from the device locale. */
-const CST_OFFSET_SECONDS = 8 * 3600
+export { readDayKey } from '@bookdock/shared/weread-import'
+export type { WereadBookReadInfo, WereadReadDay } from '@bookdock/shared/weread-import'
 
 export interface WereadWebCredential {
   vid: string
   skey: string
-}
-
-export interface WereadReadDay {
-  /** `YYYY-MM-DD` in UTC+8. */
-  date: string
-  seconds: number
-}
-
-export interface WereadBookReadInfo {
-  days: WereadReadDay[]
-  /** The book's cumulative seconds, as reported. Never used to fill gaps. */
-  totalSeconds: number
-  progress: number | null
-  /** `markedStatus === 4`. `finishedDate` only exists for these books. */
-  finished: boolean
-  finishedDate: string | null
-  /** Days dropped by the plausibility guard, for the sync report. */
-  droppedDays: number
 }
 
 /** Accepts what the browser actually copies — the whole `Cookie` header, with
@@ -72,14 +48,6 @@ export function parseWereadCookie(raw: string): WereadWebCredential {
 
 export function serializeWereadCookie(credential: WereadWebCredential): string {
   return `wr_vid=${credential.vid}; wr_skey=${credential.skey}`
-}
-
-/** `YYYY-MM-DD` for an epoch second that marks 00:00 UTC+8. */
-export function readDayKey(timestamp: number): string | null {
-  if (!Number.isFinite(timestamp) || timestamp <= 0) return null
-  const shifted = new Date((timestamp + CST_OFFSET_SECONDS) * 1000)
-  if (Number.isNaN(shifted.getTime())) return null
-  return shifted.toISOString().slice(0, 10)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -128,7 +96,7 @@ async function readInfoRequest(credential: WereadWebCredential, bookId: string, 
 
   let response: Response
   try {
-    response = await fetch(`${READINFO_ENDPOINT}?${params.toString()}`, {
+    response = await fetch(`${WEREAD_READINFO_ENDPOINT}?${params.toString()}`, {
       headers: {
         Cookie: serializeWereadCookie(credential),
         Referer: 'https://weread.qq.com/',
@@ -291,34 +259,5 @@ export async function fetchBookReadInfo(
   onCredentialRefresh?: (next: WereadWebCredential) => void,
 ): Promise<WereadBookReadInfo> {
   const payload = await readInfoRequest(credential, bookId, onCredentialRefresh)
-  const detail = isRecord(payload.readDetail) ? payload.readDetail : {}
-  const rawDays = Array.isArray(detail.data) ? detail.data : []
-
-  const days: WereadReadDay[] = []
-  let droppedDays = 0
-  for (const entry of rawDays) {
-    if (!isRecord(entry)) continue
-    const date = readDayKey(Number(entry.readDate))
-    const seconds = Number(entry.readTime)
-    if (!date || !Number.isFinite(seconds) || seconds <= 0 || seconds > MAX_DAY_SECONDS) {
-      droppedDays += 1
-      continue
-    }
-    days.push({ date, seconds: Math.round(seconds) })
-  }
-
-  const totalSeconds = Number(payload.readingTime)
-  const progress = Number(payload.readingProgress)
-  const markedStatus = Number(payload.markedStatus)
-
-  return {
-    days,
-    totalSeconds: Number.isFinite(totalSeconds) && totalSeconds > 0 ? Math.round(totalSeconds) : 0,
-    progress: Number.isFinite(progress) && progress >= 0 ? progress : null,
-    // A finished book is flagged, not timed: `finishedDate` is absent on every
-    // other book even when it was requested.
-    finished: markedStatus === 4,
-    finishedDate: typeof payload.finishedDate === 'number' ? readDayKey(payload.finishedDate) : null,
-    droppedDays,
-  }
+  return normalizeWereadReadInfo(payload)
 }

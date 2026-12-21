@@ -780,7 +780,7 @@ private struct PopoverImagePreviewStrip: View {
                     guard loadedImages[item.id] == nil else { return }
                     do {
                         let data = try await commands.imageData(item, server: server)
-                        if let uiImage = UIImage(data: data) {
+                        if let uiImage = await DiskImageCache.decodeThumbnailAsync(data: data, maxPixelSize: 1200) {
                             failedImageIDs.remove(item.id)
                             loadedImages[item.id] = uiImage
                         } else {

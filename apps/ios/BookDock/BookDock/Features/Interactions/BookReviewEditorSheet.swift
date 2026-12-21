@@ -76,7 +76,7 @@ struct BookReviewEditorSheet: View {
     private var canSubmit: Bool {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedBody = bodyText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmedTitle.utf16.count <= 200, bodyText.utf16.count <= 100_000 else { return false }
+        guard trimmedTitle.utf16.count <= NativeDomain.limits.reviewTitle, bodyText.utf16.count <= NativeDomain.limits.reviewBody else { return false }
         return (rating != nil || !trimmedBody.isEmpty) && !uploadingImage
     }
 
@@ -285,7 +285,7 @@ struct BookReviewEditorSheet: View {
             } else if bodyText.utf16.count > 80_000 {
                 Text("\(bodyText.utf16.count) / 100000")
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(bodyText.utf16.count > 100_000 ? Color.red : Color(.tertiaryLabel))
+                    .foregroundStyle(bodyText.utf16.count > NativeDomain.limits.reviewBody ? Color.red : Color(.tertiaryLabel))
             }
         }
         .padding(.horizontal, 16)

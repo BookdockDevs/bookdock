@@ -1,9 +1,8 @@
-import webEn from '../../web/src/i18n/locales/en.json'
-import webZh from '../../web/src/i18n/locales/zh-CN.json'
+import { chinese, english } from '@bookdock/browser-ui/locales'
 
 import { locale, lookup, message } from './i18n'
 
-const WEB: Record<string, unknown> = { 'zh-CN': webZh, en: webEn }
+const WEB: Record<string, unknown> = { 'zh-CN': chinese, en: english }
 
 /**
  * Shared Web components (`UploadFilesPanel`, `ToastStack`) read `library.*` keys through the

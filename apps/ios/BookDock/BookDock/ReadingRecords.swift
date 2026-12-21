@@ -119,7 +119,7 @@ struct ReaderTime: Codable, Equatable, Identifiable {
     var startFraction: Double? = nil
     var endFraction: Double? = nil
 
-    struct Bucket {
+    struct Bucket: Encodable {
         let date: String
         let hour: Int?
         let seconds: Int

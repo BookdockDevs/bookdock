@@ -11,6 +11,7 @@ export const LOCAL_IMPORT_MAX_COMPLETIONS = 500
 export const LOCAL_IMPORT_MAX_SESSIONS = 50_000
 export const LOCAL_IMPORT_MAX_POINT_RULES = 10_000
 export const LOCAL_IMPORT_MAX_OVERRIDES = 10_000
+export const LOCAL_IMPORT_MAX_IMAGES_PER_NOTE = 9
 export const LOCAL_IMPORT_MAX_IMAGES = 500
 export const LOCAL_IMPORT_MAX_PAYLOAD_BYTES = 32 * 1024 * 1024
 
@@ -45,7 +46,7 @@ export const localBookImportNoteSchema = z.object({
   contentId: idSchema.nullable().optional(),
   createdAt: timestampSchema,
   updatedAt: timestampSchema,
-  imageIds: z.array(idSchema).max(9).optional(),
+  imageIds: z.array(idSchema).max(LOCAL_IMPORT_MAX_IMAGES_PER_NOTE).optional(),
 })
 export type LocalBookImportNote = z.infer<typeof localBookImportNoteSchema>
 

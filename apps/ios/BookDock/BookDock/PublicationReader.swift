@@ -648,9 +648,21 @@ private final class ReaderWKWebView: WKWebView {
 enum ReaderWebViewWarmup {
     private(set) static var websiteDataStore: WKWebsiteDataStore = .nonPersistent()
     private static var standbyWebView: WKWebView?
+    private static var memoryWarningObserver: NSObjectProtocol?
 
     static func prewarm() {
         PublicationReader.prewarmContentRuleList()
+        if memoryWarningObserver == nil {
+            memoryWarningObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                Task { @MainActor in
+                    releaseStandby()
+                }
+            }
+        }
         guard standbyWebView == nil else { return }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = websiteDataStore
@@ -659,9 +671,13 @@ enum ReaderWebViewWarmup {
         standbyWebView = webView
     }
 
-    static func resetSession() {
+    static func releaseStandby() {
         standbyWebView?.stopLoading()
         standbyWebView = nil
+    }
+
+    static func resetSession() {
+        releaseStandby()
         websiteDataStore = .nonPersistent()
     }
 }
@@ -930,7 +946,7 @@ struct PublicationReader: UIViewRepresentable {
         private var written: [String: Int] = [:]
         private var entryRequests: [ObjectIdentifier: Task<Void, Never>] = [:]
         var searchRequest: Task<Void, Never>?
-        private let log = Logger(subsystem: "local.bookdock.BookDock", category: "Reader")
+        private let log = BookDockLog.reader
 
         init(reader: PublicationReader, importDirectory: URL? = nil, importFileName: String? = nil) {
             self.reader = reader

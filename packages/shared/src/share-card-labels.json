@@ -1,0 +1,50 @@
+{
+  "en": {
+    "template": {
+      "classic": "Classic",
+      "calendar": "Calendar",
+      "ink": "Ink",
+      "letter": "Letter",
+      "brocade": "Brocade"
+    },
+    "bg": {
+      "white": "White",
+      "cream": "Cream",
+      "pink": "Pink",
+      "green": "Green",
+      "blue": "Blue",
+      "black": "Black",
+      "navy": "Navy",
+      "slate": "Slate"
+    },
+    "brand": {
+      "off": "Hidden",
+      "en": "Bookdock",
+      "zh": "书坞"
+    }
+  },
+  "zh-CN": {
+    "template": {
+      "classic": "经典",
+      "calendar": "日历",
+      "ink": "墨白",
+      "letter": "手札",
+      "brocade": "锦书"
+    },
+    "bg": {
+      "white": "白色",
+      "cream": "米色",
+      "pink": "粉色",
+      "green": "绿色",
+      "blue": "蓝色",
+      "black": "黑色",
+      "navy": "藏青",
+      "slate": "蓝灰"
+    },
+    "brand": {
+      "off": "不显示",
+      "en": "Bookdock",
+      "zh": "书坞"
+    }
+  }
+}

@@ -7,8 +7,15 @@
   "types": "./src/index.ts",
   "exports": {
     "./ai-provider": "./src/ai-provider.ts",
+    "./device-reading-projection": "./src/device-reading-projection.ts",
+    "./legado-import": "./src/legado-import.ts",
+    "./edge-speech-codec": "./src/edge-speech-codec.ts",
+    "./error-keys": "./src/error-keys.ts",
+    "./upload-file": "./src/upload-file.ts",
+    "./share-card": "./src/share-card.ts",
     "./dictionary-extract": "./src/dictionary-extract.ts",
     ".": "./src/index.ts",
+    "./weread-import": "./src/weread-import.ts",
     "./text-replacement-engine": "./src/text-replacement-engine.ts"
   },
   "scripts": {

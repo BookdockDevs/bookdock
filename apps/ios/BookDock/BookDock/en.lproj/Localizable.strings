@@ -1605,3 +1605,13 @@
 "无法访问本机书库数据库。请稍后重试。" = "The device library database is unavailable. Try again later.";
 "本机书库由较新版本创建，请更新 BookDock。" = "Update BookDock to open this device library.";
 "无法保存导入书籍，请重新导入。" = "The book could not be saved. Import it again.";
+"导出诊断日志" = "Export Diagnostic Logs";
+"导出诊断日志失败" = "Failed to export diagnostic logs";
+"errors.notFound" = "The requested data could not be found";
+"errors.bookNotFound" = "This book could not be found";
+"errors.bookFileMissing" = "The book file is missing";
+"errors.forbidden" = "You do not have permission to perform this action";
+"errors.unauthorized" = "Your session has expired. Please sign in again.";
+"errors.uploadTooLarge" = "The file exceeds the size limit";
+"errors.unsupportedFormat" = "This file format is not supported";
+"readingImport.webAuthExpired" = "WeRead web login has expired. Reconnect to continue.";

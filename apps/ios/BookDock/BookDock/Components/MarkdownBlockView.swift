@@ -457,27 +457,8 @@ struct MarkdownBlockView: View {
         return nil
     }
 
-    /// Extracts clean plain text for review card excerpts, stripping Markdown markers and image tags.
     static func plainTextExcerpt(_ raw: String, format: ReviewBodyFormat, maxLength: Int = 220) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        let plain: String
-        if format == .plain {
-            plain = trimmed
-        } else {
-            var text = trimmed
-            text = text.replacingOccurrences(of: #"!\[[^\]]*\]\([^)]+\)"#, with: bookDockText("[图片]"), options: .regularExpression)
-            text = text.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
-            text = text.replacingOccurrences(of: #"^#{1,6}\s+"#, with: "", options: .regularExpression)
-            text = text.replacingOccurrences(of: #"\n#{1,6}\s+"#, with: "\n", options: .regularExpression)
-            text = text.replacingOccurrences(of: #"^>\s?"#, with: "", options: .regularExpression)
-            text = text.replacingOccurrences(of: #"\n>\s?"#, with: "\n", options: .regularExpression)
-            text = text.replacingOccurrences(of: #"[*_~`]"#, with: "", options: .regularExpression)
-            text = text.replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
-            plain = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        guard plain.count > maxLength else { return plain }
-        return String(plain.prefix(maxLength)) + "…"
+        NativeDomain.shared.required("reviewExcerpt", [raw, format.rawValue, maxLength, bookDockText("[图片]")])
     }
 }
 
@@ -548,7 +529,8 @@ private struct ManagedMarkdownImageView: View {
             defer { loading = false }
             do {
                 let data = try await server.contentImageData(id: fileID)
-                guard !Task.isCancelled, let decoded = UIImage(data: data) else {
+                let decoded = await DiskImageCache.decodeThumbnailAsync(data: data, maxPixelSize: 1200)
+                guard !Task.isCancelled, let decoded else {
                     failed = true
                     return
                 }

@@ -4,6 +4,43 @@ import OSLog
 import SwiftUI
 import UniformTypeIdentifiers
 
+@Observable
+final class ReaderToastState {
+    var message: ToastMessage?
+    private var hideTask: Task<Void, Never>?
+
+    func show(_ text: String, style: ToastMessage.Style = .info) {
+        hideTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.2)) {
+            message = ToastMessage(style: style, text: text)
+        }
+        hideTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.6))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                message = nil
+            }
+        }
+    }
+}
+
+private struct ReaderToastOverlay: View {
+    let state: ReaderToastState
+    let topPadding: CGFloat
+
+    var body: some View {
+        if let toast = state.message {
+            VStack {
+                ToastBanner(message: toast)
+                    .padding(.top, topPadding)
+                    .allowsHitTesting(false)
+                Spacer()
+            }
+            .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+}
+
 struct ReadingCompletionSummary {
     let status: ReaderReadStatus
     let durationSeconds: Int
@@ -13,7 +50,7 @@ struct ReadingCompletionSummary {
     let hasCompleteStatistics: Bool
 }
 
-private struct ReaderEndOfBookState: Encodable {
+struct ReaderEndOfBookState: Encodable {
     let title: String
     let finished: Bool
     let finishedTitle: String
@@ -54,119 +91,118 @@ struct ReadingScreen: View {
     var initiallyShowingLoadingIndicator = false
     let onClose: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.undoManager) private var undoManager
-    @StateObject private var controls = ReaderControls()
-    @State private var initialized = false
-    @State private var showLoadingIndicator = false
-    @State private var failure: String?
-    @State private var toast: ToastMessage?
-    @State private var toastTask: Task<Void, Never>?
-    @State private var navigationFailed = false
-    @State private var panel: Panel?
-    @State private var chromeVisible = false
-    @State private var records = ReaderDeviceRecords()
-    @State private var progress: ReaderProgress?
-    @State private var pendingPosition: String?
-    @State private var lastRecordedAnchor: ReaderAnchor?
-    @State private var appearance = ReaderAppearance()
-    @State private var showHeaderFooter = ReaderPreferencesStore.loadShowHeaderFooter()
-    @State private var theme: ReaderTheme?
-    @State private var localFontOrder: [String] = ReaderTheme.deviceFontOrder
-    @State private var deletion: ReaderThemeDeletion?
-    @State private var trial: ReaderTrial?
-    @State private var resumeTrial: ReaderTrial?
-    @State private var awaitingTrialPanelDismissal = false
-    @State private var trialTheme: ReaderTheme?
-    @State private var trialAccount: ServerAccount?
-    @State private var presetWrite: Task<Void, Never>?
-    @State private var presetWriteVersion = 0
-    @State private var query = ""
-    @State private var lastSubmittedQuery = ""
-    @State private var selectedSearchMatchID: String?
-    @State private var searchResultScrollPosition: String?
-    @State private var searchResultScrollOffset: CGFloat?
-    @State private var searchNavigatorVisible = false
-    @State private var searchNavigationPending = false
-    @State private var contentsTab: ReaderContentsSheet.Tab = .contents
-    @State private var collapsedChapters: Set<Int> = []
-    @State private var chapterScrollPosition: Int?
-    @State private var chapterScrollOffset: CGFloat?
-    @State private var lastPositionedChapterIndex: Int?
-    @State private var tocReversedOrder = false
-    @State private var busy = false
-    @State private var draft: MarkDraft?
-    @State private var viewingIdea: ReaderIdeaPopoverItem?
-    @State private var viewingIdeaList: IdeaListPresentation?
-    @State private var queuedIdeaHit: ReaderControls.IdeaHitEvent?
-    @State private var queuedPopoverAction: PopoverFollowUp?
-    @State private var remoteIdeas: [ReaderIdea] = []
-    @State private var queuedDraft: MarkDraft?
-    @State private var timerStart: Date?
-    @State private var timerUptime: TimeInterval?
-    @State private var manualStartAnchor: ReaderAnchor?
-    @State private var replacementRules: [ReaderReplacementRule]?
-    @State private var replacementVersion = 0
-    @State private var replacementCounts: [String: Int] = [:]
-    @State private var replacementCountsKey: String?
-    @State private var recoveredContentProcess = false
-    @State private var speechState: ReaderSpeech.State = .idle
-    @State private var pendingTime: ReaderTime?
-    @State private var timeZone = TimeZone.current
-    @State private var automaticTimer = AutomaticReadingTimer()
-    @State private var readerVisible = false
-    @State private var mediaPlayback: MediaPlayback?
-    @State private var timerClaimAt: Int?
-    @State private var lastClaimRequestAt = 0
-    @State private var leaseGeneration = 0
-    @State private var timerFocusID = UUID()
-    @State private var pendingReadingJump: ReaderAnchor?
-    @State private var completionLedger: BookDockServer.ReadingBookOverview.Ledger?
-    @State private var completionFinishedBooksCount: Int?
-    @State private var completionReviewContext: InstanceReviewContext?
-    @State private var completionDeviceReview: DeviceBookReview?
-    @State private var endReviewEditor: EndReviewEditorPresentation?
-    @State private var bookOverview: BookDockServer.ReadingBookOverview?
-    @State private var completionRequest = UUID()
-    @State private var readingWordsPerMinute: Double?
-    @State private var finishAfterSavingTime = false
-    @State private var autoReadingPrefs = ReaderPreferencesStore.loadAutoReadingPreferences()
-    @State private var speechPrefs = ReaderPreferencesStore.loadSpeechPreferences()
+    @Environment(\.colorScheme) var colorScheme
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @Environment(\.scenePhase) var scenePhase
+    @Environment(\.undoManager) var undoManager
+    @StateObject var controls = ReaderControls()
+    @State var initialized = false
+    @State var showLoadingIndicator = false
+    @State var failure: String?
+    @State var toastState = ReaderToastState()
+    @State var navigationFailed = false
+    @State var panel: Panel?
+    @State var chromeVisible = false
+    @State var records = ReaderDeviceRecords()
+    @State var progress: ReaderProgress?
+    @State var pendingPosition: String?
+    @State var lastRecordedAnchor: ReaderAnchor?
+    @State var appearance = ReaderAppearance()
+    @State var showHeaderFooter = ReaderPreferencesStore.loadShowHeaderFooter()
+    @State var theme: ReaderTheme?
+    @State var localFontOrder: [String] = ReaderTheme.deviceFontOrder
+    @State var deletion: ReaderThemeDeletion?
+    @State var trial: ReaderTrial?
+    @State var resumeTrial: ReaderTrial?
+    @State var awaitingTrialPanelDismissal = false
+    @State var trialTheme: ReaderTheme?
+    @State var trialAccount: ServerAccount?
+    @State var presetWrite: Task<Void, Never>?
+    @State var presetWriteVersion = 0
+    @State var query = ""
+    @State var lastSubmittedQuery = ""
+    @State var selectedSearchMatchID: String?
+    @State var searchResultScrollPosition: String?
+    @State var searchResultScrollOffset: CGFloat?
+    @State var searchNavigatorVisible = false
+    @State var searchNavigationPending = false
+    @State var contentsTab: ReaderContentsSheet.Tab = .contents
+    @State var collapsedChapters: Set<Int> = []
+    @State var chapterScrollPosition: Int?
+    @State var chapterScrollOffset: CGFloat?
+    @State var lastPositionedChapterIndex: Int?
+    @State var tocReversedOrder = false
+    @State var busy = false
+    @State var draft: MarkDraft?
+    @State var viewingIdea: ReaderIdeaPopoverItem?
+    @State var viewingIdeaList: IdeaListPresentation?
+    @State var queuedIdeaHit: ReaderControls.IdeaHitEvent?
+    @State var queuedPopoverAction: PopoverFollowUp?
+    @State var remoteIdeas: [ReaderIdea] = []
+    @State var queuedDraft: MarkDraft?
+    @State var timerStart: Date?
+    @State var timerUptime: TimeInterval?
+    @State var manualStartAnchor: ReaderAnchor?
+    @State var replacementRules: [ReaderReplacementRule]?
+    @State var replacementVersion = 0
+    @State var replacementCounts: [String: Int] = [:]
+    @State var replacementCountsKey: String?
+    @State var lastContentProcessRecoveryAt: Date?
+    @State var speechState: ReaderSpeech.State = .idle
+    @State var pendingTime: ReaderTime?
+    @State var timeZone = TimeZone.current
+    @State var automaticTimer = AutomaticReadingTimer()
+    @State var readerVisible = false
+    @State var mediaPlayback: MediaPlayback?
+    @State var timerClaimAt: Int?
+    @State var lastClaimRequestAt = 0
+    @State var leaseGeneration = 0
+    @State var timerFocusID = UUID()
+    @State var pendingReadingJump: ReaderAnchor?
+    @State var completionLedger: BookDockServer.ReadingBookOverview.Ledger?
+    @State var completionFinishedBooksCount: Int?
+    @State var completionReviewContext: InstanceReviewContext?
+    @State var completionDeviceReview: DeviceBookReview?
+    @State var endReviewEditor: EndReviewEditorPresentation?
+    @State var bookOverview: BookDockServer.ReadingBookOverview?
+    @State var completionRequest = UUID()
+    @State var readingWordsPerMinute: Double?
+    @State var finishAfterSavingTime = false
+    @State var autoReadingPrefs = ReaderPreferencesStore.loadAutoReadingPreferences()
+    @State var speechPrefs = ReaderPreferencesStore.loadSpeechPreferences()
 
-    private let timerLog = Logger(subsystem: "BookDock", category: "ReadingTimer")
-    private let readerLog = Logger(subsystem: "BookDock", category: "Reader")
+    let timerLog = BookDockLog.timer
+    let readerLog = BookDockLog.reader
 
-    private var speechPlaying: Bool { speechState == .playing || speechState == .preparing }
+    var speechPlaying: Bool { speechState == .playing || speechState == .preparing }
 
-    private var selectedSearchResultIndex: Int? {
+    var selectedSearchResultIndex: Int? {
         guard let selectedSearchMatchID else { return nil }
         return controls.matches.firstIndex { $0.id == selectedSearchMatchID }
     }
 
-    private var searchHighlightsVisible: Bool {
+    var searchHighlightsVisible: Bool {
         guard controls.ready else { return false }
         if panel == .contents { return contentsTab == .search }
         return searchNavigatorVisible
     }
 
-    private enum Panel: String, Identifiable {
+    enum Panel: String, Identifiable {
         case contents, appearance, trialEditor, notes, data, autoReading, speech, ai
         var id: String { rawValue }
     }
 
-    private struct EndReviewEditorPresentation: Identifiable {
+    struct EndReviewEditorPresentation: Identifiable {
         let id = UUID()
         let mode: BookReviewEditorSheet.Mode
     }
 
-    private struct IdeaListPresentation: Identifiable {
+    struct IdeaListPresentation: Identifiable {
         let id = UUID()
         let items: [ReaderIdeaPopoverItem]
     }
 
-    private enum PopoverFollowUp {
+    enum PopoverFollowUp {
         case draft(MarkDraft)
         case share(ShareDraft)
         case delete(ReaderMark)
@@ -174,7 +210,7 @@ struct ReadingScreen: View {
         case list([ReaderIdeaPopoverItem])
     }
 
-    private struct MarkDraft: Identifiable {
+    struct MarkDraft: Identifiable {
         let id = UUID()
         let anchor: ReaderAnchor?
         let existing: ReaderMark?
@@ -183,41 +219,41 @@ struct ReadingScreen: View {
         var overlappingHighlights: [ReaderControls.AnnotationHit] = []
     }
 
-    private struct MediaPlayback: Identifiable {
+    struct MediaPlayback: Identifiable {
         let id = UUID()
         let player: AVPlayer
     }
 
-    private struct SelectionReplacementDraft: Identifiable {
+    struct SelectionReplacementDraft: Identifiable {
         let id = UUID()
         let selection: ReaderAnchor
     }
 
-    private struct SelectionDraft: Identifiable {
+    struct SelectionDraft: Identifiable {
         let id = UUID()
         let selection: ReaderAnchor
     }
 
-    private struct ShareDraft: Identifiable {
+    struct ShareDraft: Identifiable {
         let id = UUID()
         let source: ReaderShareSource
     }
 
-    @State private var selectionReplacementDraft: SelectionReplacementDraft?
-    @State private var dictionaryDraft: SelectionDraft?
-    @State private var translationDraft: SelectionDraft?
-    @State private var shareDraft: ShareDraft?
-    @State private var queuedShareDraft: ShareDraft?
-    @State private var deletingIdeaConfirmation: ReaderMark?
-    @State private var aiSelection: ReaderAnchor?
-    @State private var aiChatStore: ReaderAIChatStore?
+    @State var selectionReplacementDraft: SelectionReplacementDraft?
+    @State var dictionaryDraft: SelectionDraft?
+    @State var translationDraft: SelectionDraft?
+    @State var shareDraft: ShareDraft?
+    @State var queuedShareDraft: ShareDraft?
+    @State var deletingIdeaConfirmation: ReaderMark?
+    @State var aiSelection: ReaderAnchor?
+    @State var aiChatStore: ReaderAIChatStore?
 
-    private var isRemote: Bool {
+    var isRemote: Bool {
         if case .server = publication.content { return true }
         return false
     }
 
-    private var contentsCoverBook: LibraryBookItem? {
+    var contentsCoverBook: LibraryBookItem? {
         switch publication.content {
         case .server(let instance, let accountID, let bookVersionID, let revisionID):
             guard server?.account == ServerAccount(instance: instance, id: accountID) else { return nil }
@@ -237,11 +273,11 @@ struct ReadingScreen: View {
         }
     }
 
-    private var deviceRecords: DeviceReadingRecords { DeviceReadingRecords(content: publication.content) }
+    var deviceRecords: DeviceReadingRecords { DeviceReadingRecords(content: publication.content) }
     var annotationCommands: AnnotationCommands { AnnotationCommands(content: publication.content, remote: remoteStore) }
-    private var bookmarkActive: Bool { controls.ready && controls.bookmarkState?.id != nil }
+    var bookmarkActive: Bool { controls.ready && controls.bookmarkState?.id != nil }
 
-    private var nearBookEnd: Bool {
+    var nearBookEnd: Bool {
         controls.atBookEnd || controls.inLastSection
     }
 
@@ -258,23 +294,23 @@ struct ReadingScreen: View {
         )
     }
 
-    private var resolvedScrolling: Bool {
+    var resolvedScrolling: Bool {
         return controls.layout?.scrolling ?? appearance.scrolling
     }
 
-    private var effectiveSystemDark: Bool {
+    var effectiveSystemDark: Bool {
         (systemColorScheme ?? colorScheme) == .dark
     }
 
-    private var backgroundCacheKey: String {
+    var backgroundCacheKey: String {
         "bookdock.reader.lastBg.\(publication.content.bookKey).\(effectiveSystemDark ? "dark" : "light")"
     }
 
-    private var globalBackgroundCacheKey: String {
+    var globalBackgroundCacheKey: String {
         "bookdock.reader.lastGlobalBg.\(effectiveSystemDark ? "dark" : "light")"
     }
 
-    private var endOfBookStateKey: String {
+    var endOfBookStateKey: String {
         let reviewTag: String
         if isRemote {
             let own = completionReviewContext?.own
@@ -296,7 +332,7 @@ struct ReadingScreen: View {
         ].joined(separator: "-")
     }
 
-    private func formatEndOfBookDate(_ raw: String?) -> String? {
+    func formatEndOfBookDate(_ raw: String?) -> String? {
         guard let raw, !raw.isEmpty else { return nil }
         let parts = raw.split(separator: "-")
         if parts.count == 3, let month = Int(parts[1]), let day = Int(parts[2]), month >= 1, day >= 1 {
@@ -306,7 +342,7 @@ struct ReadingScreen: View {
         return raw
     }
 
-    private func syncEndOfBookState() {
+    func syncEndOfBookState() {
         guard controls.ready else { return }
         let summary = completionSummary
         let total = max(0, summary?.durationSeconds ?? 0)
@@ -372,7 +408,7 @@ struct ReadingScreen: View {
         ))
     }
 
-    private var fallbackBackgroundColor: Color {
+    var fallbackBackgroundColor: Color {
         if let hex = UserDefaults.standard.string(forKey: backgroundCacheKey)
             ?? UserDefaults.standard.string(forKey: globalBackgroundCacheKey),
            let cached = ReaderControls.Layout.color(hex) {
@@ -384,7 +420,7 @@ struct ReadingScreen: View {
     }
 
     @ViewBuilder
-    private var readingContent: some View {
+    var readingContent: some View {
         let background = controls.layout?.background ?? fallbackBackgroundColor
         ZStack {
             background.ignoresSafeArea()
@@ -401,12 +437,15 @@ struct ReadingScreen: View {
                     onFailure: { failure = $0 },
                     onContentProcessTerminated: {
                         guard failure == nil else { return }
-                        if recoveredContentProcess {
+                        let now = Date()
+                        if let last = lastContentProcessRecoveryAt, now.timeIntervalSince(last) < 30 {
                             controls.ready = false
                             failure = bookDockText("阅读页面未能恢复，请重新打开书籍。")
                             return
                         }
-                        recoveredContentProcess = true
+                        lastContentProcessRecoveryAt = now
+                        controls.speech.stop()
+                        controls.stopAutoReading()
                         controls.preparePublicationReload()
                         replacementVersion += 1
                     },
@@ -759,19 +798,11 @@ struct ReadingScreen: View {
                 }
             }
 
-            if let toast {
-                VStack {
-                    ToastBanner(message: toast)
-                        .padding(.top, chromeVisible ? 58 : 12)
-                        .allowsHitTesting(false)
-                    Spacer()
-                }
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
+            ReaderToastOverlay(state: toastState, topPadding: chromeVisible ? 58 : 12)
         }
     }
 
-    private var readerActivityLifecycle: some View {
+    var readerActivityLifecycle: some View {
         readingContent
         .animation(.easeInOut(duration: 0.2), value: chromeVisible)
         .animation(.snappy(duration: 0.2), value: controls.selection != nil)
@@ -840,7 +871,7 @@ struct ReadingScreen: View {
         }
     }
 
-    private var publicationLifecycle: some View {
+    var publicationLifecycle: some View {
         readerActivityLifecycle
         .onChange(of: controls.ready) { _, ready in
             guard ready else { return }
@@ -919,7 +950,7 @@ struct ReadingScreen: View {
         }
     }
 
-    private var readerLifecycle: some View {
+    var readerLifecycle: some View {
         publicationLifecycle
         .onChange(of: controls.activeIdeaHit?.token) { _, _ in
             guard let event = controls.activeIdeaHit else {
@@ -984,7 +1015,7 @@ struct ReadingScreen: View {
         }
     }
 
-    private var readerPrimarySheets: some View {
+    var readerPrimarySheets: some View {
         readerLifecycle
         .fullScreenCover(item: $mediaPlayback) { playback in
             ReaderVideoPlayer(player: playback.player)
@@ -1250,7 +1281,7 @@ struct ReadingScreen: View {
     }
 
     @ViewBuilder
-    private var chromeOverlay: some View {
+    var chromeOverlay: some View {
         VStack(spacing: 10) {
             ReaderTopBar(
                 busy: busy,
@@ -1347,7 +1378,7 @@ struct ReadingScreen: View {
         }
     }
 
-    private var notesPanelView: some View {
+    var notesPanelView: some View {
         ReaderNotesSheet(
             bookTitle: publication.title,
             records: records,
@@ -1383,7 +1414,7 @@ struct ReadingScreen: View {
         )
     }
 
-    private var dataPanelView: some View {
+    var dataPanelView: some View {
         ReaderDataSheet(
             records: records,
             revisionID: publication.content.revisionID,
@@ -1406,7 +1437,7 @@ struct ReadingScreen: View {
         )
     }
 
-    private var appearanceSnapshot: ReaderAppearanceSnapshot {
+    var appearanceSnapshot: ReaderAppearanceSnapshot {
         let scope = ReaderTheme.scope(for: server?.account)
         let pending = ReadingOrderSync.shared.pending[ReadingOrderSync.key(scope, "fonts")]
         let synced = pending ?? theme?.accountFontOrder ?? []
@@ -1431,7 +1462,7 @@ struct ReadingScreen: View {
         )
     }
 
-    private var resourceOrderReceipts: [Int] {
+    var resourceOrderReceipts: [Int] {
         let scope = ReaderTheme.scope(for: server?.account)
         return ["fonts", "themes", "palettes", "css", "highlights"].map {
             ReadingOrderSync.shared.receipts[ReadingOrderSync.key(scope, $0)] ?? 0
@@ -1439,7 +1470,7 @@ struct ReadingScreen: View {
     }
 
     @ViewBuilder
-    private func panelView(_ presented: Panel) -> some View {
+    func panelView(_ presented: Panel) -> some View {
         switch presented {
         case .contents:
             ReaderContentsSheet(
@@ -1686,1898 +1717,6 @@ struct ReadingScreen: View {
                 onSaveAsIdea: saveAIMessageAsIdea,
                 onSend: sendAIMessage
             )
-        }
-    }
-
-    @ViewBuilder
-    private func trialEditor(_ request: ReaderTrial) -> some View {
-        let scope = ReaderTheme.scope(for: server?.account)
-        let fonts = appearanceSnapshot.fontOptions.filter { !$0.hidden(scope, 0) }
-        switch request.draft {
-        case .palette(let value):
-            ReaderPaletteEditorSheet(initial: value, imageData: loadThemeImage) { draft in
-                try await savePalette(draft)
-                recordTrialComponent(.palette(draft), editorID: request.id)
-            }
-        case .css(let value):
-            ReaderCssEditorSheet(initial: value, cursor: request.cursor, fonts: fonts, imageData: loadThemeImage) { draft in
-                try await saveCssCard(draft)
-                recordTrialComponent(.css(draft), editorID: request.id)
-            }
-        case .definition(let value):
-            let instance = server?.accountInfo?.role == "owner" ? try? ReadingResources.instanceThemeLibrary(theme?.instanceThemes) : nil
-            ReaderDefinitionEditor(
-                draft: value, snapshot: appearanceSnapshot,
-                library: ReaderComponentLibrary(
-                    device: theme?.deviceThemes, account: theme?.customThemes, instance: instance,
-                    connected: server?.account != nil, fonts: fonts, imageData: loadThemeImage,
-                    savePalette: savePalette, saveCss: saveCssCard, themeCopy: themeCopy
-                ),
-                savedComponents: request.parent == nil ? request.saved : []
-            ) { draft in
-                try await saveThemeDefinition(draft)
-                recordTrialComponent(.definition(draft), editorID: request.id)
-            }
-        }
-    }
-
-    private func recordTrialComponent(_ component: ReaderComponentDraft, editorID: UUID) {
-        guard var editor = resumeTrial, editor.id == editorID, var parent = editor.parent else { return }
-        parent.recordSavedComponent(component, in: &editor.saved)
-        editor.parent = parent
-        resumeTrial = editor
-    }
-
-    private func startTrial(_ request: ReaderTrial) throws {
-        var library = try ReadingResources.themeLibraryObject(nil)
-        var images: [ReaderImageRef] = []
-        switch request.previewDraft {
-        case .palette(var value):
-            value.id = nil
-            try ReaderThemeLibraryHelper.upsertPalette(value, in: &library)
-            images = [value.wallpaper].compactMap { $0 }
-        case .css(var value):
-            value.id = nil
-            try ReaderThemeLibraryHelper.upsertCssCard(value, in: &library)
-            images = value.assets
-        case .definition(var value):
-            value.rule.enabled = true
-            try ReaderThemeLibraryHelper.upsert(value.kind, id: nil, newID: request.draft.id, fields: value.fields(), in: &library)
-        }
-        var preview = theme ?? ReaderTheme()
-        preview.trial = try ReaderTheme.serialize(library)
-        var assets: [String: ReaderThemeResource] = [:]
-        for image in images {
-            guard let data = image.data else { continue }
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-                  let type = CGImageSourceGetType(source), let mime = UTType(type as String)?.preferredMIMEType else {
-                throw PublicationError.invalid
-            }
-            assets[image.id] = ReaderThemeResource(mime: mime, data: data)
-        }
-        controls.trialImages = assets
-        trialAccount = server?.account
-        trialTheme = preview
-        trial = request
-        resumeTrial = nil
-        awaitingTrialPanelDismissal = panel != nil
-        panel = nil
-        chromeVisible = false
-        controls.applyAppearance(appearance, theme: preview)
-    }
-
-    private func finishTrial() {
-        guard let trial else { return }
-        controls.trialImages = [:]
-        self.trial = nil
-        trialTheme = nil
-        controls.applyAppearance(appearance, theme: theme)
-        if trialAccount == server?.account {
-            resumeTrial = trial
-            if !awaitingTrialPanelDismissal { panel = .trialEditor }
-        }
-    }
-
-    private func panelDidDismiss() {
-        if awaitingTrialPanelDismissal {
-            awaitingTrialPanelDismissal = false
-            if resumeTrial != nil {
-                panel = .trialEditor
-                return
-            }
-        } else if let editor = resumeTrial {
-            if let parent = editor.parent {
-                resumeTrial = ReaderTrial(draft: .definition(parent), saved: editor.saved)
-                panel = .trialEditor
-            } else {
-                resumeTrial = nil
-                panel = .appearance
-            }
-            return
-        }
-        if let queuedDraft {
-            draft = queuedDraft
-            self.queuedDraft = nil
-        } else if let queuedShareDraft {
-            shareDraft = queuedShareDraft
-            self.queuedShareDraft = nil
-        }
-    }
-
-    private func handleTapZone(_ zone: PublicationReader.TapZone) {
-        if controls.footnoteOpen { return }
-        if controls.selection != nil {
-            controls.clearSelection()
-            return
-        }
-        if resolvedScrolling || chromeVisible {
-            chromeVisible.toggle()
-            return
-        }
-        switch zone {
-        case .left:
-            controls.navigate("previous")
-        case .right:
-            controls.navigate("next")
-        case .center:
-            chromeVisible.toggle()
-        }
-    }
-
-    func setReadingThemeMode(_ mode: String) {
-        guard ["system", "light", "dark"].contains(mode) else { return }
-        editReaderDefaults(["readingThemeMode": mode])
-    }
-
-    private var bookOverrideGroups: Set<ReaderSettingGroup> {
-        let book = ReaderTheme.bookObject(theme?.bookSettings)
-        var groups = Set<ReaderSettingGroup>()
-        for group in ReaderSettingGroup.allCases where book[group.rawValue] != nil {
-            groups.insert(group)
-        }
-        return groups
-    }
-
-    func selectReadingTheme(_ id: String) {
-        applyThemePatch(kind: "theme", id: id)
-    }
-
-    private func applyThemePatch(kind: String, id: String?, mode: String? = nil) {
-        guard let source = theme else { return }
-        let forBook = bookOverrideGroups.contains(.theme)
-        controls.resolveAppearancePatch(
-            kind: kind,
-            id: id,
-            mode: mode,
-            source: source,
-            systemDark: effectiveSystemDark,
-            forBook: forBook
-        ) { fields in
-            if forBook {
-                do {
-                    var book = ReaderTheme.bookObject(theme?.bookSettings)
-                    book.removeValue(forKey: "editingBook")
-                    book["theme"] = fields
-                    try saveLocalBookSettings(book)
-                } catch { showToast(BookDockServer.userFacingMessage(for: error), style: .error) }
-            } else {
-                editReaderDefaults(fields)
-            }
-        }
-    }
-
-    private func editReaderDefaults(_ fields: [String: Any]) {
-        do {
-            try editDeviceReaderConfig { ReaderTheme.editDefaults(fields, in: &$0) }
-        } catch { showToast(BookDockServer.userFacingMessage(for: error), style: .error) }
-    }
-
-    private func editDeviceReaderConfig(_ edit: (inout [String: Any]) throws -> Void) throws {
-        let updated = try ReaderTheme.updateDeviceConfig(edit)
-        theme?.deviceConfig = updated
-    }
-
-    func updateReaderFields(_ changes: [String: Any], group: String) {
-        var fields = changes
-        if group == "layout" {
-            let mode = resolvedScrolling ? "scroll" : "page"
-            for key in ["pageWidth", "horizontalPadding", "verticalPadding"] {
-                guard let value = changes[key] else { continue }
-                fields[mode + key.prefix(1).uppercased() + key.dropFirst()] = value
-            }
-        }
-        do {
-            let isGroupOverride = ReaderSettingGroup(rawValue: group).map { bookOverrideGroups.contains($0) } ?? false
-            if isGroupOverride {
-                var book = ReaderTheme.bookObject(theme?.bookSettings)
-                book.removeValue(forKey: "editingBook")
-                let existing = book[group] as? [String: Any] ?? [:]
-                book[group] = existing.merging(fields) { _, edited in edited }
-                try saveLocalBookSettings(book)
-            } else if let theme, let preset = theme.availablePresets.first(where: { $0.id == theme.activePresetId }) {
-                let fromAccount = preset.fromAccount == true
-                if fromAccount, let lineHeight = fields["lineHeight"] as? Double {
-                    fields["lineHeight"] = min(2.5, max(1.2, lineHeight))
-                }
-                let patch = fields
-                editPresetLibrary(fromAccount: fromAccount) {
-                    try ReaderTheme.editPreset(preset.id, fields: patch, in: &$0)
-                }
-            } else {
-                editReaderDefaults(fields)
-            }
-        } catch { showToast(BookDockServer.userFacingMessage(for: error), style: .error) }
-    }
-
-    private func activatePreset(_ id: String?) {
-        ReaderTheme.activatePreset(id, for: server?.account)
-        theme?.activePresetId = id
-    }
-
-    private func savePreset(_ name: String) {
-        guard let snapshot = controls.layout?.values["presetSnapshot"] as? [String: Any] else { return }
-        let entry: [String: Any] = ["id": UUID().uuidString, "name": name, "snapshot": snapshot]
-        editPresetLibrary(fromAccount: server?.account != nil) { config in
-            config["presets"] = (config["presets"] as? [[String: Any]] ?? []) + [entry]
-        }
-    }
-
-    private func deletePreset(_ preset: ReaderPresetItem) {
-        editPresetLibrary(fromAccount: preset.fromAccount == true) { config in
-            config["presets"] = (config["presets"] as? [[String: Any]] ?? []).filter { $0["id"] as? String != preset.id }
-        }
-    }
-
-    private func editPresetLibrary(fromAccount: Bool, edit: @escaping (inout [String: Any]) throws -> Void) {
-        do {
-            guard fromAccount else {
-                try editDeviceReaderConfig(edit)
-                return
-            }
-            guard let server, let account = server.account else { throw ServerError.status(401) }
-            var config = try ReaderTheme.configObject(theme?.readingConfig)
-            try edit(&config)
-            theme?.readingConfig = try ReaderTheme.serialize(config)
-            let previous = presetWrite
-            presetWriteVersion += 1
-            let version = presetWriteVersion
-            presetWrite = Task { @MainActor in
-                await previous?.value
-                guard server.account == account else { return }
-                do {
-                    let saved = try await server.updateReaderConfig(edit)
-                    if version == presetWriteVersion, server.account == account { theme?.readingConfig = saved }
-                } catch {
-                    if version == presetWriteVersion, server.account == account {
-                        theme?.readingConfig = server.cachedReaderTheme(for: publication.content)?.readingConfig
-                        showToast(BookDockServer.userFacingMessage(for: error), style: .error)
-                    }
-                }
-            }
-        } catch { showToast(BookDockServer.userFacingMessage(for: error), style: .error) }
-    }
-
-    private func saveLocalBookSettings(_ fields: [String: Any]) throws {
-        try ReaderTheme.saveDeviceBookSettings(fields, for: publication.content)
-        theme?.bookSettings = fields.isEmpty ? nil : try ReaderTheme.serialize(fields)
-    }
-
-    private func setBookOverrideGroup(_ group: ReaderSettingGroup, enabled: Bool) {
-        do {
-            var book = ReaderTheme.bookObject(theme?.bookSettings)
-            book.removeValue(forKey: "editingBook")
-            if enabled {
-                if book[group.rawValue] == nil {
-                    book[group.rawValue] = [String: Any]()
-                }
-            } else {
-                book.removeValue(forKey: group.rawValue)
-            }
-            try saveLocalBookSettings(book)
-        } catch { showToast(BookDockServer.userFacingMessage(for: error), style: .error) }
-    }
-
-    private func resetAllBookOverrides() {
-        do {
-            try saveLocalBookSettings([:])
-        } catch { showToast(BookDockServer.userFacingMessage(for: error), style: .error) }
-    }
-
-    private func refreshReaderTheme(remote: Bool) async {
-        if remote, let server {
-            let account = server.account
-            if let refreshed = await server.readerTheme(for: publication.content), !Task.isCancelled, server.account == account {
-                theme = refreshed
-            }
-            return
-        }
-        theme = (theme ?? ReaderTheme()).withDeviceSettings(for: publication.content, account: server?.account)
-    }
-
-    private func applyCachedFontPreferences(from server: BookDockServer, account: ServerAccount) {
-        guard server.account == account, let accountTheme = server.cachedReaderTheme(account: account) else { return }
-        let cached = accountTheme.withDeviceSettings(for: publication.content, account: account)
-        var current = theme ?? cached
-        current.fontPreferences = cached.fontPreferences
-        current.availableFonts = cached.availableFonts
-        current.availableFontNames = cached.availableFontNames
-        current.hiddenFontIDs = cached.hiddenFontIDs
-        current.fontAliases = cached.fontAliases
-        current.instanceFontIDs = cached.instanceFontIDs
-        current.ownedAccountFontIDs = cached.ownedAccountFontIDs
-        theme = current
-    }
-
-    private func importDeviceFont(_ url: URL) async throws {
-        _ = try ReadingResources.addDeviceFont(url)
-        await refreshReaderTheme(remote: false)
-    }
-
-    private func uploadDeviceFont(_ id: String) async throws {
-        guard let server else { throw ServerError.status(401) }
-        try await server.uploadDeviceFont(id)
-        localFontOrder = ReaderTheme.deviceFontOrder
-        await refreshReaderTheme(remote: true)
-    }
-
-    private func deleteFonts(_ fonts: [ReaderFontOption]) async throws {
-        let account = server?.account
-        let remote = fonts.filter { !$0.isDevice }
-        do {
-            for font in remote {
-                guard font.canDelete, let account, let server, server.account == account else { throw ServerError.status(403) }
-                try await server.deleteFont(font.id)
-                guard server.account == account else { throw ServerError.status(403) }
-            }
-            try ReadingResources.removeDeviceFonts(Set(fonts.filter(\.isDevice).map(\.id)))
-        } catch {
-            if server?.account == account { await refreshReaderTheme(remote: !remote.isEmpty) }
-            throw error
-        }
-        await refreshReaderTheme(remote: !remote.isEmpty)
-    }
-
-    private func exportFonts(_ fonts: [ReaderFontOption]) async throws -> URL {
-        guard !fonts.isEmpty, fonts.allSatisfy(\.isServer) else { throw ReaderServiceError.invalidInput }
-        let account = server?.account
-        if fonts.count > 1, !fonts.contains(where: \.isDevice), let server, account != nil {
-            return try await server.exportAccountFonts(ids: fonts.map(\.id)).url
-        }
-        var files: [CatalogFile] = []
-        defer { for file in files { try? FileManager.default.removeItem(at: file.url) } }
-        for font in fonts {
-            if font.isDevice {
-                let id = font.id
-                files.append(try await Task.detached { try ReadingResources.exportDeviceFont(id) }.value)
-            } else {
-                guard let account, let server, server.account == account else { throw ServerError.status(403) }
-                files.append(try await server.exportAccountFont(font.id))
-                guard server.account == account else { throw ServerError.status(403) }
-            }
-        }
-        let result = try await Task.detached { [files] in try ReadingResources.packageFonts(files) }.value
-        guard server?.account == account else { throw ServerError.status(403) }
-        return result
-    }
-
-    private func importThemePackage(_ url: URL) async throws {
-        try await ThemePackageBridge.importPackage(url)
-        await refreshReaderTheme(remote: false)
-    }
-
-    private func exportThemePackage(_ keys: Set<ReaderResourceKey>?) async throws -> CatalogFile {
-        guard let keys else { return try await ThemePackageBridge.exportPackage(keys: nil) }
-        guard !keys.contains(where: { $0.scope == .instance }) || server?.accountInfo?.role == "owner" else {
-            throw ServerError.status(403)
-        }
-        var transfer = try ReaderThemeTransfer(theme: theme)
-        for key in keys { try transfer.add(key) }
-        return try await ThemePackageBridge.exportPackage(keys: transfer.selection, raw: ReaderTheme.serialize(transfer.result), server: server)
-    }
-
-    private func resetBuiltin(_ kind: String, _ id: String, _ scope: ReaderThemeResourceScope) async throws {
-        let defaults = try ReadingResources.themeLibraryObject(DeviceCatalogStore().initialThemeLibrary())
-        guard let original = ReaderThemeTransfer.find(kind, id, in: defaults) else { throw PublicationError.invalid }
-        try await saveCard(kind, id: id, scope: scope, images: []) { library in
-            try ReaderThemeLibraryHelper.upsert(kind, id: id, newID: id, fields: original, in: &library)
-        }
-    }
-
-    private var themeCopy: ReaderThemeCopy {
-        let account = server?.account
-        return ReaderThemeCopy { kind, id, preferred in
-            try await copyThemeResource(kind, id, preferred: preferred, account: account)
-        }
-    }
-
-    private func copyThemeResource(_ kind: String, _ id: String, preferred: ReaderThemeResourceScope?, account: ServerAccount?) async throws {
-        guard server?.account == account else { throw ServerError.status(403) }
-        var transfer = try ReaderThemeTransfer(theme: theme)
-        let builtin = ["themes", "palettes"].contains(kind) && ReaderThemeLibraryHelper.builtInPaletteIDs.contains(id)
-        let defaultScope: ReaderThemeResourceScope = account == nil ? .device : .account
-        let source = transfer.source(kind, id, preferred: preferred ?? (builtin ? defaultScope : nil)) ?? defaultScope
-        let destination: ReaderThemeResourceScope = source == .device ? .device : defaultScope
-        try transfer.addPersonalCopy(ReaderResourceKey(kind: kind, id: id, scope: source))
-        var fonts: [String: String] = [:]
-        if destination == .account, let server, let account {
-            fonts = try await remoteThemeFonts(transfer.deviceFontIDs(), server: server, account: account)
-        }
-        let uploads = ThemeUploads(account: account)
-        do {
-            for (original, copy) in try transfer.prepareImages(for: destination, fonts: fonts, copying: true) {
-                guard server?.account == account else { throw ServerError.status(403) }
-                let bytes = try await loadThemeImage(original)
-                guard server?.account == account else { throw ServerError.status(403) }
-                try await persistImages([ReaderImageRef(id: copy, name: copy, data: bytes)], scope: destination, uploads: uploads)
-            }
-            guard server?.account == account else { throw ServerError.status(403) }
-            if destination == .device {
-                try ReadingResources.editDeviceThemes { try transfer.writePersonalCopy(to: &$0) }
-            } else {
-                guard let server else { throw ServerError.status(401) }
-                _ = try await server.editAccountThemes(uploads: uploads) { try transfer.writePersonalCopy(to: &$0) }
-            }
-        } catch {
-            await uploads.rollback(on: server)
-            throw error
-        }
-        if server?.account == account { await refreshReaderTheme(remote: destination == .account) }
-    }
-
-    private func saveThemeDefinition(_ draft: ReaderDefinition) async throws {
-        let fields = try draft.fields()
-        let id = draft.originalID ?? draft.id.uuidString.lowercased()
-        try await saveCard(draft.kind, id: id, scope: draft.scope, images: []) { library in
-            try ReaderThemeLibraryHelper.upsert(draft.kind, id: draft.originalID, newID: id, fields: fields, in: &library)
-        }
-    }
-
-    private func loadThemeImage(_ id: String) async throws -> Data {
-        if id.hasPrefix("device-") {
-            return try await Task.detached { try ReadingResources.resource(kind: "image", id: id).data }.value
-        }
-        guard let server else { throw ReaderServiceError.unavailable }
-        return try await server.readerThemeResource(kind: "image", id: id).data
-    }
-
-    private func persistImages(_ images: [ReaderImageRef], scope: ReaderThemeResourceScope, uploads: ThemeUploads? = nil) async throws {
-        let account = server?.account
-        for image in images {
-            guard let data = image.data else { continue }
-            let directory = scope == .device ? ReadingResources.directory : FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
-            let file = directory.appending(component: scope == .device ? image.id : (image.name as NSString).lastPathComponent)
-            try await Task.detached {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                try data.write(to: file, options: .atomic)
-            }.value
-            if scope == .account {
-                defer { try? FileManager.default.removeItem(at: directory) }
-                try Task.checkCancellation()
-                guard let server, let uploads, let account, server.account == account, uploads.account == account else {
-                    throw ServerError.status(401)
-                }
-                let uploaded = try await server.uploadThemeAsset(file, assetID: image.id)
-                guard uploaded.id == image.id else { throw ServerError.invalidResponse }
-                uploads.ids.append(uploaded.id)
-            }
-        }
-    }
-
-    private func savePalette(_ draft: ReaderPaletteDraft) async throws {
-        try await saveCard("palettes", id: draft.resourceID, scope: draft.scope, images: [draft.wallpaper].compactMap { $0 }) {
-            try ReaderThemeLibraryHelper.upsertPalette(draft, in: &$0)
-        }
-    }
-
-    private func saveCssCard(_ draft: ReaderCssCardDraft) async throws {
-        try await saveCard("css", id: draft.resourceID, scope: draft.scope, images: draft.assets) {
-            try ReaderThemeLibraryHelper.upsertCssCard(draft, in: &$0)
-        }
-    }
-
-    private func saveCard(_ kind: String, id: String, scope: ReaderThemeResourceScope, images: [ReaderImageRef],
-                          edit: (inout [String: Any]) throws -> Void) async throws {
-        if scope == .device {
-            try await persistImages(images, scope: .device)
-            try ReadingResources.editDeviceThemes(edit)
-            await refreshReaderTheme(remote: false)
-            return
-        }
-        guard let server, let account = server.account, let apiKind = ReaderThemeTransfer.kinds[kind] else {
-            throw ServerError.status(401)
-        }
-        var transfer = try ReaderThemeTransfer(theme: theme)
-        let builtin = ["themes", "palettes"].contains(kind) && ReaderThemeLibraryHelper.builtInPaletteIDs.contains(id)
-        let source: ReaderThemeResourceScope = builtin ? .account : transfer.source(kind, id) ?? .account
-        let publish = scope == .instance
-        if publish || source == .instance {
-            guard !builtin, server.accountInfo?.role == "owner" else { throw ServerError.status(403) }
-        }
-        if source == .device, transfer.contains(kind, id, in: .account) || transfer.contains(kind, id, in: .instance) {
-            throw ServerError.status(409)
-        }
-        let raw: String?
-        switch source {
-        case .device: raw = theme?.deviceThemes
-        case .account: raw = theme?.customThemes
-        case .instance: raw = try ReadingResources.instanceThemeLibrary(theme?.instanceThemes)
-        }
-        var library = try ReadingResources.themeLibraryObject(raw)
-        let original = ReaderThemeTransfer.find(kind, id, in: library)
-        func checkDeviceSource(in current: [String: Any]) throws {
-            guard let prior = ReaderThemeTransfer.find(kind, id, in: current), let original,
-                  NSDictionary(dictionary: prior).isEqual(to: original) else { throw ServerError.status(409) }
-        }
-        try edit(&library)
-        guard let edited = ReaderThemeTransfer.find(kind, id, in: library) else { throw PublicationError.invalid }
-        let root = ReaderResourceKey(kind: kind, id: id, scope: source)
-        try transfer.add(root, edited: edited)
-        let uploads = ThemeUploads(account: account)
-        do {
-            let fresh = Set(images.filter { $0.data != nil }.map(\.id))
-            let fonts = try await remoteThemeFonts(transfer.deviceFontIDs(), server: server, account: account)
-            for (local, remote) in try transfer.prepareImages(for: .account, fonts: fonts, fresh: fresh) {
-                let bytes: Data
-                if let draft = images.first(where: { $0.id == local })?.data { bytes = draft }
-                else { bytes = try await loadThemeImage(local) }
-                guard server.account == account else { throw ServerError.status(403) }
-                try await persistImages([ReaderImageRef(id: remote, name: remote, data: bytes)], scope: .account, uploads: uploads)
-            }
-            guard server.account == account else { throw ServerError.status(403) }
-            _ = try await server.editAccountThemes(publishing: publish ? transfer.publication : nil, uploads: uploads) { current in
-                if source == .device {
-                    try checkDeviceSource(in: ReadingResources.themeLibraryObject(ReadingResources.deviceThemes()))
-                }
-                try transfer.writePersonal(to: &current, root: root, publishing: publish)
-            }
-            guard server.account == account else { throw ServerError.status(403) }
-            if source == .instance && !publish {
-                let _: ServiceJSON = try await server.readingMutation("DELETE", ["reading-themes", "instance", apiKind, id], [:])
-            }
-            if source == .device {
-                do {
-                    try ReadingResources.editDeviceThemes { current in
-                        try checkDeviceSource(in: current)
-                        current[kind] = (current[kind] as? [[String: Any]] ?? []).filter { $0["id"] as? String != id }
-                    }
-                } catch where publish {
-                    showToast(bookDockText("主题已发布，本机副本已保留。"), style: .warning)
-                }
-            }
-        } catch {
-            await uploads.rollback(on: server)
-            if server.account == account { await refreshReaderTheme(remote: true) }
-            throw error
-        }
-        if server.account == account { await refreshReaderTheme(remote: true) }
-    }
-
-    private func remoteThemeFonts(_ ids: Set<String>, server: BookDockServer, account: ServerAccount) async throws -> [String: String] {
-        var fonts: [String: String] = [:]
-        for id in ids {
-            guard server.account == account else { throw ServerError.status(403) }
-            if let existing = try ReadingResources.fontEntries().first(where: { $0.id == id })?.accountResource {
-                guard existing.account == account else { throw ReaderServiceError.unavailable }
-                fonts[id] = existing.id
-            } else {
-                fonts[id] = try await server.copyDeviceFontToAccount(id, account: account)
-            }
-        }
-        return fonts
-    }
-
-    private func deleteThemeCards(_ keys: Set<ReaderResourceKey>) async throws {
-        let shared = keys.filter { $0.scope == .instance }
-        let remote = keys.filter { $0.scope == .account }
-        let local = keys.filter { $0.scope == .device }
-        let needsServer = !shared.isEmpty || !remote.isEmpty
-        let account = server?.account
-        var undo = ReaderThemeDeletion(account: account)
-        defer { if !undo.isEmpty && server?.account == account { deletion = undo } }
-        do {
-            if needsServer {
-                guard let server, let account else { throw ServerError.status(401) }
-                let instance = shared.isEmpty ? [:] : try await server.currentInstanceThemes()
-                for key in shared {
-                    guard server.account == account, server.accountInfo?.role == "owner",
-                          let kind = ReaderThemeTransfer.kinds[key.kind],
-                          let card = ReaderThemeTransfer.find(key.kind, key.id, in: instance) else { throw ServerError.status(403) }
-                    let _: ServiceJSON = try await server.readingMutation("DELETE", ["reading-themes", "instance", kind, key.id], [:])
-                    undo.shared.append(["kind": kind, "itemId": key.id, "payload": card])
-                    guard server.account == account else { throw ServerError.status(403) }
-                }
-                if !remote.isEmpty {
-                    var change: ReaderThemeDeletion.Change?
-                    _ = try await server.editAccountThemes { library in
-                        let before = library
-                        ReaderThemeLibraryHelper.removeCards(remote, from: &library)
-                        change = .init(before: before, after: library)
-                    }
-                    undo.personal = change
-                }
-            }
-            if !local.isEmpty {
-                var change: ReaderThemeDeletion.Change?
-                try ReadingResources.editDeviceThemes { library in
-                    let before = library
-                    ReaderThemeLibraryHelper.removeCards(local, from: &library)
-                    change = .init(before: before, after: library)
-                }
-                undo.device = change
-            }
-        } catch {
-            if needsServer, server?.account == account { await refreshReaderTheme(remote: true) }
-            throw error
-        }
-        await refreshReaderTheme(remote: needsServer)
-    }
-
-    private func undoThemeDeletion() async throws {
-        guard var undo = deletion, undo.account == server?.account else { throw ServerError.status(403) }
-        defer {
-            if undo.account == server?.account { deletion = undo.isEmpty ? nil : undo }
-        }
-        let remote = !undo.shared.isEmpty || undo.personal != nil
-        do {
-            if remote {
-                guard let server, let account = undo.account else { throw ServerError.status(401) }
-                if !undo.shared.isEmpty {
-                    guard server.accountInfo?.role == "owner" else { throw ServerError.status(403) }
-                    let current = try await server.currentInstanceThemes()
-                    guard server.account == account else { throw ServerError.status(403) }
-                    for item in undo.shared {
-                        guard let kind = ReaderThemeTransfer.kinds.first(where: { $0.value == item["kind"] as? String })?.key,
-                              let id = item["itemId"] as? String,
-                              ReaderThemeTransfer.find(kind, id, in: current) == nil else { throw ServerError.status(409) }
-                    }
-                    let _: ServiceJSON = try await server.readingMutation("POST", ["reading-themes", "instance"], ["items": undo.shared])
-                    undo.shared = []
-                }
-                guard server.account == account else { throw ServerError.status(403) }
-                if let change = undo.personal {
-                    _ = try await server.editAccountThemes(change.restore)
-                    undo.personal = nil
-                }
-            }
-            if let change = undo.device {
-                try ReadingResources.editDeviceThemes(change.restore)
-                undo.device = nil
-            }
-        } catch {
-            if server?.account == undo.account { await refreshReaderTheme(remote: remote) }
-            throw error
-        }
-        if server?.account == undo.account { await refreshReaderTheme(remote: remote) }
-    }
-
-    private func load() async {
-        guard !initialized else { return }
-        appearance.systemDark = effectiveSystemDark
-        appearance.reduceMotion = reduceMotion
-        do {
-            if isRemote {
-                try loadRemoteSnapshot()
-                automaticTimer.draft = try remoteStore?.automaticDraft(for: publication.content)
-            } else {
-                records = try deviceRecords.load()
-                automaticTimer.draft = records.automaticDraft
-            }
-        } catch {
-            readerLog.debug("Initial records load fallback: \(error.localizedDescription, privacy: .public)")
-        }
-        if !isRemote {
-            replacementRules = ReadingRules.cachedDeviceReplacements(for: publication.content, server: server)
-        }
-        theme = server?.cachedReaderTheme(for: publication.content) ?? ReaderTheme.device(for: publication.content)
-        syncChineseConversionFromTheme(theme)
-        initialized = true
-        if let server {
-            if publication.refreshOpeningProgress {
-                do {
-                    try await remoteStore?.revalidateOpening(publication, from: server)
-                } catch let error as ServerError where [401, 403, 404].contains(error.httpStatus ?? 0) {
-                    controls.ready = false
-                    failure = error.localizedDescription
-                    return
-                } catch PublicationError.revision {
-                    showToast(bookDockText("书籍已有新版本，下次打开时将使用新版本。"), style: .info)
-                    return
-                } catch where BookDockServer.isTransportFailure(error) || error is CancellationError {
-                    return
-                } catch {
-                    readerLog.debug("Background opening revalidation skipped: \(error.localizedDescription, privacy: .public)")
-                }
-            }
-            let initialTheme = theme
-            async let refreshTheme = server.readerTheme(for: publication.content)
-            if !isRemote {
-                // Keep the device publication's text transforms stable while refreshing the account caches for its next open.
-                async let refreshRules = try? server.globalReplacementRules()
-                if let refreshed = await refreshTheme, !Task.isCancelled,
-                   theme == initialTheme, refreshed.chineseConversion == controls.chineseConversion {
-                    theme = refreshed
-                }
-                _ = await refreshRules
-                return
-            }
-            async let refreshedReplacements = ReadingRules.replacements(for: publication.content, server: server)
-            if !publication.usingDownload {
-                do {
-                    try await remoteStore?.refreshRecords(publication.content, from: server)
-                } catch where BookDockServer.isTransportFailure(error) || error is CancellationError {
-                } catch {
-                    readerLog.debug("Background records refresh skipped: \(error.localizedDescription, privacy: .public)")
-                }
-            }
-            if let refreshed = await refreshTheme, !Task.isCancelled, theme == initialTheme,
-               refreshed.chineseConversion == controls.chineseConversion {
-                theme = refreshed
-            }
-            _ = await refreshedReplacements
-        }
-    }
-
-    private func syncChineseConversionFromTheme(_ theme: ReaderTheme?) {
-        controls.setChineseConversion(theme?.chineseConversion ?? .off)
-        controls.setCleanReading(theme?.cleanReading ?? false)
-    }
-
-    private func loadRemoteSnapshot() throws {
-        guard let remoteStore else { return }
-        let (snapshot, pending) = try remoteStore.snapshot(publication.content)
-        if !initialized {
-            progress = snapshot.progress
-            pendingPosition = pending?.cfi
-        }
-        if records.marks != snapshot.records.marks {
-            records = snapshot.records
-            showMarks()
-        } else {
-            records = snapshot.records
-        }
-    }
-
-    private func queue(_ operation: RemoteReadingStore.Change) throws {
-        guard let remoteStore else { throw ServerError.status(401) }
-        try remoteStore.enqueue(operation, for: publication.content)
-        try loadRemoteSnapshot()
-    }
-
-    private func connection() throws -> BookDockServer {
-        guard isRemote, let server else { throw ServerError.status(401) }
-        return server
-    }
-
-    private func openContents(_ tab: ReaderContentsSheet.Tab) {
-        contentsTab = tab
-        panel = .contents
-    }
-
-    private func search(_ term: String) {
-        guard controls.ready, !term.isEmpty,
-              term != lastSubmittedQuery || (!controls.searching && controls.searchFailed) else { return }
-        lastSubmittedQuery = term
-        selectedSearchMatchID = nil
-        searchResultScrollPosition = nil
-        searchResultScrollOffset = nil
-        searchNavigatorVisible = false
-        controls.search(term)
-    }
-
-    private func invalidateSearch() {
-        lastSubmittedQuery = ""
-        selectedSearchMatchID = nil
-        searchResultScrollPosition = nil
-        searchResultScrollOffset = nil
-        searchNavigatorVisible = false
-        controls.clearSearch()
-    }
-
-    private func selectSearchMatch(_ match: ReaderControls.SearchMatch, opensNavigator: Bool = false) {
-        guard !searchNavigationPending else { return }
-        let recordHistory = !searchNavigatorVisible
-        searchNavigationPending = true
-        Task { @MainActor in
-            defer { searchNavigationPending = false }
-            if await controls.jumpToSearchMatch(match, recordHistory: recordHistory) {
-                selectedSearchMatchID = match.id
-                searchResultScrollPosition = match.id
-                searchResultScrollOffset = nil
-                if opensNavigator {
-                    searchNavigatorVisible = true
-                    chromeVisible = false
-                }
-            } else {
-                showToast(bookDockText("无法定位到该搜索结果"))
-            }
-        }
-    }
-
-    private func moveSearchMatch(from index: Int, by offset: Int) {
-        let count = controls.matches.count
-        guard count > 1 else { return }
-        selectSearchMatch(controls.matches[(index + offset + count) % count])
-    }
-
-    private var visibleFriendIdeas: [ReaderIdea] {
-        guard isRemote, theme?.showFriendIdeas ?? true else { return [] }
-        return remoteIdeas.filter { !$0.own && $0.locationAvailable }
-    }
-
-    private func refreshRemoteIdeas() async {
-        guard isRemote, let server else { return }
-        var libraryID = publication.ideaLibraryID
-        var listingID = publication.ideaListingID
-        if (libraryID == nil || listingID == nil),
-           case let .server(_, _, bookID, _) = publication.content,
-           let detail = try? await server.detail(for: bookID) {
-            libraryID = libraryID ?? detail.ideaLibraryID
-            listingID = listingID ?? detail.ideaListingID
-        }
-        guard let libraryID, let listingID, !Task.isCancelled else { return }
-        if let fetched = try? await server.readerIdeas(for: publication.content, libraryID: libraryID, listingID: listingID),
-           !Task.isCancelled {
-            remoteIdeas = fetched
-            showMarks()
-        }
-    }
-
-    private func resolvedIdeaPopoverItems(for event: ReaderControls.IdeaHitEvent) -> [ReaderIdeaPopoverItem] {
-        let remoteByID = Dictionary(uniqueKeysWithValues: remoteIdeas.map { ($0.annotation.id, $0) })
-        let ownByID = Dictionary(uniqueKeysWithValues: records.marks.filter { $0.type == .note }.map { ($0.id, $0) })
-        let showFriends = theme?.showFriendIdeas ?? true
-        return event.ideas.compactMap { hit in
-            let anchor = ReaderAnchor(
-                cfi: hit.cfi,
-                text: hit.text,
-                chapter: event.chapter,
-                spineHref: hit.spineHref,
-                textOffset: hit.textOffset
-            )
-            if let ownMark = ownByID[hit.id] {
-                let remoteMeta = remoteByID[hit.id]
-                let likes = remoteMeta?.likeCount ?? 0
-                let comments = remoteMeta?.commentCount ?? 0
-                let shared = ownMark.visibility == .shared || likes > 0 || comments > 0
-                return ReaderIdeaPopoverItem(
-                    id: ownMark.id,
-                    mark: ownMark,
-                    cfi: hit.cfi,
-                    rect: hit.rect,
-                    own: true,
-                    authorName: nil,
-                    likeCount: likes,
-                    commentCount: comments,
-                    isShared: shared,
-                    anchor: anchor
-                )
-            }
-            if showFriends, let friendIdea = remoteByID[hit.id], !friendIdea.own {
-                return ReaderIdeaPopoverItem(
-                    id: friendIdea.annotation.id,
-                    mark: friendIdea.annotation,
-                    cfi: hit.cfi,
-                    rect: hit.rect,
-                    own: false,
-                    authorName: friendIdea.author.name,
-                    authorAvatarKey: friendIdea.author.avatarKey,
-                    likeCount: friendIdea.likeCount,
-                    commentCount: friendIdea.commentCount,
-                    isShared: true,
-                    anchor: anchor
-                )
-            }
-            return nil
-        }
-    }
-
-    private func runQueuedPopoverActionIfNeeded() {
-        guard let action = queuedPopoverAction else { return }
-        queuedPopoverAction = nil
-        guard readerVisible else { return }
-        switch action {
-        case let .draft(nextDraft):
-            draft = nextDraft
-        case let .share(nextShare):
-            shareDraft = nextShare
-        case let .delete(mark):
-            requestDelete(mark)
-        case let .detail(item):
-            viewingIdea = item
-        case let .list(items):
-            viewingIdeaList = IdeaListPresentation(items: items)
-        }
-    }
-
-    private func resolvedOverlappingHighlight(for event: ReaderControls.IdeaHitEvent) -> ReaderIdeaPopoverHighlightShortcut? {
-        for hit in event.highlights {
-            if let mark = records.marks.first(where: { $0.id == hit.id && $0.type == .highlight }) {
-                return ReaderIdeaPopoverHighlightShortcut(mark: mark, hit: hit)
-            }
-        }
-        return nil
-    }
-
-    private func showMarks() {
-        controls.showMarks(records.marks, friendIdeas: visibleFriendIdeas, revision: publication.content.revisionID)
-    }
-
-    private func toggleBookmark() {
-        run {
-            guard let action = try await controls.bookmarkAction(), readerVisible else { return }
-            if let id = action.id {
-                guard let mark = records.marks.first(where: { $0.id == id && $0.type == .bookmark }) else { return }
-                try deleteMark(mark)
-            } else if let cfi = action.cfi, let title = action.text {
-                let mark = ReaderMark(id: UUID().uuidString, type: .bookmark, cfiRange: cfi, cfiAnchor: cfi,
-                    text: title, note: nil, chapter: action.chapter, style: "underline", color: "yellow",
-                    revisionId: publication.content.revisionID, locationAvailable: true,
-                    contextText: action.contextText, chapterHref: action.chapterHref)
-                try annotationCommands.saveMark(mark, creating: true)
-                try refreshAnnotations()
-            }
-        }
-    }
-
-    @discardableResult
-    func addMark(_ type: ReaderMarkType, at anchor: ReaderAnchor, note: String? = nil, style: String? = nil,
-                 color: String? = nil, images: [ReaderContentImage]? = nil,
-                 visibility: ReaderVisibility? = nil) throws -> String {
-        let markID = UUID().uuidString
-        let resolvedStyle = style ?? (type == .highlight ? "highlight" : "underline")
-        let resolvedColor = color ?? "yellow"
-        let initial = ReaderMark(id: markID, type: type, cfiRange: anchor.cfi,
-            cfiAnchor: nil, text: anchor.text ?? "", note: note,
-            chapter: anchor.chapter, style: resolvedStyle,
-            color: resolvedColor, revisionId: publication.content.revisionID, locationAvailable: true,
-            visibility: isRemote && type == .note ? visibility : nil)
-        try persistMark(initial, creating: true, images: images)
-        return markID
-    }
-
-    func restyleMark(_ mark: ReaderMark, style: String, color: String) {
-        run {
-            var edited = mark
-            edited.style = style
-            edited.color = color
-            try annotationCommands.saveMark(edited, creating: false)
-            try refreshAnnotations()
-        }
-    }
-
-    func editMark(_ mark: ReaderMark, text: String, images: [ReaderContentImage]? = nil,
-                  visibility: ReaderVisibility? = nil) throws {
-        var edited = mark
-        if mark.type == .note {
-            edited.note = text
-            if isRemote { edited.visibility = visibility ?? edited.visibility }
-        } else { edited.text = text }
-        try persistMark(edited, creating: false, images: images)
-    }
-
-    private func persistMark(_ mark: ReaderMark, creating: Bool, images: [ReaderContentImage]?) throws {
-        guard !busy, readerVisible else { throw ReaderServiceError.busy }
-        try annotationCommands.saveMark(mark, creating: creating, images: images)
-        // A refresh failure must not prompt a second write of an already saved mark.
-        do { try refreshAnnotations() }
-        catch { readerLog.debug("Annotation refresh skipped: \(error.localizedDescription, privacy: .public)") }
-    }
-
-    private func requestDelete(_ mark: ReaderMark) {
-        if annotationCommands.undoAvailability(for: mark) == .beforeSubmission {
-            deletingIdeaConfirmation = mark
-        } else {
-            delete(mark)
-        }
-    }
-
-    private func delete(_ mark: ReaderMark) {
-        run { try deleteMark(mark) }
-    }
-
-    private func deleteMark(_ mark: ReaderMark) throws {
-        let commands = annotationCommands
-        let deletion = try commands.delete(mark.id)
-        if commands.undoAvailability(for: mark) == .afterDeletion {
-            undoManager?.registerUndo(withTarget: controls) { _ in
-                MainActor.assumeIsolated {
-                    do {
-                        try commands.undo(deletion)
-                        if readerVisible { try refreshAnnotations() }
-                    } catch {
-                        if readerVisible { showToast(BookDockServer.userFacingMessage(for: error), style: .error) }
-                    }
-                }
-            }
-        }
-        try refreshAnnotations()
-    }
-
-    private func refreshAnnotations() throws {
-        if isRemote { try loadRemoteSnapshot() }
-        else {
-            records = try deviceRecords.load()
-            showMarks()
-        }
-    }
-
-    func setReplacementOverride(id: String, enabled: Bool?) async throws {
-        guard !busy, readerVisible else { throw ReaderServiceError.busy }
-        busy = true
-        defer { busy = false }
-        if isRemote {
-            let server = try connection()
-            let bookID = try server.readingScope(publication.content).book
-            try await server.setReplacementOverride(id: id, bookID: bookID, enabled: enabled)
-        } else {
-            try ReadingRules.editDeviceRules { rules in
-                let key = publication.content.bookKey
-                var overrides = rules.overrides[key] ?? [:]
-                overrides[id] = enabled
-                rules.overrides[key] = overrides.isEmpty ? nil : overrides
-            }
-        }
-        try await refreshReplacementRules()
-    }
-
-    private var currentReplacementRules: [ReaderReplacementRule] {
-        replacementRules ?? publication.replacements
-    }
-
-    private var replacementExistingGroups: [String] {
-        Array(Set(
-            currentReplacementRules
-                .filter { $0.matchType == "pattern" && $0.bookId == nil }
-                .compactMap { $0.group?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-        )).sorted { $0.localizedCompare($1) == .orderedAscending }
-    }
-
-    private func toggleBookReplacementRule(_ rule: ReaderReplacementRule, enabled: Bool) async throws {
-        if isRemote {
-            let server = try connection()
-            _ = try await server.editReadingRule(.replacements, method: "PUT", path: [rule.id], fields: ["enabled": .boolean(enabled)])
-        } else {
-            try ReadingRules.editDeviceRules { rules in
-                if let idx = rules.replacements.firstIndex(where: { $0.id == rule.id }) {
-                    rules.replacements[idx].enabled = enabled
-                }
-            }
-        }
-        try await refreshReplacementRules()
-    }
-
-    private func replacementServer(for rule: ReaderReplacementRule) throws -> BookDockServer? {
-        if isRemote {
-            let server = try connection()
-            _ = try server.readingScope(publication.content)
-            return server
-        }
-        guard let account = rule.deviceBookAccount else { return nil }
-        guard let server, server.account == account else { throw ServerError.status(403) }
-        return server
-    }
-
-    private func saveReplacementDraft(_ draft: ReplacementRuleDraft, selection: ReaderAnchor?) async throws {
-        if let initial = draft.initial {
-            if let server = try replacementServer(for: initial) {
-                var fields: [String: ServiceJSON] = [
-                    "name": draft.name.map(ServiceJSON.string) ?? .null,
-                    "group": draft.group.map(ServiceJSON.string) ?? .null,
-                    "replacement": draft.replacement.map(ServiceJSON.string) ?? .null,
-                    "enabled": .boolean(draft.enabled),
-                ]
-                if draft.scope == .point {
-                    fields["originalText"] = .string(draft.pattern)
-                } else {
-                    fields["pattern"] = .string(draft.pattern)
-                    fields["isRegex"] = .boolean(draft.isRegex)
-                    fields["applyTo"] = .string(draft.applyTo)
-                    if draft.scope == .global, let availability = draft.availability {
-                        fields["availability"] = .string(availability)
-                    }
-                    if initial.matchType == "point" {
-                        fields["matchType"] = .string("pattern")
-                        if draft.scope == .global {
-                            fields["bookId"] = .null
-                        }
-                    } else if draft.scope == .global && initial.bookId != nil {
-                        fields["bookId"] = .null
-                    } else if draft.scope == .book && initial.bookId == nil {
-                        let bookID = try server.readingScope(publication.content).book
-                        fields["bookId"] = .string(bookID)
-                    }
-                }
-                _ = try await server.editReadingRule(.replacements, method: "PUT", path: [initial.id], fields: fields)
-            } else {
-                guard case .device(let deviceID, _) = publication.content else { throw ReaderServiceError.unavailable }
-                try ReadingRules.editDeviceRules { rules in
-                    guard let idx = rules.replacements.firstIndex(where: { $0.id == initial.id }) else {
-                        throw ReaderServiceError.unavailable
-                    }
-                    if draft.scope == .point {
-                        rules.replacements[idx].originalText = draft.pattern
-                        rules.replacements[idx].replacement = draft.replacement
-                        rules.replacements[idx].enabled = draft.enabled
-                        rules.replacements[idx].name = nil
-                        rules.replacements[idx].group = nil
-                    } else {
-                        rules.replacements[idx].matchType = "pattern"
-                        rules.replacements[idx].pattern = draft.pattern
-                        rules.replacements[idx].replacement = draft.replacement
-                        rules.replacements[idx].isRegex = draft.isRegex
-                        rules.replacements[idx].applyTo = draft.applyTo
-                        rules.replacements[idx].enabled = draft.enabled
-                        rules.replacements[idx].name = draft.name
-                        rules.replacements[idx].group = draft.group
-                        rules.replacements[idx].bookId = draft.scope == .book ? deviceID.uuidString : nil
-                        rules.replacements[idx].spineHref = nil
-                        rules.replacements[idx].textOffset = nil
-                        rules.replacements[idx].originalText = nil
-                        rules.replacements[idx].revisionId = nil
-                        rules.replacements[idx].locationAvailable = nil
-                    }
-                }
-            }
-        } else {
-            switch draft.scope {
-            case .point:
-                guard let selection,
-                      let spineHref = selection.spineHref, !spineHref.isEmpty,
-                      let textOffset = selection.textOffset, textOffset >= 0 else {
-                    throw ReaderServiceError.invalidInput
-                }
-                if isRemote {
-                    let server = try connection()
-                    let bookID = try server.readingScope(publication.content).book
-                    let fields: [String: ServiceJSON] = [
-                        "matchType": .string("point"),
-                        "bookId": .string(bookID),
-                        "spineHref": .string(spineHref),
-                        "textOffset": .number(Double(textOffset)),
-                        "originalText": .string(draft.pattern),
-                        "replacement": draft.replacement.map(ServiceJSON.string) ?? .null,
-                        "revisionId": .string(publication.content.revisionID),
-                        "enabled": .boolean(draft.enabled),
-                    ]
-                    _ = try await server.editReadingRule(.replacements, method: "POST", fields: fields)
-                } else {
-                    guard case .device(let deviceID, _) = publication.content else { throw ReaderServiceError.unavailable }
-                    let rule = ReaderReplacementRule(
-                        id: UUID().uuidString,
-                        matchType: "point",
-                        pattern: nil,
-                        replacement: draft.replacement,
-                        isRegex: false,
-                        applyTo: "content",
-                        enabled: draft.enabled,
-                        spineHref: spineHref,
-                        textOffset: textOffset,
-                        originalText: draft.pattern,
-                        revisionId: publication.content.revisionID,
-                        bookId: deviceID.uuidString,
-                        locationAvailable: true
-                    )
-                    try ReadingRules.editDeviceRules { rules in
-                        rules.replacements.append(rule)
-                    }
-                }
-            case .book:
-                if isRemote {
-                    let server = try connection()
-                    let bookID = try server.readingScope(publication.content).book
-                    let fields: [String: ServiceJSON] = [
-                        "matchType": .string("pattern"),
-                        "bookId": .string(bookID),
-                        "pattern": .string(draft.pattern),
-                        "replacement": draft.replacement.map(ServiceJSON.string) ?? .null,
-                        "isRegex": .boolean(draft.isRegex),
-                        "applyTo": .string(draft.applyTo),
-                        "enabled": .boolean(draft.enabled),
-                        "name": draft.name.map(ServiceJSON.string) ?? .null,
-                    ]
-                    _ = try await server.editReadingRule(.replacements, method: "POST", fields: fields)
-                } else {
-                    guard case .device(let deviceID, _) = publication.content else { throw ReaderServiceError.unavailable }
-                    let rule = ReaderReplacementRule(
-                        id: UUID().uuidString,
-                        matchType: "pattern",
-                        pattern: draft.pattern,
-                        replacement: draft.replacement,
-                        isRegex: draft.isRegex,
-                        applyTo: draft.applyTo,
-                        enabled: draft.enabled,
-                        bookId: deviceID.uuidString,
-                        name: draft.name
-                    )
-                    try ReadingRules.editDeviceRules { rules in
-                        rules.replacements.append(rule)
-                    }
-                }
-            case .global:
-                if let server {
-                    var fields: [String: ServiceJSON] = [
-                        "matchType": .string("pattern"),
-                        "pattern": .string(draft.pattern),
-                        "replacement": draft.replacement.map(ServiceJSON.string) ?? .null,
-                        "isRegex": .boolean(draft.isRegex),
-                        "applyTo": .string(draft.applyTo),
-                        "enabled": .boolean(draft.enabled),
-                        "name": draft.name.map(ServiceJSON.string) ?? .null,
-                        "group": draft.group.map(ServiceJSON.string) ?? .null,
-                    ]
-                    if let availability = draft.availability {
-                        fields["availability"] = .string(availability)
-                    }
-                    _ = try await server.editReadingRule(.replacements, method: "POST", fields: fields)
-                } else {
-                    let rule = ReaderReplacementRule(
-                        id: UUID().uuidString,
-                        matchType: "pattern",
-                        pattern: draft.pattern,
-                        replacement: draft.replacement,
-                        isRegex: draft.isRegex,
-                        applyTo: draft.applyTo,
-                        enabled: draft.enabled,
-                        bookId: nil,
-                        name: draft.name,
-                        group: draft.group
-                    )
-                    try ReadingRules.editDeviceRules { rules in
-                        rules.replacements.append(rule)
-                    }
-                }
-            }
-        }
-        if selection != nil {
-            controls.clearSelection()
-        }
-        try await refreshReplacementRules()
-    }
-
-    private func deleteBookReplacementRule(_ rule: ReaderReplacementRule) async throws {
-        if let server = try replacementServer(for: rule) {
-            try await server.deleteReplacement(rule.id)
-        } else {
-            try ReadingRules.editDeviceRules { rules in
-                rules.replacements.removeAll { $0.id == rule.id }
-            }
-        }
-        try await refreshReplacementRules()
-    }
-
-    private func loadReplacementMatchCounts() async {
-        let patternRules = currentReplacementRules.filter {
-            $0.matchType == "pattern" && !($0.pattern?.isEmpty ?? true)
-        }
-        let signature = ([publication.content.bookKey, publication.content.revisionID] + patternRules
-            .map { "\($0.id)|\($0.pattern ?? "")|\($0.isRegex)|\($0.applyTo)" }
-            .sorted())
-            .joined(separator: "\n")
-        if signature == replacementCountsKey { return }
-        replacementCounts = [:]
-        replacementCountsKey = nil
-        guard !patternRules.isEmpty else {
-            replacementCountsKey = signature
-            return
-        }
-        let payloads: [[String: Any]] = patternRules.map { rule in
-            [
-                "id": rule.id,
-                "pattern": rule.pattern ?? "",
-                "isRegex": rule.isRegex,
-                "applyTo": rule.applyTo,
-            ]
-        }
-        if isRemote && !publication.usingDownload, let server {
-            do {
-                if let result = try await server.countReplacementMatches(content: publication.content, rules: payloads) {
-                    guard !Task.isCancelled, readerVisible else { return }
-                    if result.complete {
-                        replacementCounts = result.counts
-                        replacementCountsKey = signature
-                    }
-                    return
-                }
-            } catch {
-                // Only a missing endpoint (nil result above) falls back to local scanning;
-                // network/busy/cancellation errors stop here without pulling the book.
-                return
-            }
-        }
-        let localPayloads: [[String: Any]] = patternRules.map { rule in
-            [
-                "id": rule.id,
-                "matchType": "pattern",
-                "pattern": rule.pattern ?? "",
-                "isRegex": rule.isRegex,
-                "applyTo": rule.applyTo,
-            ]
-        }
-        if let result = await controls.countReplacementMatches(rules: localPayloads),
-           !Task.isCancelled, readerVisible, result.complete {
-            replacementCounts = result.counts
-            replacementCountsKey = signature
-        }
-    }
-
-    func refreshReplacementRules() async throws {
-        let rules = await ReadingRules.replacements(for: publication.content, server: server)
-        guard readerVisible, !Task.isCancelled else { throw CancellationError() }
-        applyReplacementRules(rules)
-    }
-
-    private func applyReplacementRules(_ rules: [ReaderReplacementRule]) {
-        guard rules != (replacementRules ?? publication.replacements) else { return }
-        pauseAutomatic()
-        controls.speech.stop()
-        controls.pauseAutoReading()
-        controls.clearSelection()
-        controls.preparePublicationReload()
-        replacementRules = rules
-        replacementVersion += 1
-    }
-
-    private func toggleAutoReadingFromMenu() {
-        if let status = controls.autoReadingState?.status, status == .running || status == .paused {
-            controls.stopAutoReading()
-        } else {
-            beginAutoReading()
-        }
-    }
-
-    private func performAutoReadingAction() {
-        if controls.autoReadingState?.status == .running {
-            controls.pauseAutoReading()
-        } else {
-            beginAutoReading()
-        }
-    }
-
-    private func beginAutoReading() {
-        guard controls.ready, !controls.atBookEnd else { return }
-        let mode = resolvedScrolling ? autoReadingPrefs.mode : .timed
-        controls.startAutoReading(mode: mode, speed: autoReadingPrefs.speed)
-        panel = nil
-        chromeVisible = false
-    }
-
-    private func toggleSpeechFromMenu() {
-        switch controls.speech.state {
-        case .idle, .failed:
-            beginSpeech()
-        case .preparing, .playing, .paused:
-            controls.speech.stop()
-        }
-    }
-
-    private func resolveSpeechEngine() -> ReaderSpeech.Engine? {
-        switch speechPrefs.engine {
-        case .system:
-            return .system(voiceID: speechPrefs.voiceID)
-        case .edge:
-            return .edge(server: server, account: server?.account, voice: speechPrefs.voiceID)
-        case .deviceService:
-            guard let idString = speechPrefs.serviceID,
-                  let uuid = UUID(uuidString: idString),
-                  let service = DeviceTTSStore.shared.service(id: uuid),
-                  service.enabled,
-                  DeviceTTSStore.shared.hasCredentials(for: service) else {
-                return nil
-            }
-            return .device(service: service, voice: speechPrefs.voiceID)
-        case .service:
-            guard let server, let account = server.account, let serviceID = speechPrefs.serviceID, !serviceID.isEmpty else {
-                return nil
-            }
-            return .instance(server: server, account: account, serviceID: serviceID, voice: speechPrefs.voiceID)
-        }
-    }
-
-    private func reconfigureSpeechIfActive() {
-        guard controls.speech.state == .preparing || controls.speech.state == .playing || controls.speech.state == .paused,
-              let engine = resolveSpeechEngine() else { return }
-        controls.speech.updateConfiguration(engine: engine, rate: speechPrefs.rate)
-    }
-
-    private func beginSpeech() {
-        if startSpeech() {
-            panel = nil
-            chromeVisible = false
-        } else {
-            panel = .speech
-        }
-    }
-
-    private func startSpeech(fromCFI: String? = nil) -> Bool {
-        guard controls.ready, let engine = resolveSpeechEngine() else {
-            controls.speech.fail(ReaderSpeech.PlaybackError.unavailable)
-            return false
-        }
-        if case let .instance(server, account, serviceID, _) = engine {
-            Task { @MainActor in
-                if let services = try? await server.speechServices() {
-                    await DeviceTTSStore.shared.syncPersonalServices(services: services, account: account, server: server)
-                }
-                _ = try? await server.speechVoices(serviceID: serviceID)
-            }
-        } else if case let .edge(server, account, _) = engine, let server, let account {
-            Task { @MainActor in
-                if let services = try? await server.speechServices() {
-                    await DeviceTTSStore.shared.syncPersonalServices(services: services, account: account, server: server)
-                }
-            }
-        }
-        controls.stopAutoReading()
-        controls.speech.start(engine: engine, rate: speechPrefs.rate, title: publication.title, fromCFI: fromCFI)
-        if controls.speech.state == .preparing {
-            let content = publication.content
-            let currentServer = server
-            Task { @MainActor in
-                let data: Data?
-                switch content {
-                case let .device(bookID, _):
-                    data = try? DeviceLibrary.coverData(bookID)
-                case let .server(_, _, bookVersionID, _):
-                    data = await currentServer?.coverData(for: bookVersionID)
-                }
-                if let data, let image = UIImage(data: data) {
-                    controls.speech.updateArtwork(image)
-                }
-            }
-        }
-        return controls.speech.state == .preparing
-    }
-
-    @MainActor
-    private func preparedAIChatStore(selection: ReaderAnchor?) -> ReaderAIChatStore {
-        if let existing = aiChatStore, existing.matches(content: publication.content, server: server) {
-            existing.attachSelection(selection)
-            return existing
-        }
-        let created = ReaderAIChatStore(
-            content: publication.content,
-            server: server,
-            initialSelection: selection
-        )
-        aiChatStore = created
-        return created
-    }
-
-    @MainActor
-    func sendAIMessage(conversationID: String, prompt: String, selection: ReaderAnchor?,
-                       includeChapter: Bool, chapterIndices: [Int] = [],
-                       command: ReaderAICommandChoice? = nil,
-                       readingScope: String = "to_here", enabledTools: [String] = ReaderAI.serverToolNames,
-                       assistantModeID: String? = nil, assistantModePrompt: String? = nil,
-                       onUpdate: (InstanceAIJob) -> Void = { _ in }) async throws -> ReaderAIConversation {
-        let local = try publication.content.isDeviceAIContent || (ReaderAI.shared.conversations(
-            content: publication.content, account: server?.account
-        ).first { $0.id == conversationID })?.destination.source == .device
-        var context = try await controls.aiContext(selection: selection, includeChapter: includeChapter && !local)
-        if local && !chapterIndices.isEmpty {
-            guard chapterIndices.count <= 32 else { throw ReaderServiceError.invalidInput }
-            var refs: [ReaderAIContext.ChapterReference] = []
-            var size = context.selection.utf16.count + (context.paragraph?.utf16.count ?? 0)
-            for index in chapterIndices {
-                let reference = try await controls.aiAttachment(at: index)
-                size += reference.text.utf16.count
-                guard size <= 100_000 else { throw ReaderServiceError.invalidInput }
-                refs.append(reference)
-            }
-            context = context.withChapterReferences(refs)
-        } else if !chapterIndices.isEmpty && context.chapterReferences?.isEmpty != false {
-            let refs = chapterIndices.compactMap { idx -> ReaderAIContext.ChapterReference? in
-                guard controls.chapters.indices.contains(idx) else { return nil }
-                let chapter = controls.chapters[idx]
-                return ReaderAIContext.ChapterReference(
-                    chapterIndex: idx,
-                    chapterTitle: chapter.title,
-                    text: "",
-                    chapterHref: chapter.href
-                )
-            }
-            if !refs.isEmpty {
-                context = context.withChapterReferences(refs)
-            }
-        }
-        guard readerVisible, !Task.isCancelled else { throw CancellationError() }
-        return try await ReaderAI.shared.send(conversationID: conversationID, content: publication.content,
-            server: server, prompt: prompt, attachment: context, command: command,
-            readingScope: readingScope, enabledTools: enabledTools, assistantModeID: assistantModeID,
-            assistantModePrompt: assistantModePrompt) { update in
-                if readerVisible { onUpdate(update) }
-            }
-    }
-
-    @MainActor
-    private func jumpToAICitation(_ citation: InstanceAICitation) -> Bool {
-        if let citationRevision = citation.revisionId,
-           !citationRevision.isEmpty,
-           citationRevision != publication.content.revisionID {
-            return false
-        }
-        let cfi = citation.sourceCfi?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let href = citation.chapterHref?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let quote = citation.quote?.trimmingCharacters(in: .whitespacesAndNewlines) ?? citation.excerpt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasCfi = (cfi?.isEmpty == false && cfi != "none")
-        let hasHref = (href?.isEmpty == false && controls.chapters.contains { $0.href == href || $0.href.hasPrefix((href ?? "") + "#") })
-        let hasIndex = controls.chapters.indices.contains(citation.chapterIndex)
-        guard hasCfi || hasHref || hasIndex else { return false }
-        controls.jumpToCitation(
-            cfi: hasCfi ? cfi : nil,
-            href: hasHref ? href : nil,
-            chapterIndex: citation.chapterIndex,
-            quote: quote.isEmpty ? nil : quote
-        )
-        panel = nil
-        return true
-    }
-
-    @MainActor
-    private func saveAIMessageAsIdea(text: String, sourceContext: ReaderAIContext?) throws {
-        guard let cfi = sourceContext?.cfiRange, !cfi.isEmpty, cfi != "none" else {
-            throw ReaderServiceError.unavailable
-        }
-        let anchor = ReaderAnchor(
-            cfi: cfi,
-            text: sourceContext?.selection.isEmpty == false ? sourceContext?.selection : nil,
-            chapter: sourceContext?.chapterTitle,
-            spineHref: sourceContext?.chapterHref
-        )
-        _ = try addMark(.note, at: anchor, note: text)
-    }
-
-    private func setReadStatus(_ status: ReaderReadStatus) {
-        run {
-            if isRemote {
-                try queue(.status(status))
-                return
-            }
-            records = try deviceRecords.apply(.status(status))
-        }
-    }
-
-    func finishReading() {
-        guard nearBookEnd, !busy else { return }
-        controls.stopAutoReading()
-        if timerStart != nil { stopTimer() }
-        if pendingTime != nil {
-            finishAfterSavingTime = true
-            return
-        }
-        finishAfterSavingTime = false
-        run { try await markReadingFinished() }
-    }
-
-    private func openEndReviewEditor() {
-        if isRemote {
-            guard let server,
-                  let context = completionReviewContext,
-                  let versionID = context.composer.bookVersionId else { return }
-            endReviewEditor = EndReviewEditorPresentation(
-                mode: .server(bookVersionID: versionID, composer: context.composer, existing: context.own, server: server)
-            )
-            return
-        }
-        let existing = (try? deviceRecords.review()) ?? completionDeviceReview
-        endReviewEditor = EndReviewEditorPresentation(
-            mode: .device(content: publication.content, existing: existing)
-        )
-    }
-
-    private func markReadingFinished() async throws {
-        guard settleAutomatic() else { throw CocoaError(.fileWriteUnknown) }
-        if isRemote {
-            guard let remoteStore else { throw ServerError.status(401) }
-            try await remoteStore.finishReading(publication.content, using: connection())
-            try loadRemoteSnapshot()
-            await loadCompletionContext(force: true)
-        } else {
-            records = try deviceRecords.apply(.status(.finished))
-            await loadCompletionContext(force: true)
-        }
-    }
-
-    private func loadCompletionContext(force: Bool = false) async {
-        guard nearBookEnd else { return }
-        let request = UUID()
-        completionRequest = request
-
-        if !isRemote {
-            let review = try? deviceRecords.review()
-            let finishedCount: Int = {
-                guard let books = try? DeviceBook.list(includeRemoved: true) else {
-                    return records.status == .finished ? 1 : 0
-                }
-                var count = 0
-                for book in books where book.removeReadingData != true {
-                    if let rec = try? DeviceReadingRecords(content: book.content).load(), rec.status == .finished {
-                        count += 1
-                    }
-                }
-                return count
-            }()
-            guard nearBookEnd, completionRequest == request, !Task.isCancelled else { return }
-            completionDeviceReview = review
-            completionFinishedBooksCount = finishedCount
-            return
-        }
-
-        guard let server = try? connection() else { return }
-        let versionID: String? = {
-            if case let .server(_, _, id, _) = publication.content { return id }
-            return nil
-        }()
-        let today = ReaderTime.dateString(Int(Date.now.timeIntervalSince1970 * 1000), in: .current)
-        async let ledgerTask: BookDockServer.ReadingBookOverview.Ledger? = try? server.readingCompletionLedger(for: publication.content)
-        async let summaryTask: BookDockServer.ReadingSummary? = try? server.readingSummary(today: today)
-        async let reviewTask: InstanceReviewContext? = {
-            guard let versionID else { return nil }
-            return try? await server.cachedReviewContext(bookVersionID: versionID, force: force)
-        }()
-
-        let (ledger, summary, review) = await (ledgerTask, summaryTask, reviewTask)
-        guard nearBookEnd, completionRequest == request, !Task.isCancelled else { return }
-        if let ledger { completionLedger = ledger }
-        if let finished = summary?.scope?.finishedBooks { completionFinishedBooksCount = finished }
-        if let review { completionReviewContext = review }
-    }
-
-    private func loadReadingWordsPerMinute() async {
-        if case let .device(bookID, revisionID) = publication.content {
-            guard let book = try? DeviceLibrary.book(bookID), book.content.revisionID == revisionID else { return }
-            let wordCount = await DeviceReadingStatistics.cacheEpubWordCount(book)
-            if !Task.isCancelled {
-                readingWordsPerMinute = DeviceReadingStatistics.wordsPerMinute(
-                    for: records.sessions,
-                    revision: revisionID,
-                    wordCount: wordCount
-                )
-            }
-            return
-        }
-        guard let server = try? connection(),
-              let scope = try? server.readingScope(publication.content),
-              let overview = try? await server.readingBookOverview(bookID: scope.book),
-              !Task.isCancelled else { return }
-        bookOverview = overview
-        completionLedger = overview.ledger
-        readingWordsPerMinute = overview.stats.wordsPerMinute
-    }
-
-    private func startTimer() {
-        finishAfterSavingTime = false
-        guard ReadingTimerFocus.acquire(timerFocusID, manual: true, pause: {}) else { return }
-        refreshAutomaticDraft()
-        guard settleAutomatic() else {
-            ReadingTimerFocus.release(timerFocusID)
-            return
-        }
-        guard ReadingTimerFocus.acquire(timerFocusID, manual: true, pause: {}) else { return }
-        manualStartAnchor = controls.position
-        timerStart = Date()
-        timerUptime = ProcessInfo.processInfo.systemUptime
-        timeZone = .current
-        timerClaimAt = AutomaticReadingTimer.now
-        renewTimerClaim(force: true)
-    }
-
-    private func stopTimer() {
-        guard let started = timerStart, let uptime = timerUptime else { return }
-        timerStart = nil
-        timerUptime = nil
-        ReadingTimerFocus.release(timerFocusID)
-        releaseTimerClaim()
-        let seconds = Int(min(86_400, max(0, ProcessInfo.processInfo.systemUptime - uptime)))
-        let from = manualStartAnchor
-        manualStartAnchor = nil
-        guard seconds > 0 else { return }
-        let start = Int(started.timeIntervalSince1970 * 1_000)
-        let to = controls.position
-        let ordered = from?.fraction.flatMap { low in to?.fraction.map { low <= $0 } } ?? false
-        pendingTime = ReaderTime(id: UUID().uuidString, startedAt: start, endedAt: start + seconds * 1_000,
-            durationSeconds: seconds, date: ReaderTime.dateString(start, in: timeZone), timezone: timeZone.identifier,
-            source: "manual", revisionId: publication.content.revisionID,
-            startCfi: ordered ? from?.cfi : nil, endCfi: ordered ? to?.cfi : nil,
-            startFraction: ordered ? from?.fraction : nil, endFraction: ordered ? to?.fraction : nil)
-    }
-
-    private func saveTime(_ time: ReaderTime) {
-        guard let original = pendingTime else { return }
-        let finish = finishAfterSavingTime
-        run {
-            try await commitManualTime(time, original: original)
-            pendingTime = nil
-            finishAfterSavingTime = false
-            if finish { try await markReadingFinished() }
-        }
-    }
-
-    func commitManualTime(_ time: ReaderTime, original: ReaderTime, replaceSessionIDs: [String] = []) async throws {
-        let unchanged = time.date == original.date && time.startedAt == original.startedAt &&
-            time.endedAt == original.endedAt && time.durationSeconds == original.durationSeconds && time.timezone == original.timezone
-        let timezone = time.timezone ?? timeZone.identifier
-        if unchanged {
-            if isRemote {
-                let server = try connection()
-                do {
-                    try await server.addReadingTime(original, timezone: timezone, content: publication.content,
-                                                    replaceSessionIds: replaceSessionIDs)
-                } catch where replaceSessionIDs.isEmpty && BookDockServer.isTransportFailure(error) {
-                    try queue(.time(original, timezone))
-                    return
-                }
-                try? await remoteStore?.refreshRecords(publication.content, from: server)
-                try loadRemoteSnapshot()
-            } else {
-                records = try deviceRecords.apply(.archiveTime(original, replacing: Set(replaceSessionIDs)))
-            }
-        } else {
-            let input = ArchiveTimeInput(date: time.date, durationSeconds: time.durationSeconds,
-                startedAt: time.startedAt, timezone: timezone, replaceSessionIDs: replaceSessionIDs,
-                startFraction: time.startFraction, endFraction: time.endFraction)
-            _ = try await ArchiveCommands.addTime(input, requestID: time.id, content: publication.content, server: server)
-            if isRemote, let server {
-                try? await remoteStore?.refreshRecords(publication.content, from: server)
-                try loadRemoteSnapshot()
-            } else {
-                records = try deviceRecords.load()
-            }
-        }
-    }
-
-    private var automaticBodyVisible: Bool {
-        automaticTimingEnabled && !speechPlaying && readerVisible && scenePhase == .active && controls.ready && failure == nil &&
-            panel == nil && mediaPlayback == nil && draft == nil && timerStart == nil && pendingTime == nil
-    }
-
-    private func close() {
-        pauseAutomatic()
-        releaseTimerClaim()
-        onClose()
-    }
-
-    private func observeAutomatic(_ anchor: ReaderAnchor, activity: AutomaticReadingTimer.Activity) {
-        guard automaticBodyVisible, anchor.fraction != nil else { return }
-        let uptime = ProcessInfo.processInfo.systemUptime
-        let now = AutomaticReadingTimer.now
-        if automaticTimer.isRunning && activity != .passive {
-            automaticTimer.pauseIfIdle(uptime: uptime)
-            if !automaticTimer.isRunning { suspendAutomaticDraft() }
-        }
-        let wasRunning = automaticTimer.isRunning
-        if !wasRunning {
-            guard activity != .passive, ReadingTimerFocus.acquire(timerFocusID, manual: false, pause: pauseAutomatic) else { return }
-            refreshAutomaticDraft()
-        }
-        automaticTimer.observe(anchor, activity: activity, revision: publication.content.revisionID, now: now, uptime: uptime)
-        guard activity != .passive, automaticTimer.isRunning else { return }
-        timerClaimAt = max(now, (timerClaimAt ?? 0) + 1)
-        if !wasRunning { updateAutomaticTimer() }
-        renewTimerClaim(force: !wasRunning)
-    }
-
-    private func updateAutomaticTimer() {
-        guard readerVisible, automaticTimer.draft != nil else { return }
-        let uptime = ProcessInfo.processInfo.systemUptime
-        let wasRunning = automaticTimer.isRunning
-        automaticTimer.pauseIfIdle(uptime: uptime)
-        if wasRunning && !automaticTimer.isRunning { suspendAutomaticDraft() }
-        guard let snapshot = automaticTimer.snapshot(uptime: uptime) else { return }
-        if !automaticTimer.isRunning {
-            if snapshot.expiresAt <= AutomaticReadingTimer.now { refreshAutomaticDraft() }
-        } else if snapshot.time.durationSeconds >= 86_400 ||
-            (snapshot.time.fragments?.count ?? 0) >= 5_000 || (snapshot.time.coverage?.count ?? 0) >= 5_000 {
-            _ = settleAutomatic()
-        } else if wasRunning {
-            do { try saveAutomatic(snapshot) }
-            catch { timerLog.error("Unable to checkpoint automatic reading: \(error.localizedDescription, privacy: .public)") }
-        }
-    }
-
-    private func pauseAutomatic() {
-        guard automaticTimer.isRunning else { return }
-        automaticTimer.pause(uptime: ProcessInfo.processInfo.systemUptime)
-        suspendAutomaticDraft()
-    }
-
-    private func suspendAutomaticDraft() {
-        ReadingTimerFocus.release(timerFocusID)
-        releaseTimerClaim()
-        do { try saveAutomatic(automaticTimer.draft) }
-        catch { timerLog.error("Unable to suspend automatic reading: \(error.localizedDescription, privacy: .public)") }
-    }
-
-    private func refreshAutomaticDraft() {
-        guard !automaticTimer.isRunning else { return }
-        do {
-            if isRemote {
-                automaticTimer.draft = try remoteStore?.automaticDraft(for: publication.content)
-            } else {
-                records = try deviceRecords.load()
-                automaticTimer.draft = records.automaticDraft
-            }
-        } catch { timerLog.error("Unable to load automatic reading: \(error.localizedDescription, privacy: .public)") }
-    }
-
-    @discardableResult
-    private func settleAutomatic() -> Bool {
-        pauseAutomatic()
-        guard let draft = automaticTimer.draft else { return true }
-        do {
-            try saveAutomatic(nil, settling: draft)
-            automaticTimer.draft = nil
-            return true
-        } catch {
-            timerLog.error("Unable to settle automatic reading: \(error.localizedDescription, privacy: .public)")
-            return false
-        }
-    }
-
-    private func saveAutomatic(_ draft: AutomaticReadingDraft?, settling: AutomaticReadingDraft? = nil) throws {
-        if isRemote {
-            guard let remoteStore else { throw ServerError.status(401) }
-            try remoteStore.saveAutomaticDraft(draft, settling: settling, for: publication.content)
-        } else {
-            records = try deviceRecords.apply(.automaticDraft(draft, settling: settling?.settled))
-        }
-    }
-
-    private func renewTimerClaim(force: Bool = false) {
-        guard isRemote, let server, let activityAt = timerClaimAt, timerStart != nil || automaticTimer.isRunning else { return }
-        let now = AutomaticReadingTimer.now
-        guard force || now - lastClaimRequestAt >= 10_000 else { return }
-        lastClaimRequestAt = now
-        leaseGeneration += 1
-        let generation = leaseGeneration
-        let manual = timerStart != nil
-        let deviceID = RemoteReadingStore.timerDeviceID
-        Task { @MainActor in
-            do {
-                let granted = try await server.claimReadingTimer(deviceID: deviceID, activityAt: activityAt, manual: manual)
-                guard generation == leaseGeneration else {
-                    if granted && timerClaimAt == nil { try? await server.releaseReadingTimer(deviceID: deviceID, activityAt: activityAt) }
-                    return
-                }
-                if !granted && !manual { pauseAutomatic() }
-            } catch let error as ServerError where !manual && generation == leaseGeneration && [401, 403].contains(error.httpStatus ?? 0) {
-                pauseAutomatic()
-            } catch {}
-        }
-    }
-
-    private func releaseTimerClaim() {
-        guard let activityAt = timerClaimAt else { return }
-        leaseGeneration += 1
-        timerClaimAt = nil
-        if isRemote, let server {
-            let id = RemoteReadingStore.timerDeviceID
-            Task { try? await server.releaseReadingTimer(deviceID: id, activityAt: activityAt) }
-        }
-    }
-
-    private func run(_ operation: @escaping () async throws -> Void) {
-        guard !busy else { return }
-        busy = true
-        Task { @MainActor in
-            defer { busy = false }
-            do { try await operation() }
-            catch { showToast(BookDockServer.userFacingMessage(for: error), style: .error) }
-        }
-    }
-
-    private func showToast(_ text: String, style: ToastMessage.Style = .info) {
-        toastTask?.cancel()
-        withAnimation(.easeInOut(duration: 0.2)) {
-            toast = ToastMessage(style: style, text: text)
-        }
-        toastTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2.6))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 0.2)) {
-                toast = nil
-            }
         }
     }
 }

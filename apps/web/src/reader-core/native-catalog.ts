@@ -1,6 +1,6 @@
 import { clientCatalogAttributesSchema } from '../../../../packages/shared/src/client-reading'
 import { categoryPathSchema, classificationValueKey, parseCategoryValueKey, tagNameListSchema, type ClassificationKind } from '../../../../packages/shared/src/classification'
-import { createDeviceShelf, deviceCatalogVisibility, matchesCatalogCategory, projectDeviceTaxonomy, validateDeviceOrganization } from '../../../../packages/shared/src/client-taxonomy'
+import { createDeviceShelf, deviceCatalogVisibility, matchesCatalogCategory, matchesCatalogMembership, projectDeviceTaxonomy, validateDeviceOrganization } from '../../../../packages/shared/src/client-taxonomy'
 import type { ClientCatalogAttributes, ClientOrganization } from '../../../../packages/shared/src/client-reading'
 import { compareBookSortValues, type SortDir } from '../../../../packages/shared/src/library-sort'
 import { replacementTransferFileSchema, tocTransferFileSchema } from '../../../../packages/shared/src/rule-transfer'
@@ -75,11 +75,7 @@ export function project(organization: ClientOrganization, rows: { id: string; me
 export function matchingIDs(rows: { id: string; membership: ClientCatalogAttributes }[], filter: {
   shelfId?: string; categoryPath?: string[]; tag?: string; directCategory?: boolean
 }) {
-  const category = filter.categoryPath?.length === 0 ? 'none' : filter.categoryPath ?? null
-  return rows.filter(({ membership }) => (!filter.shelfId || membership.shelfId === filter.shelfId)
-    && matchesCatalogCategory(membership.categoryPath ?? null, category)
-    && (!filter.directCategory || !Array.isArray(category) || membership.categoryPath?.length === category.length)
-    && (!filter.tag || membership.tags?.includes(filter.tag))).map(({ id }) => id)
+  return rows.filter(({ membership }) => matchesCatalogMembership(membership, filter)).map(({ id }) => id)
 }
 
 export const validateMembership = (value: unknown) => clientCatalogAttributesSchema.parse(value)
@@ -189,7 +185,10 @@ export function reorderDeviceDirectory(organization: ClientOrganization, kind: '
 }
 
 export function sortBookIDs(rows: { id: string; text?: string; number?: number }[], direction: SortDir) {
-  return rows.sort((a, b) => compareBookSortValues(a.text ?? a.number ?? null, b.text ?? b.number ?? null, a.id, b.id, direction))
+  return rows.sort((a, b) => {
+    if ((a.number != null) !== (b.number != null)) return a.number != null ? -1 : 1
+    return compareBookSortValues(a.number ?? a.text ?? null, b.number ?? b.text ?? null, a.id, b.id, direction)
+  })
     .map(({ id }) => id)
 }
 export { createDeviceShelf, validateDeviceOrganization }

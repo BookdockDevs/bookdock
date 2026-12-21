@@ -1,7 +1,9 @@
 import overlayCss from 'virtual:styles'
 
+import { uploadFileIssue } from '@bookdock/shared/upload-file'
+
 import { t } from './i18n'
-import { CHUNK_BYTES, formatBytes, supportedFile } from './model'
+import { CHUNK_BYTES, formatBytes } from './model'
 import type { DropRequest, DropStatus, Reply } from './model'
 import { extension } from './platform'
 
@@ -267,14 +269,14 @@ function install() {
   async function receive(files: File[]): Promise<void> {
     busy = true
     const view = reveal()
-    const supported = files.filter((file) => supportedFile(file.name))
+    const supported = files.filter((file) => uploadFileIssue(file.name, file.size, Infinity) !== 'unsupported')
     if (!supported.length) {
       busy = false
       note(view, t('overlay.ignored', { count: files.length }), 'error')
       hideTimer = setTimeout(conceal, 6000)
       return
     }
-    const accepted = supported.filter((file) => file.size <= state.uploadMaxBytes)
+    const accepted = supported.filter((file) => !uploadFileIssue(file.name, file.size, state.uploadMaxBytes))
     if (!accepted.length) {
       busy = false
       note(view, t('overlay.oversized', { size: formatBytes(state.uploadMaxBytes) }), 'error')

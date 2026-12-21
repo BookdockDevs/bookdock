@@ -1,3 +1,5 @@
+import { normalizeWereadHighlight, normalizeWereadReview, reviewRating } from '@bookdock/shared/weread-import'
+
 import type { ImportNote, ImportProposal, ImportReview } from './reading-imports.service'
 import { wereadGateway } from '../integrations/weread.service'
 
@@ -10,11 +12,6 @@ import { AppError } from '../../middleware/error'
 const MAX_REQUESTS = 10_000
 const MAX_REVIEW_PAGES = 400
 const MAX_RECORDS_PER_BOOK = 20000
-
-/** WeRead highlight colors are numbered; the mapping is by explicit table, not
- * by palette indexes, and unknown values (observed: 0) stay unmapped so the
- * default color applies instead of a guessed meaning. */
-const WEREAD_COLORS: Record<number, string> = { 1: 'red', 2: 'purple', 3: 'blue', 4: 'green', 5: 'yellow' }
 
 export type ImportScope = 'all' | 'time' | 'notes'
 
@@ -65,35 +62,6 @@ function num(value: unknown): number | null {
 function int(value: unknown): number | null {
   const parsed = num(value)
   return parsed === null || !Number.isInteger(parsed) ? null : parsed
-}
-
-/** WeRead whole-book review rating → bookdock 0–5 rating. Verified live
- * 2026-11-04 on both channels (agent gateway and /web/review/list): type=4
- * rows carry `star` on a 0–100 legacy star scale where 10 = half a star
- * (100/60/20 observed = 5/3/1 stars) plus `newRatingLevel`, the current
- * three-level mechanism (1=推荐, 2=一般, 3=不行). Star wins when both parse —
- * it is the finer scale; level maps through a fixed table when star is
- * absent. Anything else (unrated markers, unknown levels) stays unrated. */
-function reviewRating(star: number | null, level: number | null): number | null {
-  if (star !== null && star >= 10 && star <= 100 && star % 10 === 0) return star / 20
-  if (level === 1) return 5
-  if (level === 2) return 3
-  if (level === 3) return 1
-  return null
-}
-
-function colorName(value: unknown): string | null {
-  const code = int(value)
-  return code === null ? null : WEREAD_COLORS[code] ?? null
-}
-
-/** A source locator is a chapter-relative character range like "3627-3641".
- * Only its decimal start offset is kept: ordering inside a chapter is the sole
- * use, and it is not a CFI (it can never drive a content jump). */
-function locatorOffset(value: unknown): string | null {
-  const raw = str(value, 100).trim()
-  const match = /^(\d{1,10})/.exec(raw)
-  return match ? String(Number(match[1])) : null
 }
 
 class RequestBudget {
@@ -228,18 +196,10 @@ async function fetchSnapshot(scope: ImportScope, onlyIds: Set<string> | undefine
           for (const row of listed.updated) {
             if (!row || typeof row !== 'object') { bump('highlight-invalid'); continue }
             const entry = row as Record<string, unknown>
-            const id = str(entry.bookmarkId, 200)
-            if (!id) { bump('highlight-invalid'); continue }
+            const highlight = normalizeWereadHighlight(entry)
+            if (!highlight.bookmarkId) { bump('highlight-invalid'); continue }
             if (book.highlights.length >= MAX_RECORDS_PER_BOOK) { bump('highlight-limit'); break }
-            book.highlights.push({
-              bookmarkId: id,
-              markText: str(entry.markText, 10000),
-              chapterUid: int(entry.chapterUid),
-              chapterIdx: int(entry.chapterIdx),
-              createTime: int(entry.createTime),
-              color: colorName(entry.colorStyle),
-              locator: locatorOffset(entry.range),
-            })
+            book.highlights.push(highlight)
           }
         } else if (!listed) bump('book-fetch-failed')
 
@@ -254,38 +214,11 @@ async function fetchSnapshot(scope: ImportScope, onlyIds: Set<string> | undefine
             const review = (wrapper as Record<string, unknown>).review
             if (!review || typeof review !== 'object') { bump('thought-invalid'); continue }
             const entry = review as Record<string, unknown>
-            const id = str(entry.reviewId, 200)
-            if (!id) { bump('thought-invalid'); continue }
+            const thought = normalizeWereadReview(entry)
+            if (!thought.reviewId) { bump('thought-invalid'); continue }
             if (book.thoughts.length + book.reviews.length >= MAX_RECORDS_PER_BOOK) { bump('thought-limit'); break }
-            const thought = {
-              reviewId: id,
-              content: str(entry.content, 20000),
-              abstract: str(entry.abstract, 10000) || null,
-              range: str(entry.range, 100) || null,
-              chapterUid: int(entry.chapterUid),
-              chapterIdx: int(entry.chapterIdx),
-              chapterName: str(entry.chapterName, 500) || null,
-              createTime: int(entry.createTime),
-              star: int(entry.star),
-              locator: locatorOffset(entry.range),
-            }
-            // Structural evidence, never text guessing: a row anchored to a
-            // passage or chapter is a thought; a row with no anchor at all is a
-            // whole-book review (per the WeRead notes skill: abstract/range only
-            // exist for content locatable to source text, chapterName only for
-            // chapter comments; whole-book reviews carry neither).
-            if (thought.range || thought.abstract || thought.chapterUid !== null || thought.chapterIdx !== null || thought.chapterName) {
-              book.thoughts.push(thought)
-            } else {
-              book.reviews.push({
-                reviewId: id,
-                content: thought.content,
-                star: thought.star,
-                newRatingLevel: int(entry.newRatingLevel),
-                isFinish: entry.isFinish === 1 ? true : entry.isFinish === 0 ? false : null,
-                createTime: thought.createTime,
-              })
-            }
+            if (thought.isThought) book.thoughts.push(thought)
+            else book.reviews.push(thought)
           }
           reviewParams = page.hasMore === 1 && typeof page.synckey === 'number' ? { api_name: '/review/list/mine', bookid: info.bookId, synckey: page.synckey, count: 50 } : null
         }

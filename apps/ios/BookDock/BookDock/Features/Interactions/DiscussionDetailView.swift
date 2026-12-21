@@ -829,13 +829,13 @@ struct DiscussionDetailView: View {
         guard ideaImages[img.id] == nil else { return }
         if let annotationCommands,
            let data = try? await annotationCommands.imageData(img, server: server),
-           let uiImage = UIImage(data: data) {
+           let uiImage = await DiskImageCache.decodeThumbnailAsync(data: data, maxPixelSize: 1200) {
             ideaImages[img.id] = uiImage
             return
         }
         if let server,
            let data = try? await server.contentImageData(img),
-           let uiImage = UIImage(data: data) {
+           let uiImage = await DiskImageCache.decodeThumbnailAsync(data: data, maxPixelSize: 1200) {
             ideaImages[img.id] = uiImage
         }
     }

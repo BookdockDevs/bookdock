@@ -1901,7 +1901,8 @@ private struct LookupCandidateThumbnail: View {
         .task(id: cacheKey) {
             image = nil
             guard let url, let cacheKey else { return }
-            if let cached = LookupCoverMemoryCache.shared.data(for: cacheKey), let loaded = UIImage(data: cached) {
+            if let cached = LookupCoverMemoryCache.shared.data(for: cacheKey),
+               let loaded = await DiskImageCache.decodeThumbnailAsync(data: cached, maxPixelSize: 360) {
                 image = loaded
                 return
             }
@@ -1915,7 +1916,8 @@ private struct LookupCandidateThumbnail: View {
             } else {
                 data = nil
             }
-            if !Task.isCancelled, let data, let loaded = UIImage(data: data) {
+            if !Task.isCancelled, let data,
+               let loaded = await DiskImageCache.decodeThumbnailAsync(data: data, maxPixelSize: 360) {
                 LookupCoverMemoryCache.shared.store(data, for: cacheKey)
                 image = loaded
             }

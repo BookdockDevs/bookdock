@@ -1,4 +1,3 @@
-import CoreFoundation
 import Foundation
 
 enum DeviceHistoryImport {
@@ -31,83 +30,76 @@ enum DeviceHistoryImport {
         try await ThemePackageBridge.readLegado(file)
     }
 
-    static func preview(directory: URL) throws -> Preview {
-        var skipped = 0
-        func rows(_ name: String) throws -> [[String: Any]] {
-            let file = directory.appending(component: name)
-            let data: Data
-            do { data = try Data(contentsOf: file, options: .mappedIfSafe) }
-            catch let error as CocoaError where error.code == .fileReadNoSuchFile { return [] }
-            guard let values = (try? JSONSerialization.jsonObject(with: data)) as? [Any],
-                  values.count <= 200_000 else { throw PublicationError.invalid }
-            let result = values.compactMap { $0 as? [String: Any] }
-            skipped += values.count - result.count
-            return result
+    private nonisolated struct LegadoPreview: Decodable, Sendable {
+        struct Book: Decodable, Sendable {
+            let key: String
+            let title: String
+            let author: String
+            let sourceTitle: String
+            let sourceAuthor: String
+            let unattributed: String?
         }
 
-        func string(_ value: Any?, limit: Int = 2_000) -> String? {
-            guard let value = value as? String, !value.isEmpty else { return nil }
-            return String(value.prefix(limit))
+        struct Bookmark: Decodable, Sendable {
+            let book: String
+            let time: Int
+            let text: String
+            let note: String?
+            let chapter: String?
+            let chapterIndex: Int?
         }
 
-        func integer(_ value: Any?) -> Int? {
-            guard let value = value as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
-                  let exact = Int(exactly: value.doubleValue), (0...9_007_199_254_740_991).contains(exact) else { return nil }
-            return exact
+        struct Duration: Decodable, Sendable {
+            let book: String
+            let device: String
+            let sourceTitle: String
+            let lastReadAt: Int?
+            let seconds: Int
         }
 
+        struct Issue: Decodable, Sendable { let count: Int }
+
+        let books: [Book]
+        let notes: [Bookmark]
+        let durations: [Duration]
+        let issues: [Issue]
+    }
+
+    static func preview(directory: URL) async throws -> Preview {
+        let preview: LegadoPreview = try await Task.detached {
+            let arguments = try ["bookshelf.json", "bookmark.json", "readRecord.json"].map { name in
+                let data: Data
+                do { data = try Data(contentsOf: directory.appending(component: name), options: .mappedIfSafe) }
+                catch let error as CocoaError where error.code == .fileReadNoSuchFile { return "[]" }
+                guard data.count <= NativeDomain.limits.legadoEntryBytes,
+                      let json = String(data: data, encoding: .utf8) else { throw PublicationError.invalid }
+                return json
+            }
+            return try NativeDomain.shared.call("legadoPreview", arguments)
+        }.value
+        try Task.checkCancellation()
         func id(_ parts: [String]) -> String { "legado:" + ReadingContent.hash(parts) }
 
-        var entries: [String: Entry] = [:]
-        var byTitle: [String: Set<String>] = [:]
-        func register(_ title: String, author: String, ambiguous: Bool = false) -> String {
-            let key = ambiguous ? id(["unattributed", title]) : id(["book", title, author])
-            if entries[key] == nil {
-                entries[key] = Entry(id: key, title: title, author: author.isEmpty ? nil : author)
-                if !ambiguous { byTitle[title, default: []].insert(key) }
-            }
-            return key
+        var entries = Dictionary(uniqueKeysWithValues: preview.books.map { book in
+            let key = id(book.unattributed.map { ["unattributed", String($0.prefix(2_000))] }
+                ?? ["book", String(book.sourceTitle.prefix(2_000)), String(book.sourceAuthor.prefix(2_000))])
+            return (book.key, Entry(id: key, title: book.title, author: book.author.isEmpty ? nil : book.author))
+        })
+        for bookmark in preview.notes {
+            guard let entry = entries[bookmark.book] else { continue }
+            let markID = id(["annotation", entry.id, String(bookmark.time)])
+            entries[bookmark.book]?.marks.append(ReaderMark(id: markID, type: bookmark.note == nil ? .highlight : .note,
+                cfiRange: nil, cfiAnchor: nil, text: bookmark.text, note: bookmark.note, chapter: bookmark.chapter,
+                style: bookmark.note == nil ? "highlight" : "underline", color: "yellow",
+                revisionId: nil, locationAvailable: false, createdAt: bookmark.time, updatedAt: bookmark.time,
+                importChapterIndex: bookmark.chapterIndex))
         }
-
-        for row in try rows("bookshelf.json") {
-            guard let title = string(row["name"]) else { skipped += 1; continue }
-            _ = register(title, author: string(row["author"]) ?? "")
+        for duration in preview.durations {
+            let timeID = id(["duration", String(duration.device.prefix(2_000)), String(duration.sourceTitle.prefix(2_000))])
+            entries[duration.book]?.time[timeID] = UndatedTime(seconds: duration.seconds, lastReadAt: duration.lastReadAt)
         }
-
-        var noteIDs: Set<String> = []
-        for row in try rows("bookmark.json") {
-            guard let timestamp = integer(row["time"]), let title = string(row["bookName"]) else { skipped += 1; continue }
-            let key = register(title, author: string(row["bookAuthor"]) ?? "")
-            let markID = id(["annotation", key, String(timestamp)])
-            guard noteIDs.insert(markID).inserted else { continue }
-            let note = string(row["content"], limit: 20_000)
-            let text = string(row["bookText"], limit: 20_000) ?? ""
-            guard !text.isEmpty || note != nil else { skipped += 1; continue }
-            entries[key]?.marks.append(ReaderMark(id: markID, type: note == nil ? .highlight : .note,
-                cfiRange: nil, cfiAnchor: nil, text: text, note: note, chapter: string(row["chapterName"], limit: 500),
-                style: note == nil ? "highlight" : "underline", color: "yellow",
-                revisionId: nil, locationAvailable: false, createdAt: timestamp, updatedAt: timestamp,
-                importChapterIndex: integer(row["chapterIndex"])))
-        }
-
-        for row in try rows("readRecord.json") {
-            guard let title = string(row["bookName"]), let device = string(row["deviceId"]),
-                  let milliseconds = integer(row["readTime"]), milliseconds <= 7_200_000_499 else {
-                skipped += 1
-                continue
-            }
-            let seconds = (milliseconds + 500) / 1_000
-            guard seconds > 0 else { continue }
-            let matches = byTitle[title] ?? []
-            let attributed = matches.count == 1 ? matches.first : nil
-            let key = attributed ?? register(title, author: "", ambiguous: true)
-            if matches.count > 1 { skipped += 1 }
-            let timeID = id(["duration", device, title])
-            let previous = entries[key]?.time[timeID]
-            entries[key]?.time[timeID] = UndatedTime(seconds: max(previous?.seconds ?? 0, seconds),
-                lastReadAt: [previous?.lastReadAt, integer(row["lastRead"])].compactMap { $0 }.filter { $0 > 0 }.max())
-        }
-        return Preview(entries: sorted(entries.values.filter { !$0.marks.isEmpty || !$0.time.isEmpty }), skipped: skipped)
+        return Preview(entries: sorted(entries.values.filter { !$0.marks.isEmpty || !$0.time.isEmpty }),
+                       skipped: preview.issues.reduce(0) { $0 + $1.count })
     }
 
     private static let file = URL.applicationSupportDirectory.appending(path: "ReadingImports/legado.json")

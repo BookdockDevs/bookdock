@@ -42,7 +42,8 @@ final class AccountAvatarCache {
                 return diskImage
             }
             guard server.account == account, let data = try? await server.avatarData(key: key),
-                  server.account == account, let decoded = UIImage(data: data) else {
+                  server.account == account,
+                  let decoded = await DiskImageCache.decodeThumbnailAsync(data: data, maxPixelSize: 256) else {
                 return nil
             }
             DiskImageCache.shared.store(data, for: scopedKey)

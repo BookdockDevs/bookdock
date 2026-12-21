@@ -1,3 +1,4 @@
+import OSLog
 import SwiftUI
 import UIKit
 
@@ -7,6 +8,9 @@ struct AboutSettingsView: View {
 
     @State private var copiedVersion = false
     @State private var copiedDiagnostics = false
+    @State private var exportingLogs = false
+    @State private var exportedLogFile: DiagnosticLogFile?
+    @State private var pendingCleanupLogURL: URL?
 
     init(model: AppModel, previewInfo: AppBuildInformation? = nil) {
         self.model = model
@@ -90,6 +94,21 @@ struct AboutSettingsView: View {
                         }
                     }
                 }
+
+                Button {
+                    exportDiagnosticLogs()
+                } label: {
+                    HStack {
+                        Text(bookDockText("导出诊断日志"))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        if exportingLogs {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
+                }
+                .disabled(exportingLogs)
             } footer: {
                 Text(bookDockText("基于 MIT 协议开源"))
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -99,6 +118,14 @@ struct AboutSettingsView: View {
         .listStyle(.insetGrouped)
         .navigationTitle(bookDockText("关于书坞"))
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $exportedLogFile, onDismiss: {
+            if let url = pendingCleanupLogURL {
+                try? FileManager.default.removeItem(at: url)
+                pendingCleanupLogURL = nil
+            }
+        }) { item in
+            DiagnosticLogShareSheet(url: item.url)
+        }
     }
 
     private var heroSection: some View {
@@ -181,6 +208,38 @@ struct AboutSettingsView: View {
             copiedDiagnostics = false
         }
     }
+
+    private func exportDiagnosticLogs() {
+        guard !exportingLogs else { return }
+        exportingLogs = true
+        let header = info.diagnostics
+        Task {
+            defer { exportingLogs = false }
+            do {
+                let url = try await DiagnosticLogExporter.exportLogFile(header: header)
+                pendingCleanupLogURL = url
+                exportedLogFile = DiagnosticLogFile(url: url)
+            } catch {
+                BookDockLog.app.error("Diagnostic log export failed: \(error.localizedDescription, privacy: .public)")
+                model.showToast(.error, bookDockText("导出诊断日志失败"))
+            }
+        }
+    }
+}
+
+private struct DiagnosticLogFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct DiagnosticLogShareSheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 #if DEBUG

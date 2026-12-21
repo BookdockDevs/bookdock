@@ -35,22 +35,23 @@ export function reviewFileReferences(body: string): { ids: string[]; imageIds: s
   return { ids: [...ids], imageIds: [...imageIds], unmanagedImages }
 }
 
-function tokenText(token: Token): string {
-  if (token.type === 'code' || token.type === 'image' || token.type === 'html' || token.type === 'def') return ''
+function tokenText(token: Token, imagePlaceholder = ''): string {
+  if (token.type === 'image') return imagePlaceholder
+  if (token.type === 'code' || token.type === 'html' || token.type === 'def') return ''
   if (token.type === 'table') {
     const table = token as Tokens.Table
-    return [...table.header, ...table.rows.flat()].map((cell) => cell.tokens.map(tokenText).join('')).join(' ')
+    return [...table.header, ...table.rows.flat()].map((cell) => cell.tokens.map((child) => tokenText(child, imagePlaceholder)).join('')).join(' ')
   } else if (token.type === 'list') {
-    return (token as Tokens.List).items.map((item) => item.tokens.map(tokenText).join('\n')).join('\n')
+    return (token as Tokens.List).items.map((item) => item.tokens.map((child) => tokenText(child, imagePlaceholder)).join('\n')).join('\n')
   } else if ('tokens' in token && Array.isArray(token.tokens)) {
-    return token.tokens.map(tokenText).join(token.type === 'blockquote' ? '\n' : '')
+    return token.tokens.map((child) => tokenText(child, imagePlaceholder)).join(token.type === 'blockquote' ? '\n' : '')
   } else if ('text' in token && typeof token.text === 'string') return token.text
   return token.type === 'br' ? '\n' : ''
 }
 
-export function reviewExcerpt(body: string, format: ReviewBodyFormat, maxLength = 140): string {
-  const text = (format === 'plain' ? body : decodeHTML(parser.lexer(body).map(tokenText).join('\n'))).replace(/\s+/g, ' ').trim()
-  return text.length > maxLength ? `${text.slice(0, maxLength).trimEnd()}…` : text
+export function reviewExcerpt(body: string, format: ReviewBodyFormat, maxLength = 140, imagePlaceholder = ''): string {
+  const text = (format === 'plain' ? body : decodeHTML(parser.lexer(body).map((child) => tokenText(child, imagePlaceholder)).join('\n'))).replace(/\s+/g, ' ').trim()
+  return text.length > maxLength ? `${text.slice(0, maxLength).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…` : text
 }
 
 /**
@@ -67,7 +68,7 @@ export function reviewExcerptLines(body: string, format: ReviewBodyFormat, maxLe
     : decodeHTML(parser.lexer(body).map((token) => (token.type === 'table' ? '' : tokenText(token))).join('\n'))
   const text = raw.replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
   if (text.length <= maxLength) return text
-  return text.slice(0, maxLength).trimEnd()
+  return text.slice(0, maxLength).replace(/[\uD800-\uDBFF]$/, '').trimEnd()
 }
 
 function extractCountableText(token: Token): string {

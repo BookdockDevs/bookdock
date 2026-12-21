@@ -2600,29 +2600,7 @@
     "font": "字体",
     "cjkFont": "中文",
     "background": "背景",
-    "brandLabel": "署名",
-    "brand": {
-      "off": "不显示",
-      "en": "Bookdock",
-      "zh": "书坞"
-    },
-    "template": {
-      "classic": "经典",
-      "calendar": "日历",
-      "ink": "墨白",
-      "letter": "手札",
-      "brocade": "锦书"
-    },
-    "bg": {
-      "white": "白色",
-      "cream": "米色",
-      "pink": "粉色",
-      "green": "绿色",
-      "blue": "蓝色",
-      "black": "黑色",
-      "navy": "藏青",
-      "slate": "蓝灰"
-    }
+    "brandLabel": "署名"
   },
   "stats": {
     "totalNotes": "笔记",

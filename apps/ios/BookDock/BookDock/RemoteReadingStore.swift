@@ -195,6 +195,12 @@ final class RemoteReadingStore: ObservableObject {
     }
 
     func download(_ book: ServerBook, from server: BookDockServer) async throws {
+        try await BackgroundTaskGuard.run(name: "BookDock.OfflineDownload") {
+            try await performDownload(book, from: server)
+        }
+    }
+
+    private func performDownload(_ book: ServerBook, from server: BookDockServer) async throws {
         try require(server)
         let detail = try await server.detail(for: book.id)
         let content = try server.readingContent(for: detail, accountID: account.id)

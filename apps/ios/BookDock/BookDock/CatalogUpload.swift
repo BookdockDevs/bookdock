@@ -23,7 +23,16 @@ extension BookDockServer {
         let json = try jsonField.map { _ in try JSONSerialization.data(withJSONObject: values) }
         let boundary = UUID().uuidString
         let temporary = try await Task.detached(priority: .userInitiated) {
-            try Self.multipartFile(boundary: boundary, field: jsonField, json: json, textFields: textFields, files: files)
+            if let json {
+                let isTransfer = path == ["books", "import-from-local"]
+                let limit = isTransfer ? NativeDomain.limits.transferPayloadBytes : 32 * 1024 * 1024
+                guard json.count <= limit else { throw PublicationError.size }
+                if isTransfer {
+                    let valid: Bool = try NativeDomain.shared.call("validateTransfer", [String(decoding: json, as: UTF8.self)])
+                    guard valid else { throw ReaderServiceError.invalidInput }
+                }
+            }
+            return try Self.multipartFile(boundary: boundary, field: jsonField, json: json, textFields: textFields, files: files)
         }.value
         defer { try? FileManager.default.removeItem(at: temporary) }
         try Task.checkCancellation()
@@ -45,7 +54,6 @@ extension BookDockServer {
             let output = try FileHandle(forWritingTo: url)
             defer { try? output.close() }
             if let field, let json {
-                guard json.count <= 32 * 1024 * 1024 else { throw PublicationError.size }
                 try output.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(field)\"\r\n\r\n".utf8))
                 try output.write(contentsOf: json)
                 try output.write(contentsOf: Data("\r\n".utf8))

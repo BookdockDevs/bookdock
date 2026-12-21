@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import WebKit
 
 enum DictionaryFailure: LocalizedError {
@@ -113,21 +114,84 @@ private final class DictionaryInvocation {
 // The parser never loads a publication or renders the returned definition.
 final class DictionaryEngine {
     let source: DictionarySource
-    private let web: WKWebView
+    private var web: WKWebView?
+    private var activeRuns = 0
+    private var idleTask: Task<Void, Never>?
+    private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
+    private static let idleTimeoutSeconds: Int = 60
     private static let script = Bundle.main.url(forResource: "native-dictionary", withExtension: "js")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
 
     init(_ source: DictionarySource = .init()) {
         self.source = source
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.activeRuns == 0 else { return }
+                self.evictWebView()
+            }
+        }
+    }
+
+    deinit {
+        if let observer = memoryWarningObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        idleTask?.cancel()
+        if let web {
+            Task { @MainActor in
+                web.configuration.userContentController.removeScriptMessageHandler(forName: "dictionary", contentWorld: .page)
+                web.stopLoading()
+            }
+        }
+    }
+
+    private func ensureWebView() -> WKWebView {
+        idleTask?.cancel()
+        idleTask = nil
+        if let web { return web }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.userContentController.addScriptMessageHandler(DictionaryRanges(source), contentWorld: .page, name: "dictionary")
-        web = WKWebView(frame: .zero, configuration: config)
+        let created = WKWebView(frame: .zero, configuration: config)
+        web = created
+        return created
+    }
+
+    func invalidate() {
+        idleTask?.cancel()
+        idleTask = nil
+        evictWebView()
+    }
+
+    private func evictWebView() {
+        guard let web else { return }
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "dictionary", contentWorld: .page)
+        web.stopLoading()
+        self.web = nil
+    }
+
+    private func scheduleIdleEviction() {
+        idleTask?.cancel()
+        idleTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(Self.idleTimeoutSeconds)) } catch { return }
+            guard let self, self.activeRuns == 0 else { return }
+            self.evictWebView()
+        }
     }
 
     func run<T: Decodable>(_ type: String, _ arguments: [String: Any] = [:]) async throws -> T {
         try Task.checkCancellation()
         guard let script = Self.script else { throw DictionaryFailure.unavailable }
+        let web = ensureWebView()
+        activeRuns += 1
+        defer {
+            activeRuns -= 1
+            if activeRuns == 0 { scheduleIdleEviction() }
+        }
         var input = arguments
         input["type"] = type
         input["files"] = source.files.map(\.lastPathComponent)

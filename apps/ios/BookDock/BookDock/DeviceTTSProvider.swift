@@ -257,9 +257,6 @@ final class DeviceTTSProvider {
 
     private static let maxAudioBytes = 10 * 1024 * 1024
     private static let edgeAPIToken = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
-    private static let edgeSpeechURL = "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1"
-    private static let edgeChromiumVersion = "143.0.3650.75"
-    private static let edgeChromiumMajorVersion = "143"
     private static let edgeGECEpochOffsetSeconds: Double = 11_644_473_600
     private static let edgeGECSalt = "Copyright (C) Microsoft Corporation. All rights reserved."
 
@@ -789,17 +786,35 @@ final class DeviceTTSProvider {
 
     // MARK: - Native Edge TTS
 
+    private struct EdgeConfiguration: Decodable {
+        let url: String
+        let version: String
+        let major: String
+        let voice: String
+    }
+
+    private struct EdgeSpeechFrames: Decodable {
+        let config: String
+        let content: String
+    }
+
+    private struct EdgeTextFrame: Decodable {
+        let path: String?
+        let body: String
+    }
+
     func synthesizeEdge(text: String, voice: String?, rate: Double) async throws -> InstanceSpeechAudio {
-        let selectedVoice = trimmedNonEmpty(voice) ?? "zh-CN-XiaoxiaoNeural"
+        let configuration: EdgeConfiguration = try NativeDomain.shared.call("edgeConfiguration")
+        let selectedVoice = trimmedNonEmpty(voice) ?? configuration.voice
         let clampedRate = min(2.0, max(0.5, rate))
         let connectionId = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let gec = Self.generateEdgeSecMsGec()
-        var components = URLComponents(string: Self.edgeSpeechURL)!
+        var components = URLComponents(string: configuration.url)!
         components.queryItems = [
             URLQueryItem(name: "ConnectionId", value: connectionId),
             URLQueryItem(name: "TrustedClientToken", value: Self.edgeAPIToken),
             URLQueryItem(name: "Sec-MS-GEC", value: gec),
-            URLQueryItem(name: "Sec-MS-GEC-Version", value: "2-\(Self.edgeChromiumVersion)"),
+            URLQueryItem(name: "Sec-MS-GEC-Version", value: "2-\(configuration.version)"),
         ]
         guard let url = components.url else {
             throw DeviceTTSError.providerFailed("Invalid Edge TTS URL")
@@ -813,7 +828,7 @@ final class DeviceTTSProvider {
         let muid = UUID().uuidString.replacingOccurrences(of: "-", with: "").uppercased()
         request.setValue("muid=\(muid);", forHTTPHeaderField: "Cookie")
         request.setValue(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/\(Self.edgeChromiumMajorVersion).0.0.0 Safari/537.36 Edg/\(Self.edgeChromiumMajorVersion).0.0.0",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/\(configuration.major).0.0.0 Safari/537.36 Edg/\(configuration.major).0.0.0",
             forHTTPHeaderField: "User-Agent"
         )
 
@@ -822,17 +837,10 @@ final class DeviceTTSProvider {
         defer { task.cancel(with: .normalClosure, reason: nil) }
 
         let dateString = ISO8601DateFormatter().string(from: Date())
-        let configPayload = """
-        {"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":false,"wordBoundaryEnabled":true},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}
-        """
-        let configFrame = "Content-Type: application/json; charset=utf-8\r\nPath: speech.config\r\nX-Timestamp: \(dateString)\r\n\r\n\(configPayload)"
-        let langParts = selectedVoice.split(separator: "-")
-        let lang = langParts.count >= 2 ? "\(langParts[0])-\(langParts[1])" : "zh-CN"
-        let ssml = "<speak version=\"1.0\" xmlns=\"http://www.w3.org/2001/10/synthesis\" xml:lang=\"\(lang)\"><voice name=\"\(xmlEscape(selectedVoice))\"><prosody rate=\"\(ratePercent(clampedRate))\" pitch=\"0Hz\">\(xmlEscape(text))</prosody></voice></speak>"
-        let ssmlFrame = "Content-Type: application/ssml+xml\r\nPath: ssml\r\nX-RequestId: \(connectionId)\r\nX-Timestamp: \(dateString)\r\n\r\n\(ssml)"
-
-        try await task.send(.string(configFrame))
-        try await task.send(.string(ssmlFrame))
+        let frames: EdgeSpeechFrames = try NativeDomain.shared.call("edgeSpeechFrames",
+            [text, selectedVoice, clampedRate, connectionId, dateString])
+        try await task.send(.string(frames.config))
+        try await task.send(.string(frames.content))
 
         var audio = Data()
         var boundaries: [InstanceSpeechAudio.Boundary] = []
@@ -842,19 +850,19 @@ final class DeviceTTSProvider {
             let message = try await task.receive()
             switch message {
             case .string(let textMessage):
-                let parsed = Self.parseEdgeTextFrame(textMessage)
+                let parsed: EdgeTextFrame = try NativeDomain.shared.call("parseEdgeTextFrame", [textMessage])
                 if parsed.path == "audio.metadata" {
-                    boundaries.append(contentsOf: Self.parseEdgeWordBoundaries(parsed.body))
+                    boundaries.append(contentsOf: try Self.parseEdgeWordBoundaries(parsed.body))
                 } else if parsed.path == "turn.end" {
                     guard !audio.isEmpty else { throw DeviceTTSError.invalidAudio }
                     return InstanceSpeechAudio(data: audio, boundaries: boundaries)
                 }
             case .data(let binaryData):
-                if let parsed = Self.parseEdgeBinaryFrame(binaryData) {
+                if let parsed = try Self.parseEdgeBinaryFrame(binaryData) {
                     if parsed.path == "audio", !parsed.body.isEmpty {
                         audio.append(parsed.body)
                     } else if parsed.path == "audio.metadata" {
-                        boundaries.append(contentsOf: Self.parseEdgeWordBoundaries(String(decoding: parsed.body, as: UTF8.self)))
+                        boundaries.append(contentsOf: try Self.parseEdgeWordBoundaries(String(decoding: parsed.body, as: UTF8.self)))
                     }
                 }
             @unknown default:
@@ -863,50 +871,18 @@ final class DeviceTTSProvider {
         }
     }
 
-    private static func parseEdgeHeaders(_ text: String) -> [String: String] {
-        var result: [String: String] = [:]
-        for line in text.components(separatedBy: .newlines) {
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            result[key] = value
-        }
-        return result
-    }
-
-    private static func parseEdgeTextFrame(_ message: String) -> (path: String?, body: String) {
-        if let range = message.range(of: "\r\n\r\n") ?? message.range(of: "\n\n") {
-            let headerPart = String(message[..<range.lowerBound])
-            let bodyPart = String(message[range.upperBound...])
-            return (parseEdgeHeaders(headerPart)["path"], bodyPart)
-        }
-        return (parseEdgeHeaders(message)["path"], "")
-    }
-
-    private static func parseEdgeBinaryFrame(_ data: Data) -> (path: String?, body: Data)? {
+    private static func parseEdgeBinaryFrame(_ data: Data) throws -> (path: String?, body: Data)? {
         guard data.count >= 2 else { return nil }
-        let headerLength = Int(UInt16(data[data.startIndex]) << 8 | UInt16(data[data.startIndex + 1]))
-        let bodyStart = headerLength + 2
-        guard bodyStart <= data.count else { return nil }
-        let headerData = data.subdata(in: 2..<bodyStart)
-        let headerText = String(decoding: headerData, as: UTF8.self)
-        let bodyData = data.subdata(in: bodyStart..<data.count)
-        return (parseEdgeHeaders(headerText)["path"], bodyData)
+        let bodyStart: Int? = try NativeDomain.shared.call("edgeBinaryBodyStart",
+            [Int(data[data.startIndex]), Int(data[data.startIndex + 1]), data.count])
+        guard let bodyStart else { throw DeviceTTSError.invalidAudio }
+        let header = String(decoding: data.dropFirst(2).prefix(bodyStart - 2), as: UTF8.self)
+        let path: String? = try NativeDomain.shared.call("edgeFramePath", [header])
+        return (path, data.dropFirst(bodyStart))
     }
 
-    private static func parseEdgeWordBoundaries(_ body: String) -> [InstanceSpeechAudio.Boundary] {
-        guard let data = body.data(using: .utf8),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let metadata = root["Metadata"] as? [[String: Any]] else { return [] }
-        return metadata.compactMap { item in
-            guard (item["Type"] as? String) == "WordBoundary",
-                  let payload = item["Data"] as? [String: Any],
-                  let offset = payload["Offset"] as? Double, offset.isFinite, offset >= 0,
-                  let textObj = payload["text"] as? [String: Any],
-                  let word = textObj["Text"] as? String, !word.isEmpty else { return nil }
-            let duration = (payload["Duration"] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0
-            return InstanceSpeechAudio.Boundary(offset: offset, duration: duration, text: word)
-        }
+    private static func parseEdgeWordBoundaries(_ body: String) throws -> [InstanceSpeechAudio.Boundary] {
+        try NativeDomain.shared.call("parseEdgeWordBoundaries", [body])
     }
 
     private static func generateEdgeSecMsGec(unixTimestamp: Double = Date().timeIntervalSince1970) -> String {

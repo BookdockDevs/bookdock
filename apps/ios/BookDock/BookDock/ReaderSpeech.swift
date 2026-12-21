@@ -1,6 +1,7 @@
 import AVFoundation
 import Combine
 import MediaPlayer
+import OSLog
 import UIKit
 
 @MainActor
@@ -72,11 +73,88 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     private var bookTitle: String?
     private var artworkImage: UIImage?
     private var remoteTargets: [Any] = []
+    private var interruptedWhilePlaying = false
+    private nonisolated(unsafe) var interruptionObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var routeChangeObserver: NSObjectProtocol?
 
     init(controls: ReaderControls) {
         self.controls = controls
         super.init()
         synthesizer.delegate = self
+        installAudioSessionObservers()
+    }
+
+    deinit {
+        if let observer = interruptionObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = routeChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    private func installAudioSessionObservers() {
+        let center = NotificationCenter.default
+        interruptionObserver = center.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            let typeRaw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let optionsRaw = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+            Task { @MainActor [weak self] in
+                self?.handleAudioInterruption(typeRaw: typeRaw, optionsRaw: optionsRaw)
+            }
+        }
+        routeChangeObserver = center.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            let reasonRaw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            Task { @MainActor [weak self] in
+                self?.handleAudioRouteChange(reasonRaw: reasonRaw)
+            }
+        }
+    }
+
+    private func handleAudioInterruption(typeRaw: UInt?, optionsRaw: UInt?) {
+        guard let typeRaw, let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+        switch type {
+        case .began:
+            if state == .playing {
+                interruptedWhilePlaying = true
+                pause()
+                BookDockLog.speech.info("Speech paused by audio interruption")
+            }
+        case .ended:
+            let shouldResume = optionsRaw.map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) } ?? false
+            let wasInterrupted = interruptedWhilePlaying
+            interruptedWhilePlaying = false
+            guard wasInterrupted, shouldResume, state == .paused else { return }
+            try? AVAudioSession.sharedInstance().setActive(true)
+            resume()
+            BookDockLog.speech.info("Speech resumed after audio interruption")
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleAudioRouteChange(reasonRaw: UInt?) {
+        guard let reasonRaw,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw),
+              reason == .oldDeviceUnavailable else { return }
+        interruptedWhilePlaying = false
+        switch state {
+        case .preparing:
+            stop()
+            BookDockLog.speech.info("Speech preparation canceled because audio output route disconnected")
+        case .playing:
+            pause()
+            BookDockLog.speech.info("Speech paused because audio output route disconnected")
+        case .idle, .paused, .failed:
+            break
+        }
     }
 
     static func systemVoices() -> [AVSpeechSynthesisVoice] { AVSpeechSynthesisVoice.speechVoices() }
@@ -248,6 +326,7 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         pendingRestart = nil
         bookTitle = nil
         artworkImage = nil
+        interruptedWhilePlaying = false
         state = .idle
         clearRemoteCommands()
         if wasActive { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }

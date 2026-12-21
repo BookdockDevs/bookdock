@@ -52,6 +52,8 @@ const nativePersonalSource = {
 
 await mkdir(dirname(outfile), { recursive: true })
 const results = await Promise.all([
+  build({ ...options, entryPoints: [fileURLToPath(new URL('../../../packages/shared/src/native-domain.ts', import.meta.url))],
+    outfile: join(dirname(outfile), 'native-domain.js'), format: 'iife', globalName: 'BookDockDomain' }),
   build({ ...options, entryPoints: [fileURLToPath(new URL('../../../packages/shared/src/native-ai.ts', import.meta.url))],
     outfile: join(dirname(outfile), 'native-ai.js'), format: 'iife', globalName: 'BookDockAI' }),
   build({ ...options, entryPoints: [fileURLToPath(new URL('../src/reader-core/native-dictionary.ts', import.meta.url))],
