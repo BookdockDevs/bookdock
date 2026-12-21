@@ -783,7 +783,7 @@ struct ReadingScreen: View {
         .onAppear {
             readerVisible = true
             controls.command("setPrefetchActive", scenePhase == .active)
-            ReaderAI.shared.setLocalBookToolExecutor { [weak controls] name, arguments, readingScope in
+            ReaderAI.shared.setLocalBookToolExecutor(for: publication.content) { [weak controls] name, arguments, readingScope in
                 guard let controls else { throw ReaderServiceError.unavailable }
                 return try await controls.aiBookTool(name: name, arguments: arguments, readingScope: readingScope)
             }
@@ -793,7 +793,7 @@ struct ReadingScreen: View {
         }
         .onDisappear {
             readerVisible = false
-            ReaderAI.shared.setLocalBookToolExecutor(nil)
+            ReaderAI.shared.setLocalBookToolExecutor(for: publication.content, nil)
             controls.speech.stop()
             controls.command("setPrefetchActive", false)
             pauseAutomatic()
@@ -1686,11 +1686,6 @@ struct ReadingScreen: View {
                 onSaveAsIdea: saveAIMessageAsIdea,
                 onSend: sendAIMessage
             )
-            .onAppear {
-                ReaderAI.shared.setLocalBookToolExecutor { name, arguments, scope in
-                    try await executeLocalBookTool(name: name, arguments: arguments, readingScope: scope)
-                }
-            }
         }
     }
 
@@ -2107,18 +2102,24 @@ struct ReadingScreen: View {
         if destination == .account, let server, let account {
             fonts = try await remoteThemeFonts(transfer.deviceFontIDs(), server: server, account: account)
         }
-        for (original, copy) in try transfer.prepareImages(for: destination, fonts: fonts, copying: true) {
+        let uploads = ThemeUploads(account: account)
+        do {
+            for (original, copy) in try transfer.prepareImages(for: destination, fonts: fonts, copying: true) {
+                guard server?.account == account else { throw ServerError.status(403) }
+                let bytes = try await loadThemeImage(original)
+                guard server?.account == account else { throw ServerError.status(403) }
+                try await persistImages([ReaderImageRef(id: copy, name: copy, data: bytes)], scope: destination, uploads: uploads)
+            }
             guard server?.account == account else { throw ServerError.status(403) }
-            let bytes = try await loadThemeImage(original)
-            guard server?.account == account else { throw ServerError.status(403) }
-            try await persistImages([ReaderImageRef(id: copy, name: copy, data: bytes)], scope: destination)
-        }
-        guard server?.account == account else { throw ServerError.status(403) }
-        if destination == .device {
-            try ReadingResources.editDeviceThemes { try transfer.writePersonalCopy(to: &$0) }
-        } else {
-            guard let server else { throw ServerError.status(401) }
-            _ = try await server.editAccountThemes { try transfer.writePersonalCopy(to: &$0) }
+            if destination == .device {
+                try ReadingResources.editDeviceThemes { try transfer.writePersonalCopy(to: &$0) }
+            } else {
+                guard let server else { throw ServerError.status(401) }
+                _ = try await server.editAccountThemes(uploads: uploads) { try transfer.writePersonalCopy(to: &$0) }
+            }
+        } catch {
+            await uploads.rollback(on: server)
+            throw error
         }
         if server?.account == account { await refreshReaderTheme(remote: destination == .account) }
     }
@@ -2139,7 +2140,7 @@ struct ReadingScreen: View {
         return try await server.readerThemeResource(kind: "image", id: id).data
     }
 
-    private func persistImages(_ images: [ReaderImageRef], scope: ReaderThemeResourceScope) async throws {
+    private func persistImages(_ images: [ReaderImageRef], scope: ReaderThemeResourceScope, uploads: ThemeUploads? = nil) async throws {
         let account = server?.account
         for image in images {
             guard let data = image.data else { continue }
@@ -2151,9 +2152,13 @@ struct ReadingScreen: View {
             }.value
             if scope == .account {
                 defer { try? FileManager.default.removeItem(at: directory) }
-                guard let server, server.account == account else { throw ServerError.status(401) }
+                try Task.checkCancellation()
+                guard let server, let uploads, let account, server.account == account, uploads.account == account else {
+                    throw ServerError.status(401)
+                }
                 let uploaded = try await server.uploadThemeAsset(file, assetID: image.id)
                 guard uploaded.id == image.id else { throw ServerError.invalidResponse }
+                uploads.ids.append(uploaded.id)
             }
         }
     }
@@ -2207,18 +2212,19 @@ struct ReadingScreen: View {
         guard let edited = ReaderThemeTransfer.find(kind, id, in: library) else { throw PublicationError.invalid }
         let root = ReaderResourceKey(kind: kind, id: id, scope: source)
         try transfer.add(root, edited: edited)
-        try await persistImages(images.filter { !$0.id.hasPrefix("device-") }, scope: .account)
-        let fonts = try await remoteThemeFonts(transfer.deviceFontIDs(), server: server, account: account)
-        for (local, remote) in try transfer.prepareImages(for: .account, fonts: fonts) {
-            let bytes: Data
-            if let draft = images.first(where: { $0.id == local })?.data { bytes = draft }
-            else { bytes = try await loadThemeImage(local) }
-            guard server.account == account else { throw ServerError.status(403) }
-            try await persistImages([ReaderImageRef(id: remote, name: remote, data: bytes)], scope: .account)
-        }
-        guard server.account == account else { throw ServerError.status(403) }
+        let uploads = ThemeUploads(account: account)
         do {
-            _ = try await server.editAccountThemes(publishing: publish ? transfer.publication : nil) { current in
+            let fresh = Set(images.filter { $0.data != nil }.map(\.id))
+            let fonts = try await remoteThemeFonts(transfer.deviceFontIDs(), server: server, account: account)
+            for (local, remote) in try transfer.prepareImages(for: .account, fonts: fonts, fresh: fresh) {
+                let bytes: Data
+                if let draft = images.first(where: { $0.id == local })?.data { bytes = draft }
+                else { bytes = try await loadThemeImage(local) }
+                guard server.account == account else { throw ServerError.status(403) }
+                try await persistImages([ReaderImageRef(id: remote, name: remote, data: bytes)], scope: .account, uploads: uploads)
+            }
+            guard server.account == account else { throw ServerError.status(403) }
+            _ = try await server.editAccountThemes(publishing: publish ? transfer.publication : nil, uploads: uploads) { current in
                 if source == .device {
                     try checkDeviceSource(in: ReadingResources.themeLibraryObject(ReadingResources.deviceThemes()))
                 }
@@ -2239,6 +2245,7 @@ struct ReadingScreen: View {
                 }
             }
         } catch {
+            await uploads.rollback(on: server)
             if server.account == account { await refreshReaderTheme(remote: true) }
             throw error
         }
@@ -3144,11 +3151,22 @@ struct ReadingScreen: View {
                        readingScope: String = "to_here", enabledTools: [String] = ReaderAI.serverToolNames,
                        assistantModeID: String? = nil, assistantModePrompt: String? = nil,
                        onUpdate: (InstanceAIJob) -> Void = { _ in }) async throws -> ReaderAIConversation {
-        ReaderAI.shared.setLocalBookToolExecutor { name, arguments, scope in
-            try await executeLocalBookTool(name: name, arguments: arguments, readingScope: scope)
-        }
-        var context = try await controls.aiContext(selection: selection, includeChapter: includeChapter)
-        if !chapterIndices.isEmpty && context.chapterReferences?.isEmpty != false {
+        let local = try publication.content.isDeviceAIContent || (ReaderAI.shared.conversations(
+            content: publication.content, account: server?.account
+        ).first { $0.id == conversationID })?.destination.source == .device
+        var context = try await controls.aiContext(selection: selection, includeChapter: includeChapter && !local)
+        if local && !chapterIndices.isEmpty {
+            guard chapterIndices.count <= 32 else { throw ReaderServiceError.invalidInput }
+            var refs: [ReaderAIContext.ChapterReference] = []
+            var size = context.selection.utf16.count + (context.paragraph?.utf16.count ?? 0)
+            for index in chapterIndices {
+                let reference = try await controls.aiAttachment(at: index)
+                size += reference.text.utf16.count
+                guard size <= 100_000 else { throw ReaderServiceError.invalidInput }
+                refs.append(reference)
+            }
+            context = context.withChapterReferences(refs)
+        } else if !chapterIndices.isEmpty && context.chapterReferences?.isEmpty != false {
             let refs = chapterIndices.compactMap { idx -> ReaderAIContext.ChapterReference? in
                 guard controls.chapters.indices.contains(idx) else { return nil }
                 let chapter = controls.chapters[idx]
@@ -3170,37 +3188,6 @@ struct ReadingScreen: View {
             assistantModePrompt: assistantModePrompt) { update in
                 if readerVisible { onUpdate(update) }
             }
-    }
-
-    @MainActor
-    private func executeLocalBookTool(name: String, arguments: [String: Any], readingScope: String) async throws -> String {
-        guard name == "list_annotations" || name == "search_annotations" else {
-            return try await controls.aiBookTool(name: name, arguments: arguments, readingScope: readingScope)
-        }
-        let query = (arguments["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        let limit = min(max((arguments["limit"] as? Int) ?? 50, 1), 100)
-        var items = records.marks.filter { $0.type == .highlight || $0.type == .note }
-        if name == "search_annotations", !query.isEmpty {
-            items = items.filter { mark in
-                mark.text.lowercased().contains(query)
-                    || (mark.note?.lowercased().contains(query) ?? false)
-                    || (mark.chapter?.lowercased().contains(query) ?? false)
-            }
-        }
-        let payload: [[String: Any]] = items.prefix(limit).map { mark in
-            var row: [String: Any] = [
-                "id": mark.id,
-                "type": mark.type.rawValue,
-                "text": mark.text,
-            ]
-            if let note = mark.note, !note.isEmpty { row["note"] = note }
-            if let chapter = mark.chapter, !chapter.isEmpty { row["chapter"] = chapter }
-            if let cfi = mark.cfiRange, !cfi.isEmpty { row["cfiRange"] = cfi }
-            if let href = mark.chapterHref, !href.isEmpty { row["chapterHref"] = href }
-            return row
-        }
-        guard JSONSerialization.isValidJSONObject(payload) else { return "[]" }
-        return String(data: try JSONSerialization.data(withJSONObject: payload), encoding: .utf8) ?? "[]"
     }
 
     @MainActor

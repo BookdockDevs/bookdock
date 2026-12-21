@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import type { InstanceThemeItemKind, InstanceThemeLibraryRes, ThemeAssetRes } from '@bookdock/shared'
+import type { InstanceThemeItemKind, InstanceThemeLibraryRes, InstanceThemePublishReq, InstanceThemePublishWithLibraryReq, ThemeAssetRes } from '@bookdock/shared'
 
 import { apiDelete, apiGet, apiPost, apiUpload } from '../client'
 
@@ -15,11 +15,8 @@ export function useInstanceThemeLibrary(enabled = true) {
   })
 }
 
-export async function publishInstanceThemeItemsApi(body: {
-  items: { kind: InstanceThemeItemKind; itemId: string; payload: Record<string, unknown> }[]
-  assetIds?: string[]
-}): Promise<InstanceThemeLibraryRes> {
-  const res = await apiPost<{ data: InstanceThemeLibraryRes }>('/reading-themes/instance', body)
+export async function publishInstanceThemeItemsApi(body: InstanceThemePublishReq & { personalLibrary?: InstanceThemePublishWithLibraryReq['personalLibrary'] }): Promise<InstanceThemeLibraryRes> {
+  const res = await apiPost<{ data: InstanceThemeLibraryRes }>(body.personalLibrary ? '/reading-themes/instance/publish' : '/reading-themes/instance', body)
   return res.data
 }
 
@@ -74,4 +71,8 @@ export async function fetchThemeAssetFromServer(assetId: string): Promise<Blob |
   const res = await fetch(`/api/v1/reading-themes/assets/${encodeURIComponent(assetId)}`)
   if (!res.ok) return null
   return res.blob()
+}
+
+export async function deleteThemeAssetApi(assetId: string): Promise<void> {
+  await apiDelete<{ data: null }>(`/reading-themes/assets/${encodeURIComponent(assetId)}`)
 }

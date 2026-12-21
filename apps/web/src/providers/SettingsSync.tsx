@@ -425,7 +425,14 @@ export function SettingsSync() {
       const scheduledUserId = user.id
       if (settingsTouched) {
         const pending = pendingWrite.current
-        const payload = { ...(pending?.userId === user.id ? pending.payload : undefined), ...pickSettings(state) }
+        const snapshot = pickSettings(state)
+        // An atomic publication already saved the personal library. Retire any
+        // queued copy of the previous snapshot without dropping other settings.
+        const published = state.instanceThemeLibrary !== prevState.instanceThemeLibrary
+        if (published && !pending) return
+        if (state.personalThemeLibrary === prevState.personalThemeLibrary) delete snapshot.customThemes
+        const payload = { ...(pending?.userId === user.id ? pending.payload : undefined), ...snapshot }
+        if (published) delete payload.customThemes
         pendingWrite.current = {
           userId: user.id, payload, storedPayload: persistPendingSettings(user.id, payload), sessionRevision: getAuthSessionRevision(),
         }

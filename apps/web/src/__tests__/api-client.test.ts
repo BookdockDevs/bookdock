@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { AiChatReq } from '@bookdock/shared'
 
-import { apiGet, apiStreamAiChat, apiUpload, UNAUTHORIZED_EVENT } from '@/api/client'
+import { apiGet, apiStreamAiChat, apiStreamAiLocalTurn, apiUpload, UNAUTHORIZED_EVENT } from '@/api/client'
 import { hasUndoOpportunity } from '@/lib/undo'
 import { useAuthStore } from '@/stores/auth.store'
 import { useUiStore } from '@/stores/ui.store'
@@ -175,5 +175,30 @@ describe('AI background job client', () => {
   it('surfaces persisted provider errors instead of treating an HTTP-successful poll as completion', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: { ...job, state: 'failed', error: { code: 'AI_PROVIDER_ERROR', message: 'HTTP 400: Invalid signature' } } }))))
     await expect(apiStreamAiChat(requestBody, {})).rejects.toMatchObject({ code: 'AI_PROVIDER_ERROR', message: 'HTTP 400: Invalid signature' })
+  })
+})
+
+describe('local AI streaming', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    useAuthStore.getState().clearAuth()
+  })
+
+  it('decodes fragmented UTF-8 and CRLF and rejects a missing terminal event', async () => {
+    useAuthStore.getState().setAuth({ id: 'local', username: 'local', role: 'member' })
+    const delta = 'event: delta\r\ndata: {"text":"书"}\r\n\r\n'
+    const payload = delta + 'event: done\r\ndata: {"text":"书","completed":true,"toolCalls":[]}\r\n\r\n'
+    const stream = new ReadableStream({
+      start(controller) {
+        for (const byte of new TextEncoder().encode(payload)) controller.enqueue(Uint8Array.of(byte))
+        controller.close()
+      },
+    })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(stream)).mockResolvedValueOnce(new Response(delta)))
+    const onDelta = vi.fn()
+    const input = { messages: [{ role: 'user' as const, content: 'question' }], tools: [] }
+    await expect(apiStreamAiLocalTurn(input, { onDelta })).resolves.toMatchObject({ text: '书', completed: true })
+    expect(onDelta).toHaveBeenCalledExactlyOnceWith('书')
+    await expect(apiStreamAiLocalTurn(input, {})).rejects.toThrow('interrupted')
   })
 })

@@ -1,4 +1,5 @@
-import type { AiChatJobCreateReq, AiChatJobRes, AiChatReq, AiCitation, AiContextReceipt, AiLocalChatReq } from '@bookdock/shared'
+import { aiLocalTurnResponseSchema } from '@bookdock/shared'
+import type { AiChatJobCreateReq, AiChatJobRes, AiChatReq, AiCitation, AiContextReceipt, AiLocalChatReq, AiLocalTurnReq, AiLocalTurnRes } from '@bookdock/shared'
 
 import { DEFAULT_UNDO_QUERY_KEYS, publishUndoOpportunity } from '@/lib/undo'
 import { getAuthSessionRevision, useAuthStore } from '@/stores/auth.store'
@@ -25,7 +26,6 @@ export async function streamTranslation(input: import('@bookdock/shared').Transl
       await response.body?.cancel().catch(() => {})
       requestSignal.throwIfAborted()
     }
-    requestSignal.throwIfAborted()
     if (!response.ok || !response.body) {
       const body = await response.json().catch(() => null)
       throw new ApiError(body?.error?.code ?? 'AI_PROVIDER_ERROR', body?.error?.message ?? 'Translation failed')
@@ -49,7 +49,7 @@ export async function streamTranslation(input: import('@bookdock/shared').Transl
       while (true) {
         const { value, done } = await reader.read()
         requestSignal.throwIfAborted()
-        buffer += decoder.decode(value, { stream: !done })
+        buffer = (buffer + decoder.decode(value, { stream: !done })).replace(/\r\n/g, '\n')
         let end = buffer.indexOf('\n')
         while (end >= 0) {
           consume(buffer.slice(0, end))
@@ -458,6 +458,81 @@ export async function apiStreamAiLocalChat(body: AiLocalChatReq, handlers: AiStr
   return observeAiJob({ kind: 'local', clientRequestId: context.clientRequestId, scopeKey: context.scopeKey, threadId: context.threadId, request: body }, handlers, signal)
 }
 
-export async function apiAiLocalTurn(body: import('@bookdock/shared').AiLocalTurnReq, signal?: AbortSignal): Promise<import('@bookdock/shared').AiLocalTurnRes> {
-  return (await apiPost<{ data: import('@bookdock/shared').AiLocalTurnRes }>('/ai/local-turn', body, signal)).data
+export async function apiStreamAiLocalTurn(body: AiLocalTurnReq, handlers: { onDelta?: (text: string) => void }, signal?: AbortSignal): Promise<AiLocalTurnRes> {
+  const revision = getAuthSessionRevision()
+  if (!useAuthStore.getState().user) throw new ApiError('UNAUTHORIZED', 'Login required')
+  const controller = new AbortController()
+  const unsubscribe = useAuthStore.subscribe(() => { if (getAuthSessionRevision() !== revision) controller.abort() })
+  const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
+  const path = '/ai/local-turn'
+  try {
+    requestSignal.throwIfAborted()
+    const response = await fetch(`${BASE_URL}${path}`, {
+      method: 'POST', credentials: 'same-origin', signal: requestSignal,
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+    if (response.status === 401) handleUnauthorized(path, revision)
+    if (requestSignal.aborted) {
+      await response.body?.cancel().catch(() => {})
+      requestSignal.throwIfAborted()
+    }
+    if (!response.ok || !response.body) {
+      const errorBody = await response.json().catch(() => null)
+      throw new ApiError(errorBody?.error?.code ?? 'AI_PROVIDER_ERROR', errorBody?.error?.message ?? 'AI request failed')
+    }
+    const reader = response.body.getReader()
+    const cancel = () => { void reader.cancel().catch(() => {}) }
+    requestSignal.addEventListener('abort', cancel, { once: true })
+    const decoder = new TextDecoder()
+    let buffer = ''
+    const result: { value: AiLocalTurnRes | null } = { value: null }
+    const consumeEvent = (block: string) => {
+      requestSignal.throwIfAborted()
+      let eventName = ''
+      const dataLines: string[] = []
+      for (const line of block.split(/\r?\n/)) {
+        if (line.startsWith('event:')) eventName = line.slice(6).trim()
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+      }
+      if (!eventName) return
+      let data: Record<string, unknown>
+      try {
+        data = JSON.parse(dataLines.join('\n') || '{}') as Record<string, unknown>
+      } catch {
+        throw new ApiError('AI_PROVIDER_ERROR', 'Invalid local AI stream event')
+      }
+      if (eventName === 'delta') {
+        if (typeof data.text === 'string') handlers.onDelta?.(data.text)
+      } else if (eventName === 'done') {
+        const parsed = aiLocalTurnResponseSchema.safeParse(data)
+        if (!parsed.success) throw new ApiError('AI_PROVIDER_ERROR', 'Invalid local AI turn response')
+        result.value = parsed.data
+      } else if (eventName === 'error') {
+        throw new ApiError(typeof data.code === 'string' ? data.code : 'AI_PROVIDER_ERROR', typeof data.message === 'string' ? data.message : 'AI request failed', typeof data.retryable === 'boolean' ? { retryable: data.retryable } : undefined)
+      }
+    }
+    try {
+      while (true) {
+        const { value, done } = await reader.read()
+        requestSignal.throwIfAborted()
+        buffer = (buffer + decoder.decode(value, { stream: !done })).replace(/\r\n/g, '\n')
+        let end = buffer.indexOf('\n\n')
+        while (end >= 0) {
+          consumeEvent(buffer.slice(0, end))
+          buffer = buffer.slice(end + 2)
+          end = buffer.indexOf('\n\n')
+        }
+        if (done) break
+      }
+      if (buffer.trim()) consumeEvent(buffer)
+      if (!result.value) throw new ApiError('AI_PROVIDER_ERROR', 'AI turn was interrupted')
+      return result.value
+    } finally {
+      requestSignal.removeEventListener('abort', cancel)
+      await reader.cancel().catch(() => {})
+      reader.releaseLock()
+    }
+  } finally {
+    unsubscribe()
+  }
 }

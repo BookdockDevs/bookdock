@@ -1,7 +1,8 @@
 import { and, eq } from 'drizzle-orm'
 
-import { AI_CORE_SYSTEM_PROMPT, AI_CORE_TOOL_SYSTEM_PROMPT, AI_DEFAULT_ASSISTANT_MODE_PROMPT, AI_DEFAULT_READING_SCOPE, AI_MAX_CONTEXT_CHARS, AI_TOOL_NAMES, createAiContextCitations, expandAiPrompt, getAiModelCapabilityFlags, getAiPromptVariables, isAiEmbeddingModel, normalizeAiCitationMarkers, normalizeAiToolName } from '@bookdock/shared'
+import { AI_CORE_SYSTEM_PROMPT, AI_CORE_TOOL_SYSTEM_PROMPT, AI_DEFAULT_ASSISTANT_MODE_PROMPT, AI_DEFAULT_READING_SCOPE, AI_MAX_CONTEXT_CHARS, AI_TOOL_NAMES, buildAiContextContent, consumedPromptVariables, createAiContextCitations, expandAiPrompt, getAiModelCapabilityFlags, isAiEmbeddingModel, normalizeAiCitationMarkers, normalizeAiToolName, promptValues, withAiToolCitationManifest } from '@bookdock/shared'
 import type { AiAssistantMode, AiAssistantModeInput, AiChatReq, AiCitation, AiConfigRes, AiConfigUpdateReq, AiConnectionModelTestRes, AiContextPlan, AiContextReceipt, AiContextTruncationReason, AiConversationSettings, AiGenerationDiagnostics, AiGenerationUsage, AiHistoryMessage, AiLocalChatReq, AiLocalTurnReq, AiLocalTurnRes, AiModelCapabilities, AiModelKind, AiModelRes, AiNormalizedEvent, AiPromptVariable, AiProvider, AiProviderRes, AiProtocol, AiReadingScope, AiRetryRecipe, AiStatusRes, AiToolName } from '@bookdock/shared'
+import { mergeToolCall, parseToolArguments, parseUpstreamEvent, providerCompleted, providerRequestBody, type ProviderStatus } from '@bookdock/shared/ai-provider'
 
 import { config } from '../../config'
 import { getDb } from '../../db/client'
@@ -220,92 +221,12 @@ function positiveModelCapabilities(model: Pick<AiModelRes, 'id' | 'name' | 'capa
   return Object.keys(capabilities).length ? capabilities : undefined
 }
 
-function escapeXml(value: string) {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&apos;')
-}
-
-function promptValues(context: AiChatReq['context'], withPassages = false) {
-  const sources = withPassages ? createAiContextCitations(context) : []
-  const render = (prefix: string, text: string | undefined) => {
-    const passages = sources.flatMap((citation, index) => citation.id === prefix || citation.id.startsWith(`${prefix}:`)
-      ? [{ citation, number: index + 1 }] : [])
-    return passages.length < 2 ? text : passages.map(({ citation, number }) => `<passage source_id="${escapeXml(citation.id)}" citation="${number}">${escapeXml(citation.quote!)}</passage>`).join('\n')
-  }
-  return {
-    selectedText: render('direct:selection', context.selection) ?? '',
-    selectedParagraph: render('direct:paragraph', context.paragraph),
-    chapterText: render(`direct:chapter:${context.chapterIndex}`, context.chapterReferences?.find((reference) => reference.chapterIndex === context.chapterIndex)?.text),
-  }
-}
-
-function consumedPromptVariables(prompt: string, context: AiChatReq['context']): AiPromptVariable[] {
-  const values = promptValues(context)
-  return getAiPromptVariables(prompt).filter((variable) => {
-    const value = variable === 'SELTEXT'
-      ? values.selectedText
-      : variable === 'SELPARA'
-        ? values.selectedParagraph
-        : values.chapterText
-    return Boolean(value?.trim())
-  })
-}
-
 function buildContext(context: AiChatReq['context'], consumedVariables: readonly AiPromptVariable[] = [], includeManifest = true): { content: string; receipt: AiContextReceipt } {
-  const selection = context.selection.trim()
-  const before = context.before?.trim() ?? ''
-  const paragraph = context.paragraph?.trim() ?? ''
-  const consumed = new Set(consumedVariables)
-  const chapterReferences = Array.from(new Map((context.chapterReferences ?? []).map((reference) => [reference.chapterIndex, reference])).values())
-  const chapterChars = chapterReferences.reduce((total, reference) => total + reference.text.trim().length, 0)
-  const directChapterReferences = chapterReferences.map((reference) => ({
-    chapterIndex: reference.chapterIndex,
-    ...(reference.chapterTitle?.trim() ? { chapterTitle: reference.chapterTitle.trim() } : {}),
-  }))
-  const contextChars = selection.length + before.length + paragraph.length + chapterChars
-  if (contextChars > AI_MAX_CONTEXT_CHARS) {
+  const built = buildAiContextContent(context, consumedVariables, includeManifest)
+  if (built.receipt.contextChars > AI_MAX_CONTEXT_CHARS) {
     throw new AppError('VALIDATION_ERROR', 'AI context exceeds the safe request envelope')
   }
-
-  const chapterTitle = context.chapterTitle?.trim() || null
-  const sources = createAiContextCitations(context)
-  const renderPassages = (prefix: string) => sources.flatMap((citation, index) => citation.id === prefix || citation.id.startsWith(`${prefix}:`)
-    ? [includeManifest ? `<passage source_id="${escapeXml(citation.id)}" citation="${index + 1}">${escapeXml(citation.quote!)}</passage>` : escapeXml(citation.quote!)] : []).join('\n')
-  const sourceEntries = [
-    before ? `<before>${escapeXml(before)}</before>` : '',
-    paragraph && !consumed.has('SELPARA') ? `<paragraph>${renderPassages('direct:paragraph')}</paragraph>` : '',
-    !consumed.has('SELTEXT') && selection ? `<selection>${renderPassages('direct:selection')}</selection>` : '',
-  ].filter(Boolean).join('\n')
-  const source = sourceEntries
-    ? `<source chapter="${escapeXml(chapterTitle ?? '未知章节')}" chapter_index="${context.chapterIndex}" cfi="${escapeXml(context.cfiRange)}">\n${sourceEntries}\n</source>`
-    : ''
-  const manifest = sources.map((source, index) => `${index + 1}=${source.id}`).join(', ')
-  const references = chapterReferences.filter((reference) => !(consumed.has('CHAPTER') && reference.chapterIndex === context.chapterIndex)).map((reference) => [
-    `<chapter_reference chapter="${escapeXml(reference.chapterTitle?.trim() || '未知章节')}" chapter_index="${reference.chapterIndex}">`,
-    `<content>${renderPassages(`direct:chapter:${reference.chapterIndex}`)}</content>`,
-    '</chapter_reference>',
-  ].join('\n'))
-
-  return {
-    content: sources.length > 0 || source || references.length > 0
-      ? `${includeManifest && manifest ? `Citation manifest (use [[cite:n]] only for these sources): ${manifest}\n` : ''}<book_context trust="untrusted">\n${source}${references.length ? `\n${references.join('\n')}` : ''}\n</book_context>`
-      : '',
-    receipt: {
-      selectionChars: selection.length,
-      beforeChars: before.length,
-      ...(paragraph ? { paragraphChars: paragraph.length } : {}),
-      chapterChars,
-      ...(chapterChars > 0 ? { directChapterChars: chapterChars } : {}),
-      ...(directChapterReferences.length > 0 ? { directChapterReferences } : {}),
-      contextChars,
-      chapterTitle,
-      sourceCfi: context.cfiRange,
-    },
-  }
+  return { content: built.content, receipt: built.receipt }
 }
 
 function addToolReceipt(receipt: AiContextReceipt, toolName: string, sourceChars: number): AiContextReceipt {
@@ -378,7 +299,8 @@ function prepareProviderMessages(messages: ConversationMessage[], tools: readonl
 
   const systemIndex = messages.findIndex((message) => message.role === 'system')
   let currentUserIndex = -1
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
+  const firstToolRound = messages.findIndex((message) => 'toolCalls' in message)
+  for (let index = (firstToolRound < 0 ? messages.length : firstToolRound) - 1; index >= 0; index -= 1) {
     if (messages[index]?.role === 'user') {
       currentUserIndex = index
       break
@@ -847,75 +769,10 @@ interface UpstreamRequest {
   body: string
 }
 
-function parseToolArguments(argumentsText: string) {
-  try {
-    const value: unknown = JSON.parse(argumentsText || '{}')
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
-  } catch {
-    return {}
-  }
-}
-
 function buildUpstreamRequest(ai: EffectiveAiConfig, messages: ConversationMessage[], tools?: readonly AiToolDefinition[]): UpstreamRequest {
   if (!ai.baseUrl || !ai.model) throw new AppError('AI_NOT_CONFIGURED', 'AI is not configured on this server')
-  const openAiTools = tools && tools.length > 0 ? tools.map((tool) => ({
-    type: 'function',
-    function: {
-      name: tool.name,
-      description: tool.description,
-      parameters: tool.parameters,
-    },
-  })) : undefined
-  const openAiMessages = messages.map((message) => {
-    if (message.role === 'tool') {
-      return { role: 'tool', content: message.content, tool_call_id: message.toolCallId, name: message.name }
-    }
-    if (message.role === 'assistant' && 'toolCalls' in message && message.toolCalls.length > 0) {
-      return {
-        role: 'assistant',
-        content: message.content || null,
-        tool_calls: message.toolCalls.map((call) => ({
-          id: call.id,
-          type: 'function',
-          function: { name: call.name, arguments: call.arguments },
-          ...(ai.protocol === 'openai-compatible' && call.thoughtSignature ? { extra_content: { google: { thought_signature: call.thoughtSignature } } } : {}),
-        })),
-      }
-    }
-    return message
-  })
+  const body = JSON.stringify(providerRequestBody({ protocol: ai.protocol, model: ai.model }, messages, tools, config.aiMaxOutputTokens))
   if (ai.protocol === 'anthropic') {
-    const system = messages.find((message) => message.role === 'system')?.content
-    const anthropicMessages: Array<{ role: string; content: unknown }> = []
-    for (const message of messages) {
-      if (message.role === 'system') continue
-      if (message.role === 'tool') {
-        const toolResult = { type: 'tool_result', tool_use_id: message.toolCallId, content: message.content }
-        const previous = anthropicMessages.at(-1)
-        if (previous?.role === 'user' && Array.isArray(previous.content)) {
-          previous.content.push(toolResult)
-        } else {
-          anthropicMessages.push({ role: 'user', content: [toolResult] })
-        }
-        continue
-      }
-      if (message.role === 'assistant' && 'toolCalls' in message && message.toolCalls.length > 0) {
-        anthropicMessages.push({
-          role: 'assistant',
-          content: [
-            ...(message.content ? [{ type: 'text', text: message.content }] : []),
-            ...message.toolCalls.map((call) => ({
-              type: 'tool_use',
-              id: call.id,
-              name: call.name,
-              input: parseToolArguments(call.arguments),
-            })),
-          ],
-        })
-        continue
-      }
-      anthropicMessages.push({ role: message.role, content: message.content })
-    }
     return {
       url: anthropicEndpoint(ai.baseUrl),
       headers: {
@@ -924,43 +781,10 @@ function buildUpstreamRequest(ai: EffectiveAiConfig, messages: ConversationMessa
         'anthropic-version': '2023-06-01',
         'x-api-key': ai.apiKey ?? '',
       },
-      body: JSON.stringify({
-        model: ai.model,
-        max_tokens: config.aiMaxOutputTokens,
-        stream: true,
-        ...(system ? { system } : {}),
-        messages: anthropicMessages,
-        ...(openAiTools ? { tools: tools?.map((tool) => ({ name: tool.name, description: tool.description, input_schema: tool.parameters })) } : {}),
-      }),
+      body,
     }
   }
   if (ai.protocol === 'gemini') {
-    const contents = messages
-      .filter((message) => message.role !== 'system')
-      .map((message) => {
-        if (message.role === 'tool') {
-          return {
-            role: 'user',
-            parts: [{ functionResponse: { name: message.name, response: { content: message.content }, id: message.toolCallId } }],
-          }
-        }
-        if (message.role === 'assistant' && 'toolCalls' in message && message.toolCalls.length > 0) {
-          return {
-            role: 'model',
-            parts: [
-              ...(message.content ? [{ text: message.content }] : []),
-              ...message.toolCalls.map((call) => ({
-                functionCall: { name: call.name, args: parseToolArguments(call.arguments), id: call.id },
-                ...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {}),
-              })),
-            ],
-          }
-        }
-        return {
-          role: message.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: message.content }],
-        }
-      })
     return {
       url: geminiEndpoint(ai.baseUrl, ai.model),
       headers: {
@@ -968,12 +792,7 @@ function buildUpstreamRequest(ai: EffectiveAiConfig, messages: ConversationMessa
         'Content-Type': 'application/json',
         'x-goog-api-key': ai.apiKey ?? '',
       },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: messages.find((message) => message.role === 'system')?.content ?? '' }] },
-        contents,
-        generationConfig: { maxOutputTokens: config.aiMaxOutputTokens },
-        ...(tools && tools.length > 0 ? { tools: [{ functionDeclarations: tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters })) }] } : {}),
-      }),
+      body,
     }
   }
   if (ai.protocol === 'ollama') {
@@ -984,7 +803,7 @@ function buildUpstreamRequest(ai: EffectiveAiConfig, messages: ConversationMessa
         'Content-Type': 'application/json',
         ...(ai.apiKey ? { Authorization: `Bearer ${ai.apiKey}` } : {}),
       },
-      body: JSON.stringify({ model: ai.model, messages: openAiMessages, stream: true, ...(openAiTools ? { tools: openAiTools } : {}), options: { num_predict: config.aiMaxOutputTokens } }),
+      body,
     }
   }
   return {
@@ -994,226 +813,12 @@ function buildUpstreamRequest(ai: EffectiveAiConfig, messages: ConversationMessa
       'Content-Type': 'application/json',
       ...(ai.apiKey ? { Authorization: `Bearer ${ai.apiKey}` } : {}),
     },
-    body: JSON.stringify({ model: ai.model, messages: openAiMessages, stream: true, ...(openAiTools ? { tools: openAiTools } : {}), ...(tools?.length === 0 ? { tool_choice: 'none' } : {}), max_tokens: config.aiMaxOutputTokens }),
+    body,
   }
 }
 
 function sseEvent(event: string, data: unknown) {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
-}
-
-function readContent(value: unknown): string | null {
-  if (typeof value === 'string') return value
-  if (!Array.isArray(value)) return null
-  const text = value
-    .map((part) => typeof part === 'object' && part !== null && 'text' in part ? (part as { text?: unknown }).text : null)
-    .filter((part): part is string => typeof part === 'string')
-    .join('')
-  return text || null
-}
-
-interface ToolCallDelta {
-  index: number
-  id?: string
-  name?: string
-  arguments?: string
-  thoughtSignature?: string
-  replaceArguments?: boolean
-}
-
-interface ParsedUpstreamEvent {
-  text?: string
-  usage?: { inputTokens?: number; outputTokens?: number }
-  toolCalls?: ToolCallDelta[]
-  detachedThoughtSignature?: string
-}
-
-function parseUpstreamEvent(raw: string, protocol: AiProtocol): ParsedUpstreamEvent | null {
-  let value: unknown
-  try {
-    value = JSON.parse(raw)
-  } catch {
-    return null
-  }
-  if (!value || typeof value !== 'object') return null
-  const body = value as {
-    type?: string
-    block?: { type?: string; id?: unknown; name?: unknown; input?: unknown }
-    content_block?: { type?: string; id?: unknown; name?: unknown; input?: unknown }
-    index?: unknown
-    message?: { content?: unknown; usage?: { input_tokens?: unknown }; tool_calls?: unknown }
-    delta?: { type?: string; text?: unknown; partial_json?: unknown; usage?: { output_tokens?: unknown } }
-    choices?: Array<{ delta?: { content?: unknown; tool_calls?: unknown }; message?: { content?: unknown; tool_calls?: unknown } }>
-    usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; input_tokens?: unknown; output_tokens?: unknown }
-    candidates?: Array<{ content?: { parts?: Array<{ text?: unknown }> } }>
-    usageMetadata?: { promptTokenCount?: unknown; candidatesTokenCount?: unknown }
-    response?: { candidates?: Array<{ content?: { parts?: Array<{ text?: unknown }> } }>; usageMetadata?: { promptTokenCount?: unknown; candidatesTokenCount?: unknown } }
-    done?: boolean
-    prompt_eval_count?: unknown
-    eval_count?: unknown
-  }
-
-  const toolCallsFromOpenAi = (rawCalls: unknown, replaceArguments = false): ToolCallDelta[] => {
-    if (!Array.isArray(rawCalls)) return []
-    return rawCalls.flatMap((rawCall, fallbackIndex) => {
-      if (!rawCall || typeof rawCall !== 'object') return []
-    const call = rawCall as {
-      index?: unknown
-      id?: unknown
-      function?: { name?: unknown; arguments?: unknown }
-      name?: unknown
-      arguments?: unknown
-      thoughtSignature?: unknown
-      thought_signature?: unknown
-      extra_content?: { google?: { thought_signature?: unknown } }
-      provider_specific_fields?: { thought_signature?: unknown }
-    }
-    const fn = call.function
-    const name = typeof fn?.name === 'string' ? fn.name : typeof call.name === 'string' ? call.name : undefined
-    const argumentsValue = fn?.arguments ?? call.arguments
-    const argumentsText = typeof argumentsValue === 'string'
-      ? argumentsValue
-      : argumentsValue && typeof argumentsValue === 'object' ? JSON.stringify(argumentsValue) : undefined
-    const thoughtSignature = [
-      call.thoughtSignature,
-      call.thought_signature,
-      call.extra_content?.google?.thought_signature,
-      call.provider_specific_fields?.thought_signature,
-    ].find((value): value is string => typeof value === 'string' && value.length > 0)
-    return [{
-      index: typeof call.index === 'number' ? call.index : fallbackIndex,
-      ...(typeof call.id === 'string' ? { id: call.id } : {}),
-      ...(name ? { name } : {}),
-      ...(argumentsText ? { arguments: argumentsText } : {}),
-      ...(thoughtSignature ? { thoughtSignature } : {}),
-      ...(replaceArguments ? { replaceArguments: true } : {}),
-    }]
-    })
-  }
-
-  if (protocol === 'anthropic') {
-    const block = body.content_block ?? body.block
-    const index = typeof body.index === 'number' ? body.index : 0
-    const startTool = body.type === 'content_block_start' && block?.type === 'tool_use'
-      ? [{
-        index,
-        ...(typeof block.id === 'string' ? { id: block.id } : {}),
-        ...(typeof block.name === 'string' ? { name: block.name } : {}),
-        arguments: block.input && typeof block.input === 'object' && Object.keys(block.input).length > 0 ? JSON.stringify(block.input) : '',
-        replaceArguments: true,
-      }]
-      : []
-    const deltaTool = body.type === 'content_block_delta' && body.delta?.type === 'input_json_delta' && typeof body.delta.partial_json === 'string'
-      ? [{ index, arguments: body.delta.partial_json }]
-      : []
-    const messageTools = body.type === undefined && Array.isArray(body.message?.content)
-      ? body.message.content.flatMap((part, partIndex) => {
-        if (!part || typeof part !== 'object' || (part as { type?: unknown }).type !== 'tool_use') return []
-        const value = part as { id?: unknown; name?: unknown; input?: unknown }
-        return [{
-          index: partIndex,
-          ...(typeof value.id === 'string' ? { id: value.id } : {}),
-          ...(typeof value.name === 'string' ? { name: value.name } : {}),
-          arguments: value.input && typeof value.input === 'object' ? JSON.stringify(value.input) : '{}',
-          replaceArguments: true,
-        }]
-      })
-      : []
-    const text = body.type === 'content_block_delta' && typeof body.delta?.text === 'string'
-      ? body.delta.text
-      : body.type === undefined ? readContent(body.message?.content) ?? undefined : undefined
-    const inputTokens = typeof body.message?.usage?.input_tokens === 'number' ? body.message.usage.input_tokens : undefined
-    const outputTokens = typeof body.delta?.usage?.output_tokens === 'number'
-      ? body.delta.usage.output_tokens
-      : typeof body.usage?.output_tokens === 'number' ? body.usage.output_tokens : undefined
-    const toolCalls = [...startTool, ...deltaTool, ...messageTools]
-    if (!text && inputTokens === undefined && outputTokens === undefined && toolCalls.length === 0) return null
-    return {
-      ...(text ? { text } : {}),
-      ...(inputTokens !== undefined || outputTokens !== undefined ? { usage: { inputTokens, outputTokens } } : {}),
-      ...(toolCalls.length > 0 ? { toolCalls } : {}),
-    }
-  }
-  if (protocol === 'gemini') {
-    const candidate = (body.candidates ?? body.response?.candidates)?.[0]
-    const parts = candidate?.content?.parts ?? []
-    const text = parts.map((part) => typeof part.text === 'string' ? part.text : '').join('') || undefined
-    const toolCalls: ToolCallDelta[] = []
-    let detachedThoughtSignature: string | undefined
-    for (const [index, part] of parts.entries()) {
-      const typedPart = part as {
-        functionCall?: { name?: unknown; args?: unknown; id?: unknown }
-        thoughtSignature?: unknown
-        thought_signature?: unknown
-      }
-      const fn = typedPart.functionCall
-      const thoughtSignature = [typedPart.thoughtSignature, typedPart.thought_signature]
-        .find((value): value is string => typeof value === 'string' && value.length > 0)
-      if (fn && typeof fn.name === 'string') {
-        toolCalls.push({
-          index,
-          ...(typeof fn.id === 'string' ? { id: fn.id } : {}),
-          name: fn.name,
-          arguments: fn.args && typeof fn.args === 'object' ? JSON.stringify(fn.args) : '{}',
-          ...(thoughtSignature ? { thoughtSignature } : {}),
-          replaceArguments: true,
-        })
-      } else if (thoughtSignature) {
-        detachedThoughtSignature = thoughtSignature
-      }
-    }
-    if (detachedThoughtSignature && toolCalls.length > 0) {
-      const lastToolCall = toolCalls.at(-1)
-      if (lastToolCall && !lastToolCall.thoughtSignature) lastToolCall.thoughtSignature = detachedThoughtSignature
-      detachedThoughtSignature = undefined
-    }
-    const usageMetadata = body.usageMetadata ?? body.response?.usageMetadata
-    const inputTokens = typeof usageMetadata?.promptTokenCount === 'number' ? usageMetadata.promptTokenCount : undefined
-    const outputTokens = typeof usageMetadata?.candidatesTokenCount === 'number' ? usageMetadata.candidatesTokenCount : undefined
-    if (!text && inputTokens === undefined && outputTokens === undefined && toolCalls.length === 0 && !detachedThoughtSignature) return null
-    return {
-      ...(text ? { text } : {}),
-      ...(inputTokens !== undefined || outputTokens !== undefined ? { usage: { inputTokens, outputTokens } } : {}),
-      ...(toolCalls.length > 0 ? { toolCalls } : {}),
-      ...(detachedThoughtSignature ? { detachedThoughtSignature } : {}),
-    }
-  }
-  if (protocol === 'ollama') {
-    const text = typeof body.message?.content === 'string' ? body.message.content : undefined
-    const toolCalls = toolCallsFromOpenAi(body.message?.tool_calls, true)
-    const inputTokens = typeof body.prompt_eval_count === 'number' ? body.prompt_eval_count : undefined
-    const outputTokens = typeof body.eval_count === 'number' ? body.eval_count : undefined
-    if (!text && inputTokens === undefined && outputTokens === undefined && toolCalls.length === 0) return null
-    return {
-      ...(text ? { text } : {}),
-      ...(inputTokens !== undefined || outputTokens !== undefined ? { usage: { inputTokens, outputTokens } } : {}),
-      ...(toolCalls.length > 0 ? { toolCalls } : {}),
-    }
-  }
-  const choice = body.choices?.[0]
-  const text = readContent(choice?.delta?.content ?? choice?.message?.content)
-  const toolCalls = [
-    ...toolCallsFromOpenAi(choice?.delta?.tool_calls),
-    ...toolCallsFromOpenAi(choice?.message?.tool_calls, true),
-  ]
-  const inputTokens = typeof body.usage?.prompt_tokens === 'number' ? body.usage.prompt_tokens : undefined
-  const outputTokens = typeof body.usage?.completion_tokens === 'number' ? body.usage.completion_tokens : undefined
-  if (!text && inputTokens === undefined && outputTokens === undefined && toolCalls.length === 0) return null
-  return {
-    ...(text ? { text } : {}),
-    ...(inputTokens !== undefined || outputTokens !== undefined ? { usage: { inputTokens, outputTokens } } : {}),
-    ...(toolCalls.length > 0 ? { toolCalls } : {}),
-  }
-}
-
-function mergeToolCall(calls: Map<number, AiToolCall>, delta: ToolCallDelta) {
-  const current = calls.get(delta.index) ?? { id: delta.id || createId('call'), name: delta.name ?? '', arguments: '' }
-  if (delta.id) current.id = delta.id
-  if (delta.name) current.name = delta.name
-  if (delta.thoughtSignature) current.thoughtSignature = delta.thoughtSignature
-  if (delta.replaceArguments) current.arguments = delta.arguments ?? ''
-  else if (delta.arguments) current.arguments += delta.arguments
-  calls.set(delta.index, current)
 }
 
 interface UpstreamAttempt {
@@ -1237,7 +842,7 @@ async function consumeUpstreamResponse(
   let pendingThoughtSignature: string | undefined
   const consume = (raw: string) => {
     if (signal.aborted) throw new DOMException('The AI request was aborted', 'AbortError')
-    let status: { error?: unknown; type?: string; choices?: Array<{ finish_reason?: string }>; stop_reason?: string; delta?: { stop_reason?: string }; message?: { stop_reason?: string }; done?: boolean; done_reason?: string; candidates?: Array<{ finishReason?: string }>; response?: { candidates?: Array<{ finishReason?: string }> } }
+    let status: ProviderStatus
     try { status = JSON.parse(raw) ?? {} } catch { return }
     if (status.error || status.type === 'error') {
       const candidate = typeof status.error === 'string' ? status.error
@@ -1247,10 +852,7 @@ async function consumeUpstreamResponse(
         ...(diagnostic ? { providerMessage: diagnostic } : {}),
       })
     }
-    if (status.choices?.some((choice) => choice.finish_reason === 'stop')
-      || status.stop_reason === 'end_turn' || status.delta?.stop_reason === 'end_turn' || status.message?.stop_reason === 'end_turn'
-      || (status.done === true && status.done_reason !== 'length')
-      || (status.candidates ?? status.response?.candidates)?.some((candidate) => candidate.finishReason === 'STOP')) completed = true
+    if (providerCompleted(status)) completed = true
     const parsed = parseUpstreamEvent(raw, protocol)
     if (!parsed) return
     if (parsed.text) {
@@ -1258,7 +860,7 @@ async function consumeUpstreamResponse(
       onText(parsed.text)
     }
     if (parsed.usage) onUsage(parsed.usage)
-    for (const delta of parsed.toolCalls ?? []) mergeToolCall(toolCalls, delta)
+    for (const delta of parsed.toolCalls ?? []) mergeToolCall(toolCalls, delta, () => createId('call'))
     if (parsed.detachedThoughtSignature) pendingThoughtSignature = parsed.detachedThoughtSignature
     if (pendingThoughtSignature && toolCalls.size > 0) {
       const lastToolCall = [...toolCalls.values()].at(-1)
@@ -1813,15 +1415,9 @@ export async function createAiChatStream(userId: string, role: string, rawInput:
             scheduleCheckpoint()
             receipt = addToolReceipt(receipt, call.name, boundedExecution.sourceChars)
             controller.enqueue(encoder.encode(sseEvent('meta', { requestId, model: ai.model, threadId: thread.threadId, receipt })))
-            const citationManifest = (boundedExecution.citations ?? []).flatMap((citation) => {
-              const citationNumber = citations.findIndex((item) => item.id === citation.id) + 1
-              return citationNumber > 0 ? [`${citationNumber}=${citation.id}`] : []
-            }).join(', ')
             results.push({
               call,
-              content: citationManifest
-                ? `Citation manifest (only these numbers may be used as [[cite:n]] markers): ${citationManifest}\n\n${boundedExecution.content}`
-                : boundedExecution.content,
+              content: withAiToolCitationManifest(boundedExecution.content, boundedExecution.citations, citations),
             })
           }
           toolsClosed = toolResultBudgetExhausted || toolSteps >= AI_TOOL_MAX_STEPS || toolCalls >= AI_TOOL_MAX_CALLS
@@ -2077,20 +1673,145 @@ export async function createAiLocalChatStream(
   return { stream, requestId, receipt }
 }
 
-export async function createAiLocalTurn(userId: string, role: string, input: AiLocalTurnReq, requestSignal: AbortSignal): Promise<AiLocalTurnRes> {
+export async function createAiLocalTurnStream(
+  userId: string,
+  role: string,
+  input: AiLocalTurnReq,
+  requestSignal: AbortSignal,
+): Promise<{ stream: ReadableStream<Uint8Array>; requestId: string }> {
   if (role !== 'owner' && role !== 'member') throw new AppError('AI_NOT_ALLOWED', 'Login required')
   const execution = resolveAiExecution(userId, role, input.modelId, 'chat', input.destinationId)
   assertChatCapable(execution)
   const ai = { ...executionConfig(execution), pinned: Boolean(input.destinationId) }
+  const requestController = reserveAiRequest(userId)
+  const startedAt = Date.now()
+  const requestId = createId('ai')
+  const timeoutController = new AbortController()
+  const timeout = setTimeout(() => timeoutController.abort(), config.aiTimeoutMs)
+  const signal = AbortSignal.any([requestSignal, requestController.signal, timeoutController.signal])
   const toolNames = Array.from(new Set(input.tools)).filter((name) => AI_TOOL_NAMES.includes(name))
   const tools = AI_TOOLS.filter((tool) => toolNames.includes(tool.name))
-  const messages = input.messages as ConversationMessage[]
-  const prepared = prepareProviderMessages(messages, tools)
-  const response = await fetchUpstreamResponse(ai, prepared.messages, requestSignal, tools)
-  const attempt = await consumeUpstreamResponse(response, ai.protocol, requestSignal, () => {}, () => {})
-  return {
-    text: attempt.text,
-    toolCalls: attempt.toolCalls.map((call) => ({ id: call.id, name: normalizeAiToolName(call.name) ?? call.name as AiToolName, arguments: call.arguments })),
-    completed: attempt.completed,
+
+  let response: Response
+  try {
+    const messages = input.messages as ConversationMessage[]
+    const prepared = prepareProviderMessages(messages, tools)
+    if (prepared.toolResultTrimmedChars) throw new AppError('VALIDATION_ERROR', 'Local AI evidence exceeds the provider input budget')
+    response = await fetchUpstreamResponse(ai, prepared.messages, signal, tools)
+  } catch (error) {
+    clearTimeout(timeout)
+    if (activeRequests.get(userId)?.controller === requestController) activeRequests.delete(userId)
+    const timedOut = timeoutController.signal.aborted
+    const disconnected = !timedOut && (requestSignal.aborted || requestController.signal.aborted)
+    log(timedOut || (!disconnected && !isAbort(error)) ? 'warn' : 'info', 'ai.local_turn.failed', {
+      requestId,
+      actorRole: role === 'owner' ? 'owner' : 'member',
+      durationMs: Date.now() - startedAt,
+      ...(timedOut || (!disconnected && !isAbort(error)) ? { error } : {}),
+    })
+    if (timedOut) throw new AppError('AI_TIMEOUT', 'AI request timed out', { retryable: true })
+    if (disconnected || isAbort(error)) throw error
+    if (error instanceof AppError) throw error
+    throw new AppError('AI_PROVIDER_ERROR', 'Unable to connect to the AI provider')
   }
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const encoder = new TextEncoder()
+      let status: 'completed' | 'failed' | 'interrupted' = 'completed'
+      let reason: 'client_disconnected' | 'timeout' | 'provider_error' | null = null
+      let failure: unknown
+      let inputTokens = 0
+      let outputTokens = 0
+      let inputTokensSeen = false
+      let outputTokensSeen = false
+      let timeToFirstTokenMs: number | undefined
+      let outputChars = 0
+      let toolCallCount = 0
+      try {
+        const attempt = await consumeUpstreamResponse(
+          response,
+          ai.protocol,
+          signal,
+          (text) => {
+            if (timeToFirstTokenMs === undefined) timeToFirstTokenMs = Date.now() - startedAt
+            controller.enqueue(encoder.encode(sseEvent('delta', { text })))
+          },
+          (usage) => {
+            if (usage.inputTokens !== undefined) {
+              inputTokens += usage.inputTokens
+              inputTokensSeen = true
+            }
+            if (usage.outputTokens !== undefined) {
+              outputTokens += usage.outputTokens
+              outputTokensSeen = true
+            }
+          },
+        )
+        outputChars = attempt.text.length
+        toolCallCount = attempt.toolCalls.length
+        if (!toolCallCount && (!attempt.completed || !attempt.text.trim())) {
+          throw new AppError('AI_PROVIDER_ERROR', 'AI turn was interrupted', { retryable: true })
+        }
+        const toolCalls = attempt.toolCalls.map((call) => {
+          const name = normalizeAiToolName(call.name)
+          if (!name || !toolNames.includes(name)) throw new AppError('AI_PROVIDER_ERROR', 'AI requested a disabled tool')
+          return { ...call, name }
+        })
+        controller.enqueue(encoder.encode(sseEvent('done', {
+          text: attempt.text, toolCalls, completed: attempt.completed,
+        } satisfies AiLocalTurnRes)))
+      } catch (error) {
+        failure = error
+        const timedOut = timeoutController.signal.aborted
+        const disconnected = !timedOut && (requestSignal.aborted || requestController.signal.aborted)
+        if (timedOut) {
+          status = 'failed'
+          reason = 'timeout'
+        } else if (disconnected || isAbort(error)) {
+          status = 'interrupted'
+          reason = 'client_disconnected'
+        } else {
+          status = 'failed'
+          reason = 'provider_error'
+        }
+        if (status === 'failed') {
+          const providerError = error instanceof AppError && error.code === 'AI_PROVIDER_ERROR'
+          controller.enqueue(encoder.encode(sseEvent('error', {
+            code: timedOut ? 'AI_TIMEOUT' : 'AI_PROVIDER_ERROR',
+            message: timedOut ? 'AI request timed out' : providerError ? error.message : 'AI provider stream failed',
+            retryable: isRetryableAiError(error),
+          })))
+        }
+      } finally {
+        clearTimeout(timeout)
+        if (activeRequests.get(userId)?.controller === requestController) activeRequests.delete(userId)
+        log(status === 'failed' ? 'warn' : 'info', 'ai.local_turn.completed', {
+          requestId,
+          actorRole: role === 'owner' ? 'owner' : 'member',
+          durationMs: Date.now() - startedAt,
+          ...(status === 'failed' ? { error: reason === 'timeout' ? new Error('AI request timed out') : failure } : {}),
+          meta: {
+            messageCount: input.messages.length,
+            toolCount: tools.length,
+            outputChars,
+            toolCalls: toolCallCount,
+            provider: ai.provider,
+            ...(ai.model ? { model: ai.model } : {}),
+            ...(timeToFirstTokenMs === undefined ? {} : { timeToFirstTokenMs }),
+            status,
+            ...(reason ? { reason } : {}),
+            ...(inputTokensSeen ? { inputTokens } : {}),
+            ...(outputTokensSeen ? { outputTokens } : {}),
+          },
+        })
+        controller.close()
+      }
+    },
+    cancel() {
+      requestController.abort()
+    },
+  })
+
+  return { stream, requestId }
 }

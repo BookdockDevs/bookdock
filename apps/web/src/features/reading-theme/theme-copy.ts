@@ -1,4 +1,4 @@
-import { fetchThemeAssetFromServer, uploadThemeAssetToServer } from '@/api/hooks/useReadingThemes'
+import { deleteThemeAssetApi, fetchThemeAssetFromServer, uploadThemeAssetToServer } from '@/api/hooks/useReadingThemes'
 import { localRecordId } from '@/features/local-library/id'
 import { notify } from '@/lib/notifications'
 import { remapCssAssetRefs } from '@/lib/theme-css-guard'
@@ -98,6 +98,12 @@ export async function copyReadingThemeItem(kind: CopyKind, id: string, scope: st
   const revision = getAuthSessionRevision()
   const sameSession = () => revision === getAuthSessionRevision() && scope === (useAuthStore.getState().user?.id ?? 'device')
   if (!sameSession()) return false
+  const uploadedAssetIds: string[] = []
+  let committed = false
+  const rollbackUploads = async () => {
+    if (!uploadedAssetIds.length || scope === 'device' || useAuthStore.getState().user?.id !== scope) return
+    await Promise.allSettled(uploadedAssetIds.map((assetId) => deleteThemeAssetApi(assetId)))
+  }
   try {
     const { themeLibrary, instanceThemeLibrary } = useUiStore.getState()
     const shared = mergeInstanceThemeLibrary(emptyLibrary(), instanceThemeLibrary)
@@ -108,9 +114,15 @@ export async function copyReadingThemeItem(kind: CopyKind, id: string, scope: st
     for (const [assetId, name] of assetNames(copies)) {
       if (!sharedAssets.has(assetId)) continue
       const cached = await assetStore.getBlob(scope, assetId)
-      if (!sameSession()) return false
+      if (!sameSession()) {
+        await rollbackUploads()
+        return false
+      }
       const blob = cached ?? await fetchThemeAssetFromServer(assetId)
-      if (!sameSession()) return false
+      if (!sameSession()) {
+        await rollbackUploads()
+        return false
+      }
       if (!blob) throw new Error('Missing theme image')
       const image = await prepareThemeAsset(scope, blob, name)
       images.set(assetId, image.asset.id)
@@ -118,14 +130,24 @@ export async function copyReadingThemeItem(kind: CopyKind, id: string, scope: st
     }
     if (scope !== 'device') {
       for (const { image: { asset, blob } } of prepared) {
-        if (!sameSession()) return false
+        if (!sameSession()) {
+          await rollbackUploads()
+          return false
+        }
         await uploadThemeAssetToServer({ assetId: asset.id, blob, fileName: asset.fileName, width: asset.width, height: asset.height })
+        uploadedAssetIds.push(asset.id)
       }
     }
-    if (!sameSession()) return false
+    if (!sameSession()) {
+      await rollbackUploads()
+      return false
+    }
     if (prepared.length) {
       await assetStore.storePrepared(scope, prepared)
-      if (!sameSession()) return false
+      if (!sameSession()) {
+        await rollbackUploads()
+        return false
+      }
     }
 
     const current = useUiStore.getState()
@@ -144,9 +166,11 @@ export async function copyReadingThemeItem(kind: CopyKind, id: string, scope: st
       highlights: appendCopies(library.highlights, copies.highlights, 50),
     }
     current.setThemeLibrary(next)
+    committed = true
     notify.success({ key: 'reader.themeItemSaved', params: { name: next[listKey[kind]].at(-1)!.name } })
     return true
   } catch {
+    if (!committed) await rollbackUploads()
     if (sameSession()) notify.error({ key: 'reader.themeCopyFailed' })
     return false
   }

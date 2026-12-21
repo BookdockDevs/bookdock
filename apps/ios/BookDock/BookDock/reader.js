@@ -8,7 +8,7 @@ import { TTS_PREFETCH_MAX_SEGMENTS, pickVisibleTtsStartIndex, resolveTtsHighligh
 import { applyReplacementsWithWorker, applyTitleReplacementsWithWorker, countPatternMatches, textContentRangeNearOffset } from './reader-core.js'
 import { transformEpubMarkup, transformEpubStylesheet, sanitizeCleanReadingMarkup, shouldSkipCleanReadingResource } from './reader-core.js'
 import { READER_SEARCH_RESULT_LIMIT, createExcerptBuilder, findMatches, findUniqueQuoteRange, prepareSearchDocument, pushSearchTerm, readerSearchEventSchema, readerSearchRequestSchema } from './reader-core.js'
-import { createTextCache } from './reader-core.js'
+import { createPublicationKnowledge, executeLocalAiTool, createTextCache } from './reader-core.js'
 
 const reader = document.querySelector('foliate-view')
 reader.setAttribute('touch-annotation-hit-area', '')
@@ -1917,6 +1917,7 @@ async function loadPublication() {
   }, autoPreferences)
   autoReading.subscribe(() => void send('auto-reading-state', autoReading.getSnapshot()).catch(() => {}))
 
+  const aiReads = new Map()
   window.bookdockReader = {
     bookmarkAction: ({ cfi, id, label }) => {
       const state = bookmarkState()
@@ -2207,40 +2208,55 @@ async function loadPublication() {
         paragraph: paragraph?.trim().slice(0, 8_000) ?? null, text: text ?? null,
       }
     },
-    aiBookTool: async ({ name, arguments: args = {}, readingScope = 'full_book' } = {}) => {
-      const sections = book.sections
-        .map((section, index) => ({ section, index }))
-        .filter(({ section, index }) => section.id && section.linear !== 'no' && section.createDocument &&
-          (readingScope !== 'to_here' || index <= reader.renderer.primaryIndex))
-      if (name === 'get_book_toc') {
-        return sections.map(({ section, index }) => ({ chapterIndex: index, title: reader.getProgressOf(index)?.tocItem?.label ?? section.id }))
+    aiAttachment: async (href, nextHref) => {
+      const location = book.resolveHref?.(href)
+      const index = location?.index ?? book.sections.findIndex(section => section.id === href)
+      const section = book.sections[index]
+      if (!section?.createDocument || section.linear === 'no') throw new Error('Unavailable attachment')
+      const doc = await section.createDocument()
+      const range = doc.createRange()
+      range.selectNodeContents(doc.body)
+      if (href.includes('#')) {
+        const start = location?.anchor?.(doc)
+        if (!start || !doc.body.contains(start)) throw new Error('Missing chapter anchor')
+        if (start !== doc.body) range.setStartBefore(start)
       }
-      const requestedIndex = Number.isInteger(args.chapterIndex) ? args.chapterIndex : null
-      if (name === 'get_chapter_content') {
-        const selected = sections.filter(({ index }) => requestedIndex == null || index === requestedIndex)
-        const result = []
-        for (const { section, index } of selected) {
-          const doc = await section.createDocument().catch(() => null)
-          const text = doc?.body?.innerText?.trim() ?? ''
-          if (text) result.push({ chapterIndex: index, title: reader.getProgressOf(index)?.tocItem?.label ?? section.id, text: text.slice(0, 72_000) })
-        }
-        return result
+      const next = nextHref && book.resolveHref?.(nextHref)
+      if (next?.index === index && nextHref.includes('#')) {
+        const end = next.anchor?.(doc)
+        if (end && range.intersectsNode(end) && end !== doc.body) range.setEndBefore(end)
       }
-      if (name === 'search_book') {
-        const query = String(args.query ?? '').trim().toLocaleLowerCase()
-        if (!query) return []
-        const result = []
-        for (const { section, index } of sections) {
-          const doc = await section.createDocument().catch(() => null)
-          const text = doc?.body?.innerText?.trim() ?? ''
-          const lower = text.toLocaleLowerCase()
-          const offset = lower.indexOf(query)
-          if (offset >= 0) result.push({ chapterIndex: index, title: reader.getProgressOf(index)?.tocItem?.label ?? section.id, text: text.slice(Math.max(0, offset - 500), offset + query.length + 1_500) })
-          if (result.length >= 50) break
-        }
-        return result
+      const text = range.toString().trim()
+      if (!text || text.length > 100_000) throw new Error('Invalid chapter attachment')
+      return text
+    },
+    cancelAiRead: id => aiReads.get(id)?.abort(),
+    aiBookTool: async ({ id, name, arguments: args, readingScope }) => {
+      const controller = new AbortController()
+      const { signal } = controller
+      aiReads.set(id, controller)
+      try {
+        const index = reader.renderer.primaryIndex
+        const max = readingScope === 'full_book' ? book.sections.length - 1 : (Number.isInteger(index) ? index : -1)
+        const chapters = book.sections.flatMap((section, index) =>
+          index <= max && section.id && section.linear !== 'no' && section.createDocument
+            ? [{ index, id: String(section.id), href: String(section.id), title: String(reader.getProgressOf(index)?.tocItem?.label ?? section.id).slice(0, 240) }]
+            : [])
+        const source = createPublicationKnowledge('native', async () => chapters, async index => {
+          signal.throwIfAborted()
+          const chapter = chapters.find(item => item.index === index)
+          if (!chapter) throw new Error('Unavailable chapter')
+          const doc = await book.sections[index].createDocument()
+          signal.throwIfAborted()
+          const text = doc?.body?.innerText?.trim()
+          if (!text) throw new Error('Unavailable chapter text')
+          return { chapter, text }
+        }, async () => ({ readingScope, minChapterIndex: 0, maxChapterIndex: max, currentChapterIndex: index }))
+        await source.getContext(readingScope, signal)
+        return await executeLocalAiTool(source, { id, name, arguments: JSON.stringify(args) }, signal)
+      } finally {
+        aiReads.delete(id)
       }
-      return []
     },
     jumpToCitation: async ({ cfi, href, chapterIndex, quote } = {}) => {
       try {

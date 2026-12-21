@@ -34,6 +34,10 @@ Device preferences persist through sign-in, sign-out, and account switches. Exam
 
 Preferences that support both standalone and connected use share one control per task. Title cleanup and trash retention use device values when signed out and the current account's values when signed in. Signing out restores the previous standalone value. An edit writes only to the active scope. Reads during a temporary disconnect can use the current account's cache, scoped by instance and account. A failed write preserves the previous value and provides feedback.
 
+## Reader AI and theme transfers
+
+Local publications use foreground, cancellable model turns with local tools through the instance gateway or a device connection. Instance publications retain durable instance jobs when using an instance model. The native reader limits tools to the enabled set and reading scope, bounds results and history, and keeps transient text and tool updates separate from the final answer and its numbered sources. Never silently redirect a failed request to another provider. Theme transfers track fresh image IDs per account until the library mutation commits. Preserve assets when a dispatched write has an indeterminate outcome.
+
 ## Native daily reading
 
 The iOS per-book archive always loads the complete private archive, regardless of the period selected in the aggregate view that opened it. The aggregate statistics view owns calendar periods and configurable summary cards. Chart points report values per date bucket. The single-book progress chart uses the recorded daily progress delta, as Web does. Neither chart changes the reader restore position or implies a reading-round selector. The native statistics client opts into per-date word contributions and distinct completion book identities with `includeMetrics=1` on the existing daily endpoint. It uses those identities to deduplicate books in larger calendar buckets. The per-book ranking read can opt into the most recent dated reading activity in the requested period with the same flag. Existing clients can continue reading the duration-only projections.

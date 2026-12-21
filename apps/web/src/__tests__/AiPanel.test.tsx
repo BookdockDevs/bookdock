@@ -12,7 +12,7 @@ vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => mockTranslate }
 import { AI_DEFAULT_ASSISTANT_MODE_PROMPT } from '@bookdock/shared'
 import type { AiModelEntryRes } from '@bookdock/shared'
 
-import { ApiError, apiAiLocalTurn, apiDelete, apiGet, apiPatch, apiPost, apiStreamAiChat } from '../api/client'
+import { ApiError, apiStreamAiLocalTurn, apiDelete, apiGet, apiPatch, apiPost, apiStreamAiChat } from '../api/client'
 import AiPanel from '../features/reader/components/AiPanel'
 import { LocalReaderContext, type LocalReaderSession } from '../features/reading-data/reader-source-context'
 import { RendererContext } from '../features/reader/hooks/useReaderApi'
@@ -27,7 +27,7 @@ vi.mock('../api/client', () => ({
   apiGet: vi.fn(),
   apiPatch: vi.fn(),
   apiPost: vi.fn(),
-  apiAiLocalTurn: vi.fn(),
+  apiStreamAiLocalTurn: vi.fn(),
   apiStreamAiChat: vi.fn(),
   ApiError: class ApiError extends Error {
     code: string
@@ -126,9 +126,9 @@ describe('AiPanel', () => {
     vi.mocked(apiDelete).mockReset()
     vi.mocked(apiPatch).mockReset()
     vi.mocked(apiPost).mockReset()
-    vi.mocked(apiAiLocalTurn).mockReset()
+    vi.mocked(apiStreamAiLocalTurn).mockReset()
     vi.mocked(apiStreamAiChat).mockReset()
-    vi.mocked(apiAiLocalTurn).mockResolvedValue({ text: '本地解读结果【1】', toolCalls: [], completed: true })
+    vi.mocked(apiStreamAiLocalTurn).mockResolvedValue({ text: '本地解读结果【1】', toolCalls: [], completed: true })
   })
 
   it('shows a retry when background tasks fail to sync', async () => {
@@ -1325,7 +1325,7 @@ describe('AiPanel', () => {
       if (path === '/ai/status') return { data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', prompts: [], modes: [], lastUsedConversationSettings: { readingScope: 'to_here', enabledTools: [], assistantModeId: 'assistant' } } }
       throw new Error(`Unexpected apiGet: ${path}`)
     })
-    vi.mocked(apiAiLocalTurn).mockResolvedValue({ text: '本地解读结果【1】', toolCalls: [], completed: true })
+    vi.mocked(apiStreamAiLocalTurn).mockResolvedValue({ text: '本地解读结果【1】', toolCalls: [], completed: true })
 
     useReaderState.setState({
       aiContext: { cfiRange: 'epubcfi(/6/4!/2)', text: '本地原文', chapterTitle: '第一章', chapterIndex: 0, rect: { left: 0, top: 0, width: 10, height: 10 } },
@@ -1348,9 +1348,9 @@ describe('AiPanel', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'reader.aiSend' })).not.toBeDisabled())
     fireEvent.click(screen.getByRole('button', { name: 'reader.aiSend' }))
 
-    await waitFor(() => expect(apiAiLocalTurn).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(apiStreamAiLocalTurn).toHaveBeenCalledTimes(1))
     expect(apiStreamAiChat).not.toHaveBeenCalled()
-    expect(apiAiLocalTurn.mock.calls[0]?.[0]).toMatchObject({
+    expect(apiStreamAiLocalTurn.mock.calls[0]?.[0]).toMatchObject({
       messages: expect.arrayContaining([expect.objectContaining({ role: 'user', content: expect.stringContaining('解释选区') })]),
     })
     await waitFor(() => expect(saveAiThreadTurn).toHaveBeenCalledTimes(1))
@@ -1366,7 +1366,7 @@ describe('AiPanel', () => {
       fireEvent.click(screen.getByRole('button', { name: 'reader.aiSend' }))
       await waitFor(() => expect(saveAiThreadTurn).toHaveBeenCalledTimes(turn))
     }
-    const eighth = apiAiLocalTurn.mock.calls[7]![0]
+    const eighth = apiStreamAiLocalTurn.mock.calls[7]![0]
     expect(eighth.messages.length).toBeGreaterThanOrEqual(12)
     expect(screen.getAllByText('本地解读结果')).toHaveLength(8)
   })
@@ -1415,7 +1415,7 @@ describe('AiPanel', () => {
       if (path === '/ai/status') return { data: { enabled: true, provider: 'ollama', model: 'qwen3:8b', prompts: [], modes: [], lastUsedConversationSettings: { readingScope: 'to_here', enabledTools: [], assistantModeId: 'assistant' } } }
       throw new Error(`Unexpected apiGet: ${path}`)
     })
-    vi.mocked(apiAiLocalTurn).mockResolvedValue({ text: '本地解读结果', toolCalls: [], completed: true })
+    vi.mocked(apiStreamAiLocalTurn).mockResolvedValue({ text: '本地解读结果', toolCalls: [], completed: true })
 
     useReaderState.setState({
       aiContext: { cfiRange: 'epubcfi(/6/4!/2)', text: '本地原文', chapterTitle: '第一章', chapterIndex: 0, rect: { left: 0, top: 0, width: 10, height: 10 } },
@@ -1432,9 +1432,9 @@ describe('AiPanel', () => {
       </QueryClientProvider>,
     )
 
-    await waitFor(() => expect(apiAiLocalTurn).toHaveBeenCalledTimes(1))
-    expect(apiAiLocalTurn.mock.calls[0]?.[0].messages).toEqual(expect.arrayContaining([
-      expect.objectContaining({ role: 'user', content: expect.stringContaining('请解释：{SELTEXT}') }),
+    await waitFor(() => expect(apiStreamAiLocalTurn).toHaveBeenCalledTimes(1))
+    expect(apiStreamAiLocalTurn.mock.calls[0]?.[0].messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ role: 'user', content: expect.stringContaining('请解释：本地原文') }),
     ]))
   })
 

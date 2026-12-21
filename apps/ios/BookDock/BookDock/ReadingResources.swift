@@ -473,6 +473,26 @@ enum ReadingResources {
     }
 }
 
+// Only fresh, operation-specific IDs are eligible for cleanup. An ambiguous
+// network failure after dispatch may have committed the library on the server.
+final class ThemeUploads {
+    let account: ServerAccount?
+    var ids: [String] = []
+    var canRollback = true
+
+    init(account: ServerAccount?) { self.account = account }
+
+    func rollback(on server: BookDockServer?) async {
+        guard canRollback, !ids.isEmpty, let server, let account else { return }
+        await Task { @MainActor in
+            for id in self.ids {
+                guard server.account == account else { return }
+                try? await server.deleteThemeAsset(id)
+            }
+        }.value
+    }
+}
+
 extension BookDockServer {
     func accountFonts() async throws -> [ServiceJSON] { try await get(["fonts"]) }
 
@@ -544,6 +564,10 @@ extension BookDockServer {
         return CatalogFile(url: copy, filename: response.suggestedFilename ?? id)
     }
 
+    func deleteThemeAsset(_ id: String) async throws {
+        let _: ServiceJSON = try await readingMutation("DELETE", ["reading-themes", "assets", id], [:])
+    }
+
     func uploadThemeAsset(_ file: URL, assetID: String = UUID().uuidString) async throws -> ReaderContentImage {
         struct Asset: Decodable {
             let assetId: String
@@ -595,7 +619,7 @@ extension BookDockServer {
         }
     }
 
-    func editAccountThemes(publishing publication: [String: Any]? = nil,
+    func editAccountThemes(publishing publication: [String: Any]? = nil, uploads: ThemeUploads? = nil,
                            _ edit: (inout [String: Any]) throws -> Void) async throws -> String {
         struct Settings: Decodable { let customThemes: String? }
         guard let account else { throw ServerError.status(401) }
@@ -610,6 +634,8 @@ extension BookDockServer {
                 let change: [String: Any] = [
                     "customThemes": next, "expectedCustomThemes": previous.customThemes.map { $0 as Any } ?? NSNull()
                 ]
+                try Task.checkCancellation()
+                uploads?.canRollback = false
                 if var publication {
                     publication["personalLibrary"] = change
                     let result: [String: ServiceJSON] = try await readingMutation("POST", ["reading-themes", "instance", "publish"], publication)
@@ -627,10 +653,12 @@ extension BookDockServer {
                 cached.customThemes = updated
                 try saveCachedReaderTheme(cached, account: account)
                 return updated
-            } catch let error as ServerError where error.httpStatus == 409 && attempt < 2 {
-                continue
-            } catch let error as ServerError where publication != nil && error.httpStatus == 404 {
-                throw ServerError.themePublicationUnsupported
+            } catch let error as ServerError where [400, 401, 403, 404, 409, 413, 422].contains(error.httpStatus ?? 0) {
+                guard self.account == account else { throw CancellationError() }
+                uploads?.canRollback = true
+                if error.httpStatus == 409 && attempt < 2 { continue }
+                if publication != nil && error.httpStatus == 404 { throw ServerError.themePublicationUnsupported }
+                throw error
             }
         }
         throw ServerError.status(409)

@@ -137,7 +137,7 @@ final class DeviceAIProvider {
     }
 
     func chat(_ messages: [ReaderAIMessage], model: String, connection: DeviceAIConnection) async throws -> String {
-        let history = messages.suffix(13).map { message in
+        let history = messages.map { message in
             var content = message.content
             if let context = message.context {
                 let values = [("{SELTEXT}", context.selection), ("{SELPARA}", context.paragraph ?? ""),
@@ -191,79 +191,41 @@ final class DeviceAIProvider {
         return String(output.prefix(100_000))
     }
 
-    func chatWithLocalTools(_ messages: [ReaderAIMessage], model: String, connection: DeviceAIConnection,
-                            enabledTools: [String], readingScope: String = "full_book",
-                            executor: ((String, [String: Any], String) async throws -> String)? = nil) async throws -> String {
-        guard connection.dialect == .openAI || connection.dialect == .ollama else {
-            return try await chat(messages, model: model, connection: connection)
+    func stream(_ connection: DeviceAIConnection, model: String, body: [String: Any],
+                event: (String) throws -> Void) async throws {
+        let path: String
+        switch connection.dialect {
+        case .openAI: path = "/chat/completions"
+        case .anthropic: path = "/v1/messages"
+        case .ollama: path = "/api/chat"
+        case .gemini:
+            let id = model.hasPrefix("models/") ? String(model.dropFirst(7)) : model
+            guard !id.isEmpty, id.utf8.allSatisfy({ byte in
+                (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte) || [45, 46, 95].contains(byte)
+            }) else { throw ReaderServiceError.invalidInput }
+            path = "/v1beta/models/\(id):streamGenerateContent"
         }
-        var history = messages.suffix(13).map { message in
-            ["role": message.role.rawValue, "content": expandedContent(message)] as [String: Any]
+        var request = try makeRequest(connection, path: path, body: body)
+        if connection.dialect == .gemini {
+            guard let url = request.url else { throw ReaderServiceError.invalidInput }
+            request.url = url.appending(queryItems: [URLQueryItem(name: "alt", value: "sse")])
         }
-        let references = messages.compactMap(\.context).flatMap { $0.chapterReferences ?? [] }
-        let uniqueReferences = Dictionary(references.map { ("\($0.chapterIndex)-\($0.chapterTitle ?? "")", $0) }, uniquingKeysWith: { first, _ in first }).values
-        let tools = enabledTools.filter { ["get_book_toc", "get_chapter_content", "search_book"].contains($0) }.map { name -> [String: Any] in
-            ["type": "function", "function": ["name": name, "description": name == "search_book" ? "Search the available local book text." : "Read local book structure or chapter text.", "parameters": ["type": "object", "properties": ["query": ["type": "string"], "chapterIndex": ["type": "integer"]], "additionalProperties": false]]]
-        }
-        guard !tools.isEmpty else { return try await chat(messages, model: model, connection: connection) }
-        for _ in 0..<8 {
-            var body: [String: Any] = ["model": model, "messages": history, "stream": false, "tools": tools, "tool_choice": "auto"]
-            if connection.dialect == .ollama { body["options"] = [:] }
-            let result = try await request(connection, path: connection.dialect == .ollama ? "/api/chat" : "/chat/completions", body: body)
-            let message = connection.dialect == .ollama
-                ? (result["message"] as? [String: Any] ?? [:])
-                : ((result["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any] ?? [:])
-            let calls = message["tool_calls"] as? [[String: Any]] ?? []
-            let text = message["content"] as? String ?? ""
-            guard !calls.isEmpty else {
-                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ReaderServiceError.invalidResponse }
-                return String(text.prefix(100_000))
-            }
-            history.append(["role": "assistant", "content": text, "tool_calls": calls])
-            for call in calls {
-                let id = call["id"] as? String ?? UUID().uuidString
-                let function = call["function"] as? [String: Any] ?? [:]
-                let name = function["name"] as? String ?? ""
-                let arguments = (function["arguments"] as? String).flatMap { Data($0.utf8) }.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
-                let output: String
-                if let executor {
-                    output = (try? await executor(name, arguments, readingScope)) ?? "[]"
-                } else {
-                    output = localToolResult(name: name, arguments: arguments, references: Array(uniqueReferences))
-                }
-                history.append(["role": "tool", "tool_call_id": id, "content": output])
-            }
-        }
-        throw ReaderServiceError.invalidResponse
-    }
-
-    private func expandedContent(_ message: ReaderAIMessage) -> String {
-        guard let context = message.context else { return message.content }
-        var value = message.content
-        value = value.replacingOccurrences(of: "{SELTEXT}", with: context.selection)
-        value = value.replacingOccurrences(of: "{SELPARA}", with: context.paragraph ?? "")
-        if let chapter = context.chapterReferences?.first?.text { value = value.replacingOccurrences(of: "{CHAPTER}", with: chapter) }
-        return value
-    }
-
-    private func localToolResult(name: String, arguments: [String: Any], references: [ReaderAIContext.ChapterReference]) -> String {
-        switch name {
-        case "get_book_toc":
-            let result = references.map { ["chapterIndex": $0.chapterIndex, "title": $0.chapterTitle ?? ""] as [String: Any] }
-            return (try? String(data: JSONSerialization.data(withJSONObject: result), encoding: .utf8)) ?? "[]"
-        case "get_chapter_content":
-            let index = arguments["chapterIndex"] as? Int
-            let result = references.filter { index == nil || $0.chapterIndex == index }.map { ["chapterIndex": $0.chapterIndex, "title": $0.chapterTitle ?? "", "text": $0.text] }
-            return (try? String(data: JSONSerialization.data(withJSONObject: result), encoding: .utf8)) ?? "[]"
-        case "search_book":
-            let query = (arguments["query"] as? String ?? "").lowercased()
-            let result = references.filter { query.isEmpty || $0.text.lowercased().contains(query) }.map { ["chapterIndex": $0.chapterIndex, "title": $0.chapterTitle ?? "", "text": String($0.text.prefix(2_000))] }
-            return (try? String(data: JSONSerialization.data(withJSONObject: result), encoding: .utf8)) ?? "[]"
-        default: return "[]"
+        let ndjson = connection.dialect == .ollama
+        request.setValue(ndjson ? "application/x-ndjson" : "text/event-stream", forHTTPHeaderField: "Accept")
+        let (bytes, rawResponse) = try await session.bytes(for: request)
+        defer { bytes.task.cancel() }
+        guard let response = rawResponse as? HTTPURLResponse else { throw ReaderServiceError.invalidResponse }
+        guard (200..<300).contains(response.statusCode) else { throw ReaderServiceError.provider(response.statusCode) }
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            guard ndjson || line.hasPrefix("data:") else { continue }
+            let raw = (ndjson ? line : String(line.dropFirst(5))).trimmingCharacters(in: .whitespaces)
+            if raw == "[DONE]" { break }
+            if !raw.isEmpty { try event(raw) }
         }
     }
 
-    private func request(_ connection: DeviceAIConnection, path: String, body: [String: Any]? = nil) async throws -> [String: Any] {
+    private func makeRequest(_ connection: DeviceAIConnection, path: String, body: [String: Any]?) throws -> URLRequest {
         try connection.validate()
         guard var endpoint = URLComponents(url: connection.endpoint, resolvingAgainstBaseURL: false) else {
             throw ReaderServiceError.invalidInput
@@ -303,6 +265,11 @@ final class DeviceAIProvider {
         case .openAI, .ollama:
             if let secret { request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization") }
         }
+        return request
+    }
+
+    private func request(_ connection: DeviceAIConnection, path: String, body: [String: Any]? = nil) async throws -> [String: Any] {
+        let request = try makeRequest(connection, path: path, body: body)
         let (data, rawResponse) = try await session.data(for: request)
         guard let response = rawResponse as? HTTPURLResponse else { throw ReaderServiceError.invalidResponse }
         guard (200..<300).contains(response.statusCode) else { throw ReaderServiceError.provider(response.statusCode) }

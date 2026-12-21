@@ -26,6 +26,8 @@ const copiedFiles = [
 
 await mkdir(dirname(outfile), { recursive: true })
 const results = await Promise.all([
+  build({ ...options, entryPoints: [fileURLToPath(new URL('../../../packages/shared/src/native-ai.ts', import.meta.url))],
+    outfile: join(dirname(outfile), 'native-ai.js'), format: 'iife', globalName: 'BookDockAI' }),
   build({ ...options, entryPoints: [fileURLToPath(new URL('../src/reader-core/native-dictionary.ts', import.meta.url))],
     outfile: join(dirname(outfile), 'native-dictionary.js'), format: 'iife', globalName: 'BookDockDictionary' }),
   build({ ...options, entryPoints: [fileURLToPath(new URL('../src/reader-core/native.ts', import.meta.url))], outfile, format: 'esm' }),

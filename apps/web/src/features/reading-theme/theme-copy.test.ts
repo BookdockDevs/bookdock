@@ -1,14 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { fetchThemeAssetFromServer, uploadThemeAssetToServer } from '@/api/hooks/useReadingThemes'
+import { deleteThemeAssetApi, fetchThemeAssetFromServer, uploadThemeAssetToServer } from '@/api/hooks/useReadingThemes'
 import { useAuthStore } from '@/stores/auth.store'
 import { useUiStore } from '@/stores/ui.store'
 
 import { prepareThemeAsset } from './assets'
 import { copyReadingThemeItem } from './theme-copy'
-import { INITIAL_THEME_LIBRARY } from './theme-library'
+import { INITIAL_THEME_LIBRARY, personalLibraryAfterPublish } from './theme-library'
 
 vi.mock('@/api/hooks/useReadingThemes', () => ({
+  deleteThemeAssetApi: vi.fn(),
   fetchThemeAssetFromServer: vi.fn(),
   uploadThemeAssetToServer: vi.fn(),
 }))
@@ -77,5 +78,46 @@ describe('copyReadingThemeItem', () => {
       name: 'Wallpaper_1',
       wallpaperAssetId: asset.id,
     })
+  })
+
+  it('rolls back uploaded assets when a later upload fails', async () => {
+    const cssCard = {
+      id: 'css-card',
+      name: 'Card',
+      contentCss: '',
+      uiCss: '',
+      assets: [{ id: 'asset-a1', name: '1.png' }, { id: 'asset-a2', name: '2.png' }],
+    }
+    useUiStore.getState().setInstanceThemeLibrary({ palettes: [], css: [cssCard], highlights: [], themes: [] })
+    const blob = new Blob(['image'], { type: 'image/png' })
+    const asset = (id: string) => ({
+      id, scope: userId, fileName: 'image', width: 1, height: 1,
+      mime: 'image/png' as const, size: blob.size, contentHash: id, createdAt: 0,
+    })
+    vi.mocked(fetchThemeAssetFromServer).mockResolvedValue(blob)
+    vi.mocked(prepareThemeAsset)
+      .mockResolvedValueOnce({ asset: asset('asset-copy-1'), blob })
+      .mockResolvedValueOnce({ asset: asset('asset-copy-2'), blob })
+    vi.mocked(uploadThemeAssetToServer)
+      .mockResolvedValueOnce({ ...asset('asset-copy-1'), assetId: 'asset-copy-1', scope: 'user' })
+      .mockRejectedValueOnce(new Error('Offline'))
+
+    expect(await copyReadingThemeItem('css', cssCard.id, userId)).toBe(false)
+    expect(deleteThemeAssetApi).toHaveBeenCalledTimes(1)
+    expect(deleteThemeAssetApi).toHaveBeenCalledWith('asset-copy-1')
+    expect(storePrepared).not.toHaveBeenCalled()
+    expect(useUiStore.getState().personalThemeLibrary.css.find((card) => card.id === 'css-card')).toBeUndefined()
+  })
+})
+
+describe('personal library publication', () => {
+  it('moves only published cards and rejects a simultaneous edit to the same card', () => {
+    const card = { id: 'a', name: 'A', contentCss: '', uiCss: '', assets: [] }
+    const other = { ...card, id: 'b', name: 'B' }
+    const local = { ...INITIAL_THEME_LIBRARY, css: [card] }
+    const remote = { ...local, css: [card, other] }
+    const items = [{ kind: 'css' as const, itemId: card.id, payload: card }]
+    expect(personalLibraryAfterPublish(local, local, remote, items)?.css).toEqual([other])
+    expect(personalLibraryAfterPublish(local, local, { ...remote, css: [{ ...card, name: 'changed' }] }, items)).toBeNull()
   })
 })

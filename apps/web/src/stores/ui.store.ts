@@ -127,7 +127,7 @@ interface UiState {
   personalThemeLibrary: ReadingThemeLibrary
   instanceThemeLibrary: InstanceThemeLibraryRes | null
   themeLibrary: ReadingThemeLibrary
-  setInstanceThemeLibrary: (instance: InstanceThemeLibraryRes | null) => void
+  setInstanceThemeLibrary: (instance: InstanceThemeLibraryRes | null, personal?: ReadingThemeLibrary) => void
   readerThemeComposition: CustomReadingTheme | null
   // Session-only effective-theme layer for the open book (仅本书 selection or
   // the editor's trial draft). Never persisted, never synced; the Reader owns
@@ -1170,9 +1170,11 @@ export const useUiStore = create<UiState>((set, get) => ({
       customThemes: merged.themes.map((theme) => materializeTheme(merged, theme)),
     })
   },
-  setInstanceThemeLibrary: (instance) => {
-    const merged = mergeInstanceThemeLibrary(get().personalThemeLibrary, instance)
+  setInstanceThemeLibrary: (instance, personal) => {
+    const merged = mergeInstanceThemeLibrary(personal ?? get().personalThemeLibrary, instance)
+    if (personal) persistThemeLibrary(personal)
     set({
+      ...(personal ? { personalThemeLibrary: personal } : {}),
       instanceThemeLibrary: instance,
       themeLibrary: merged,
       customThemes: merged.themes.map((theme) => materializeTheme(merged, theme)),

@@ -998,7 +998,7 @@ export interface AiLocalTurnReq {
 
 export interface AiLocalTurnRes {
   text: string
-  toolCalls: Array<{ id: string; name: AiToolName; arguments: string }>
+  toolCalls: Array<{ id: string; name: AiToolName; arguments: string; thoughtSignature?: string }>
   completed: boolean
 }
 

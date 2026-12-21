@@ -9,10 +9,11 @@ import { BOOK_SORT_PREF_FIELDS, GRID_CARD_FIELDS, LIBRARY_SORT_MODES, RECENTLY_R
 import {
   ANNOTATION_MAX_TEXT_LENGTH,
   BOOKMARK_CONTEXT_MAX_LENGTH,
+  AI_LOCAL_TURN_MAX_MESSAGES,
+  AI_TOOL_MAX_CALLS,
   AI_MAX_CHAT_PROMPT_CHARS,
   AI_MAX_CHAPTER_REFERENCES,
   AI_MAX_CONTEXT_CHARS,
-  AI_MAX_HISTORY_MESSAGES,
   AI_MAX_HISTORY_MESSAGE_CHARS,
   AI_READING_SCOPES,
   AI_TOOL_NAMES,
@@ -389,18 +390,25 @@ const aiLocalTurnToolCallSchema = z.object({
   id: z.string().trim().min(1).max(200),
   name: aiToolNameSchema,
   arguments: z.string().max(20_000),
+  thoughtSignature: z.string().max(100_000).optional(),
 }).strict()
+
+export const aiLocalTurnResponseSchema = z.object({
+  text: z.string(),
+  completed: z.boolean(),
+  toolCalls: z.array(aiLocalTurnToolCallSchema),
+})
 
 const aiLocalTurnMessageSchema = z.union([
   z.object({ role: z.enum(['system', 'user']), content: z.string().max(AI_MAX_CONTEXT_CHARS) }).strict(),
-  z.object({ role: z.literal('assistant'), content: z.string().max(AI_MAX_CONTEXT_CHARS), toolCalls: z.array(aiLocalTurnToolCallSchema).max(AI_TOOL_NAMES.length).optional() }).strict(),
+  z.object({ role: z.literal('assistant'), content: z.string().max(AI_MAX_CONTEXT_CHARS), toolCalls: z.array(aiLocalTurnToolCallSchema).max(AI_TOOL_MAX_CALLS).optional() }).strict(),
   z.object({ role: z.literal('tool'), content: z.string().max(AI_MAX_CONTEXT_CHARS), toolCallId: z.string().trim().min(1).max(200), name: aiToolNameSchema }).strict(),
 ])
 
 export const aiLocalTurnSchema = z.object({
   destinationId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   modelId: z.string().trim().min(1).max(200).optional(),
-  messages: z.array(aiLocalTurnMessageSchema).min(1).max(AI_MAX_HISTORY_MESSAGES * 4),
+  messages: z.array(aiLocalTurnMessageSchema).min(1).max(AI_LOCAL_TURN_MAX_MESSAGES),
   tools: z.array(aiToolNameSchema).max(AI_TOOL_NAMES.length).default([]),
 }).strict()
 

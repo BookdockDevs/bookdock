@@ -1,11 +1,13 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core'
 import { SortableContext, arrayMove, rectSortingStrategy, useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import type { InstanceThemeItemKind } from '@bookdock/shared'
+import type { InstanceThemeItemKind, SettingsRes } from '@bookdock/shared'
 
-import { publishInstanceThemeItemsApi, removeInstanceThemeItemApi, uploadThemeAssetToServer } from '@/api/hooks/useReadingThemes'
+import { ApiError } from '@/api/client'
+import { INSTANCE_THEMES_KEY, publishInstanceThemeItemsApi, removeInstanceThemeItemApi, uploadThemeAssetToServer } from '@/api/hooks/useReadingThemes'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import Spinner from '@/components/ui/Spinner'
 import { localRecordId } from '@/features/local-library/id'
@@ -25,9 +27,13 @@ import {
   type ThemePackageSelection,
 } from '@/features/reading-theme/theme-package'
 import {
+  INITIAL_THEME_LIBRARY,
   mergeThemeBundle,
+  personalLibraryAfterPublish,
+  readThemeLibrary,
   normalizeThemeCards,
   removeThemeCard,
+  serializeThemeLibrary,
   upsertThemeCard,
   type ReadingThemeLibrary,
   type SavedReadingTheme,
@@ -37,6 +43,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { downloadBlob } from '@/lib/download'
 import { getUserErrorMessage, getUserErrorNotification } from '@/lib/error-message'
 import { notify } from '@/lib/notifications'
+import { fetchSettings, writeStoredSettings } from '@/lib/settings-cache'
 import { getAuthSessionRevision, useAuthStore } from '@/stores/auth.store'
 import { getThemeLibrarySnapshot, useUiStore } from '@/stores/ui.store'
 
@@ -154,6 +161,59 @@ export default function ReadingThemesSettingsSection() {
     return list.some((item) => (item as { id?: unknown }).id === id)
   }
 
+  const queryClient = useQueryClient()
+  const { mutateAsync: publishInstanceItems } = useMutation({
+    scope: { id: 'account-settings' },
+    networkMode: 'always',
+    retry: false,
+    mutationFn: async ({ body, sessionRevision, original }: {
+      body: Parameters<typeof publishInstanceThemeItemsApi>[0]
+      sessionRevision: number
+      original: ReadingThemeLibrary
+    }) => {
+      const userId = useAuthStore.getState().user?.id
+      const active = () => userId && getAuthSessionRevision() === sessionRevision
+      if (!active()) return false
+      const cached = queryClient.getQueryData<{ data: SettingsRes }>(['settings'])
+      const parse = (raw?: string | null) => raw == null ? INITIAL_THEME_LIBRARY : readThemeLibrary(raw)
+      const base = cached ? parse(cached.data.customThemes) : original
+      const conflict = () => new ApiError('READING_CONFIG_CONFLICT', 'Theme library changed during publication')
+      for (let attempt = 0; ; attempt++) {
+        if (!active()) return false
+        const latest = (await fetchSettings()).data
+        if (!active()) return false
+        const remote = parse(latest.customThemes)
+        if (!base || !remote || useUiStore.getState().personalThemeLibrary !== original) throw conflict()
+        const personal = personalLibraryAfterPublish(base, original, remote, body.items)
+        if (!personal) throw conflict()
+        const customThemes = serializeThemeLibrary(personal)
+        try {
+          const instance = await publishInstanceThemeItemsApi({
+            ...body, personalLibrary: { expectedCustomThemes: latest.customThemes ?? null, customThemes },
+          })
+          if (!active()) return false
+          await Promise.all([
+            queryClient.cancelQueries({ queryKey: ['settings'], exact: true }),
+            queryClient.cancelQueries({ queryKey: INSTANCE_THEMES_KEY }),
+          ])
+          if (!active()) return false
+          const current = useUiStore.getState().personalThemeLibrary
+          const updated = current === original ? personal : personalLibraryAfterPublish(original, current, personal, [])
+          setInstanceThemeLibrary(instance, personal)
+          const data = { ...latest, customThemes }
+          writeStoredSettings(data, userId)
+          queryClient.setQueryData(['settings'], { data })
+          queryClient.setQueryData(INSTANCE_THEMES_KEY, { data: instance })
+          if (current !== original) useUiStore.getState().setThemeLibrary(updated ?? current)
+          return true
+        } catch (error) {
+          if (error instanceof ApiError && error.code === 'READING_CONFIG_CONFLICT' && attempt < 2) continue
+          throw error
+        }
+      }
+    },
+  })
+
   async function toggleInstanceBuiltIn(
     kind: InstanceThemeItemKind,
     itemId: string,
@@ -168,6 +228,7 @@ export default function ReadingThemesSettingsSection() {
         setInstanceThemeLibrary(nextInstance)
         return true
       }
+      const original = useUiStore.getState().personalThemeLibrary
       const items: { kind: InstanceThemeItemKind; itemId: string; payload: Record<string, unknown> }[] = []
       const assetIds = new Set<string>()
       const addCard = (cardKind: Exclude<InstanceThemeItemKind, 'theme'>, id: string) => {
@@ -215,12 +276,13 @@ export default function ReadingThemesSettingsSection() {
         }))
       }
       if (getAuthSessionRevision() !== sessionRevision) return false
-      const nextInstance = await publishInstanceThemeItemsApi({ items, assetIds: Array.from(assetIds) })
-      if (getAuthSessionRevision() !== sessionRevision) return false
-      setInstanceThemeLibrary(nextInstance)
-      return true
+      return await publishInstanceItems({ body: { items, assetIds: Array.from(assetIds) }, sessionRevision, original })
     } catch (error) {
-      if (getAuthSessionRevision() === sessionRevision) notify.error(getUserErrorNotification(error, 'library.operationFailed'))
+      if (getAuthSessionRevision() === sessionRevision) {
+        notify.error(error instanceof ApiError && error.code === 'READING_CONFIG_CONFLICT'
+          ? { key: 'reader.themePublishConflict' }
+          : getUserErrorNotification(error, 'library.operationFailed'))
+      }
       return false
     }
   }
@@ -335,7 +397,6 @@ export default function ReadingThemesSettingsSection() {
     if (nextScope === 'instance') {
       const published = await toggleInstanceBuiltIn(edit.kind, edit.card.id, true, next)
       if (!published) return
-      setLibrary(useUiStore.getState().themeLibrary)
     } else setLibrary(next)
     notify.success({ key: nextScope === 'instance' ? 'reader.themeItemPublished' : 'reader.themeItemSaved', params: { name: edit.card.name } })
     cardEditor?.onCreated?.(edit.card.id)
@@ -465,7 +526,6 @@ export default function ReadingThemesSettingsSection() {
     if (nextScope === 'instance') {
       const published = await toggleInstanceBuiltIn('theme', theme.id, true, next)
       if (!published) return
-      setLibrary(useUiStore.getState().themeLibrary)
     } else setLibrary(next)
     notify.success({ key: nextScope === 'instance' ? 'reader.themeItemPublished' : 'reader.themeItemSaved', params: { name: theme.name } })
     setThemeEditor(null)

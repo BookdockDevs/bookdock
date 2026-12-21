@@ -1,39 +1,18 @@
-import { createAiPassageCitations, aiSearchSchema, normalizeAiToolName, txtChapterHref } from '@bookdock/shared'
-import type { AiCitation, AiRetrievalDiagnostics, AiToolName } from '@bookdock/shared'
+import { AI_TOOL_MAX_CHAPTER_CHARS, AI_TOOL_MAX_RESULT_CHARS, createAiPassageCitations, aiSearchSchema, normalizeAiToolName, txtChapterHref } from '@bookdock/shared'
+import { AI_TOOLS, type AiToolCall, type AiToolDefinition } from '@bookdock/shared/ai-provider'
+import type { AiCitation, AiRetrievalDiagnostics } from '@bookdock/shared'
 
 import { listAnnotations, searchAnnotations } from '../annotations/annotations.service'
 import { getActiveBook, getBookChapterContent, getBookChapters, getBookEpubBuffer } from '../books/books.service'
 import { parseEpubBuffer } from '../../formats/epub'
 import { searchAiBook } from './ai.retrieval.service'
 
-export const AI_TOOL_MAX_STEPS = 12
-export const AI_TOOL_MAX_CALLS = 24
-export const AI_TOOL_MAX_RESULT_CHARS = 12_000
-export const AI_TOOL_MAX_TOTAL_RESULT_CHARS = 60_000
-export const AI_TOOL_MAX_CHAPTER_CHARS = 10_000
+export { AI_TOOL_MAX_CALLS, AI_TOOL_MAX_CHAPTER_CHARS, AI_TOOL_MAX_RESULT_CHARS, AI_TOOL_MAX_STEPS, AI_TOOL_MAX_TOTAL_RESULT_CHARS } from '@bookdock/shared'
 export const AI_TOOL_MAX_NOTE_TEXT_CHARS = 500
 export const AI_TOOL_MAX_NOTE_CONTENT_CHARS = 800
 export const AI_TOOL_MAX_ANNOTATION_RESULTS = 12
 export const AI_TOOL_MAX_CONCURRENCY = 3
-export const AI_TOOL_DEFAULT_TIMEOUT_MS = 120_000
-
-export interface AiToolDefinition {
-  name: AiToolName
-  description: string
-  parameters: Record<string, unknown>
-  readOnly: true
-  parallelSafe: boolean
-  timeoutMs: number
-  maxResultChars: number
-}
-
-export interface AiToolCall {
-  id: string
-  name: string
-  arguments: string
-  thoughtSignature?: string
-}
-
+export { AI_TOOL_DEFAULT_TIMEOUT_MS, AI_TOOLS, type AiToolCall, type AiToolDefinition } from '@bookdock/shared/ai-provider'
 export interface AiToolExecution {
   call: AiToolCall
   content: string
@@ -91,93 +70,6 @@ export async function executeAiToolWithPolicy(userId: string, bookId: string, ca
     signal.removeEventListener('abort', onAbort)
   }
 }
-
-export const AI_TOOLS: readonly AiToolDefinition[] = [
-  {
-    name: 'get_book_toc',
-    description: 'Read the visible table of contents of the current book. The server hides chapters beyond the current reading boundary and returns metadata only, not chapter text. TOC metadata has no citation sources; do not add citation markers to directory counts or titles.',
-    readOnly: true,
-    parallelSafe: true,
-    timeoutMs: AI_TOOL_DEFAULT_TIMEOUT_MS,
-    maxResultChars: AI_TOOL_MAX_RESULT_CHARS,
-    parameters: {
-      type: 'object',
-      properties: { startChapterIndex: { type: 'integer', minimum: 0, description: 'Continue from nextChapterIndex only when the previous TOC exceeded the output budget.' } },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'get_chapter_content',
-    description: 'Read one chapter from the current book by its zero-based chapter index. The server rejects chapters beyond the current reading boundary. Use get_book_toc first when the index is unknown. Supply startOffset and maxChars to read around a search hit or continue a truncated chapter.',
-    readOnly: true,
-    parallelSafe: true,
-    timeoutMs: AI_TOOL_DEFAULT_TIMEOUT_MS,
-    maxResultChars: AI_TOOL_MAX_RESULT_CHARS,
-    parameters: {
-      type: 'object',
-      properties: {
-        chapterIndex: { type: 'integer', minimum: 0, description: 'Zero-based chapter index from the table of contents.' },
-        startOffset: { type: 'integer', minimum: 0, description: 'Start character offset in server chapter text; use the search hit offset, minus some context if needed.' },
-        maxChars: { type: 'integer', minimum: 1, maximum: AI_TOOL_MAX_CHAPTER_CHARS, description: 'Maximum characters to return. Prefer 2000 for inspecting a hit.' },
-      },
-      required: ['chapterIndex'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'search_book',
-    description: 'Search the current book using a focused phrase or keyword conditions. All requiredTerms and at least one anyTerms must occur within a 600-character passage. Avoid whole natural-language questions. If evidence is insufficient, change terms or read around a returned offset. Results include chapter and position metadata; the server applies the current reading-position spoiler boundary.',
-    readOnly: true,
-    parallelSafe: true,
-    timeoutMs: AI_TOOL_DEFAULT_TIMEOUT_MS,
-    maxResultChars: AI_TOOL_MAX_RESULT_CHARS,
-    parameters: {
-      type: 'object',
-      properties: {
-        query: { type: 'string', minLength: 1, maxLength: 500, description: 'Optional focused phrase; exact matches rank first. Provide query or at least one term.' },
-        requiredTerms: { type: 'array', maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 100 }, description: 'Every term must occur near the others, e.g. character names. Relax these if no passages match.' },
-        anyTerms: { type: 'array', maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 100 }, description: 'At least one term must occur, e.g. alternative clues or synonyms.' },
-        minChapterIndex: { type: 'integer', minimum: 0, maximum: 1_000_000, description: 'Inclusive zero-based TOC index to start searching. Omit to start at the allowed reading boundary. Use ranges to inspect middle or later chapters rather than repeatedly retrieving opening passages.' },
-        maxChapterIndex: { type: 'integer', minimum: 0, maximum: 1_000_000, description: 'Inclusive zero-based TOC index to end searching. Omit to search through the allowed reading boundary. Set minChapterIndex and maxChapterIndex to the same index to search a single chapter. The server always enforces reading permissions.' },
-      },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'list_annotations',
-    description: 'List the current user\'s highlights, notes, and bookmarks in the current book. By default, list the current chapter within the reading boundary; optionally filter by chapter index or annotation type.',
-    readOnly: true,
-    parallelSafe: true,
-    timeoutMs: AI_TOOL_DEFAULT_TIMEOUT_MS,
-    maxResultChars: AI_TOOL_MAX_RESULT_CHARS,
-    parameters: {
-      type: 'object',
-      properties: {
-        chapterIndex: { type: 'integer', minimum: 0, description: 'Optional zero-based chapter index. Defaults to the current chapter.' },
-        type: { type: 'string', enum: ['highlight', 'note', 'bookmark'], description: 'Optional annotation type filter.' },
-      },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'search_annotations',
-    description: 'Search the current user\'s highlights, notes, and bookmarks in the current book by keyword or phrase. Results are bounded and may be limited by the current reading position; optionally filter by chapter index or annotation type.',
-    readOnly: true,
-    parallelSafe: true,
-    timeoutMs: AI_TOOL_DEFAULT_TIMEOUT_MS,
-    maxResultChars: AI_TOOL_MAX_RESULT_CHARS,
-    parameters: {
-      type: 'object',
-      properties: {
-        query: { type: 'string', minLength: 1, maxLength: 200, description: 'A focused keyword or phrase to find in notes or highlighted text.' },
-        chapterIndex: { type: 'integer', minimum: 0, description: 'Optional zero-based chapter index filter.' },
-        type: { type: 'string', enum: ['highlight', 'note', 'bookmark'], description: 'Optional annotation type filter.' },
-      },
-      required: ['query'],
-      additionalProperties: false,
-    },
-  },
-]
 
 const TOOL_MAP = new Map<string, AiToolDefinition>(AI_TOOLS.map((tool) => [tool.name, tool]))
 

@@ -1,5 +1,5 @@
 export type { AiReadingScope, AiToolName, BookFormat, CoverPaletteId, RegistrationMode, SortField, ReadStatus } from './constants'
-export { runAiToolLoop } from './ai-knowledge'
+export { aiToolSteps, prepareLocalAiMessages, runAiToolLoop } from './ai-knowledge'
 export type { AiBookSearchInput, AiBookSearchResult, AiChapterContentInput, AiChapterContentResult, AiKnowledgeBoundary, AiKnowledgeChapter, AiKnowledgeContext, AiKnowledgeSource, AiModelTurnRequest, AiModelTurnResponse, AiToolCallRequest, AiToolExecutionResult, AiToolLoopMessage, AiToolLoopOptions, AiToolLoopResult } from './ai-knowledge'
 export { metadataConfigUpdateSchema, metadataConnectionTestSchema, metadataCoverSchema, metadataDetailSchema, metadataProviderSchema, metadataProviderIdSchema, metadataSearchSchema, parsePersonalProvider, personalProviderPattern } from './metadata-lookup'
 export type { MetadataCandidate, MetadataConfiguration, MetadataProvider, MetadataProviderId, MetadataSearchResponse, WeReadSearchScope } from './metadata-lookup'
@@ -60,7 +60,8 @@ export {
 export { UPDATE_PHASES, LIBRARY_SORT_MODES, BOOK_SORT_PREF_FIELDS, GRID_CARD_FIELDS, RECENTLY_READ_STYLES, SELECTION_TOOLBAR_ACTION_KEYS, DEFAULT_SELECTION_TOOLBAR_ORDER, SIDEBAR_MODULES } from './contract'
 export type { SelectionToolbarActionKey } from './contract'
 export type { SidebarModule } from './contract'
-export { boundAiHistory, createAiContextCitations, normalizeAiCitationMarkers, sanitizeAiCitationMarkers } from './ai-citations'
+export { AI_LOCAL_TURN_MAX_MESSAGES, AI_TOOL_MAX_CALLS, AI_TOOL_MAX_CHAPTER_CHARS, AI_TOOL_MAX_RESULT_CHARS, AI_TOOL_MAX_SEARCH_RESULTS, AI_TOOL_MAX_STEPS, AI_TOOL_MAX_TOTAL_RESULT_CHARS } from './constants'
+export { boundAiHistory, buildAiContextContent, consumedPromptVariables, createAiContextCitations, escapeAiXml, formatAiCitationManifest, normalizeAiCitationMarkers, promptValues, sanitizeAiCitationMarkers, withAiToolCitationManifest } from './ai-citations'
 export { buildTxtEditorSource, normalizeTxtEditorContent, DEFAULT_TXT_TOC_PATTERNS, fallbackTxtChapters, normalizeTxtText, pickTxtTocRule, predictTxtContinuationStart, scanTxtChapterBoundaries } from './txt-chapter-tools'
 export { createTxtEditorUnits } from './txt-editor-units'
 export type { TxtChapterBoundary, TxtTocPattern } from './txt-chapter-tools'
@@ -752,6 +753,6 @@ export type { ReaderBookGroupsPatch, ReaderBookSettingsPatch } from './reader-bo
 export { txtChapterHref } from './txt-publication'
 
 export type { AiChatJobRes, AiChatJobCreateReq, AiDeviceCredentialRes, AiLocalTurnReq, AiLocalTurnRes, ThemeAssetScope, ThemeAssetRes, InstanceThemeItemKind, InstanceThemeLibraryRes, InstanceThemePublishReq, InstanceThemePublishWithLibraryReq } from './contract'
-export { aiChatJobCreateSchema, aiChatJobListSchema, aiLocalTurnSchema } from './schema'
+export { aiChatJobCreateSchema, aiChatJobListSchema, aiLocalTurnResponseSchema, aiLocalTurnSchema } from './schema'
 
 export { createAiPassageCitations } from './ai-citations'

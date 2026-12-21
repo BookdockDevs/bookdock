@@ -1,8 +1,8 @@
 import { Hono } from 'hono'
 
-import { aiChatJobCreateSchema, aiChatJobListSchema, aiChatSchema, aiConfigUpdateSchema, aiConnectionCreateSchema, aiConnectionUpdateSchema, aiGenerationRunIdSchema, aiLocalChatSchema, aiLocalTurnSchema, aiMessageIdSchema, aiModelDiscoverSchema, aiModelEntryCreateSchema, aiModelEntryUpdateSchema, aiPromptCreateSchema, aiPromptReorderSchema, aiPromptUpdateSchema, aiSearchSchema, aiThreadCreateSchema, aiThreadListSchema, aiThreadUpdateSchema, type AiConfigRes, type AiConnectionModelTestRes, type AiConnectionRes, type AiGenerationRunRes, type AiLocalTurnReq, type AiLocalTurnRes, type AiMessageRevisionRes, type AiModelEntryRes, type AiPromptTemplate, type AiProviderRes, type AiSearchRes, type AiStatusRes, type AiThreadDetailRes, type AiThreadRes } from '@bookdock/shared'
+import { aiChatJobCreateSchema, aiChatJobListSchema, aiChatSchema, aiConfigUpdateSchema, aiConnectionCreateSchema, aiConnectionUpdateSchema, aiGenerationRunIdSchema, aiLocalChatSchema, aiLocalTurnSchema, aiMessageIdSchema, aiModelDiscoverSchema, aiModelEntryCreateSchema, aiModelEntryUpdateSchema, aiPromptCreateSchema, aiPromptReorderSchema, aiPromptUpdateSchema, aiSearchSchema, aiThreadCreateSchema, aiThreadListSchema, aiThreadUpdateSchema, type AiConfigRes, type AiConnectionModelTestRes, type AiConnectionRes, type AiGenerationRunRes, type AiLocalTurnReq, type AiMessageRevisionRes, type AiModelEntryRes, type AiPromptTemplate, type AiProviderRes, type AiSearchRes, type AiStatusRes, type AiThreadDetailRes, type AiThreadRes } from '@bookdock/shared'
 
-import { cancelAiChatRun, createAiChatStream, createAiLocalChatStream, createAiLocalTurn, discoverAiConnectionModels, getAiConfig, getAiSearchChapterLimit, getAiStatus, listAiProviders, testAiModel, updateAiConfig } from './ai.service'
+import { cancelAiChatRun, createAiChatStream, createAiLocalChatStream, createAiLocalTurnStream, discoverAiConnectionModels, getAiConfig, getAiSearchChapterLimit, getAiStatus, listAiProviders, testAiModel, updateAiConfig } from './ai.service'
 import { createAiConnection, createAiModel, deleteAiConnection, deleteAiModel, getAiDeviceCredential, mergeDiscoveredModels, updateAiConnection, updateAiModel } from './ai.connections.service'
 import { createAiPrompt, deleteAiPrompt, reorderAiPrompts, restoreAiPrompts, updateAiPrompt } from './ai.prompts.service'
 import { createAiThread, deleteAiThread, getAiThread, listAiMessageRevisions, listAiThreads, selectAiMessageRevision, updateAiThread } from './ai.sessions.service'
@@ -341,8 +341,13 @@ aiRoutes.post('/local-turn', async (c) => {
   if (!user || c.get('guest')) return c.json({ error: { code: 'UNAUTHORIZED', message: 'Login required' } }, 401)
   const parsed = aiLocalTurnSchema.safeParse(await c.req.json().catch(() => null))
   if (!parsed.success) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid local AI turn request', details: parsed.error.flatten() } }, 400)
-  const result = await createAiLocalTurn(user.id, user.role, parsed.data as AiLocalTurnReq, c.req.raw.signal)
-  return c.json({ data: result } satisfies { data: AiLocalTurnRes })
+  const result = await createAiLocalTurnStream(user.id, user.role, parsed.data as AiLocalTurnReq, c.req.raw.signal)
+  return c.newResponse(result.stream, 200, {
+    'Cache-Control': 'no-cache, no-transform',
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    Connection: 'keep-alive',
+    'X-AI-Request-ID': result.requestId,
+  })
 })
 
 export default aiRoutes

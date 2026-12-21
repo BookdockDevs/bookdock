@@ -102,11 +102,11 @@ struct ReaderThemeTransfer {
         return Set((palettes + css).flatMap(Self.imageIDs))
     }
 
-    mutating func prepareImages(for scope: ReaderThemeResourceScope, fonts: [String: String], copying: Bool = false) throws -> [String: String] {
+    mutating func prepareImages(for scope: ReaderThemeResourceScope, fonts: [String: String], copying: Bool = false, fresh: Set<String> = []) throws -> [String: String] {
         var uploads: [String: String] = [:]
         func remote(_ id: String) -> String {
             let isDevice = id.hasPrefix("device-")
-            guard scope == .device ? !isDevice : isDevice || copying else { return id }
+            guard scope == .device ? !isDevice : isDevice || copying || fresh.contains(id) else { return id }
             let prefix = scope == .device ? "device-" : ""
             let target = uploads[id] ?? (prefix + UUID().uuidString.lowercased())
             uploads[id] = target
@@ -126,8 +126,10 @@ struct ReaderThemeTransfer {
                 }
                 return asset
             }
-            if let css = card["contentCss"] as? String, !uploads.isEmpty || !fonts.isEmpty {
-                card["contentCss"] = try DeviceCatalogStore().remapThemeCss(css, images: uploads, fonts: fonts)
+            for field in ["contentCss", "uiCss"] where !uploads.isEmpty || !fonts.isEmpty {
+                if let css = card[field] as? String {
+                    card[field] = try DeviceCatalogStore().remapThemeCss(css, images: uploads, fonts: fonts)
+                }
             }
             return card
         }

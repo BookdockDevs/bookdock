@@ -1406,6 +1406,7 @@
     "themeEditHighlight": "编辑高亮规则",
     "themeNoCss": "关闭 CSS",
     "themeCopyCard": "复制",
+    "themePublishConflict": "主题已在其他位置修改，请刷新后重新发布",
     "themeCopyFailed": "无法复制此阅读资源",
     "themeBackToEditing": "返回编辑",
     "themeViewAsset": "查看「{{name}}」大图",

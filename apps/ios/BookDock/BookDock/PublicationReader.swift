@@ -364,15 +364,38 @@ final class ReaderControls: ObservableObject {
                                    chapterIndex: context.index, chapterHref: context.href)
     }
 
+    func aiAttachment(at index: Int) async throws -> ReaderAIContext.ChapterReference {
+        guard ready, let view, chapters.indices.contains(index), !chapters[index].href.isEmpty else {
+            throw ReaderServiceError.invalidInput
+        }
+        try Task.checkCancellation()
+        let chapter = chapters[index]
+        let next = chapters.dropFirst(index + 1).first { !$0.href.isEmpty }
+        let raw = try await view.callAsyncJavaScript("return await window.bookdockReader.aiAttachment(href, nextHref)",
+            arguments: ["href": chapter.href, "nextHref": next?.href ?? ""], in: nil, in: .page)
+        try Task.checkCancellation()
+        guard self.view === view, let text = raw as? String, !text.isEmpty else { throw ReaderServiceError.invalidResponse }
+        return .init(chapterIndex: index, chapterTitle: String(chapter.title.prefix(240)), text: text, chapterHref: chapter.href)
+    }
+
     func aiBookTool(name: String, arguments: [String: Any], readingScope: String) async throws -> String {
         guard ready, let view else { throw ReaderServiceError.unavailable }
-        let raw = try await view.callAsyncJavaScript(
-            "return await window.bookdockReader.aiBookTool(request)",
-            arguments: ["request": ["name": name, "arguments": arguments, "readingScope": readingScope]],
-            in: nil, in: .page
-        )
-        guard JSONSerialization.isValidJSONObject(raw as Any) else { throw ReaderServiceError.invalidResponse }
-        return String(data: try JSONSerialization.data(withJSONObject: raw), encoding: .utf8) ?? "[]"
+        let id = UUID().uuidString
+        try Task.checkCancellation()
+        return try await withTaskCancellationHandler {
+            let request: [String: Any] = ["id": id, "name": name, "arguments": arguments, "readingScope": readingScope]
+            let raw = try await view.callAsyncJavaScript(
+                "return JSON.stringify(await window.bookdockReader.aiBookTool(request))",
+                arguments: ["request": request], in: nil, in: .page)
+            try Task.checkCancellation()
+            guard self.view === view, let result = raw as? String else { throw ReaderServiceError.invalidResponse }
+            return result
+        } onCancel: {
+            Task { @MainActor [weak view] in
+                _ = try? await view?.callAsyncJavaScript("window.bookdockReader.cancelAiRead(id)",
+                                                         arguments: ["id": id], in: nil, in: .page)
+            }
+        }
     }
 
     func jumpToCitation(cfi: String?, href: String?, chapterIndex: Int, quote: String?) {

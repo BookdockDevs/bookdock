@@ -3109,6 +3109,47 @@ extension BookDockServer {
         metadataDetailCache.invalidateAll(discard: discard)
     }
 
+    func localAITurn(_ body: [String: Any], account: ServerAccount, delta: (String) -> Void) async throws -> String {
+        guard self.account == account else { throw CancellationError() }
+        var request = try readerServiceRequest(["ai", "local-turn"], body: body)
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        let (bytes, response) = try await session.bytes(for: request)
+        defer { bytes.task.cancel() }
+        guard self.account == account else { throw CancellationError() }
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            var data = Data()
+            for try await byte in bytes {
+                if data.count >= 65536 { break }
+                data.append(byte)
+            }
+            guard self.account == account else { throw CancellationError() }
+            try check(response, data: data)
+        }
+        try check(response)
+        guard response.mimeType == "text/event-stream" else { throw ReaderServiceError.invalidResponse }
+        var event = ""
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            guard self.account == account else { throw CancellationError() }
+            if line.hasPrefix("event:") { event = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces) }
+            guard line.hasPrefix("data:") else { continue }
+            let raw = String(line.dropFirst(5))
+            switch event {
+            case "delta":
+                guard let payload = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: String],
+                      let text = payload["text"] else { throw ReaderServiceError.invalidResponse }
+                delta(text)
+            case "done": return raw
+            case "error":
+                let payload = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]
+                throw ReaderServiceError.instance(code: payload?["code"] as? String ?? "AI_PROVIDER_ERROR",
+                                                  message: payload?["message"] as? String ?? "")
+            default: throw ReaderServiceError.invalidResponse
+            }
+        }
+        throw ReaderServiceError.invalidResponse
+    }
+
     func createAIJob(conversation: ReaderAIConversation, pending: ReaderAIPending, content: ReadingContent) async throws -> InstanceAIJob {
         guard let account, case let .instance(boundAccount, modelID, destinationID) = conversation.destination,
               boundAccount == account, conversation.scopeKey == content.readerAIKey else { throw ServerError.status(403) }

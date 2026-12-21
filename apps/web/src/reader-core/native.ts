@@ -42,3 +42,6 @@ export { bookmarkContext, defaultBookmarkTitle } from '../features/reader/lib/an
 export { findCurrentBookmark } from '../features/reader/lib/cfi-overlap'
 export { BOOKMARK_CONTEXT_MAX_LENGTH } from '../../../../packages/shared/src/constants'
 export { sanitizeCleanReadingMarkup, shouldSkipCleanReadingResource } from '../features/reader/lib/clean-reading'
+
+export { executeLocalAiTool } from '../features/reader/lib/local-ai-tools'
+export { createPublicationKnowledge } from './publication-knowledge'

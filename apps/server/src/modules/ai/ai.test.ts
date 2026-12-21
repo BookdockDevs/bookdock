@@ -2284,7 +2284,7 @@ describe('ai routes', () => {
     })
   })
 
-  describe('POST /local-chat', () => {
+  describe('POST /local-chat and /local-turn', () => {
     it('rejects unauthenticated or guest requests', async () => {
       const response = await createApp({ id: 'guest', role: 'guest' }).request('http://test/api/v1/ai/local-chat', {
         method: 'POST',
@@ -2354,6 +2354,34 @@ describe('ai routes', () => {
       expect(upstreamBody.tools).toBeUndefined()
       expect(upstreamBody.messages?.some((m) => m.content.includes('第三章原文片段'))).toBe(true)
       expect(upstreamBody.messages?.some((m) => m.content.includes('上一轮问题'))).toBe(true)
+    })
+
+    it('answers local turns through the reserved upstream request', async () => {
+      const fetchMock = vi.mocked(fetch)
+      fetchMock.mockResolvedValueOnce(new Response(
+        'data: {"choices":[{"delta":{"content":"本地回答"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":8}}\n\ndata: [DONE]\n\n',
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+      ))
+      const response = await createApp({ id: 'user-1', role: 'member' }).request('http://test/api/v1/ai/local-turn', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: '问题' }],
+          tools: ['search_book'],
+        }),
+      })
+      expect(response.status).toBe(200)
+      expect(response.headers.get('content-type')).toContain('text/event-stream')
+      expect(response.headers.get('x-ai-request-id')).toBeTruthy()
+      const sse = await response.text()
+      expect(sse).toContain('event: delta')
+      expect(sse).toContain('"text":"本地回答"')
+      expect(sse).toContain('event: done')
+      expect(sse).toContain('"toolCalls":[]')
+      expect(sse).toContain('"completed":true')
+      const upstreamBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as { messages?: Array<{ role: string; content: string }>; tools?: Array<{ function?: { name?: string } }> }
+      expect(upstreamBody.messages?.some((message) => message.content === '问题')).toBe(true)
+      expect(upstreamBody.tools?.[0]?.function?.name).toBe('search_book')
     })
   })
 

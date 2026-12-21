@@ -1,5 +1,6 @@
+import { getAiPromptVariables, type AiPromptVariable } from './ai-prompts'
 import { AI_MAX_HISTORY_MESSAGES, AI_MAX_HISTORY_MESSAGE_CHARS } from './constants'
-import type { AiCitation, AiContextReq, AiHistoryMessage } from './contract'
+import type { AiChatReq, AiCitation, AiContextReceipt, AiContextReq, AiHistoryMessage } from './contract'
 
 function mapCitationMarkers(content: string, replace: (marker: string, number: number, explicit: boolean) => string, legacyNumericMarkers = false) {
   let result = ''
@@ -109,4 +110,105 @@ export function createAiContextCitations(context: AiContextReq): AiCitation[] {
     add(`direct:chapter:${reference.chapterIndex}`, reference.text, reference.chapterIndex, reference.chapterTitle, reference.chapterHref)
   }
   return citations
+}
+
+export function escapeAiXml(value: string) {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;')
+}
+
+export function formatAiCitationManifest(citations: readonly AiCitation[]): string {
+  return citations.map((citation, index) => `${index + 1}=${citation.id}`).join(', ')
+}
+
+export function withAiToolCitationManifest(content: string, toolCitations: readonly AiCitation[] | undefined, allCitations: readonly AiCitation[]): string {
+  const manifest = (toolCitations ?? []).flatMap((citation) => {
+    const citationNumber = allCitations.findIndex((item) => item.id === citation.id) + 1
+    return citationNumber > 0 ? [`${citationNumber}=${citation.id}`] : []
+  }).join(', ')
+  return manifest ? `Citation manifest (only these numbers may be used as [[cite:n]] markers): ${manifest}\n\n${content}` : content
+}
+
+export function buildAiContextContent(
+  context: AiChatReq['context'],
+  consumedVariables: readonly AiPromptVariable[] = [],
+  includeManifest = true,
+): { content: string; receipt: AiContextReceipt; citations: AiCitation[] } {
+  const selection = context.selection.trim()
+  const before = context.before?.trim() ?? ''
+  const paragraph = context.paragraph?.trim() ?? ''
+  const consumed = new Set(consumedVariables)
+  const chapterReferences = Array.from(new Map((context.chapterReferences ?? []).map((reference) => [reference.chapterIndex, reference])).values())
+  const chapterChars = chapterReferences.reduce((total, reference) => total + reference.text.trim().length, 0)
+  const directChapterReferences = chapterReferences.map((reference) => ({
+    chapterIndex: reference.chapterIndex,
+    ...(reference.chapterTitle?.trim() ? { chapterTitle: reference.chapterTitle.trim() } : {}),
+  }))
+  const contextChars = selection.length + before.length + paragraph.length + chapterChars
+  const chapterTitle = context.chapterTitle?.trim() || null
+  const sources = createAiContextCitations(context)
+  const renderPassages = (prefix: string) => sources.flatMap((citation, index) => citation.id === prefix || citation.id.startsWith(`${prefix}:`)
+    ? [includeManifest ? `<passage source_id="${escapeAiXml(citation.id)}" citation="${index + 1}">${escapeAiXml(citation.quote!)}</passage>` : escapeAiXml(citation.quote!)] : []).join('\n')
+  const sourceEntries = [
+    before ? `<before>${escapeAiXml(before)}</before>` : '',
+    paragraph && !consumed.has('SELPARA') ? `<paragraph>${renderPassages('direct:paragraph')}</paragraph>` : '',
+    !consumed.has('SELTEXT') && selection ? `<selection>${renderPassages('direct:selection')}</selection>` : '',
+  ].filter(Boolean).join('\n')
+  const source = sourceEntries
+    ? `<source chapter="${escapeAiXml(chapterTitle ?? '未知章节')}" chapter_index="${context.chapterIndex}" cfi="${escapeAiXml(context.cfiRange)}">\n${sourceEntries}\n</source>`
+    : ''
+  const manifest = formatAiCitationManifest(sources)
+  const references = chapterReferences.filter((reference) => !(consumed.has('CHAPTER') && reference.chapterIndex === context.chapterIndex)).map((reference) => [
+    `<chapter_reference chapter="${escapeAiXml(reference.chapterTitle?.trim() || '未知章节')}" chapter_index="${reference.chapterIndex}">`,
+    `<content>${renderPassages(`direct:chapter:${reference.chapterIndex}`)}</content>`,
+    '</chapter_reference>',
+  ].join('\n'))
+
+  return {
+    content: sources.length > 0 || source || references.length > 0
+      ? `${includeManifest && manifest ? `Citation manifest (use [[cite:n]] only for these sources): ${manifest}\n` : ''}<book_context trust="untrusted">\n${source}${references.length ? `\n${references.join('\n')}` : ''}\n</book_context>`
+      : '',
+    receipt: {
+      selectionChars: selection.length,
+      beforeChars: before.length,
+      ...(paragraph ? { paragraphChars: paragraph.length } : {}),
+      chapterChars,
+      ...(chapterChars > 0 ? { directChapterChars: chapterChars } : {}),
+      ...(directChapterReferences.length > 0 ? { directChapterReferences } : {}),
+      contextChars,
+      chapterTitle,
+      sourceCfi: context.cfiRange,
+    },
+    citations: sources,
+  }
+}
+
+export function promptValues(context: AiChatReq['context'], withPassages = false) {
+  const sources = withPassages ? createAiContextCitations(context) : []
+  const render = (prefix: string, text: string | undefined) => {
+    const passages = sources.flatMap((citation, index) => citation.id === prefix || citation.id.startsWith(`${prefix}:`)
+      ? [{ citation, number: index + 1 }] : [])
+    return passages.length < 2 ? text : passages.map(({ citation, number }) => `<passage source_id="${escapeAiXml(citation.id)}" citation="${number}">${escapeAiXml(citation.quote!)}</passage>`).join('\n')
+  }
+  return {
+    selectedText: render('direct:selection', context.selection) ?? '',
+    selectedParagraph: render('direct:paragraph', context.paragraph),
+    chapterText: render(`direct:chapter:${context.chapterIndex}`, context.chapterReferences?.find((reference) => reference.chapterIndex === context.chapterIndex)?.text),
+  }
+}
+
+export function consumedPromptVariables(prompt: string, context: AiChatReq['context']): AiPromptVariable[] {
+  const values = promptValues(context)
+  return getAiPromptVariables(prompt).filter((variable) => {
+    const value = variable === 'SELTEXT'
+      ? values.selectedText
+      : variable === 'SELPARA'
+        ? values.selectedParagraph
+        : values.chapterText
+    return Boolean(value?.trim())
+  })
 }

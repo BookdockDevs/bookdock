@@ -247,6 +247,17 @@ struct ReaderAIChatSheet: View {
         return nil
     }
 
+    private var availableTools: [ReaderAIToolMeta] {
+        if content.isDeviceAIContent || activeOption?.destination.source == .device {
+            return Self.toolCatalog.filter { ReaderAI.localToolNames.contains($0.id) }
+        }
+        return Self.toolCatalog
+    }
+
+    private var enabledToolCount: Int {
+        availableTools.filter { enabledTools.contains($0.id) }.count
+    }
+
     private var canSend: Bool {
         !accessDenied && activeOption != nil && activeConversation?.pending == nil && !loadingCapabilities && !sending
     }
@@ -420,7 +431,7 @@ struct ReaderAIChatSheet: View {
         }
         .sheet(isPresented: $showToolsSheet) {
             ReaderAIToolsSheet(
-                tools: Self.toolCatalog,
+                tools: availableTools,
                 enabledTools: $store.enabledTools,
                 onChanged: {
                     store.persistSettings()
@@ -861,7 +872,7 @@ struct ReaderAIChatSheet: View {
         let canSaveIdea = !isUser && !message.content.isEmpty && !message.aborted
             && precedingUserContext?.cfiRange.isEmpty == false && precedingUserContext?.cfiRange != "none"
         let canRegenerate = isLatestAssistant && !sending
-            && (activeConversation?.serverBacked == true || activeConversation?.destination.source == .device)
+            && (activeConversation?.serverBacked == true || activeConversation?.destination.source == .device || content.isDeviceAIContent)
             && messages.last(where: { $0.role == .user })?.retry != nil
 
         return HStack {
@@ -1263,15 +1274,15 @@ struct ReaderAIChatSheet: View {
                     } label: {
                         Image(systemName: "wrench.and.screwdriver")
                             .font(.subheadline)
-                            .foregroundStyle(enabledTools.isEmpty ? Color.secondary : Color.primary)
+                            .foregroundStyle(enabledToolCount == 0 ? Color.secondary : Color.primary)
                             .frame(width: 36, height: 36)
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel(bookDockText("阅读工具"))
                     .accessibilityValue(
-                        enabledTools.isEmpty
+                        enabledToolCount == 0
                             ? bookDockText("已关闭")
-                            : String(format: bookDockText("已开启 %lld 项"), enabledTools.count)
+                            : String(format: bookDockText("已开启 %lld 项"), enabledToolCount)
                     )
 
                     modelControl
@@ -1439,7 +1450,7 @@ struct ReaderAIChatSheet: View {
     }
 
     private func toolStatusLabel(_ tool: InstanceAIToolEvent?) -> String? {
-        guard let tool else { return nil }
+        guard let tool, tool.phase == "start" else { return nil }
         switch tool.name {
         case "get_book_toc": return bookDockText("正在查看目录…")
         case "get_chapter_content":
@@ -1985,12 +1996,14 @@ struct ReaderAIChatSheet: View {
             defer { store.endStream(for: streamKey) }
             do {
                 let updated: ReaderAIConversation
-                if conversation.destination.source == .device {
+                if conversation.destination.source == .device || content.isDeviceAIContent {
                     updated = try await ReaderAI.shared.regenerateLocal(
-                        conversation: conversation, content: content,
+                        conversation: conversation, content: content, server: server,
                         assistantModeID: assistantModeID,
                         assistantModePrompt: assistantModes.first { $0.id == assistantModeID }?.prompt
-                    )
+                    ) { job in
+                        store.updateStream(text: job.content, toolStatus: toolStatusLabel(job.tool), conversationID: streamKey)
+                    }
                 } else if let server {
                     updated = try await ReaderAI.shared.regenerate(conversation: conversation, content: content, server: server) { job in
                         store.updateStream(text: job.content, toolStatus: toolStatusLabel(job.tool), conversationID: streamKey)
@@ -2035,12 +2048,14 @@ struct ReaderAIChatSheet: View {
             defer { store.endStream(for: streamKey) }
             do {
                 let updated: ReaderAIConversation
-                if conversation.destination.source == .device {
+                if conversation.destination.source == .device || content.isDeviceAIContent {
                     updated = try await ReaderAI.shared.editLocalAndRegenerate(
                         conversation: conversation, messageID: messageID, newPrompt: prompt,
-                        content: content, assistantModeID: assistantModeID,
+                        content: content, server: server, assistantModeID: assistantModeID,
                         assistantModePrompt: assistantModes.first { $0.id == assistantModeID }?.prompt
-                    )
+                    ) { job in
+                        store.updateStream(text: job.content, toolStatus: toolStatusLabel(job.tool), conversationID: streamKey)
+                    }
                 } else if let server {
                     updated = try await ReaderAI.shared.editAndRegenerate(
                         conversation: conversation, messageID: messageID, newPrompt: prompt,

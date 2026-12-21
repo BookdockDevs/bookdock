@@ -1405,6 +1405,7 @@
     "themeEditHighlight": "Edit highlight rule",
     "themeNoCss": "CSS off",
     "themeCopyCard": "Duplicate",
+    "themePublishConflict": "The theme changed elsewhere. Refresh before publishing again.",
     "themeCopyFailed": "Could not duplicate this reading resource",
     "themeBackToEditing": "Back to editing",
     "themeViewAsset": "Enlarge {{name}}",

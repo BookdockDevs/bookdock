@@ -4,16 +4,31 @@ All notable changes to Bookdock are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- AI assistant conversations for device-local books now support reading tools on Web and iOS with streamed replies and source citations: replies follow the selected reading scope, model, and enabled tools, and can use the table of contents, chapter content, and full-book search.
+
 ### Changed
 
 - The server now loads revision and cover palette data in batches for the Web bookshelf, reducing repeated database lookups.
 - The Web reading archive now reuses cached covers for books whose source is no longer available, reducing repeat downloads.
 - Web read-aloud now prefers sentences that start on the visible page, adapts sentence and word highlights to the reading theme, and buffers more short sentences during online playback.
+- Duplicating a reading theme, palette, CSS card, or highlight rule now saves the copy right away instead of opening an editor. Shared instance resources and referenced images are deep-copied (images are uploaded when signed in), and shared instance items can be duplicated without ownership. Failures now show a "Could not duplicate this reading resource" notice.
+- Reading theme selection now shows another library theme as selected when the current palette, CSS, and highlight combination uniquely matches it, without changing the saved theme selection.
+- CSS theme cards can now reference up to 32 images instead of 8.
+- The Web end-of-book page now makes its total time, reading days, and notes columns open the matching Statistics or Notes sidebar page for signed-in readers, localizes dates, units, and rating labels, shows placeholders while reading statistics load, and hides the finished-book rank badge for guests. Scroll mode adds a divider and spacing, and paged mode centers the page and hides header and footer margin information on the final page.
+- Active AI conversations are no longer restored after four hours of inactivity, while unsent drafts and chapter references are kept. AI threads created by background tasks now keep the reading scope, tools, and mode chosen at creation and can switch models.
+- Rebuilt the E-Ink Web client bundle with the updated end-of-book page, offline note sync warning, and reading resource duplication.
+
+### Removed
+
+- Removed the "Regex" badge from text replacement rows in Web settings; the regex switch is still shown while editing a rule.
 
 ### Fixed
 
 - Fixed Web read-aloud word highlighting when several sentences share a text node or the text contains skipped links. With automatic page turning enabled, word highlights can now follow a sentence across pages.
 - Reduced flicker and unexpected scroll shifts when jumping between chapters in the Web reader’s scrolling mode.
+- Offline notes with user-written text that are rejected because the book version or permissions changed now show a summary warning in the Web app instead of being discarded silently.
 
 ## [0.8.17] - 2026-12-17
 
@@ -1690,16 +1705,31 @@ All notable changes to Bookdock are documented here.
 
 ### [未发布]
 
+#### 新增
+
+- Web 和 iOS 端本机书籍的 AI 助手支持阅读工具、流式回复与引用定位：回复按所选的阅读范围、模型与启用的工具执行，可查询目录、读取章节正文并进行全书搜索。
+
 #### 优化
 
 - 加载 Web 书架时，服务端批量读取书籍修订信息和封面配色，减少重复查询。
 - 对于原书已不可用的书籍，Web 阅读档案会复用浏览器缓存的封面，减少重复下载。
 - Web 朗读优先从当前页能看到句首的句子开始，整句和逐词高亮配色随阅读主题调整。在线朗读遇到连续短句时会提前缓冲更多句子。
+- 复制阅读主题、配色、CSS 卡片或高亮规则时直接保存副本，不再打开编辑弹窗；共享实例资源及引用的图片会一并复制（已登录时图片会同步上传），非共享资源所有者也可复制。复制失败时提示「无法复制此阅读资源」。
+- 当前配色、CSS 与高亮组合与库中某个阅读主题唯一匹配时，该主题会显示为选中状态，但不改变已保存的主题选择。
+- CSS 主题卡片最多可引用 32 张图片（原为 8 张）。
+- Web 读完页的累计时长、阅读天数和想法笔记三栏改为可点击，登录用户点击可打开侧栏对应的「统计」或「笔记」页；日期、单位和评分文案支持本地化，阅读统计加载中显示占位符，游客不再显示「读完的第 N 本」徽章。滚动模式增加分隔线与间距，翻页模式居中显示并在末页隐藏页眉页脚边距信息。
+- AI 会话闲置超过 4 小时后不再自动恢复，未发送的草稿与章节引用仍保留。后台任务创建的 AI 线程会保留创建时选择的阅读范围、工具与模式，并可切换模型。
+- 重新构建 E-Ink Web 客户端产物，同步新版读完页、离线笔记同步警告与阅读资源复制处理。
+
+#### 移除
+
+- 移除了 Web 设置文本替换规则行上的「正则」徽章，编辑规则时仍会显示正则开关。
 
 #### 修复
 
 - 修复 Web 朗读时多句共用同一文本节点或正文中有跳过不读的链接时，逐词高亮错位或缺失的问题。开启自动翻页后，逐词高亮可跟随跨页长句切换到下一页。
 - 减少 Web 阅读器在滚动模式下跨章节跳转时的闪屏和画面抖动。
+- 离线创建或更新且含用户手写内容的笔记因书籍版本或权限变更被服务端拒绝时，Web 端会按条数汇总弹出警告通知，不再静默丢弃。
 
 ### [0.8.17] - 2026-12-17
 

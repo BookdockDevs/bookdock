@@ -1,4 +1,4 @@
-import type { HighlightRuleDef, HighlightRuleGroup, HighlightRuleStyle, InstanceThemeLibraryRes } from '@bookdock/shared'
+import type { HighlightRuleDef, HighlightRuleGroup, HighlightRuleStyle, InstanceThemeLibraryRes, InstanceThemePublishReq } from '@bookdock/shared'
 
 import { localRecordId } from '@/features/local-library/id'
 
@@ -643,4 +643,32 @@ export function stripInstanceThemeItems(
     highlights: library.highlights.filter((item) => !instanceIds.highlights.has(item.id)),
     themes: library.themes.filter((item) => presetIds.has(item.id) || !instanceIds.themes.has(item.id)),
   }
+}
+
+// Rebase a publication on the server snapshot without replacing unrelated edits.
+export function personalLibraryAfterPublish(
+  base: ReadingThemeLibrary, local: ReadingThemeLibrary, latest: ReadingThemeLibrary,
+  items: InstanceThemePublishReq['items'],
+): ReadingThemeLibrary | null {
+  const next = { ...latest }
+  const keys = { palette: 'palettes', css: 'css', highlight: 'highlights', theme: 'themes' } as const
+  const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+  for (const kind of Object.keys(keys) as (keyof typeof keys)[]) {
+    const key = keys[kind]
+    const published = new Set(items.filter((item) => item.kind === kind).map((item) => item.itemId))
+    const before = new Map(base[key].map((item) => [item.id, item] as const))
+    const edited = new Map(local[key].map((item) => [item.id, item] as const))
+    const current = new Map(latest[key].map((item) => [item.id, item] as const))
+    for (const id of new Set([...before.keys(), ...edited.keys(), ...published])) {
+      const original = before.get(id)
+      const draft = edited.get(id)
+      const remote = current.get(id)
+      if (!published.has(id) && equal(original, draft)) continue
+      if (!equal(original, remote) && !equal(draft, remote)) return null
+      if (published.has(id) || !draft) current.delete(id)
+      else current.set(id, draft)
+    }
+    Object.assign(next, { [key]: [...current.values()] })
+  }
+  return next
 }
