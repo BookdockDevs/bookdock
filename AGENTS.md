@@ -20,6 +20,7 @@ Use the [developer entry points](docs/README.md#developer-entry-points) to find 
 
 ## Fix strategy and implementation scope
 
+- Before implementing a feature or port, inspect the closest sibling in the target client for ownership, data flow, UI and recovery. Trace the source feature for ports. Start with the [exemplar map](docs/README.md#developer-entry-points) and apply the relevant [interaction and verification rules](docs/architecture/client-patterns.md).
 - Confirm the actual cause and required behavior before making the smallest useful fix. Trace the failure to the layer that owns the behavior and check other entry points that share the cause.
 - Choose the smallest change that fully resolves the cause across affected paths. A shared fix can be preferable to several smaller patches at call sites. Verify the original failure and relevant related paths.
 - For dependency issues, check the installed version and supported APIs. Prefer a documented, compatible fix. Upgrade only when the change addresses a demonstrated need and verify affected consumers.
@@ -48,7 +49,8 @@ Use the [developer entry points](docs/README.md#developer-entry-points) to find 
 ### Cross-client compatibility
 
 - Check the [capability matrix](docs/capabilities.md) when changing user-visible support, prerequisites, or platform scope. Update affected rows and evidence links in the same change, including removals. Verify the client entry point and the operation it invokes. Distinguish book ownership from service requirements and record only agreed product decisions. See [documentation maintenance](docs/README.md#documentation-maintenance).
-- When changing a domain rule or contract, trace affected consumers across Web, the browser extension, iOS, Kindle, and external integrations. Check only the paths involved.
+- When changing a domain rule or contract, trace affected consumers across Web, the browser extension, iOS, future native clients, Kindle, and external integrations. Check only the paths involved.
+- When porting a Web feature to a native client or syncing behavior across clients, follow the [cross-client parity and host boundaries](docs/architecture/native.md#cross-client-parity-and-host-boundaries) (including copy alignment with Web locales, state/cache memory, and explicit reporting of any intentional differences—never silently drop workflows or error paths).
 - Preserve compatibility with independently released clients unless a breaking change is explicitly intended. Inspect Swift encoding and decoding when relevant. TypeScript checks do not cover native clients.
 
 ## Coding conventions

@@ -40,14 +40,15 @@ Each chapter owns the rules for its topic. For a cross-client change, start with
 | [AI conversations](architecture/ai.md) | Connections, models, context, tools, evidence, retries and background jobs |
 | [Activity and discussion](architecture/community.md) | Profiles, ideas, reviews, managed files and notifications |
 | [Web navigation and data flow](architecture/clients.md) | Home projection, scheduling, receipts, page back navigation and UI state |
-| [Native iOS client](architecture/native.md) | Publication host, settings, daily reading, offline data and write replay |
+| [Cross-client interaction and verification](architecture/client-patterns.md) | Interface families, state lifetimes, localized errors, and high-risk verification |
+| [Native clients](architecture/native.md) | Cross-client parity, host boundaries, settings ownership, daily reading, offline data and write replay |
 | [External clients and downloads](architecture/integrations.md) | External API, download links, extension, Legado and e-ink clients |
 | [Storage and migrations](architecture/persistence.md) | Drivers, format registry, schema evolution and book-model retirement |
 | [Release construction and recovery](architecture/releases.md) | Build artifacts, launcher selection, health gate and rollback |
 
 ## API design
 
-Use `/api/v1/` for application endpoints. The [route composition](../apps/server/src/app.ts) and [domain modules](../apps/server/src/modules) define the available routes. The [shared contracts](../packages/shared/src/contract.ts) and corresponding schemas define payloads. Independently shipped clients can lag the server; verify Swift decoding and external consumers before changing a contract.
+Use `/api/v1/` for application endpoints. The [route composition](../apps/server/src/app.ts) and [domain modules](../apps/server/src/modules) define the available routes. The [shared contracts](../packages/shared/src/contract.ts) and corresponding schemas define payloads. Independently shipped clients can lag the server; verify Swift encoding and decoding and affected external consumers before changing a contract. Follow [independent client compatibility](architecture/native.md#independently-released-clients).
 
 - Routes parse and validate requests, apply [identity checks](architecture/identity.md) and delegate to domain services. Services enforce ownership and transaction boundaries. Reuse the [library permission helpers](../apps/server/src/modules/libraries/library-access.ts) instead of replicating access rules in each surface.
 - Ordinary responses use `{ data: T }` or `{ error: { code, message, details? } }`. Map errors through [shared codes](../packages/shared/src/errors.ts) and [error middleware](../apps/server/src/middleware/error.ts). Preserve documented metadata, file streams and incremental protocols.
