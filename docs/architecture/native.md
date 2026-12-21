@@ -174,6 +174,10 @@ Multi-selection is transient and independent of enabled state and reading order.
 
 The native palette editor exposes one background color, and the reader uses the page color throughout paginated and scrolled views. New palettes use that color for both shared background fields. Editing an existing dual-color palette preserves its distinct outside color for Web.
 
+The reflowable reader sets each section's color scheme from the effective page color, including during live theme changes. The shared paginator uses the section's color scheme to adapt publication backgrounds for the selected theme in both reading flows.
+
+The native host passes the stored book format to Foliate before loading the first section, including when a TXT book is delivered as an EPUB. As on Web, TXT chapter backgrounds come from the reader palette or wallpaper, including for older generated EPUBs with a white body background.
+
 An unnamed editor draft can be tried with a temporary name. Saving still requires a name. Signed-in readers can copy readable instance theme resources to their personal library, including the theme's referenced cards and images. The copy has its own IDs, so unpublishing the original does not remove its assets. The native CSS editor compares image contents before adding another entry to the card's manifest.
 
 ## Native offline reading and write receipts

@@ -1,7 +1,7 @@
 import {
   FONT_OPTIONS, HighlightEngine, applyDocHighlights, applyManualYield, collectCssAssetRefs,
   collectHighlightParagraphs, collectThemeFontRefs, collectYieldIntervals, createDocHighlightLayer,
-  composeMarginalLine, countWords, estimateRemainingMinutes, resolveNativeReadingTheme,
+  composeMarginalLine, countWords, estimateRemainingMinutes, isLightCssColor, resolveNativeReadingTheme,
   rewriteThemeFontRefs, validateContentCss,
 } from './reader-core.js'
 
@@ -157,7 +157,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
   }
   window.addEventListener('resize', resize)
 
-  async function apply(options, restore = true) {
+  async function apply(options, liveUpdate = true) {
     lastOptions = options
     const stamp = ++generation
     highlights.dispose()
@@ -181,8 +181,8 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       }).catch(() => {})
       : Promise.resolve()
     const [imageResources, fontResources] = await Promise.all([
-      Promise.all([...images].map(id => resource('image', id, !restore))),
-      Promise.all(fonts.map(id => resource('font', id, !restore))),
+      Promise.all([...images].map(id => resource('image', id, !liveUpdate))),
+      Promise.all(fonts.map(id => resource('font', id, !liveUpdate))),
       worker,
     ])
     if (stamp !== generation) return
@@ -211,10 +211,13 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     onThemeBackground({ bg: background, fg, primary })
     document.documentElement.style.backgroundColor = background
     if (reader.isFixedLayout) {
-      if (restore) void paint()
+      if (liveUpdate) void paint()
       return { ...layout, ...preferences, fontSize, lineHeight, scrolling: false, background, foreground: fg, primary: primary || fg, fixed: true }
     }
     const flow = scrolling ? 'scrolled' : 'paginated'
+    const colorScheme = isLightCssColor(background) ? 'light' : 'dark'
+    // WebKit can paint a default canvas inside a mismatched iframe.
+    document.documentElement.style.colorScheme = colorScheme
     const wallpaper = imageURLs.get(theme.wallpaperAssetId)
     // Paint behind Foliate so filters never blur the publication or its annotations.
     wallpaperLayer.style.backgroundImage = wallpaper ? `url("${wallpaper}")` : 'none'
@@ -257,7 +260,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     let currentThemeState = { bg, fg, fontSize, lineHeight, fontWeight: layout.fontWeight, fontFamily, forceFont, letterSpacing: layout.letterSpacing, fontFacesCss: fontFaces.join('\n') }
     lastFootnoteAppearance = currentThemeState
     const styles = `${fontFaces.join('\n')}
-      html { background-color: transparent !important; font-size: ${fontSize}px !important;
+      html { color-scheme: ${colorScheme} !important; background-color: transparent !important; font-size: ${fontSize}px !important;
         --bd-font-size: ${fontSize}px; --bd-min-font-size: 8px; --bd-theme-bg: ${background}; --bd-theme-text: ${fg}; --bd-font-weight: ${layout.fontWeight};
         --bd-body-padding-top: ${scrolledTopPad}; }
       body { color: ${fg} !important; font-size: ${fontSize}px !important; font-weight: ${layout.fontWeight};
@@ -336,11 +339,10 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
         text-indent: 0 !important; }` : ''}
       body:not([data-bd-page-background]) { padding: ${scrolling ? `${scrolledTopPad} 0 ${scrolledBottomPad}` : '0'} !important; }
       ${contentCss}`
-    const anchor = restore ? reader.lastLocation?.cfi : null
-    const changed = currentStyles !== styles || currentFlow !== flow || geometry !== nextGeometry
     if (currentFlow !== flow || geometry !== nextGeometry) {
       renderer.setAttribute('page-surfaces', '')
       renderer.setAttribute('flow', flow)
+      currentFlow = flow
       renderer.removeAttribute('snap-turn')
       renderer.removeAttribute('no-continuous-scroll')
       renderer.toggleAttribute('continuous', scrolling)
@@ -365,16 +367,10 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       }
       renderer.style.color = fg
     }
-    if (currentStyles !== styles) reader.renderer.setStyles(styles)
+    if (currentStyles !== styles) renderer.updateSectionStyles(() => renderer.setStyles(styles))
     currentStyles = styles
-    currentFlow = flow
     geometry = nextGeometry
-    if (anchor && changed) {
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-      if (stamp === generation) await reader.goTo(anchor)
-    }
-    if (stamp !== generation) return
-    if (restore) void paint()
+    if (liveUpdate) void paint()
     return { ...layout, ...preferences, unavailableFontIds, fontSize, lineHeight, scrolling, background, foreground: fg, primary: primary || fg, fixed: false }
   }
 

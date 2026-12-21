@@ -101,10 +101,11 @@ describe('useUploadBooks', () => {
     const { result } = renderHook(() => useUploadBooks(), { wrapper: wrapper(queryClient) })
 
     act(() => {
-      result.current.addFiles([new File([], 'book.epub')])
+      result.current.addFiles([new File(['x'], 'book.epub')])
     })
 
     expect(result.current.items[0]?.status).toBe('pending')
+    expect(FakeXHR.instances).toHaveLength(0)
     expect(useToastStore.getState().toasts).toHaveLength(0)
     expect(queryClient.getQueryState(['books'])?.isInvalidated).not.toBe(true)
   })
@@ -534,13 +535,12 @@ describe('useUploadBooks', () => {
 
     act(() => {
       result.current.addFiles([
-        new File([], '诡秘之主 [精校全本].epub'),
-        new File([], '少年的你和她们.txt'),
+        new File(['x'], '诡秘之主 [精校全本].epub'),
+        new File(['x'], '少年的你和她们.txt'),
       ], { versionNameMode: true })
     })
 
-    expect(result.current.items[0]?.versionName).toBe('精校全本')
-    expect(result.current.items[1]?.versionName).toBeUndefined()
+    expect(result.current.items.map((item) => item.versionName)).toEqual(['精校全本', undefined])
   })
 
   it('marks duplicate device imports without re-ingesting via addFile', async () => {

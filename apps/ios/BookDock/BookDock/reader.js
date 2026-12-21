@@ -1820,6 +1820,7 @@ async function loadPublication() {
   footnoteOverlay = createFootnoteOverlay(jumpToBookLink)
   reader.addEventListener('link', footnoteOverlay.onLink)
   await reader.open(book)
+  reader.renderer.setAttribute('book-format', window.publicationInput.format)
   reader.renderer.setAttribute('native-inline-media', '')
   for (const name of ['touchstart', 'touchmove', 'touchend', 'touchcancel', 'wheel']) {
     reader.renderer.addEventListener(name, observeGesture, { passive: true, capture: true })

@@ -5,6 +5,11 @@ private final class TocScrollOffsetBox {
     var y: CGFloat = 0
 }
 
+private final class TocVisibleRows {
+    // Saving the scroll anchor needs these indices, but scrolling should not invalidate the sheet.
+    var indices: Set<Int> = []
+}
+
 struct ReaderContentsSheet: View {
     enum Tab: Hashable {
         case contents, search
@@ -46,7 +51,8 @@ struct ReaderContentsSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var searchFocused: Bool
 
-    @State private var visibleRowIndices: Set<Int> = []
+    @State private var visibleRows = TocVisibleRows()
+    @State private var isCurrentChapterVisible = false
     @State private var tocPlaced = false
     @State private var flashingChapterIndex: Int?
     @State private var flashTask: Task<Void, Never>?
@@ -123,12 +129,7 @@ struct ReaderContentsSheet: View {
         return matching.count == 1 ? matching.first : nil
     }
 
-    private var isCurrentChapterVisible: Bool {
-        guard let currentIndex = currentChapterIndex else { return true }
-        return visibleRowIndices.contains(currentIndex)
-    }
-
-    private func displayChapterIndices(parents: Set<Int>) -> [Int] {
+    private func displayChapterIndices() -> [Int] {
         var collapsedDepth: Int?
         var visible: [Int] = []
         visible.reserveCapacity(chapters.count)
@@ -225,7 +226,8 @@ struct ReaderContentsSheet: View {
     // MARK: - Body
 
     var body: some View {
-        let metrics = tocMetrics
+        let metrics = tab == .contents ? tocMetrics : nil
+        let currentIndex = tab == .contents ? currentChapterIndex : nil
         VStack(spacing: 0) {
             if tab == .contents {
                 pinnedCoverHeader
@@ -239,8 +241,8 @@ struct ReaderContentsSheet: View {
                 .opacity(0.45)
 
             Group {
-                if tab == .contents {
-                    chaptersList(metrics: metrics)
+                if let metrics {
+                    chaptersList(metrics: metrics, currentIndex: currentIndex)
                 } else if !trimmedQuery.isEmpty {
                     searchResultsList
                 } else {
@@ -252,8 +254,8 @@ struct ReaderContentsSheet: View {
         }
         .background(Color(.systemBackground))
         .overlay(alignment: .bottom) {
-            if tab == .contents {
-                tocBottomBar(parents: metrics.parentIndices)
+            if let metrics {
+                tocBottomBar(parents: metrics.parentIndices, currentIndex: currentIndex)
                     .offset(y: bottomBarHidden ? 96 : 0)
                     .opacity(bottomBarHidden ? 0 : 1)
                     .allowsHitTesting(!bottomBarHidden)
@@ -483,9 +485,9 @@ struct ReaderContentsSheet: View {
 
     // MARK: - Bottom Liquid Glass Floating Bar
 
-    private func tocBottomBar(parents: Set<Int>) -> some View {
+    private func tocBottomBar(parents: Set<Int>, currentIndex: Int?) -> some View {
         let allCollapsed = !parents.isEmpty && parents.isSubset(of: collapsedChapters)
-        let showLocate = tocPlaced && currentChapterIndex != nil && !isCurrentChapterVisible
+        let showLocate = tocPlaced && currentIndex != nil && !isCurrentChapterVisible
 
         return HStack(spacing: 10) {
             Button {
@@ -643,11 +645,16 @@ struct ReaderContentsSheet: View {
 
     // MARK: - TOC List
 
-    private func chaptersList(metrics: TocMetrics) -> some View {
+    private func chaptersList(metrics: TocMetrics, currentIndex: Int?) -> some View {
         let parents = metrics.parentIndices
         let counts = metrics.descendantCounts
-        let currentIndex = currentChapterIndex
-        let indices = displayChapterIndices(parents: parents)
+        let indices = displayChapterIndices()
+        let lastIndex = indices.last
+        let precedingIndex = currentIndex.flatMap { index in
+            indices.firstIndex(of: index).flatMap { position in
+                position > 0 ? indices[position - 1] : nil
+            }
+        }
 
         return ScrollViewReader { proxy in
             Group {
@@ -656,32 +663,32 @@ struct ReaderContentsSheet: View {
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 2) {
-                            ForEach(Array(indices.enumerated()), id: \.element) { pos, index in
-                                let isCurrent = index == currentIndex
-                                let nextIndex = pos + 1 < indices.count ? indices[pos + 1] : nil
-                                let nextIsCurrent = nextIndex != nil && nextIndex == currentIndex
+                            ForEach(indices, id: \.self) { index in
                                 let isParent = parents.contains(index)
 
-                                chapterRow(
-                                    index,
-                                    currentIndex: currentIndex,
-                                    isParent: isParent,
-                                    childCount: counts[index]
-                                )
-                                .id(index)
-                                .onAppear {
-                                    visibleRowIndices.insert(index)
-                                }
-                                .onDisappear {
-                                    visibleRowIndices.remove(index)
-                                }
+                                VStack(spacing: 2) {
+                                    chapterRow(
+                                        index,
+                                        currentIndex: currentIndex,
+                                        isParent: isParent,
+                                        childCount: counts[index]
+                                    )
+                                    .onAppear {
+                                        visibleRows.indices.insert(index)
+                                        if index == currentIndex { isCurrentChapterVisible = true }
+                                    }
+                                    .onDisappear {
+                                        visibleRows.indices.remove(index)
+                                        if index == currentIndex { isCurrentChapterVisible = false }
+                                    }
 
-                                if !isCurrent && !nextIsCurrent && nextIndex != nil {
-                                    let indent = CGFloat(min(chapters[index].depth, 4)) * 16
-                                    Divider()
-                                        .opacity(0.4)
-                                        .padding(.leading, 20 + indent + (isParent ? 24 : 0))
-                                        .padding(.trailing, 20)
+                                    if index != currentIndex && index != precedingIndex && index != lastIndex {
+                                        let indent = CGFloat(min(chapters[index].depth, 4)) * 16
+                                        Divider()
+                                            .opacity(0.4)
+                                            .padding(.leading, 20 + indent + (isParent ? 24 : 0))
+                                            .padding(.trailing, 20)
+                                    }
                                 }
                             }
                         }
@@ -700,6 +707,9 @@ struct ReaderContentsSheet: View {
             .onAppear {
                 performInitialTocPositioning(proxy: proxy, currentIndex: currentIndex, parents: parents)
             }
+            .onChange(of: currentIndex, initial: true) { _, index in
+                isCurrentChapterVisible = index.map { visibleRows.indices.contains($0) } ?? false
+            }
             .onDisappear {
                 saveTocScrollPosition()
             }
@@ -717,8 +727,7 @@ struct ReaderContentsSheet: View {
                 chapterScrollOffset = nil
                 chapterScrollPosition = nil
                 bottomBarHidden = false
-                let updatedIndices = displayChapterIndices(parents: parents)
-                guard let first = updatedIndices.first else { return }
+                guard let first = indices.first else { return }
                 Task { @MainActor in
                     await Task.yield()
                     withAnimation(.snappy(duration: 0.24)) {
@@ -883,7 +892,7 @@ struct ReaderContentsSheet: View {
         if #available(iOS 18.0, *) {
             chapterScrollOffset = max(0, scrollOffsetBox.y)
         }
-        chapterScrollPosition = reversedOrder ? visibleRowIndices.max() : visibleRowIndices.min()
+        chapterScrollPosition = reversedOrder ? visibleRows.indices.max() : visibleRows.indices.min()
     }
 
     private func locateCurrentChapter() {

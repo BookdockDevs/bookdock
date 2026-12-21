@@ -100,10 +100,13 @@ describe('foliate paginator renderer contract', () => {
     expect(paginatorSource).toMatch(/if \(!this\.scrolled && \(reason === ['"]snap['"] \|\| reason === ['"]page['"]\)\) \{[\s\S]*#flushVisibleState\(\)[\s\S]*#justAnchoredPosition = this\.containerPosition/)
   })
 
-  it('restores a flow-switch anchor after mode-dependent styles have reflowed the text', () => {
+  it('keeps the original position through intermediate flow-switch renders and relocations', () => {
     const source = Paginator.prototype.render.toString()
 
-    expect(source).toMatch(/if \(flowSwitch\)[\s\S]*requestAnimationFrame\(\(\) => this\.#scrollToAnchor\(anchor, ["']flow-switch["']\)\)/)
+    expect(source).toMatch(/if \(flowSwitch && [^\n]*#flowSwitchFrame == null\)/)
+    expect(source).toMatch(/requestAnimationFrame\(\(\) => \{\s*this\.#flowSwitchFrame = null;?\s*this\.#scrollToAnchor\(this\.#anchor, ["']flow-switch["']\)/)
+    expect(paginatorSource).toMatch(/#flushVisibleState\(\) \{\s*if \(this\.#positioningSection \|\| this\.#flowSwitchFrame != null\) return/)
+    expect(paginatorSource).toMatch(/#afterScroll\(reason\) \{\s*if \(this\.#flowSwitchFrame != null\) return/)
   })
 
 
@@ -287,8 +290,24 @@ describe('foliate paginator renderer contract', () => {
 
     const transparent = { body: document.createElement('body'), documentElement: document.createElement('html') }
     syncDocumentBackgroundForFlow(transparent as unknown as Document, '', true, 'rgb(9, 9, 9)')
-    expect(transparent.body.style.background).toBe('')
+    expect(transparent.body.style.background).toBe('none')
     expect(transparent.documentElement.style.backgroundColor).toBe('rgb(9, 9, 9)')
+  })
+
+  it('keeps the legacy TXT white background hidden when the outer surface owns the paper', () => {
+    const doc = document.implementation.createHTMLDocument()
+    const style = doc.createElement('style')
+    style.textContent = 'body { background: white; }'
+    doc.head.append(style)
+    doc.body.style.background = 'none'
+
+    syncDocumentBackgroundForFlow(doc, '', false)
+    expect(doc.body.style.background).toBe('none')
+    expect(doc.body.style.getPropertyPriority('background')).toBe('important')
+
+    syncDocumentBackgroundForFlow(doc, '', true, '#111', undefined, true)
+    expect(doc.body.style.background).toBe('none')
+    expect(doc.body.style.getPropertyPriority('background')).toBe('important')
   })
 
   it('paints and scrubs the dual scrolled page color without leaking across flows', () => {
@@ -296,17 +315,18 @@ describe('foliate paginator renderer contract', () => {
     // Scrolled mode: outside color pins the canvas, paper color paints the body column
     syncDocumentBackgroundForFlow(dual as unknown as Document, '', true, 'rgb(3, 3, 3)', 'rgb(250, 250, 240)')
     expect(dual.body.style.backgroundColor).toBe('rgb(250, 250, 240)')
-    expect(dual.body.style.getPropertyPriority('background-color')).toBe('important')
+    expect(dual.body.style.getPropertyPriority('background-color')
+      || dual.body.style.getPropertyPriority('background')).toBe('important')
     expect(dual.documentElement.style.backgroundColor).toBe('rgb(3, 3, 3)')
     // A book's own background still wins over the paper color
     syncDocumentBackgroundForFlow(dual as unknown as Document, 'rgb(1, 2, 3) url(bg.jpg)', true, 'rgb(3, 3, 3)', 'rgb(250, 250, 240)')
     expect(dual.body.style.background).toContain('bg.jpg')
     // Switching to paginated scrubs the page color so the body stays blanked
     syncDocumentBackgroundForFlow(dual as unknown as Document, '', false)
-    expect(dual.body.style.backgroundColor).toBe('')
+    expect(dual.body.style.background).toBe('none')
     // A legacy theme (no page color) clears any previous theme's color
     syncDocumentBackgroundForFlow(dual as unknown as Document, '', true, 'rgb(9, 9, 9)')
-    expect(dual.body.style.backgroundColor).toBe('')
+    expect(dual.body.style.background).toBe('none')
     // A captured computed shorthand serializes a transparent page as the
     // truthy 'rgba(0, 0, 0, 0)' — it must still count as transparent
     syncDocumentBackgroundForFlow(dual as unknown as Document, 'rgba(0, 0, 0, 0)', true, 'rgb(3, 3, 3)', 'rgb(250, 250, 240)')
@@ -329,7 +349,7 @@ describe('foliate paginator renderer contract', () => {
     syncDocumentBackgroundForFlow(doc as unknown as Document, '', false)
     expect(doc.documentElement.style.backgroundColor).toBe('')
     expect(doc.documentElement.style.backgroundImage).toBe('')
-    expect(doc.body.style.backgroundColor).toBe('')
+    expect(doc.body.style.background).toBe('none')
     // Back to scrolled without wallpaper: the opaque outside color returns
     syncDocumentBackgroundForFlow(doc as unknown as Document, '', true, 'rgb(3, 3, 3)', 'rgb(250, 250, 240)')
     expect(doc.documentElement.style.backgroundColor).toBe('rgb(3, 3, 3)')
@@ -453,8 +473,7 @@ describe('foliate paginator renderer contract', () => {
     expect(measureAt).toBeGreaterThan(flushAt)
     expect(restoreAt).toBeGreaterThan(measureAt)
     // #scrollToAnchor stays only as the fallback when the anchor is gone.
-    expect(source).toContain('if (anchorOffset == null || !this.#restoreAnchorScrollOffset(anchorOffset))')
-    expect(source).toContain('this.#scrollToAnchor(this.#anchor)')
+    expect(source).toMatch(/\(anchorOffset == null \|\| !this\.#restoreAnchorScrollOffset\(anchorOffset\)\)\) \{\s*this\.#scrollToAnchor\(this\.#anchor\)/)
   })
 
   it('defines snap drain cooldown duration to absorb residual wheel ticks', () => {

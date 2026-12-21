@@ -246,7 +246,8 @@ struct ReaderAppearanceSnapshot {
     let cssCards: [ReaderThemeCardItem]
     let highlightCards: [ReaderThemeCardItem]
     let selectedThemeId: String?
-    let distinctDarkThemeId: String?
+    let lightThemeId: String?
+    let darkThemeId: String?
     let effectivePaletteId: String
     let effectivePalette: ReaderThemeOption?
     let effectiveCssId: String?
@@ -330,7 +331,8 @@ struct ReaderAppearanceSnapshot {
         showFriendIdeas = values["showFriendIdeas"] as? Bool ?? true
 
         selectedThemeId = values["selectedThemeId"] as? String
-        distinctDarkThemeId = values["distinctDarkThemeId"] as? String
+        lightThemeId = values["lightThemeId"] as? String
+        darkThemeId = values["darkThemeId"] as? String
         effectivePaletteId = values["effectivePaletteId"] as? String ?? (values["slot"] as? String == "dark" ? "night" : "paper")
         effectiveCssId = values["effectiveCssId"] as? String
         cssMode = (values["cssMode"] as? String).flatMap(ReaderCssMode.init(rawValue:)) ?? .follow
@@ -420,9 +422,9 @@ private struct SharedExportFile: Identifiable {
 }
 
 struct ReaderAppearanceSheet: View {
-    private enum ThemeGalleryTarget: Hashable {
-        case custom
-        case theme(String)
+    private enum ThemeGallerySlot {
+        case theme(ReaderThemeOption)
+        case custom(palette: ReaderThemeOption)
     }
 
     let snapshot: ReaderAppearanceSnapshot
@@ -1086,48 +1088,92 @@ struct ReaderAppearanceSheet: View {
         }
     }
 
-    private var themeGallery: some View {
-        var themes = ReaderResourceOrder.sorted(snapshot.themes, "themes", orderScope, orderRevision, accountThemesRaw)
-        if let index = themes.firstIndex(where: { $0.id == snapshot.distinctDarkThemeId }), index != themes.indices.last {
-            let darkTheme = themes.remove(at: index)
-            themes.append(darkTheme)
+    private static func resolvedThemeGallerySlots(
+        ordered: [ReaderThemeOption],
+        lightThemeId: String?,
+        darkThemeId: String?,
+        currentSlot: String,
+        selectedThemeId: String?,
+        effectivePalette: ReaderThemeOption?
+    ) -> [ThemeGallerySlot] {
+        var themes = Array(ordered.prefix(4))
+        guard !themes.isEmpty else { return [] }
+
+        let lightTheme = lightThemeId.flatMap { id in ordered.first { $0.id == id } }
+        let darkTheme = darkThemeId.flatMap { id in ordered.first { $0.id == id } }
+
+        // Keep existing visible slots in place; only replace slot 0 (light) or
+        // the last slot (dark) when an active slot's theme lies outside the top 4.
+        if let lightTheme, !themes.contains(where: { $0.id == lightTheme.id }) {
+            if themes.count < 4 {
+                themes.insert(lightTheme, at: 0)
+            } else if themes[0].id == darkTheme?.id {
+                let preservedDark = themes[0]
+                themes[0] = lightTheme
+                themes[themes.count - 1] = preservedDark
+            } else {
+                themes[0] = lightTheme
+            }
         }
-        let customPalette = snapshot.selectedThemeId == nil ? snapshot.effectivePalette : nil
-        let target = snapshot.selectedThemeId.map(ThemeGalleryTarget.theme) ?? (customPalette == nil ? nil : .custom)
+
+        if let darkTheme, !themes.contains(where: { $0.id == darkTheme.id }) {
+            if themes.count < 4 {
+                themes.append(darkTheme)
+            } else if themes[themes.count - 1].id == lightTheme?.id {
+                let preservedLight = themes[themes.count - 1]
+                themes[themes.count - 1] = darkTheme
+                themes[0] = preservedLight
+            } else {
+                themes[themes.count - 1] = darkTheme
+            }
+        }
+
+        var slots = themes.map(ThemeGallerySlot.theme)
+
+        if selectedThemeId == nil, let customPalette = effectivePalette {
+            let activeBaseId = currentSlot == "dark" ? darkTheme?.id : lightTheme?.id
+            let fallbackIndex = currentSlot == "dark" ? slots.count - 1 : 0
+            let targetIndex = activeBaseId.flatMap { id in
+                themes.firstIndex { $0.id == id }
+            } ?? fallbackIndex
+            slots[targetIndex] = .custom(palette: customPalette)
+        }
+
+        return slots
+    }
+
+    private var themeGallery: some View {
+        let ordered = ReaderResourceOrder.sorted(snapshot.themes, "themes", orderScope, orderRevision, accountThemesRaw)
+        let slots = Self.resolvedThemeGallerySlots(
+            ordered: ordered,
+            lightThemeId: snapshot.lightThemeId,
+            darkThemeId: snapshot.darkThemeId,
+            currentSlot: snapshot.themeSlot,
+            selectedThemeId: snapshot.selectedThemeId,
+            effectivePalette: snapshot.effectivePalette
+        )
         let animation: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.2)
-        return ScrollViewReader { proxy in
-            ReaderThemeGalleryLayout.row {
-                if let customPalette {
+        return HStack(spacing: 8) {
+            ForEach(Array(slots.enumerated()), id: \.offset) { _, slot in
+                switch slot {
+                case .theme(let item):
+                    themeCard(item)
+                case .custom(let customPalette):
                     ReaderThemeTileSample(item: customPalette, name: bookDockText("自定义"),
                                           selected: true, imageData: imageData)
-                        .containerRelativeFrame(.horizontal) { viewport, _ in
-                            ReaderThemeGalleryLayout.themeWidth(in: viewport, count: themes.count)
-                        }
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(bookDockText("自定义"))
                         .accessibilityValue(customPalette.name)
                         .accessibilityAddTraits(.isSelected)
-                        .id(ThemeGalleryTarget.custom)
-                        .transition(.opacity)
-                }
-                ForEach(themes) { item in
-                    themeCard(item, count: themes.count)
-                        .id(ThemeGalleryTarget.theme(item.id))
-                }
-            }
-            .animation(animation, value: customPalette != nil)
-            .onChange(of: target, initial: true) { previous, current in
-                guard let current else { return }
-                withAnimation(previous == current ? nil : animation) {
-                    proxy.scrollTo(current)
                 }
             }
         }
+        .animation(animation, value: snapshot.selectedThemeId)
     }
 
-    private func themeCard(_ item: ReaderThemeOption, count: Int) -> some View {
+    private func themeCard(_ item: ReaderThemeOption) -> some View {
         ReaderThemeTile(item: item, selected: snapshot.selectedThemeId == item.id,
-                        count: count,
+                        flexible: true,
                         imageData: imageData, onSelectTheme: onSelectTheme)
             .contextMenu {
                 let builtIn = ReaderThemeLibraryHelper.builtInPaletteIDs.contains(item.id)
@@ -2338,11 +2384,14 @@ private struct ReaderThemeTile: View {
     let item: ReaderThemeOption
     let selected: Bool
     var count: Int? = nil
+    var flexible = false
     let imageData: (String) async throws -> Data
     let onSelectTheme: (String) -> Void
 
     var body: some View {
-        if let count {
+        if flexible {
+            button.frame(maxWidth: .infinity)
+        } else if let count {
             button.containerRelativeFrame(.horizontal) { viewport, _ in
                 ReaderThemeGalleryLayout.themeWidth(in: viewport, count: count)
             }
@@ -3141,7 +3190,8 @@ private struct ReaderAppearancePreviewHost: View {
                         "mode": themeMode.rawValue,
                         "slot": isDarkSlot ? "dark" : "light",
                         "selectedThemeId": activePaletteId == activeThemeId ? activeThemeId : NSNull(),
-                        "distinctDarkThemeId": darkThemeId == lightThemeId ? NSNull() : darkThemeId,
+                        "lightThemeId": lightThemeId,
+                        "darkThemeId": darkThemeId,
                         "effectivePaletteId": activePaletteId,
                         "cssMode": cssMode.rawValue,
                         "effectiveCssId": cssMode == .card ? (cssId as Any) : NSNull(),

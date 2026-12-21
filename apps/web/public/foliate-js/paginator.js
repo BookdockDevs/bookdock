@@ -694,9 +694,9 @@ export const syncDocumentBackgroundForFlow = (doc, docBackground, scrolled, canv
             if (html) html.style.removeProperty('background-image')
         }
         const style = doc.body.style
-        style.background = docBackground || ''
+        style.setProperty('background', docBackground || 'none', 'important')
         if (style.backgroundAttachment === 'fixed' && style.backgroundRepeat === 'no-repeat')
-            style.backgroundAttachment = 'scroll'
+            style.setProperty('background-attachment', 'scroll', 'important')
         if (artworkWash && /\burl\(/i.test(docBackground ?? '')) {
             style.setProperty('box-shadow', `inset 0 0 0 9999px ${artworkWash}`, 'important')
         } else {
@@ -715,12 +715,10 @@ export const syncDocumentBackgroundForFlow = (doc, docBackground, scrolled, canv
         html.style.removeProperty('background-color')
         html.style.removeProperty('background-image')
     }
-    // A leftover scrolled page color or wash would hide or tint the paginated
-    // background segments behind the iframe.
-    doc.body.style.removeProperty('background-color')
+    // The paginated surface owns the paper. Keep the iframe body transparent
+    // even when we omitted a book background, as for older TXT conversions.
+    doc.body.style.setProperty('background', 'none', 'important')
     doc.body.style.removeProperty('box-shadow')
-    if (!docBackground) return
-    doc.body.style.background = 'none'
 }
 
 const makeMarginals = (length, part) => Array.from({ length }, () => {
@@ -1792,6 +1790,7 @@ export class Paginator extends HTMLElement {
     #positioningSection = false
     #navigationController = null
     #lastLayout = null // cached layout from the last #beforeRender call
+    #flowSwitchFrame = null
     // Cache of section index → vertical (boolean). Populated as views
     // are loaded so we can check direction *before* loading a section.
     #directionCache = new Map()
@@ -2283,7 +2282,7 @@ export class Paginator extends HTMLElement {
         super.setAttribute(name, value)
     }
     #flushVisibleState() {
-        if (this.#positioningSection) return
+        if (this.#positioningSection || this.#flowSwitchFrame != null) return
         if (this.scrolled && this.#views.size > 1) this.#detectPrimaryView()
         const visible = this.#getVisibleRange()
         if (visible?.range) {
@@ -2964,13 +2963,20 @@ export class Paginator extends HTMLElement {
         if (this.#views.size === 0) return
         const primaryView = this.#primaryView
         if (!primaryView) return
-        // The scrolled-mode scroll handler is debounced, so #anchor still
-        // describes the position from before the last scroll burst, and
-        // #primaryIndex can lag the viewport by up to ~250ms. Re-detect and
-        // re-anchor against the live viewport first: without this the
-        // measurement below is taken against a stale anchor and the reader is
-        // thrown back to wherever that anchor happened to point.
-        const preserveScrollPosition = this.scrolled && previousLayout?.flow === 'scrolled'
+        const flowSwitch = previousLayout && this.scrolled !== (previousLayout.flow === 'scrolled')
+        if (flowSwitch && !this.#positioningSection && this.#flowSwitchFrame == null) {
+            // Host geometry and mode-specific styles can render again before
+            // paint. Keep the pre-switch range through all of those renders.
+            this.#flowSwitchFrame = requestAnimationFrame(() => {
+                this.#flowSwitchFrame = null
+                this.#scrollToAnchor(this.#anchor, 'flow-switch')
+            })
+        }
+        // The debounced scroll handler can leave the anchor and primary
+        // section behind the viewport. Read the live position before a
+        // same-flow re-layout to preserve the reader's current offset.
+        const preserveScrollPosition = this.#flowSwitchFrame == null
+            && this.scrolled && previousLayout?.flow === 'scrolled'
         if (preserveScrollPosition && !styleChangePosition) this.#flushVisibleState()
         // Re-anchoring snaps the anchor's top edge to the viewport top, which
         // discards however far into a line the reader had scrolled — a settings
@@ -2993,16 +2999,9 @@ export class Paginator extends HTMLElement {
         }
         this.#syncScrolledViewportFloor()
         if (this.pageSurfaceBackgrounds) this.#replaceBackground()
-        // Mode-specific reader styles are applied after the flow attribute,
-        // so restore the captured text after those styles have reflowed it.
-        if (!this.#positioningSection) {
-            const flowSwitch = previousLayout && previousLayout.flow !== layout.flow
-            if (flowSwitch) {
-                const anchor = this.#anchor
-                requestAnimationFrame(() => this.#scrollToAnchor(anchor, 'flow-switch'))
-            } else if (anchorOffset == null || !this.#restoreAnchorScrollOffset(anchorOffset)) {
-                this.#scrollToAnchor(this.#anchor)
-            }
+        if (!this.#positioningSection && this.#flowSwitchFrame == null
+            && (anchorOffset == null || !this.#restoreAnchorScrollOffset(anchorOffset))) {
+            this.#scrollToAnchor(this.#anchor)
         }
         this.#stabilizing = this.#positioningSection
         // Pure container resizes re-render without growing any view, so the
@@ -3962,9 +3961,11 @@ export class Paginator extends HTMLElement {
         return this.#scrollTo(offset, reason, smooth)
     }
     async scrollToAnchor(anchor, select, smooth) {
+        this.#cancelFlowSwitch()
         return this.#scrollToAnchor(anchor, select ? 'selection' : 'navigation', smooth)
     }
     async #scrollToAnchor(anchor, reason = 'anchor', smooth = false) {
+        if (this.#flowSwitchFrame != null) return
         // A backward chapter turn normally targets the end of the previous
         // section. In scroll mode the end of a one-screen cover is past the image.
         if (this.#primaryView?.fullscreenCover) anchor = 0
@@ -4181,6 +4182,7 @@ export class Paginator extends HTMLElement {
         }
     }
     #afterScroll(reason) {
+        if (this.#flowSwitchFrame != null) return
         if (this.nativePageSurfaces && reason === 'container-scroll') {
             const offset = this.#renderedStart
             if (this.#touchScrolled || this.#isAnimating || !this.size
@@ -4934,6 +4936,7 @@ export class Paginator extends HTMLElement {
     }
     async #goTo({ index, anchor, select }) {
         if (this.#usesPageBuffer && !this.#canGoToIndex(index)) return
+        this.#cancelFlowSwitch()
         this.#cancelPageBufferLoad()
         this.#selectionDrag.stop(true)
         clearTimeout(this.#einkPreloadTimer)
@@ -5366,7 +5369,13 @@ export class Paginator extends HTMLElement {
     destroyLoupe() {
         this.#primaryView?.destroyLoupe()
     }
+    #cancelFlowSwitch() {
+        if (this.#flowSwitchFrame == null) return
+        cancelAnimationFrame(this.#flowSwitchFrame)
+        this.#flowSwitchFrame = null
+    }
     destroy() {
+        this.#cancelFlowSwitch()
         this.#cancelPageBufferLoad()
         clearTimeout(this.#einkPreloadTimer)
         this.#einkPreloadTimer = null

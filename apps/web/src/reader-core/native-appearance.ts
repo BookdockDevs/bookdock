@@ -4,7 +4,7 @@ import type { InstanceThemeLibraryRes } from '@bookdock/shared'
 import { READING_PROFILE_DEFAULTS, parseReadingConfig, pickReadingPresetSnapshot } from '@/features/reader/lib/reading-profiles'
 import { mergeBookSettings } from '@/features/reader/lib/view-settings'
 import { FONT_OPTIONS, isRetiredLatinFont } from '@/features/reader/types'
-import { resolveAppearance, resolveSlotTheme, themeApplication, toggleAppearanceHighlight, type GlobalAppearanceState } from '@/features/reading-theme/appearance'
+import { resolveAppearance, themeApplication, toggleAppearanceHighlight, type GlobalAppearanceState } from '@/features/reading-theme/appearance'
 import { INITIAL_THEME_LIBRARY, findThemeCombination, materializeTheme, mergeInstanceThemeLibrary, readThemeLibrary } from '@/features/reading-theme/theme-library'
 import { readingThemeSlot } from '@/lib/reading-theme'
 
@@ -62,10 +62,11 @@ export function resolveNativeReadingTheme(
     ? buildNativeAppearancePatch(library, appearance, book, resolved, slot, { kind: 'theme', id: pickTheme }, forBook)
     : undefined
   const otherSlot = slot === 'light' ? 'dark' : 'light'
-  const otherThemeId = resolveSlotTheme(library, appearance, book?.theme, otherSlot).id
-  const distinctDarkThemeId = otherThemeId === resolved.candidateThemeId
-    ? null
-    : slot === 'dark' ? resolved.candidateThemeId : otherThemeId
+  const otherResolved = resolveAppearance(library, appearance, book?.theme, otherSlot)
+  const currentThemeId = resolved.selectedThemeId ?? resolved.candidateThemeId
+  const otherThemeId = otherResolved.selectedThemeId ?? otherResolved.candidateThemeId
+  const lightThemeId = slot === 'light' ? currentThemeId : otherThemeId
+  const darkThemeId = slot === 'dark' ? currentThemeId : otherThemeId
   return {
     layout,
     theme,
@@ -76,7 +77,8 @@ export function resolveNativeReadingTheme(
     presets,
     effectivePresetId,
     selectedThemeId: resolved.selectedThemeId,
-    distinctDarkThemeId,
+    lightThemeId,
+    darkThemeId,
     effectivePaletteId: resolved.effectivePaletteId,
     effectiveCssId: resolved.cssId,
     cssMode,

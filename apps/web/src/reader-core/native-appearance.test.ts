@@ -23,20 +23,27 @@ const readingConfig = JSON.stringify({
 })
 
 describe('native appearance', () => {
-  it('exposes the displayed match and the distinct configured dark theme separately', () => {
+  it('exposes the displayed theme match and both slot theme ids', () => {
     const source = {
       deviceConfig: JSON.stringify({ global: { lightReadingThemeId: 'cream', lightPaletteId: 'sepia', darkReadingThemeId: 'night' } }),
       bookSettings: JSON.stringify({ theme: { selections: { dark: { themeId: 'paper', paletteId: null } } } }),
     }
 
     expect(resolveNativeReadingTheme(source, false)).toMatchObject({
-      selectedThemeId: 'sepia', effectivePaletteId: 'sepia', distinctDarkThemeId: 'paper',
+      selectedThemeId: 'sepia', effectivePaletteId: 'sepia', lightThemeId: 'sepia', darkThemeId: 'paper',
     })
-    expect(resolveNativeReadingTheme(source, true).distinctDarkThemeId).toBe('paper')
-    expect(resolveNativeReadingTheme({
+    expect(resolveNativeReadingTheme(source, true)).toMatchObject({
+      selectedThemeId: 'paper', effectivePaletteId: 'paper', lightThemeId: 'sepia', darkThemeId: 'paper',
+    })
+
+    const customSource = {
       ...source,
-      bookSettings: JSON.stringify({ theme: { selections: { dark: { themeId: 'cream', paletteId: null } } } }),
-    }, false).distinctDarkThemeId).toBeNull()
+      instanceThemes: instance,
+      deviceConfig: JSON.stringify({ global: { lightReadingThemeId: 'cream', lightPaletteId: 'sepia', highlightAdds: ['match'] } }),
+    }
+    expect(resolveNativeReadingTheme(customSource, false)).toMatchObject({
+      selectedThemeId: null, effectivePaletteId: 'sepia', lightThemeId: 'cream', darkThemeId: 'paper',
+    })
   })
 
   it('skips hidden font choices in reading order without replacing the saved choice', () => {
