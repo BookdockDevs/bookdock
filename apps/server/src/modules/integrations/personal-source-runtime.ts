@@ -210,7 +210,7 @@ export async function runPersonalSource(source: string, operation: 'search' | 'g
         while (state.type === 'pending') {
           if (Date.now() > wallDeadline) throw new AppError('VALIDATION_ERROR', 'Metadata source did not complete in time')
           if (inFlightFetches === 0) throw new AppError('VALIDATION_ERROR', 'Metadata source did not complete')
-          await new Promise((resolve) => setImmediate(resolve))
+          await new Promise((resolve) => setTimeout(resolve, 0))
           drainJobs()
           state = context.getPromiseState(result.value)
         }
@@ -224,6 +224,7 @@ export async function runPersonalSource(source: string, operation: 'search' | 'g
         }
         try {
           const value: unknown = context.dump(state.value)
+          if (operation === 'getDetail' && value === null) return null
           const parsed = operation === 'search'
             ? personalMetadataCandidateSchema.array().max(100).safeParse(value)
             : personalMetadataFieldsSchema.safeParse(value)

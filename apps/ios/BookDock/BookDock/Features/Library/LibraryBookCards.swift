@@ -333,7 +333,7 @@ struct BookContextMenuContent: View {
                     Button {
                         model.downloadBook(serverBook)
                     } label: {
-                        Label(bookDockText("下载供离线阅读"), systemImage: "arrow.down.circle")
+                        Label(bookDockText("离线缓存"), systemImage: "arrow.down.circle")
                     }
                 }
             }

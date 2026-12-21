@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+import type { MetadataCandidate } from './metadata-lookup'
+
 const packagePath = z.string().min(1).max(512).refine((value) => {
   return !value.startsWith('/') && !value.includes('\\') && !value.includes(':') && !value.includes('\0') && value.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
 }, 'Expected a relative package path')
@@ -96,4 +98,62 @@ export interface PersonalMetadataSourceView {
   /** All required variables have values; absent when the source declares none. */
   variablesReady?: boolean
   createdAt: number
+}
+
+function boundedText(value: string | undefined, max: number): string | undefined {
+  const text = value?.trim()
+  return text ? text.slice(0, max) : undefined
+}
+
+function normalizeTags(value: string[] | undefined): string[] | undefined {
+  const tags = (value ?? [])
+    .map((tag) => tag.trim().slice(0, 100))
+    .filter((tag, index, all) => tag !== '' && all.indexOf(tag) === index)
+    .slice(0, 50)
+  return tags.length > 0 ? tags : undefined
+}
+
+// Sources frequently return protocol-relative ("//cdn/x.jpg") or http cover
+// URLs. The browser would resolve a protocol-relative URL against the Bookdock
+// origin and the cover proxy rejects it, so personal covers are normalized
+// rather than dropped; anything that is still not a public https URL is.
+function normalizeCoverUrl(value: string | undefined): string | undefined {
+  const text = value?.trim()
+  if (!text) return undefined
+  const upgraded = text.startsWith('//') ? `https:${text}` : text.replace(/^http:\/\//i, 'https://')
+  try {
+    const url = new URL(upgraded)
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return undefined
+  } catch { return undefined }
+  return upgraded
+}
+
+// Search and detail use the same field bounds on the server and the device.
+export function personalSourceSearchResult(provider: MetadataCandidate['provider'], fallbackSourceUrl: string | null, candidate: PersonalMetadataCandidate): MetadataCandidate {
+  return {
+    ...personalSourceDetailResult(candidate),
+    id: candidate.id.slice(0, 256),
+    provider,
+    title: candidate.title.slice(0, 500),
+    authors: (candidate.authors ?? []).map((author) => author.trim()).filter(Boolean).slice(0, 10),
+    sourceUrl: boundedText(candidate.sourceUrl, 2048) ?? fallbackSourceUrl ?? '',
+  }
+}
+
+export function personalSourceDetailResult(fields: PersonalMetadataFields): PersonalMetadataFields {
+  return {
+    title: boundedText(fields.title, 500),
+    authors: (fields.authors ?? []).map((author) => author.trim()).filter(Boolean).slice(0, 10),
+    description: boundedText(fields.description, 20_000),
+    publisher: boundedText(fields.publisher, 200),
+    published: boundedText(fields.published, 50),
+    isbn: boundedText(fields.isbn, 20),
+    language: boundedText(fields.language, 20),
+    coverUrl: normalizeCoverUrl(fields.coverUrl),
+    sourceUrl: boundedText(fields.sourceUrl, 2048),
+    series: boundedText(fields.series, 200),
+    seriesIndex: boundedText(fields.seriesIndex, 50),
+    category: boundedText(fields.category, 200),
+    tags: normalizeTags(fields.tags),
+  }
 }

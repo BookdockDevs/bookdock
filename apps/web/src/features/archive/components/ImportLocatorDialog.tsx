@@ -11,7 +11,7 @@ import type {
   ReadingImportMountResult,
 } from '@bookdock/shared'
 
-import { apiGet, apiPost } from '@/api/client'
+import { ApiError, apiGet, apiPost } from '@/api/client'
 import { READING_RECORDS_KEY } from '@/api/hooks/reading-records'
 import { Button } from '@/components/ui/Button'
 import Modal from '@/components/ui/Modal'
@@ -107,7 +107,6 @@ export default function ImportLocatorDialog({
     ),
     enabled: target !== null,
     retry: false,
-    staleTime: Infinity,
   })
 
   const report = reportQuery.data?.data
@@ -126,13 +125,13 @@ export default function ImportLocatorDialog({
   }, [report, activeFilter])
 
   async function runMount() {
-    if (!target) return
+    if (!target || !report || reportQuery.isFetching || reportQuery.isError) return
     setMounting(true)
     setMountError(null)
     try {
       const data = (await apiPost<{ data: ReadingImportMountResult }>(
         `/reading-imports/archives/${encodeURIComponent(archiveId)}/mount`,
-        { targetBookVersionId: target.id },
+        { targetBookVersionId: target.id, previewVersion: report.previewVersion },
       )).data
       await invalidateMountedQueries(queryClient, data.targetBookVersionId)
       useToastStore.getState().addToast(
@@ -145,7 +144,12 @@ export default function ImportLocatorDialog({
       if (onMounted) onMounted()
       else onClose()
     } catch (err) {
-      setMountError(getUserErrorMessage(err, _, 'readingImport.mountFailed'))
+      if (err instanceof ApiError && err.code === 'UPDATE_IN_PROGRESS') {
+        setMountError(_('readingImport.locatorChanged'))
+        await reportQuery.refetch()
+      } else {
+        setMountError(getUserErrorMessage(err, _, 'readingImport.mountFailed'))
+      }
     } finally {
       setMounting(false)
     }
@@ -155,7 +159,7 @@ export default function ImportLocatorDialog({
   runMountRef.current = runMount
 
   const footer = useMemo(() => {
-    if (!target || !report) return undefined
+    if (!target || !report || reportQuery.isError) return undefined
     return (
       <div className="flex w-full items-center justify-between gap-2">
         <div className="min-w-0">
@@ -168,7 +172,7 @@ export default function ImportLocatorDialog({
         <Button
           size="sm"
           variant="primary"
-          disabled={mounting}
+          disabled={mounting || reportQuery.isFetching}
           onClick={() => void runMountRef.current()}
           className="cursor-pointer shrink-0"
         >
@@ -178,7 +182,7 @@ export default function ImportLocatorDialog({
         </Button>
       </div>
     )
-  }, [target, report, mounting, mountError, _])
+  }, [target, report, reportQuery.isError, reportQuery.isFetching, mounting, mountError, _])
 
   const modalTitle = target
     ? `关联到《${target.title}》`

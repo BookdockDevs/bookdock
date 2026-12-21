@@ -379,7 +379,7 @@ struct ArchiveMarkItem: Identifiable, Hashable {
     /// Fallback for locally archived marks that only carry chapter metadata or
     /// whose CFI is absent: resolve the reader section href from the local TOC.
     func chapterAnchor(in chapters: [ArchiveChapter]) -> String? {
-        guard locationAvailable != false, !chapters.isEmpty else { return nil }
+        guard !chapters.isEmpty else { return nil }
         let rawHref = chapterHref?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !rawHref.isEmpty {
             let base = rawHref.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? rawHref
@@ -1640,8 +1640,8 @@ final class AppModel {
     }
 
     @discardableResult
-    func mountDeviceHistory(entryID: String, targetBookID: UUID) async throws -> LocalArchiveMountResult {
-        let result = try await LocalArchiveMount.mount(entryID: entryID, targetBookID: targetBookID)
+    func mountDeviceHistory(_ preview: LocalArchiveMount.Preview) throws -> LocalArchiveMountResult {
+        let result = try LocalArchiveMount.mount(preview)
         archiveBookDetailCache.invalidateAll(discard: true)
         try refreshReadingSummary()
         return result
@@ -1685,11 +1685,13 @@ final class AppModel {
             guard let deviceID = entry.deviceBookID else { return [] }
             let key = archiveChaptersCacheKey(for: entry)
             return try await archiveChaptersCache.read(for: key, force: force) {
-                guard let book = try? DeviceLibrary.book(deviceID),
-                      book.deletedAt == nil, book.catalogRemoved != true,
-                      let chapters = try? LocalPublicationReader.archiveChapters(for: book) else {
-                    return []
-                }
+                let chapters = await Task.detached(priority: .userInitiated) {
+                    guard let book = try? DeviceLibrary.book(deviceID),
+                          book.deletedAt == nil, book.catalogRemoved != true else {
+                        return [ArchiveChapter]()
+                    }
+                    return (try? LocalPublicationReader.archiveChapters(for: book)) ?? []
+                }.value
                 guard !Task.isCancelled else { throw CancellationError() }
                 return chapters
             }
@@ -2430,6 +2432,7 @@ final class AppModel {
             if let account = server.account {
                 try? ReaderAI.shared.clearPersonalConnections(for: account)
                 DeviceTTSStore.shared.clearPersonalServices(for: account)
+                MetadataSecrets.clear(scope: MetadataSecrets.accountScope(account))
             }
             try ServerSession.clear()
             self.resetAccountState()
@@ -2763,6 +2766,18 @@ final class AppModel {
         }
     }
 
+    func updateSharedLibraries(allShared: [ServerLibrary]?, joinedFallback: ServerLibrary) {
+        if let allShared {
+            sharedLibraries = allShared
+        }
+        if let index = sharedLibraries.firstIndex(where: { $0.id == joinedFallback.id }) {
+            if !sharedLibraries[index].isJoined { sharedLibraries[index] = joinedFallback }
+        } else {
+            sharedLibraries.append(joinedFallback)
+        }
+        cacheLibraries(for: server?.account)
+    }
+
     func switchLibrary(_ library: ServerLibrary?) {
         guard viewingRecentlyDeleted || activeLibrary?.id != library?.id else { return }
         filterTask?.cancel()
@@ -2940,7 +2955,7 @@ final class AppModel {
                 try await remoteStore.download(book, from: server)
                 try self.refreshDownloads()
                 try await self.refreshCachedServerBooks()
-                self.showToast(.success, bookDockText("已下载《\(book.title)》供离线阅读"))
+                self.showToast(.success, bookDockText("《\(book.title)》已离线缓存"))
             }
         }
     }
@@ -3252,6 +3267,7 @@ final class AppModel {
             if let previousAccount = previous.account {
                 try? ReaderAI.shared.clearPersonalConnections(for: previousAccount)
                 DeviceTTSStore.shared.clearPersonalServices(for: previousAccount)
+                MetadataSecrets.clear(scope: MetadataSecrets.accountScope(previousAccount))
             }
             resetAccountState()
         }

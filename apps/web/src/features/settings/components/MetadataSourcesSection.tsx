@@ -122,8 +122,8 @@ export default function MetadataSourcesSection() {
   const [testing, setTesting] = useState(false)
 
   const savedKey = (open ? configuration.data?.data?.keys?.[open] : '') ?? ''
+  const isKeyConfigured = open ? configuration.data?.data?.[open] === true : false
   const trimmedKey = key.trim()
-  const hasChanged = trimmedKey !== savedKey
 
   const [addOpen, setAddOpen] = useState(false)
   const [mode, setMode] = useState<SourceInstallMode>(readStoredSourceMode)
@@ -316,9 +316,7 @@ export default function MetadataSourcesSection() {
   }
 
   function handleOpen(providerId: 'googlebooks' | 'weread') {
-    const savedKey = configuration.data?.data?.keys?.[providerId] ?? ''
-    setKey(savedKey)
-
+    setKey('')
     setOpen(providerId)
   }
 
@@ -350,12 +348,12 @@ export default function MetadataSourcesSection() {
   }
 
   async function test() {
-    if (!key.trim()) return
+    if (!trimmedKey && !isKeyConfigured) return
     setTesting(true)
     try {
       await apiPost('/integrations/metadata-lookup/test', {
         provider: open,
-        key: key.trim(),
+        ...(trimmedKey ? { key: trimmedKey } : {}),
       })
       notify.success({
         key: 'metadataLookup.testSuccess',
@@ -557,8 +555,8 @@ export default function MetadataSourcesSection() {
                 {_('metadataLookup.cancel')}
               </Button>
               <Button
-                disabled={busy || testing || !hasChanged}
-                onClick={() => void save(trimmedKey || null)}
+                disabled={busy || testing || !trimmedKey}
+                onClick={() => void save(trimmedKey)}
               >
                 {_('metadataLookup.save')}
               </Button>
@@ -590,6 +588,7 @@ export default function MetadataSourcesSection() {
               <div className="relative mt-1.5">
                 <PasswordInput key={open} secret disabled={busy}
                   aria-label="API Key"
+                  placeholder={savedKey}
                   autoComplete="off"
                   value={key}
                   onChange={(event) => setKey(event.target.value)}
@@ -597,7 +596,7 @@ export default function MetadataSourcesSection() {
                   action={<button
                     type="button"
                     onClick={() => void test()}
-                    disabled={busy || testing || !key.trim()}
+                    disabled={busy || testing || (!trimmedKey && !isKeyConfigured)}
                     className="flex h-7 w-7 items-center justify-center rounded-lg text-stone-400 transition-colors hover:bg-stone-100 hover:text-stone-700 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-stone-800 dark:hover:text-stone-200"
                     title={testing ? _('metadataLookup.statusTesting') : _('metadataLookup.test')}
                     aria-label={_('metadataLookup.test')}
@@ -609,6 +608,11 @@ export default function MetadataSourcesSection() {
                   </button>}
                 />
               </div>
+              {isKeyConfigured && (
+                <Button variant="secondary" disabled={busy || testing} className="mt-2" onClick={() => void save(null)}>
+                  {_('metadataLookup.clearKey')}
+                </Button>
+              )}
             </div>
           </div>
         </Modal>

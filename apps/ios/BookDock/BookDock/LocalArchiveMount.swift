@@ -7,6 +7,7 @@ nonisolated enum LocalArchiveMountError: LocalizedError {
     case targetChanged
     case locatorUnavailable
     case archiveChanged
+    case positionsChanged
 
     var errorDescription: String? {
         switch self {
@@ -14,7 +15,7 @@ nonisolated enum LocalArchiveMountError: LocalizedError {
         case .targetUnavailable: return bookDockText("所选书籍不可用或已移除。")
         case .targetChanged: return bookDockText("目标书籍内容已变化，请重新定位后再试。")
         case .locatorUnavailable: return bookDockText("本地定位服务当前不可用。")
-        case .archiveChanged: return bookDockText("档案已变化，请重新尝试。")
+        case .archiveChanged, .positionsChanged: return bookDockText("关联预览已变化，请重新匹配。")
         }
     }
 }
@@ -46,19 +47,14 @@ nonisolated struct LocalArchiveMountResult: Sendable {
 }
 
 enum LocalArchiveMount {
-    static func report(entryID: String, targetBookID: UUID) async throws -> LocalArchiveLocatorResult {
-        try await Task.detached(priority: .userInitiated) {
-            try reportSync(entryID: entryID, targetBookID: targetBookID)
-        }.value
+    struct Preview {
+        let entry: DeviceHistoryImport.Entry
+        let targetBookID: UUID
+        let occupied: Set<String>
+        let report: LocalArchiveLocatorResult
     }
 
-    static func mount(entryID: String, targetBookID: UUID) async throws -> LocalArchiveMountResult {
-        try await Task.detached(priority: .userInitiated) {
-            try mountSync(entryID: entryID, targetBookID: targetBookID)
-        }.value
-    }
-
-    private static func reportSync(entryID: String, targetBookID: UUID) throws -> LocalArchiveLocatorResult {
+    static func report(entryID: String, targetBookID: UUID) async throws -> Preview {
         guard let entry = try DeviceHistoryImport.entries().first(where: { $0.id == entryID }) else {
             throw LocalArchiveMountError.archiveNotFound
         }
@@ -67,23 +63,22 @@ enum LocalArchiveMount {
               ["epub", "txt"].contains(target.format) else {
             throw LocalArchiveMountError.targetUnavailable
         }
-        return try computeReport(entry: entry, target: target)
+        let records = try DeviceReadingRecords(content: target.content).load()
+        let occupied = occupiedRanges(records, excluding: Set(entry.marks.map(\.id)))
+        let report = try await computeReport(entry: entry, target: target, occupied: occupied.sorted())
+        try Task.checkCancellation()
+        return Preview(entry: entry, targetBookID: targetBookID, occupied: occupied, report: report)
     }
 
-    private static func mountSync(entryID: String, targetBookID: UUID) throws -> LocalArchiveMountResult {
-        guard let entry = try DeviceHistoryImport.entries().first(where: { $0.id == entryID }) else {
-            throw LocalArchiveMountError.archiveNotFound
-        }
-        guard let target = try? DeviceLibrary.book(targetBookID),
-              target.deletedAt == nil, target.catalogRemoved != true,
-              ["epub", "txt"].contains(target.format) else {
-            throw LocalArchiveMountError.targetUnavailable
-        }
-        let report = try computeReport(entry: entry, target: target)
-        guard let freshEntry = try DeviceHistoryImport.entries().first(where: { $0.id == entryID }) else {
+    static func mount(_ preview: Preview) throws -> LocalArchiveMountResult {
+        try Task.checkCancellation()
+        let entryID = preview.entry.id
+        let report = preview.report
+        guard let freshEntry = try DeviceHistoryImport.entries().first(where: { $0.id == entryID }),
+              freshEntry == preview.entry else {
             throw LocalArchiveMountError.archiveChanged
         }
-        guard let freshTarget = try? DeviceLibrary.book(targetBookID),
+        guard let freshTarget = try? DeviceLibrary.book(preview.targetBookID),
               freshTarget.deletedAt == nil, freshTarget.catalogRemoved != true,
               freshTarget.content.revisionID == report.targetRevisionId else {
             throw LocalArchiveMountError.targetChanged
@@ -91,6 +86,7 @@ enum LocalArchiveMount {
         let records = try DeviceReadingRecords(content: freshTarget.content).load()
         let batchIDs = Set(freshEntry.marks.map(\.id))
         let occupied = occupiedRanges(records, excluding: batchIDs)
+        guard occupied == preview.occupied else { throw LocalArchiveMountError.positionsChanged }
         let itemsByID = Dictionary(uniqueKeysWithValues: report.items.map { ($0.recordId, $0) })
         let now = Int(Date().timeIntervalSince1970 * 1000)
         var used = Set<String>()
@@ -144,7 +140,7 @@ enum LocalArchiveMount {
         )
     }
 
-    private static func computeReport(entry: DeviceHistoryImport.Entry, target: DeviceBook) throws -> LocalArchiveLocatorResult {
+    private static func computeReport(entry: DeviceHistoryImport.Entry, target: DeviceBook, occupied: [String]) async throws -> LocalArchiveLocatorResult {
         let notes = locatorNotes(entry)
         guard !notes.isEmpty else {
             return LocalArchiveLocatorResult(
@@ -154,10 +150,31 @@ enum LocalArchiveMount {
                 items: []
             )
         }
-        let records = try DeviceReadingRecords(content: target.content).load()
-        let batchIDs = Set(entry.marks.map(\.id))
-        let occupied = occupiedRanges(records, excluding: batchIDs)
+        let notesData = try JSONSerialization.data(withJSONObject: notes)
+        let targetID = target.id
+        let revisionID = target.content.revisionID
+        let worker = Task.detached(priority: .userInitiated) {
+            try computeReportOffMain(target: target, notesData: notesData, occupied: occupied)
+        }
+        let result = try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: { worker.cancel() }
+        try Task.checkCancellation()
+        guard result.targetBookVersionId == targetID.uuidString else {
+            throw LocalArchiveMountError.locatorUnavailable
+        }
+        guard let fresh = try? DeviceLibrary.book(targetID),
+              fresh.deletedAt == nil, fresh.catalogRemoved != true,
+              fresh.content.revisionID == revisionID else {
+            throw LocalArchiveMountError.targetChanged
+        }
+        return result
+    }
+
+    nonisolated private static func computeReportOffMain(target: DeviceBook, notesData: Data, occupied: [String]) throws -> LocalArchiveLocatorResult {
+        try Task.checkCancellation()
         let chapters = try LocalPublicationReader.chapters(for: target, includeMarkup: true)
+        try Task.checkCancellation()
         let entries: [[String: Any]] = chapters.map { chapter in
             [
                 "spineIndex": chapter.index,
@@ -165,25 +182,17 @@ enum LocalArchiveMount {
                 "markup": chapter.markup ?? ""
             ]
         }
+        let notes = (try JSONSerialization.jsonObject(with: notesData)) as? [[String: Any]] ?? []
         let input: [String: Any] = [
             "targetBookVersionId": target.id.uuidString,
             "targetRevisionId": target.content.revisionID,
             "entries": entries,
             "notes": notes,
-            "occupied": Array(occupied).sorted()
+            "occupied": occupied
         ]
         let data = try JSONSerialization.data(withJSONObject: input)
         let inputJSON = String(decoding: data, as: UTF8.self)
-        let result = try runLocate(inputJSON: inputJSON)
-        guard result.targetBookVersionId == target.id.uuidString else {
-            throw LocalArchiveMountError.locatorUnavailable
-        }
-        guard let fresh = try? DeviceLibrary.book(target.id),
-              fresh.deletedAt == nil, fresh.catalogRemoved != true,
-              fresh.content.revisionID == target.content.revisionID else {
-            throw LocalArchiveMountError.targetChanged
-        }
-        return result
+        return try runLocate(inputJSON: inputJSON)
     }
 
     private static func locatorNotes(_ entry: DeviceHistoryImport.Entry) -> [[String: Any]] {
@@ -226,7 +235,7 @@ enum LocalArchiveMount {
         return occupied
     }
 
-    private static func runLocate(inputJSON: String) throws -> LocalArchiveLocatorResult {
+    nonisolated private static func runLocate(inputJSON: String) throws -> LocalArchiveLocatorResult {
         guard let url = Bundle.main.url(forResource: "native-reading-import", withExtension: "js"),
               let script = try? String(contentsOf: url, encoding: .utf8),
               let context = JSContext() else {
@@ -256,7 +265,7 @@ enum LocalArchiveMount {
         }
     }
 
-    private static func failedLocator(_ underlying: Any?) -> LocalArchiveMountError {
+    nonisolated private static func failedLocator(_ underlying: Any?) -> LocalArchiveMountError {
         #if DEBUG
         if let underlying { print("[LocalArchiveMount] locator error: \(underlying)") }
         #endif

@@ -162,6 +162,7 @@ export interface ReadingImportLocatorReport {
   archiveId: string
   targetBookVersionId: string
   targetRevisionId: string
+  previewVersion?: string
   chapters: number
   total: number
   located: number
@@ -303,6 +304,7 @@ export const readingImportApplyReqSchema = z.object({
 /** Locator-report and mount requests: the archive is the URL parameter. */
 export const importTargetBookReqSchema = z.object({
   targetBookVersionId: z.string().min(1).max(128),
+  previewVersion: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 })
 
 export interface ArchiveDeleteRes {

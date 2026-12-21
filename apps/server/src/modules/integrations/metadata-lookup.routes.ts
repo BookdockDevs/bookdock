@@ -1,10 +1,10 @@
 import { Hono } from 'hono'
-import { metadataConfigUpdateSchema, metadataConnectionTestSchema, metadataCoverSchema, metadataDetailSchema, metadataSearchSchema, parsePersonalProvider } from '@bookdock/shared'
-import type { MetadataProvider, MetadataProviderId } from '@bookdock/shared'
+import { metadataConfigUpdateSchema, metadataConnectionTestSchema, metadataCoverSchema, metadataDetailSchema, metadataProviderIdSchema, metadataSearchSchema, parsePersonalProvider } from '@bookdock/shared'
+import type { MetadataDeviceGrant, MetadataProvider, MetadataProviderId } from '@bookdock/shared'
 
 import { AppError } from '../../middleware/error'
-import { fetchMetadataCover, getDoubanMetadata, getQidianMetadata, metadataConfiguration, searchMetadata, updateMetadataSecret } from './metadata-lookup.service'
-import { getPersonalSourceDetail, searchPersonalSource } from './personal-source.service'
+import { fetchMetadataCover, getDoubanMetadata, getMetadataDeviceVariables, getQidianMetadata, metadataConfiguration, searchMetadata, updateMetadataSecret } from './metadata-lookup.service'
+import { getPersonalSourceDetail, getPersonalSourceDevicePackage, searchPersonalSource } from './personal-source.service'
 import { getWeReadKey, getWeReadMetadata, searchWeRead } from './weread.service'
 
 const routes = new Hono()
@@ -23,9 +23,26 @@ routes.use('*', async (c, next) => {
   await next()
 })
 
-routes.get('/config', (c) => c.json({ data: metadataConfiguration(c.get('user')!.id) }))
+routes.get('/config', (c) => {
+  c.header('Cache-Control', 'no-store')
+  return c.json({ data: metadataConfiguration(c.get('user')!.id) })
+})
+
+routes.get('/device-grant/:provider', async (c) => {
+  c.header('Cache-Control', 'no-store')
+  const provider = metadataProviderIdSchema.safeParse(c.req.param('provider'))
+  if (!provider.success) throw new AppError('VALIDATION_ERROR', 'Invalid metadata source')
+  const userId = c.get('user')!.id
+  const sourceId = parsePersonalProvider(provider.data)
+  const expiresAt = Date.now() + 60 * 60_000
+  const data: MetadataDeviceGrant = sourceId
+    ? { expiresAt, ...await getPersonalSourceDevicePackage(userId, sourceId) }
+    : { expiresAt, variables: getMetadataDeviceVariables(userId, provider.data as MetadataProvider) }
+  return c.json({ data })
+})
 
 routes.put('/config', async (c) => {
+  c.header('Cache-Control', 'no-store')
   const parsed = metadataConfigUpdateSchema.safeParse(await c.req.json().catch(() => null))
   if (!parsed.success) throw new AppError('VALIDATION_ERROR', 'Invalid metadata configuration')
   return c.json({ data: updateMetadataSecret(parsed.data.provider, parsed.data.key, c.get('user')!.id) })

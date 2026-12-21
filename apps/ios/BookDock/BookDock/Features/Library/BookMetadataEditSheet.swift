@@ -26,6 +26,7 @@ struct MetadataLookupProviderOption: Identifiable, Hashable {
     let isPersonal: Bool
     let hasIcon: Bool
     let hasDetail: Bool
+    var isDevicePersonal = false
 }
 
 @MainActor
@@ -35,19 +36,26 @@ private func resolveMetadataLookupProviders(
     config: MetadataLookupConfiguration?,
     sources: [PersonalMetadataSource]
 ) -> [MetadataLookupProviderOption] {
-    if !usingServer || server == nil {
-        return builtInMetadataProviderOptions(
-            config: config ?? DeviceMetadataCredentials.configuration(),
-            sources: []
-        )
+    let local = DeviceMetadataCredentials.configuration()
+    let resolved = MetadataLookupConfiguration(
+        googlebooks: local.googlebooks || (usingServer && config?.googlebooks == true),
+        weread: local.weread || (usingServer && config?.weread == true),
+        keys: nil
+    )
+    let deviceSources = DevicePersonalMetadataPackage.list().filter {
+        MetadataSourceOwner.usesDeviceSource($0.id, account: server?.account, accountSources: sources)
     }
-    return builtInMetadataProviderOptions(config: config, sources: sources)
+    let deviceIDs = Set(deviceSources.map(\.id))
+    return builtInMetadataProviderOptions(
+        config: resolved, sources: deviceSources + sources.filter { !deviceIDs.contains($0.id) }, deviceIDs: deviceIDs
+    )
 }
 
 @MainActor
 private func builtInMetadataProviderOptions(
     config: MetadataLookupConfiguration?,
-    sources: [PersonalMetadataSource]
+    sources: [PersonalMetadataSource],
+    deviceIDs: Set<String> = []
 ) -> [MetadataLookupProviderOption] {
     var list: [MetadataLookupProviderOption] = [
         MetadataLookupProviderOption(id: "douban", label: bookDockText("豆瓣"), isPersonal: false, hasIcon: false, hasDetail: true),
@@ -63,7 +71,8 @@ private func builtInMetadataProviderOptions(
     }
     for source in sources {
         let pid = "personal:\(source.sourceId)"
-        list.append(MetadataLookupProviderOption(id: pid, label: source.name, isPersonal: true, hasIcon: source.hasIcon, hasDetail: source.hasDetail))
+        list.append(MetadataLookupProviderOption(id: pid, label: source.name, isPersonal: true, hasIcon: source.hasIcon,
+                                                 hasDetail: source.hasDetail, isDevicePersonal: deviceIDs.contains(source.id)))
     }
     return list
 }
@@ -377,6 +386,7 @@ struct BookMetadataEditSheet: View {
                     }
                 }
             }
+
         } label: {
             label()
         }
@@ -390,7 +400,10 @@ struct BookMetadataEditSheet: View {
     ) -> UIImage? {
         let source: UIImage?
         if option.isPersonal {
-            if let loaded = personalIcons[option.id] {
+            if option.isDevicePersonal {
+                let id = String(option.id.dropFirst("personal:".count))
+                source = (try? DevicePersonalMetadataPackage.load(id))?.icon.flatMap(UIImage.init(data:))
+            } else if let loaded = personalIcons[option.id] {
                 source = loaded
             } else if option.id.hasPrefix("personal:"),
                       let data = server?.cachedMetadataSourceIconValue(String(option.id.dropFirst("personal:".count))) {
@@ -1074,8 +1087,9 @@ private final class LookupCoverMemoryCache {
         }
     }
 
-    static func key(provider: String, url: URL) -> String {
-        "\(provider)|\(url.absoluteString)"
+    static func key(provider: String, url: URL, account: ServerAccount?, direct: Bool) -> String {
+        let scope = account.map(MetadataSecrets.accountScope) ?? "device"
+        return ReadingContent.hash([scope, provider, url.absoluteString, direct ? "direct" : "gateway"])
     }
 }
 
@@ -1133,7 +1147,13 @@ struct BookMetadataLookupSheet: View {
         let tags: [String]?
         let deviceCandidate: DeviceMetadataLookup.Candidate?
 
-        init(server candidate: MetadataSearchCandidate) {
+        let personalGrant: MetadataDeviceGrant?
+        let account: ServerAccount?
+
+        init(server candidate: MetadataSearchCandidate, personalGrant: MetadataDeviceGrant? = nil, account: ServerAccount? = nil,
+             subjects: [String]? = nil, deviceCandidate: DeviceMetadataLookup.Candidate? = nil) {
+            self.personalGrant = personalGrant
+            self.account = account
             self.id = "\(candidate.provider):\(candidate.id)"
             self.rawId = candidate.id
             self.provider = candidate.provider
@@ -1145,16 +1165,20 @@ struct BookMetadataLookupSheet: View {
             self.isbn = candidate.isbn
             self.language = candidate.language
             self.coverURL = candidate.coverUrl.flatMap(URL.init(string:))
-            self.sourceURL = URL(string: candidate.sourceUrl)
+            self.sourceURL = URL(string: candidate.sourceUrl).flatMap {
+                ["http", "https"].contains($0.scheme?.lowercased() ?? "") && $0.host != nil ? $0 : nil
+            }
             self.series = candidate.series
             self.seriesIndex = candidate.seriesIndex
-            self.subjects = nil
+            self.subjects = subjects
             self.category = candidate.category
             self.tags = candidate.tags
-            self.deviceCandidate = nil
+            self.deviceCandidate = deviceCandidate
         }
 
-        init(device candidate: DeviceMetadataLookup.Candidate) {
+        init(device candidate: DeviceMetadataLookup.Candidate, account: ServerAccount? = nil) {
+            self.personalGrant = nil
+            self.account = account
             self.id = "\(candidate.provider.rawValue):\(candidate.id)"
             self.rawId = candidate.id
             self.provider = candidate.provider.rawValue
@@ -1197,7 +1221,7 @@ struct BookMetadataLookupSheet: View {
 
         /// Merge non-empty detail fields onto the search result so partial detail responses
         /// (especially from personal sources) never erase fields already returned by search.
-        func merging(detail: MetadataSearchCandidate) -> UnifiedCandidate {
+        func merging(detail: MetadataSearchCandidate, deviceDetail: DeviceMetadataLookup.Candidate? = nil) -> UnifiedCandidate {
             func pick(_ primary: String?, _ fallback: String?) -> String? {
                 if let text = primary?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty { return primary }
                 return fallback
@@ -1226,8 +1250,27 @@ struct BookMetadataLookupSheet: View {
                 category: pick(detail.category, category),
                 tags: (detail.tags?.isEmpty == false) ? detail.tags : tags
             )
-            return UnifiedCandidate(server: merged)
+            var coverCandidate = deviceDetail ?? deviceCandidate
+            coverCandidate?.coverURL = merged.coverUrl.flatMap(URL.init(string:))
+            let detailSubjects = deviceDetail?.metadata.subjects
+            let mergedSubjects = detailSubjects?.isEmpty == false ? detailSubjects : subjects
+            return UnifiedCandidate(server: merged, personalGrant: personalGrant, account: account,
+                                    subjects: mergedSubjects, deviceCandidate: coverCandidate)
         }
+    }
+
+    fileprivate enum Execution: String {
+        case direct, gateway
+
+        var label: String {
+            bookDockText(self == .direct ? "手机直连" : "通过服务器查询")
+        }
+    }
+
+    private struct SearchSnapshot {
+        let results: [UnifiedCandidate]
+        let execution: Execution
+        let date = Date()
     }
 
     @Bindable var model: AppModel
@@ -1244,8 +1287,8 @@ struct BookMetadataLookupSheet: View {
     @State private var providers: [MetadataLookupProviderOption] = []
     @State private var personalIcons: [String: UIImage] = [:]
     @State private var results: [UnifiedCandidate] = []
-    @State private var deviceSearchCache: [String: [UnifiedCandidate]] = [:]
-    @State private var deviceDetailCache: [String: UnifiedCandidate] = [:]
+    @State private var searchSnapshots: [String: SearchSnapshot] = [:]
+    @State private var execution: Execution?
     @State private var hasLoadedInitial = false
     @State private var searched = false
     @State private var searching = false
@@ -1342,6 +1385,20 @@ struct BookMetadataLookupSheet: View {
                     detailTask?.cancel()
                 }
             }
+            .onChange(of: model.server?.account) { _, _ in
+                searchTask?.cancel()
+                detailTask?.cancel()
+                results = []
+                searchSnapshots = [:]
+                execution = nil
+                selectedDetail = nil
+                personalIcons = [:]
+                loadingDetailID = nil
+                searching = false
+                searched = false
+                searchError = nil
+                Task { await loadProviders() }
+            }
             .navigationDestination(item: $selectedDetail) { candidate in
                 MetadataLookupDetailView(
                     model: model,
@@ -1364,6 +1421,14 @@ struct BookMetadataLookupSheet: View {
             inlineSearchBar
             providerStrip
             weReadScopePicker
+            if let execution {
+                Text(execution.label)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.bottom, 6)
+            }
             Divider()
             resultsContent
         }
@@ -1530,7 +1595,9 @@ struct BookMetadataLookupSheet: View {
                         LookupCandidateThumbnail(
                             url: item.coverURL,
                             provider: item.provider,
-                            server: usingServer ? model.server : nil,
+                            server: item.deviceCandidate == nil && item.personalGrant == nil ? model.server : nil,
+                            directPersonal: item.personalGrant != nil,
+                            account: item.account,
                             deviceCandidate: item.deviceCandidate
                         )
                         .frame(width: 46, height: 64)
@@ -1602,16 +1669,17 @@ struct BookMetadataLookupSheet: View {
             config: config,
             sources: sources
         )
-        if let server {
-            for source in sources where source.hasIcon {
-                let pid = "personal:\(source.sourceId)"
-                if let cached = server.cachedMetadataSourceIconValue(source.sourceId), let image = UIImage(data: cached) {
-                    personalIcons[pid] = image
-                }
+        for option in list where option.isPersonal && option.hasIcon {
+            let id = String(option.id.dropFirst("personal:".count))
+            if option.isDevicePersonal {
+                personalIcons[option.id] = (try? DevicePersonalMetadataPackage.load(id))?.icon.flatMap(UIImage.init(data:))
+            } else if let server, let account = server.account {
+                personalIcons[option.id] = server.cachedMetadataSourceIconValue(id).flatMap(UIImage.init(data:))
                 Task {
-                    if let data = try? await server.cachedMetadataSourceIcon(source.sourceId),
-                       let image = UIImage(data: data) {
-                        personalIcons[pid] = image
+                    if let data = try? await server.cachedMetadataSourceIcon(id),
+                       model.server === server, server.account == account,
+                       providers.contains(where: { $0.id == option.id && !$0.isDevicePersonal }) {
+                        personalIcons[option.id] = UIImage(data: data)
                     }
                 }
             }
@@ -1623,7 +1691,7 @@ struct BookMetadataLookupSheet: View {
     }
 
     private func loadProviders() async {
-        guard usingServer, let server = model.server else {
+        guard usingServer, let server = model.server, let account = server.account else {
             applyProviders(config: nil, sources: [], server: nil)
             return
         }
@@ -1640,6 +1708,7 @@ struct BookMetadataLookupSheet: View {
         async let fetchedConfig = try? server.cachedMetadataConfiguration()
         async let fetchedSources = try? server.cachedMetadataSources()
         let (config, sources) = await (fetchedConfig, fetchedSources)
+        guard !Task.isCancelled, model.server === server, server.account == account else { return }
         applyProviders(config: config, sources: sources ?? [], server: server)
     }
 
@@ -1654,58 +1723,86 @@ struct BookMetadataLookupSheet: View {
         searchError = nil
 
         let targetProvider = selectedProvider
+        let isDevicePersonal = providers.first(where: { $0.id == targetProvider })?.isDevicePersonal == true
         let targetScope = targetProvider == "weread" ? weReadScope : nil
-        let deviceCacheKey = "\(targetProvider)|\(targetScope ?? "")|\(trimmed)"
-        let useServer = usingServer
         let server = model.server
-
-        // Reuse session-cached search results on provider switch or re-open for instant, zero-flash UX.
-        if !force {
-            if useServer, let server,
-               let cached = server.cachedMetadataSearch(provider: targetProvider, query: trimmed, weReadScope: targetScope) {
-                results = cached.map(UnifiedCandidate.init(server:))
-                searched = true
-                searching = false
-                return
-            }
-            if !useServer, let cached = deviceSearchCache[deviceCacheKey] {
-                results = cached
-                searched = true
-                searching = false
-                return
-            }
+        let account = server?.account
+        let cacheKey = [targetProvider, targetScope ?? "", trimmed].joined(separator: "|")
+        searchGeneration += 1
+        let gen = searchGeneration
+        if !force, let cached = searchSnapshots[cacheKey], Date().timeIntervalSince(cached.date) < 30 {
+            results = cached.results
+            execution = cached.execution
+            searched = true
+            searching = false
+            return
         }
 
+        execution = nil
         results = []
         searched = false
         searching = true
 
-        searchGeneration += 1
-        let gen = searchGeneration
-
         searchTask = Task {
             do {
                 let mapped: [UnifiedCandidate]
-                if useServer, let server {
-                    let candidates = try await server.searchMetadata(
-                        provider: targetProvider,
-                        query: trimmed,
-                        weReadScope: targetScope
-                    )
-                    guard !Task.isCancelled, searchGeneration == gen else { return }
-                    server.storeMetadataSearch(candidates, provider: targetProvider, query: trimmed, weReadScope: targetScope)
-                    mapped = candidates.map(UnifiedCandidate.init(server:))
+                let selectedExecution: Execution
+                if let provider = DeviceMetadataLookup.Provider(rawValue: targetProvider) {
+                    let requiresKey = provider == .weread || provider == .googlebooks
+                    let local = MetadataSourceOwner.usesDeviceKey(provider, account: account)
+                    let grant = if requiresKey && !local, let server, account != nil {
+                        try await MetadataSecrets.grant(provider: targetProvider, server: server)
+                    } else { nil as MetadataDeviceGrant? }
+                    guard model.server?.account == account else { throw CancellationError() }
+                    if !requiresKey || local || grant != nil {
+                        selectedExecution = .direct
+                        execution = selectedExecution
+                        let found = try await DeviceMetadataLookup.shared.search(
+                            trimmed, in: provider, weReadScope: targetScope, grant: grant
+                        )
+                        mapped = found.map { UnifiedCandidate(device: $0, account: grant == nil ? nil : account) }
+                    } else if let server, account != nil {
+                        selectedExecution = .gateway
+                        execution = selectedExecution
+                        let found = try await server.searchMetadata(provider: targetProvider, query: trimmed, weReadScope: targetScope)
+                        mapped = found.map { UnifiedCandidate(server: $0, account: account) }
+                    } else {
+                        throw DeviceMetadataError.missingKey(provider)
+                    }
+                } else if targetProvider.hasPrefix("personal:") {
+                    let sourceID = String(targetProvider.dropFirst("personal:".count))
+                    if isDevicePersonal {
+                        let package = try DevicePersonalMetadataPackage.load(sourceID)
+                        let grant = MetadataDeviceGrant(expiresAt: .greatestFiniteMagnitude,
+                            variables: package.values,
+                            entry: try package.entry, repository: package.source.repository)
+                        selectedExecution = .direct
+                        execution = selectedExecution
+                        let found: [MetadataSearchCandidate] = try await PersonalMetadataEngine().lookup(grant, provider: targetProvider, query: trimmed)
+                        mapped = found.map { UnifiedCandidate(server: $0, personalGrant: grant) }
+                    } else if let server, account != nil {
+                        let grant = try await MetadataSecrets.grant(provider: targetProvider, server: server)
+                        guard model.server?.account == account else { throw CancellationError() }
+                        if let grant, grant.entry != nil {
+                            selectedExecution = .direct
+                            execution = selectedExecution
+                            let found: [MetadataSearchCandidate] = try await PersonalMetadataEngine().lookup(grant, provider: targetProvider, query: trimmed)
+                            mapped = found.map { UnifiedCandidate(server: $0, personalGrant: grant, account: account) }
+                        } else {
+                            selectedExecution = .gateway
+                            execution = selectedExecution
+                            let found = try await server.searchMetadata(provider: targetProvider, query: trimmed)
+                            mapped = found.map { UnifiedCandidate(server: $0, account: account) }
+                        }
+                    } else {
+                        throw DeviceMetadataError.unavailable
+                    }
                 } else {
-                    let provider = DeviceMetadataLookup.Provider(rawValue: targetProvider) ?? .openlibrary
-                    let candidates = try await DeviceMetadataLookup.shared.search(
-                        trimmed,
-                        in: provider,
-                        weReadScope: targetScope
-                    )
-                    guard !Task.isCancelled, searchGeneration == gen else { return }
-                    mapped = candidates.map(UnifiedCandidate.init(device:))
-                    deviceSearchCache[deviceCacheKey] = mapped
+                    throw DeviceMetadataError.invalidInput
                 }
+                guard !Task.isCancelled, searchGeneration == gen, model.server?.account == account else { return }
+                if searchSnapshots.count >= 12 { searchSnapshots.removeAll() }
+                searchSnapshots[cacheKey] = SearchSnapshot(results: mapped, execution: selectedExecution)
                 results = mapped
                 searched = true
                 searching = false
@@ -1731,18 +1828,6 @@ struct BookMetadataLookupSheet: View {
             return
         }
 
-        if usingServer, let server = model.server,
-           let cached = server.cachedMetadataDetail(provider: item.provider, id: item.rawId) {
-            detailFallbackNotice = nil
-            selectedDetail = item.merging(detail: cached)
-            return
-        }
-        if !usingServer, let cached = deviceDetailCache[item.id] {
-            detailFallbackNotice = nil
-            selectedDetail = cached
-            return
-        }
-
         detailTask?.cancel()
         detailGeneration += 1
         let gen = detailGeneration
@@ -1753,20 +1838,24 @@ struct BookMetadataLookupSheet: View {
 
         detailTask = Task {
             do {
+                guard item.account == nil || model.server?.account == item.account else { throw CancellationError() }
                 let resolved: UnifiedCandidate
                 if let deviceCandidate = item.deviceCandidate {
                     let detailed = try await DeviceMetadataLookup.shared.detail(for: deviceCandidate)
-                    resolved = UnifiedCandidate(device: detailed)
-                    guard !Task.isCancelled, detailGeneration == gen else { return }
-                    deviceDetailCache[item.id] = resolved
+                    resolved = item.merging(detail: UnifiedCandidate(device: detailed).asServerCandidate, deviceDetail: detailed)
+                } else if let grant = item.personalGrant {
+                    let detailed: MetadataSearchCandidate = try await PersonalMetadataEngine().lookup(
+                        grant, provider: item.provider, query: item.rawId, detail: true
+                    )
+                    resolved = item.merging(detail: detailed)
                 } else if useServer, let server {
                     let detailed = try await server.metadataDetail(provider: item.provider, id: item.rawId)
-                    resolved = item.merging(detail: detailed)
-                    guard !Task.isCancelled, detailGeneration == gen else { return }
-                    server.storeMetadataDetail(resolved.asServerCandidate, provider: item.provider, id: item.rawId)
+                    resolved = detailed.map { item.merging(detail: $0) } ?? item
                 } else {
                     resolved = item
                 }
+                guard !Task.isCancelled, detailGeneration == gen,
+                      item.account == nil || model.server?.account == item.account else { return }
                 loadingDetailID = nil
                 selectedDetail = resolved
             } catch is CancellationError {
@@ -1785,9 +1874,16 @@ private struct LookupCandidateThumbnail: View {
     let url: URL?
     let provider: String
     let server: BookDockServer?
+    let directPersonal: Bool
+    let account: ServerAccount?
     let deviceCandidate: DeviceMetadataLookup.Candidate?
 
     @State private var image: UIImage?
+
+    private var cacheKey: String? {
+        url.map { LookupCoverMemoryCache.key(provider: provider, url: $0, account: account,
+                                             direct: directPersonal || deviceCandidate != nil) }
+    }
 
     var body: some View {
         ZStack {
@@ -1802,22 +1898,24 @@ private struct LookupCandidateThumbnail: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .task(id: url) {
-            guard let url else { return }
-            let cacheKey = LookupCoverMemoryCache.key(provider: provider, url: url)
+        .task(id: cacheKey) {
+            image = nil
+            guard let url, let cacheKey else { return }
             if let cached = LookupCoverMemoryCache.shared.data(for: cacheKey), let loaded = UIImage(data: cached) {
                 image = loaded
                 return
             }
             let data: Data?
-            if let server {
+            if let server, account == nil || server.account == account {
                 data = try? await server.metadataCover(provider: provider, url: url)
+            } else if directPersonal {
+                data = try? await PersonalMetadataEngine.cover(url)
             } else if let deviceCandidate {
                 data = try? await DeviceMetadataLookup.shared.cover(for: deviceCandidate)
             } else {
                 data = nil
             }
-            if let data, let loaded = UIImage(data: data) {
+            if !Task.isCancelled, let data, let loaded = UIImage(data: data) {
                 LookupCoverMemoryCache.shared.store(data, for: cacheKey)
                 image = loaded
             }
@@ -1997,7 +2095,9 @@ private struct MetadataLookupDetailView: View {
             LookupCandidateThumbnail(
                 url: candidate.coverURL,
                 provider: candidate.provider,
-                server: usingServer ? model.server : nil,
+                server: candidate.deviceCandidate == nil && candidate.personalGrant == nil ? model.server : nil,
+                directPersonal: candidate.personalGrant != nil,
+                account: candidate.account,
                 deviceCandidate: candidate.deviceCandidate
             )
             .frame(width: 84, height: 118)
@@ -2171,32 +2271,38 @@ private struct MetadataLookupDetailView: View {
     }
 
     private func applySelected() async {
+        guard candidate.account == nil || model.server?.account == candidate.account else { return }
         applying = true
         defer { applying = false }
 
         var coverData: Data?
         var coverDownloadFailed = false
         if willApplyCover, let url = candidate.coverURL {
-            let cacheKey = LookupCoverMemoryCache.key(provider: candidate.provider, url: url)
+            let cacheKey = LookupCoverMemoryCache.key(provider: candidate.provider, url: url, account: candidate.account,
+                                                      direct: candidate.personalGrant != nil || candidate.deviceCandidate != nil)
             if let cached = LookupCoverMemoryCache.shared.data(for: cacheKey) {
                 coverData = cached
             } else {
                 do {
-                    if usingServer, let server = model.server {
-                        let loaded = try await server.metadataCover(provider: candidate.provider, url: url)
-                        LookupCoverMemoryCache.shared.store(loaded, for: cacheKey)
-                        coverData = loaded
+                    let loaded: Data
+                    if candidate.personalGrant != nil {
+                        loaded = try await PersonalMetadataEngine.cover(url)
                     } else if let deviceCandidate = candidate.deviceCandidate {
-                        let loaded = try await DeviceMetadataLookup.shared.cover(for: deviceCandidate)
-                        LookupCoverMemoryCache.shared.store(loaded, for: cacheKey)
-                        coverData = loaded
+                        loaded = try await DeviceMetadataLookup.shared.cover(for: deviceCandidate)
+                    } else if usingServer, let server = model.server, candidate.account == nil || server.account == candidate.account {
+                        loaded = try await server.metadataCover(provider: candidate.provider, url: url)
+                    } else {
+                        throw DeviceMetadataError.unavailable
                     }
+                    coverData = loaded
+                    LookupCoverMemoryCache.shared.store(loaded, for: cacheKey)
                 } catch {
                     coverDownloadFailed = true
                 }
             }
         }
 
+        guard !Task.isCancelled, candidate.account == nil || model.server?.account == candidate.account else { return }
         let applySeries = !limited && (shouldApplyText(candidate.series, current: currentDraft.series)
             || shouldApplyText(candidate.seriesIndex, current: currentDraft.seriesIndex))
         let selection = MetadataLookupSelection(

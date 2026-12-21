@@ -815,6 +815,8 @@ struct ArchiveImportSheet: View {
         let serverPreview: ArchiveImportPreview?
         let devicePreview: DeviceHistoryImport.Preview?
         let legadoFileURL: URL?
+        var account: ServerAccount? = nil
+        var deviceWeReadCatalog: DeviceWeReadImport.Catalog? = nil
 
         static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
         func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -839,7 +841,12 @@ struct ArchiveImportSheet: View {
     init(model: AppModel) {
         self.model = model
         self.previewUsingServerOverride = nil
-        _source = State(initialValue: (model.isConnected && model.server != nil) ? .weread : .legado)
+        let savedSource = UserDefaults.standard.string(forKey: "bd-reading-import-source")
+        let initialSource: ReadingImportSource = savedSource == "legado" ? .legado : .weread
+        let savedChannel = UserDefaults.standard.string(forKey: "bd-reading-import-weread-channel")
+        let initialChannel: WeReadImportChannel = savedChannel == "web" ? .web : .skill
+        _source = State(initialValue: initialSource)
+        _weReadChannel = State(initialValue: initialChannel)
     }
 
     fileprivate init(model: AppModel, previewUsingServer: Bool, previewSkillConfigured: Bool?) {
@@ -850,11 +857,13 @@ struct ArchiveImportSheet: View {
     }
 
     private var usingServer: Bool {
-        previewUsingServerOverride ?? (model.isConnected && model.server != nil)
+        if let previewUsingServerOverride { return previewUsingServerOverride }
+        guard let account = model.server?.account else { return false }
+        return source != .weread || weReadChannel != .skill || !MetadataSourceOwner.usesDeviceKey(.weread, account: account)
     }
 
     private var isSkillBlocked: Bool {
-        usingServer && source == .weread && weReadChannel == .skill && skillConfigured == false
+        source == .weread && weReadChannel == .skill && skillConfigured == false
     }
 
     private var canPreview: Bool {
@@ -862,20 +871,19 @@ struct ArchiveImportSheet: View {
         if source == .legado {
             return legadoFileURL != nil
         }
-        return usingServer && !isSkillBlocked
+        return !isSkillBlocked
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 sourceSection
-                if usingServer && source == .weread {
+                if source == .weread {
                     weReadChannelSection
                 }
                 if source == .legado {
                     legadoFileSection
                 }
-                actionSection
             }
             .navigationTitle(bookDockText("导入阅读档案"))
             .navigationBarTitleDisplayMode(.inline)
@@ -886,11 +894,35 @@ struct ArchiveImportSheet: View {
                     }
                     .disabled(busy)
                 }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        Task { await loadPreview() }
+                    } label: {
+                        if busy {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Text(bookDockText("下一步"))
+                                .fontWeight(.semibold)
+                        }
+                    }
+                    .tint(.blue)
+                    .disabled(!canPreview)
+                }
             }
-            .task {
-                guard previewUsingServerOverride == nil, usingServer, let server = model.server else { return }
-                if let config = try? await server.metadataConfiguration() {
-                    skillConfigured = config.weread
+            .task(id: model.server?.account) {
+                guard previewUsingServerOverride == nil else { return }
+                if MetadataSourceOwner.usesDeviceKey(.weread, account: model.server?.account) {
+                    skillConfigured = true
+                } else if let server = model.server, let account = server.account {
+                    if let cached = server.cachedMetadataConfigurationValue {
+                        skillConfigured = cached.weread
+                    }
+                    if let config = try? await server.cachedMetadataConfiguration(), model.server?.account == account {
+                        skillConfigured = config.weread
+                    }
+                } else {
+                    skillConfigured = false
                 }
             }
             .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.zip]) { result in
@@ -910,35 +942,34 @@ struct ArchiveImportSheet: View {
                 cleanupLegadoTempFile()
             }
         }
-        .tint(.primary)
     }
 
     private var sourceSection: some View {
         Section(bookDockText("数据来源")) {
-            if usingServer {
-                Button {
-                    source = .weread
-                    errorMessage = nil
-                } label: {
-                    HStack(spacing: 12) {
-                        Image("metadata-weread")
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 24, height: 24)
-                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                        Text(bookDockText("微信读书"))
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        if source == .weread {
-                            Image(systemName: "checkmark")
-                                .fontWeight(.semibold)
-                        }
+            Button {
+                source = .weread
+                UserDefaults.standard.set("weread", forKey: "bd-reading-import-source")
+                errorMessage = nil
+            } label: {
+                HStack(spacing: 12) {
+                    Image("metadata-weread")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 24, height: 24)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    Text(bookDockText("微信读书"))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    if source == .weread {
+                        Image(systemName: "checkmark")
+                            .fontWeight(.semibold)
                     }
                 }
             }
 
             Button {
                 source = .legado
+                UserDefaults.standard.set("legado", forKey: "bd-reading-import-source")
                 errorMessage = nil
             } label: {
                 HStack(spacing: 12) {
@@ -959,28 +990,44 @@ struct ArchiveImportSheet: View {
     }
 
     private var weReadChannelSection: some View {
-        Section {
-            Picker(bookDockText("获取方式"), selection: $weReadChannel) {
-                Text("Skill").tag(WeReadImportChannel.skill)
-                Text(bookDockText("网页")).tag(WeReadImportChannel.web)
+        Group {
+            Section(bookDockText("获取方式")) {
+                Picker(bookDockText("获取方式"), selection: Binding(
+                    get: { weReadChannel },
+                    set: { next in
+                        weReadChannel = next
+                        UserDefaults.standard.set(next.rawValue, forKey: "bd-reading-import-weread-channel")
+                    }
+                )) {
+                    Text("Skill").tag(WeReadImportChannel.skill)
+                    Text(bookDockText("网页")).tag(WeReadImportChannel.web)
+                }
+                .pickerStyle(.segmented)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                .listRowBackground(Color.clear)
             }
-            .pickerStyle(.segmented)
 
             if weReadChannel == .skill {
-                if skillConfigured == false {
-                    Label(bookDockText("未配置 Key，请前往设置 → 三方服务配置"), systemImage: "exclamationmark.triangle")
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
-                } else {
-                    Text(bookDockText("使用设置中配置的 Key 同步笔记。"))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                Section {
+                    if skillConfigured == false {
+                        Label(bookDockText("未配置 Key，请前往设置 → 三方服务配置"), systemImage: "exclamationmark.triangle")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                    } else {
+                        Text(bookDockText(usingServer ? "使用设置中配置的 Key 同步笔记。" : "使用本机密钥导入划线和想法。整书书评可通过实例导入。"))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             } else {
-                WeReadWebLoginSection(model: model, previewMode: previewUsingServerOverride != nil)
+                Section {
+                    WeReadWebLoginSection(model: model, usingServer: usingServer, previewMode: previewUsingServerOverride != nil)
+                } footer: {
+                    if !usingServer {
+                        Text(bookDockText("本机导入划线、想法和未分日的阅读总时长。逐日时长、完读记录和整书书评可通过实例导入。"))
+                    }
+                }
             }
-        } header: {
-            Text(bookDockText("获取方式"))
         }
     }
 
@@ -1018,26 +1065,6 @@ struct ArchiveImportSheet: View {
                     Label(bookDockText("选择 Legado 备份 (.zip)"), systemImage: "folder")
                 }
             }
-        }
-    }
-
-    private var actionSection: some View {
-        Section {
-            Button {
-                Task { await loadPreview() }
-            } label: {
-                HStack {
-                    Spacer()
-                    if busy {
-                        ProgressView()
-                    } else {
-                        Text(bookDockText("预览"))
-                            .fontWeight(.semibold)
-                    }
-                    Spacer()
-                }
-            }
-            .disabled(!canPreview)
         }
     }
 
@@ -1082,28 +1109,44 @@ struct ArchiveImportSheet: View {
         busy = true
         defer { busy = false }
         errorMessage = nil
+        let channel = weReadChannel
 
         do {
-            if usingServer, let server = model.server {
+            if usingServer, let server = model.server, let account = server.account {
                 if source == .weread {
-                    let preview = try await server.weReadImportBooks(channel: weReadChannel, scope: .all)
+                    let preview = try await server.weReadImportBooks(channel: channel, scope: .all)
+                    guard model.server === server, server.account == account, !Task.isCancelled else { return }
                     previewPayload = PreviewPayload(
                         source: .weread,
-                        weReadChannel: weReadChannel,
+                        weReadChannel: channel,
                         serverPreview: preview,
                         devicePreview: nil,
-                        legadoFileURL: nil
+                        legadoFileURL: nil,
+                        account: account
                     )
                 } else if let fileURL = legadoFileURL {
                     let preview = try await server.previewLegadoImport(fileURL, scope: .all)
+                    guard model.server === server, server.account == account, !Task.isCancelled else { return }
                     previewPayload = PreviewPayload(
                         source: .legado,
                         weReadChannel: .skill,
                         serverPreview: preview,
                         devicePreview: nil,
-                        legadoFileURL: fileURL
+                        legadoFileURL: fileURL,
+                        account: account
                     )
                 }
+            } else if source == .weread {
+                let catalog = try await DeviceWeReadImport.shared.fetchBookList(channel: channel)
+                guard !Task.isCancelled else { return }
+                previewPayload = PreviewPayload(
+                    source: .weread,
+                    weReadChannel: channel,
+                    serverPreview: catalog.preview,
+                    devicePreview: nil,
+                    legadoFileURL: nil,
+                    deviceWeReadCatalog: catalog
+                )
             } else if let fileURL = legadoFileURL {
                 let preview = try await DeviceHistoryImport.previewLegado(fileURL)
                 previewPayload = PreviewPayload(
@@ -1127,6 +1170,7 @@ private struct WeReadWebLoginSection: View {
     }
 
     @Bindable var model: AppModel
+    var usingServer = true
     var previewMode = false
 
     @State private var checkingSession = false
@@ -1146,7 +1190,7 @@ private struct WeReadWebLoginSection: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Circle()
-                    .fill(checkingSession ? Color.secondary.opacity(0.4) : (isConnectedSession ? Color.green : Color.secondary.opacity(0.4)))
+                    .fill(statusDotColor)
                     .frame(width: 8, height: 8)
 
                 Text(statusLabel)
@@ -1165,8 +1209,8 @@ private struct WeReadWebLoginSection: View {
                     }
                     .font(.subheadline)
                     .disabled(busy)
-                } else {
-                    Button(bookDockText(qrImage == nil ? "微信扫码登录" : "重新生成二维码")) {
+                } else if qrImage == nil {
+                    Button(bookDockText("微信扫码登录")) {
                         Task { await startQRLogin() }
                     }
                     .font(.subheadline.weight(.medium))
@@ -1180,32 +1224,44 @@ private struct WeReadWebLoginSection: View {
                         .interpolation(.none)
                         .resizable()
                         .scaledToFit()
-                        .frame(width: 148, height: 148)
-                        .padding(8)
-                        .background(Color.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5)
-                        )
+                        .frame(width: 132, height: 132)
+                        .padding(6)
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                     Text(bookDockText("请用微信扫描二维码并在手机上确认登录。此二维码短时有效。"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
 
-                    Button {
-                        shareQR = ShareableQRImage(image: qrImage)
-                    } label: {
-                        Label(bookDockText("分享二维码图片"), systemImage: "square.and.arrow.up")
+                    HStack(spacing: 10) {
+                        Button {
+                            shareQR = ShareableQRImage(image: qrImage)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "square.and.arrow.up")
+                                Text(bookDockText("分享二维码"))
+                            }
                             .font(.caption.weight(.medium))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(Color(.tertiarySystemFill), in: Capsule())
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button {
+                            Task { await startQRLogin() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.clockwise")
+                                Text(bookDockText("重新生成"))
+                            }
+                            .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(busy)
                     }
-                    .buttonStyle(.plain)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
+                .padding(.vertical, 4)
             }
 
             if let statusMessage {
@@ -1228,6 +1284,13 @@ private struct WeReadWebLoginSection: View {
         }
     }
 
+    private var statusDotColor: Color {
+        if checkingSession { return Color.secondary.opacity(0.4) }
+        if isConnectedSession { return .green }
+        if qrImage != nil { return .orange }
+        return Color.secondary.opacity(0.4)
+    }
+
     private var statusLabel: String {
         if checkingSession {
             return bookDockText("正在检查登录状态…")
@@ -1236,22 +1299,31 @@ private struct WeReadWebLoginSection: View {
             let vid = sessionStatus?.vid ?? ""
             return bookDockText("已登录账号 \(vid)")
         }
+        if qrImage != nil {
+            return bookDockText("等待微信扫码确认…")
+        }
         return bookDockText("未登录微信读书账号")
     }
 
     private func refreshSession() async {
-        guard let server = model.server else { return }
         checkingSession = true
         defer { checkingSession = false }
-        sessionStatus = try? await server.weReadSessionStatus()
+        if usingServer, let server = model.server {
+            sessionStatus = try? await server.weReadSessionStatus()
+        } else {
+            sessionStatus = await DeviceWeReadImport.shared.verifySession()
+        }
     }
 
     private func disconnectSession() async {
-        guard let server = model.server else { return }
         busy = true
         defer { busy = false }
         do {
-            try await server.disconnectWeReadSession()
+            if usingServer, let server = model.server {
+                try await server.disconnectWeReadSession()
+            } else {
+                try DeviceWeReadImport.shared.disconnectSession()
+            }
             sessionStatus = WeReadSessionStatus(configured: false, vid: nil, updatedAt: nil, valid: false)
             statusMessage = bookDockText("已解除微信读书网页登录态。")
         } catch {
@@ -1260,19 +1332,47 @@ private struct WeReadWebLoginSection: View {
     }
 
     private func startQRLogin() async {
-        guard let server = model.server else { return }
         pollTask?.cancel()
         busy = true
         statusMessage = nil
         defer { busy = false }
 
         do {
-            let started = try await server.startWeReadLogin()
-            loginID = started.id
-            qrImage = makeQRCodeImage(from: started.confirmUrl.absoluteString)
-            startPolling(id: started.id)
+            if usingServer, let server = model.server {
+                let started = try await server.startWeReadLogin()
+                loginID = started.id
+                qrImage = makeQRCodeImage(from: started.confirmUrl.absoluteString)
+                startPolling(id: started.id)
+            } else {
+                let challenge = try await DeviceWeReadImport.shared.startQRLogin()
+                loginID = challenge.uid
+                qrImage = makeQRCodeImage(from: challenge.confirmURL.absoluteString)
+                startDeviceQRPolling(challenge: challenge)
+            }
         } catch {
             statusMessage = BookDockServer.userFacingMessage(for: error)
+        }
+    }
+
+    private func startDeviceQRPolling(challenge: DeviceWeReadImport.QRChallenge) {
+        pollTask?.cancel()
+        pollTask = Task {
+            do {
+                let status = try await DeviceWeReadImport.shared.finishQRLogin(challenge: challenge)
+                guard !Task.isCancelled else { return }
+                qrImage = nil
+                loginID = nil
+                sessionStatus = status
+                statusMessage = bookDockText("扫码成功，登录态已保存到本机钥匙串。")
+            } catch is CancellationError {
+                return
+            } catch let error as DeviceWeReadError where error == .timeout {
+                qrImage = nil
+                statusMessage = bookDockText("二维码已过期，请重新获取。")
+            } catch {
+                qrImage = nil
+                statusMessage = BookDockServer.userFacingMessage(for: error)
+            }
         }
     }
 
@@ -1354,13 +1454,46 @@ private struct ArchiveImportPreviewView: View {
     @State private var conflictsToShow: [ReadingImportResult.Conflict] = []
     @State private var showConflicts = false
 
+    private static let scopeStorageKey = "bd-reading-import-scope"
+
+    private struct SavedSortPreference: Codable {
+        let field: String
+        let direction: String
+    }
+
+    private static func sortStorageKey(for payload: ArchiveImportSheet.PreviewPayload) -> String {
+        let channel = payload.source == .legado ? "legado" : payload.weReadChannel.rawValue
+        return "bd-reading-import-sort-\(channel)"
+    }
+
     init(model: AppModel, payload: ArchiveImportSheet.PreviewPayload, onCompleted: @escaping () -> Void) {
         self.model = model
         self.payload = payload
         self.onCompleted = onCompleted
         _serverPreview = State(initialValue: payload.serverPreview)
+
+        let savedScopeRaw = UserDefaults.standard.string(forKey: Self.scopeStorageKey)
+        let savedScope = savedScopeRaw.flatMap(ArchiveScope.init(rawValue:)) ?? .all
+        _scope = State(initialValue: savedScope)
+
+        let sortKey = Self.sortStorageKey(for: payload)
+        if let data = UserDefaults.standard.data(forKey: sortKey),
+           let decoded = try? JSONDecoder().decode(SavedSortPreference.self, from: data),
+           let field = SortField(rawValue: decoded.field) {
+            _sortField = State(initialValue: field)
+            _sortAscending = State(initialValue: decoded.direction == "asc")
+        }
+
         if let devicePreview = payload.devicePreview {
             _selectedKeys = State(initialValue: Set(devicePreview.entries.map(\.id)))
+        }
+    }
+
+    private func persistSortPreference() {
+        let sortKey = Self.sortStorageKey(for: payload)
+        let pref = SavedSortPreference(field: sortField.rawValue, direction: sortAscending ? "asc" : "desc")
+        if let data = try? JSONEncoder().encode(pref) {
+            UserDefaults.standard.set(data, forKey: sortKey)
         }
     }
 
@@ -1374,6 +1507,11 @@ private struct ArchiveImportPreviewView: View {
 
     private var activeScope: ArchiveScope {
         payload.source == .weread && payload.weReadChannel == .skill ? .all : scope
+    }
+
+    private var coverProxyServer: BookDockServer? {
+        guard let account = payload.account, let server = model.server, server.account == account else { return nil }
+        return server
     }
 
     private var navigationTitleText: String {
@@ -1479,6 +1617,7 @@ private struct ArchiveImportPreviewView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 .onChange(of: scope) { _, newScope in
+                    UserDefaults.standard.set(newScope.rawValue, forKey: Self.scopeStorageKey)
                     if isServerMode && payload.source == .legado, let fileURL = payload.legadoFileURL {
                         Task { await refreshLegadoScopePreview(fileURL: fileURL, scope: newScope) }
                     }
@@ -1506,6 +1645,7 @@ private struct ArchiveImportPreviewView: View {
                                 sortField = field
                                 sortAscending = field == .title
                             }
+                            persistSortPreference()
                         } label: {
                             HStack {
                                 Text(sortFieldLabel(field))
@@ -1618,7 +1758,9 @@ private struct ArchiveImportPreviewView: View {
                 HStack(spacing: 12) {
                     Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                         .font(.title3)
-                        .foregroundStyle(isSelected ? Color.primary : Color.secondary.opacity(0.6))
+                        .foregroundStyle(isSelected ? Color.blue : Color.secondary.opacity(0.6))
+
+                    ImportBookCoverThumbnail(coverURL: item.coverUrl, server: coverProxyServer)
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text(item.title)
@@ -1642,7 +1784,7 @@ private struct ArchiveImportPreviewView: View {
             Button {
                 Task { await importServerBooks([item.bookKey]) }
             } label: {
-                Text(bookDockText(status == "new" ? "导入" : "更新"))
+                Text(bookDockText(!item.selectable && status == "mounted" ? "已关联" : status == "new" ? "导入" : "更新"))
                     .font(.caption.weight(.medium))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
@@ -1713,19 +1855,17 @@ private struct ArchiveImportPreviewView: View {
                         if busy {
                             ProgressView()
                                 .controlSize(.small)
+                                .tint(.white)
                         }
                         Text(bookDockText("开始导入"))
                             .font(.subheadline.weight(.semibold))
                     }
                     .padding(.horizontal, 18)
-                    .padding(.vertical, 9)
-                    .background(
-                        (selectedKeys.isEmpty || busy) ? Color(.tertiarySystemFill) : Color.primary,
-                        in: Capsule()
-                    )
-                    .foregroundStyle((selectedKeys.isEmpty || busy) ? Color.secondary : Color(.systemBackground))
+                    .padding(.vertical, 4)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderedProminent)
+                .tint(.blue)
+                .controlSize(.regular)
                 .disabled(selectedKeys.isEmpty || busy)
             }
             .padding(.horizontal, 16)
@@ -1775,39 +1915,64 @@ private struct ArchiveImportPreviewView: View {
     }
 
     private func importServerBooks(_ bookKeys: [String]) async {
-        guard !bookKeys.isEmpty, let server = model.server, !busy else { return }
+        guard !bookKeys.isEmpty, !busy else { return }
         busy = true
+        errorMessage = nil
         defer { busy = false }
 
         do {
-            var previewID = serverPreview?.previewId
-            if previewID == nil {
-                if payload.source == .weread {
-                    let preview = try await server.previewWeReadImport(
-                        channel: payload.weReadChannel,
-                        scope: activeScope,
-                        bookKeys: bookKeys
-                    )
-                    previewID = preview.previewId
-                } else if let fileURL = payload.legadoFileURL {
-                    let preview = try await server.previewLegadoImport(fileURL, scope: activeScope)
-                    serverPreview = preview
-                    previewID = preview.previewId
+            if let account = payload.account {
+                guard let server = model.server, server.account == account else { throw ServerError.status(403) }
+                var previewID = serverPreview?.previewId
+                if previewID == nil {
+                    if payload.source == .weread {
+                        let preview = try await server.previewWeReadImport(
+                            channel: payload.weReadChannel,
+                            scope: activeScope,
+                            bookKeys: bookKeys
+                        )
+                        previewID = preview.previewId
+                    } else if let fileURL = payload.legadoFileURL {
+                        let preview = try await server.previewLegadoImport(fileURL, scope: activeScope)
+                        serverPreview = preview
+                        previewID = preview.previewId
+                    }
                 }
-            }
-            guard let previewID else { throw ReaderServiceError.unavailable }
+                guard let previewID else { throw ReaderServiceError.unavailable }
 
-            let result = try await server.importReadingHistory(
-                source: payload.source,
-                previewID: previewID,
-                bookKeys: bookKeys
-            )
-            locallyImportedKeys.formUnion(bookKeys)
-            selectedKeys.subtract(bookKeys)
-            await model.refreshArchive()
-            if !result.conflicts.isEmpty {
-                conflictsToShow = result.conflicts
-                showConflicts = true
+                let result = try await server.importReadingHistory(
+                    source: payload.source,
+                    previewID: previewID,
+                    bookKeys: bookKeys
+                )
+                locallyImportedKeys.formUnion(bookKeys)
+                selectedKeys.subtract(bookKeys)
+                await model.refreshArchive()
+                if !result.conflicts.isEmpty {
+                    conflictsToShow = result.conflicts
+                    showConflicts = true
+                }
+            } else if let catalog = payload.deviceWeReadCatalog {
+                let result = try await DeviceWeReadImport.shared.importBooks(
+                    catalog: catalog,
+                    scope: activeScope,
+                    bookKeys: bookKeys
+                )
+                locallyImportedKeys.formUnion(result.imported)
+                selectedKeys.subtract(result.imported)
+                if !result.imported.isEmpty {
+                    try? model.refreshReadingSummary()
+                    await model.refreshArchive()
+                }
+                var notices: [String] = []
+                if let failure = bookKeys.compactMap({ result.failures[$0] }).first {
+                    notices.append(bookDockText("\(result.failures.count) 本未导入，可重试。"))
+                    notices.append(failure)
+                }
+                if result.emptyCount > 0 {
+                    notices.append(bookDockText("\(result.emptyCount) 本没有所选范围内可导入的记录。"))
+                }
+                if !notices.isEmpty { errorMessage = notices.joined(separator: "\n") }
             }
         } catch {
             errorMessage = BookDockServer.userFacingMessage(for: error)
@@ -1894,6 +2059,80 @@ private struct ArchiveShareImageSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+@MainActor
+private final class ImportCoverMemoryCache {
+    static let shared = ImportCoverMemoryCache()
+    private let cache = NSCache<NSString, UIImage>()
+
+    func image(for key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func set(_ image: UIImage, for key: String) {
+        cache.setObject(image, forKey: key as NSString)
+    }
+}
+
+private struct ImportBookCoverThumbnail: View {
+    let coverURL: String?
+    let server: BookDockServer?
+
+    @State private var image: UIImage?
+
+    private var needsProxy: Bool {
+        guard let url = coverURL else { return false }
+        return url.contains("_parsecover") || url.contains("qq.com") || url.contains("myqcloud.com")
+    }
+
+    var body: some View {
+        ZStack {
+            Color(.tertiarySystemFill)
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: "book.closed")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .frame(width: 30, height: 42)
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+        )
+        .task(id: coverURL) {
+            guard let raw = coverURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+                image = nil
+                return
+            }
+            if let cached = ImportCoverMemoryCache.shared.image(for: raw) {
+                image = cached
+                return
+            }
+            do {
+                let data: Data
+                if needsProxy, let server {
+                    data = try await server.readingImportCoverProxy(url: raw)
+                } else if let url = URL(string: raw), url.scheme == "https" || url.scheme == "http" {
+                    let (fetched, response) = try await URLSession.shared.data(from: url)
+                    guard (response as? HTTPURLResponse)?.statusCode == 200 else { return }
+                    data = fetched
+                } else {
+                    return
+                }
+                guard !Task.isCancelled, let decoded = UIImage(data: data) else { return }
+                ImportCoverMemoryCache.shared.set(decoded, for: raw)
+                image = decoded
+            } catch {
+                // Keep placeholder fallback when cover fetch fails.
+            }
+        }
+    }
 }
 
 #if DEBUG

@@ -19,6 +19,7 @@ struct LibraryView: View {
     @State private var selectingBooks = false
     @State private var selectedBookIDs: Set<String> = []
     @State private var showBatchOrganizeSheet = false
+    @State private var showBatchExportSheet = false
     @State private var confirmingBatchDelete = false
     @State private var confirmingBatchPurge = false
     @State private var batchMutating = false
@@ -28,6 +29,13 @@ struct LibraryView: View {
 
     private var selectedBooks: [LibraryBookItem] {
         model.visibleBooks.filter { selectedBookIDs.contains($0.id) }
+    }
+
+    private var exportableSelectedTargets: [BookExportTarget] {
+        selectedBooks.compactMap { book in
+            guard book.isDevice || (book.serverBook?.readable == true && model.isConnected) else { return nil }
+            return BookExportTarget(item: book)
+        }
     }
 
     private var canSelectBooks: Bool {
@@ -88,6 +96,12 @@ struct LibraryView: View {
             }
             .sheet(isPresented: $showBatchOrganizeSheet) {
                 BatchOrganizeBooksSheet(model: model, books: selectedBooks) {
+                    selectingBooks = false
+                    selectedBookIDs.removeAll()
+                }
+            }
+            .sheet(isPresented: $showBatchExportSheet) {
+                BookDownloadSheet(model: model, books: exportableSelectedTargets) {
                     selectingBooks = false
                     selectedBookIDs.removeAll()
                 }
@@ -356,6 +370,12 @@ struct LibraryView: View {
                             Label(bookDockText("整理"), systemImage: "folder.badge.gearshape")
                         }
                         .disabled(selectedBooks.isEmpty)
+                        Button {
+                            showBatchExportSheet = true
+                        } label: {
+                            Label(bookDockText("下载"), systemImage: "arrow.down.to.line")
+                        }
+                        .disabled(exportableSelectedTargets.isEmpty)
                         batchActionsMenu
                         Button(role: .destructive) {
                             confirmingBatchDelete = true

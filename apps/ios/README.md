@@ -4,7 +4,7 @@ See the [iOS development rules](AGENTS.md) and [native reader architecture](../.
 
 ## Build and run
 
-On macOS, install the workspace dependencies with `pnpm install`, open `BookDock/BookDock.xcodeproj`, and select the `BookDock` scheme. The app and share extension target iOS 17 or later. Xcode uses Node and the [native reader build script](../web/scripts/build-native-reader.mjs) to generate the WebView bundles from the Web workspace: the main native reader bundle plus `native-dictionary.js`, `native-theme-package.js`, `native-catalog.js`, `native-ai.js`, `native-metadata.js`, `native-reading-import.js`, `reader-highlight-worker.js`, and `reader-replacement-worker.js`, together with copied `reading-sync-failures.json`, `builtin-font-downloads.json`, and `BookDock-LICENSE.txt`. The script also writes a depfile so Xcode can track bundle inputs for incremental rebuilds.
+On macOS, install the workspace dependencies with `pnpm install`, open `BookDock/BookDock.xcodeproj`, and select the `BookDock` scheme. The app and share extension target iOS 17 or later. Xcode uses Node and the [native reader build script](../web/scripts/build-native-reader.mjs) to generate the reader, workers and shared service bundles, including personal metadata execution, archive matching and device book export. The script also copies resources and writes a depfile so Xcode can track bundle inputs for incremental rebuilds.
 
 From the repository root, build for the simulator with the following command.
 

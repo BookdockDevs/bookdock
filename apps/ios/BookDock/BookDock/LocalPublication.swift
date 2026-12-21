@@ -411,13 +411,14 @@ private struct ZipEntry {
 
 /// Minimal read-only ZIP container for local EPUB packages (stored/deflated
 /// entries, standard and ZIP64 directories), backed by a mapped file.
-private nonisolated final class LocalEpubArchive {
+nonisolated final class LocalEpubArchive {
     private static let maxEntryBytes = 64 * 1024 * 1024
     private let data: Data
     private let entries: [String: ZipEntry]
     private let lowerEntries: [String: ZipEntry]
+    let entryNames: [String]
 
-    init(url: URL) throws {
+    init(url: URL, entryLimit: Int = 999_999) throws {
         let mapped: Data
         do {
             mapped = try Data(contentsOf: url, options: .mappedIfSafe)
@@ -425,8 +426,9 @@ private nonisolated final class LocalEpubArchive {
             throw LocalPublicationError.unavailable
         }
         data = mapped
-        let parsed = try Self.readDirectory(mapped)
+        let parsed = try Self.readDirectory(mapped, entryLimit: entryLimit)
         entries = parsed
+        entryNames = parsed.keys.sorted()
         var lower: [String: ZipEntry] = [:]
         for (name, entry) in parsed where lower[name.lowercased()] == nil {
             lower[name.lowercased()] = entry
@@ -437,6 +439,14 @@ private nonisolated final class LocalEpubArchive {
     func data(for path: String) throws -> Data? {
         guard let entry = entries[path] ?? lowerEntries[path.lowercased()] else { return nil }
         return try read(entry)
+    }
+
+    func packageData(for path: String, limit: Int) throws -> Data? {
+        guard let entry = entries[path] else { return nil }
+        guard entry.uncompressedSize <= limit else { throw LocalPublicationError.tooLarge }
+        let data = try read(entry)
+        guard data.count == entry.uncompressedSize else { throw LocalPublicationError.invalidArchive }
+        return data
     }
 
     func text(for path: String) throws -> String? {
@@ -458,13 +468,13 @@ private nonisolated final class LocalEpubArchive {
             throw LocalPublicationError.tooLarge
         }
         let local = entry.localHeaderOffset
-        guard local >= 0, local + 30 <= data.count, readUInt32(local) == 0x04034b50 else {
+        guard local >= 0, local <= data.count - 30, readUInt32(local) == 0x04034b50 else {
             throw LocalPublicationError.invalidArchive
         }
         let nameLength = Int(readUInt16(local + 26))
         let extraLength = Int(readUInt16(local + 28))
         let start = local + 30 + nameLength + extraLength
-        guard start >= 0, entry.compressedSize >= 0, start + entry.compressedSize <= data.count else {
+        guard start <= data.count, entry.compressedSize >= 0, entry.compressedSize <= data.count - start else {
             throw LocalPublicationError.invalidArchive
         }
         let compressed = slice(start, entry.compressedSize)
@@ -518,7 +528,7 @@ private nonisolated final class LocalEpubArchive {
         return low | (high << 32)
     }
 
-    private static func readDirectory(_ data: Data) throws -> [String: ZipEntry] {
+    private static func readDirectory(_ data: Data, entryLimit: Int) throws -> [String: ZipEntry] {
         guard data.count >= 22 else { throw LocalPublicationError.invalidArchive }
         func byte(_ offset: Int) -> UInt8 { data[data.startIndex + offset] }
         func u16(_ offset: Int) -> UInt16 { UInt16(byte(offset)) | (UInt16(byte(offset + 1)) << 8) }
@@ -553,16 +563,16 @@ private nonisolated final class LocalEpubArchive {
                 throw LocalPublicationError.invalidArchive
             }
             let zip64Offset = try safeInt(u64(locator + 8))
-            guard zip64Offset >= 0, zip64Offset + 56 <= data.count, u32(zip64Offset) == 0x06064b50 else {
+            guard zip64Offset >= 0, zip64Offset <= data.count - 56, u32(zip64Offset) == 0x06064b50 else {
                 throw LocalPublicationError.invalidArchive
             }
             totalEntries = try safeInt(u64(zip64Offset + 32))
             directorySize = try safeInt(u64(zip64Offset + 40))
             directoryOffset = try safeInt(u64(zip64Offset + 48))
         }
-        guard totalEntries >= 0, totalEntries < 1_000_000,
-              directoryOffset >= 0, directorySize >= 0,
-              directoryOffset + directorySize <= data.count else {
+        guard totalEntries >= 0, totalEntries <= entryLimit,
+              directoryOffset >= 0, directoryOffset <= data.count,
+              directorySize >= 0, directorySize <= data.count - directoryOffset else {
             throw LocalPublicationError.invalidArchive
         }
 

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import { and, desc, eq, isNull } from 'drizzle-orm'
 
 import { locateNotes } from '@bookdock/shared'
@@ -36,8 +38,7 @@ export type {
 
 type Db = ReturnType<typeof getDb>
 
-function loadSourceNotes(userId: string, archiveId: string): LocatorNote[] {
-  const db = getDb()
+function loadSourceNotes(db: Db, userId: string, archiveId: string): LocatorNote[] {
   const highlightRows = db.select({
     id: highlights.id,
     text: highlights.text,
@@ -108,6 +109,33 @@ function loadSourceNotes(userId: string, archiveId: string): LocatorNote[] {
   return allNotes.map(({ importChapterIndex: _, createdAt: __, ...note }) => note)
 }
 
+function occupiedRanges(db: Db, userId: string, bookVersionId: string): Set<string> {
+  // Soft-deleted highlights still occupy their ranges in the unique index.
+  return new Set(db.select({ cfiRange: highlights.cfiRange }).from(highlights).where(and(
+    eq(highlights.userId, userId),
+    eq(highlights.bookVersionId, bookVersionId),
+  )).all().flatMap((row) => (row.cfiRange ? [row.cfiRange] : [])))
+}
+
+function previewVersion(
+  archiveId: string,
+  targetBookVersionId: string,
+  targetRevisionId: string,
+  notes: LocatorNote[],
+  occupied: Set<string>,
+): string {
+  return createHash('sha256')
+    .update(JSON.stringify([archiveId, targetBookVersionId, targetRevisionId, notes, [...occupied].sort()]))
+    .digest('hex')
+}
+
+export function currentLocatorPreviewVersion(
+  db: Db, userId: string, archiveId: string, targetBookVersionId: string, targetRevisionId: string,
+): string {
+  return previewVersion(archiveId, targetBookVersionId, targetRevisionId,
+    loadSourceNotes(db, userId, archiveId), occupiedRanges(db, userId, targetBookVersionId))
+}
+
 async function readSpineMarkup(book: ReaderContentBook): Promise<Array<{ spineIndex: number; href: string; markup: string }>> {
   const manifest = await getReaderManifest(book)
   const entries: Array<{ spineIndex: number; href: string; markup: string }> = []
@@ -129,11 +157,14 @@ export async function buildLocatorReport(
   if (!archiveId || archiveId === targetBookVersionId) {
     throw new AppError('VALIDATION_ERROR', 'Choose a different target book')
   }
-  const archive = getDb().select().from(readingArchives)
+  const db = getDb()
+  const archive = db.select().from(readingArchives)
     .where(and(eq(readingArchives.userId, userId), eq(readingArchives.bookVersionId, archiveId))).get()
   if (!archive) throw new AppError('NOT_FOUND', 'Archive not found')
 
-  const result = await locateNotesAgainstBook(userId, targetBookVersionId, loadSourceNotes(userId, archiveId))
+  const notes = loadSourceNotes(db, userId, archiveId)
+  const occupied = occupiedRanges(db, userId, targetBookVersionId)
+  const result = await locateNotesAgainstBook(userId, targetBookVersionId, notes, occupied)
   // Only records that actually kept a position are counted as warnings; CFI
   // generation can still turn one into a missing record, and a warning that
   // promised a position it does not have would be misleading.
@@ -144,6 +175,7 @@ export async function buildLocatorReport(
     archiveId,
     targetBookVersionId,
     targetRevisionId: result.targetRevisionId,
+    previewVersion: previewVersion(archiveId, targetBookVersionId, result.targetRevisionId, notes, occupied),
     chapters: result.chapters,
     total: result.items.length,
     located: locatedOnly.length,
@@ -203,19 +235,12 @@ export async function locateNotesAgainstBook(
   userId: string,
   targetBookVersionId: string,
   notes: LocatorNote[],
+  occupied?: Set<string>,
 ): Promise<LocateNotesResult> {
   const book = await getActiveBook(userId, targetBookVersionId)
   const entries = await readSpineMarkup(book)
 
-  const db = getDb()
-  // Occupancy includes soft-deleted rows: the unique index behind the write
-  // does, so a new note landing on a deleted highlight's range must lose its
-  // position here instead of aborting the whole import transaction.
-  const occupied = new Set<string>(db.select({ cfiRange: highlights.cfiRange }).from(highlights).where(and(
-    eq(highlights.userId, userId),
-    eq(highlights.bookVersionId, targetBookVersionId),
-  )).all().flatMap((row) => (row.cfiRange ? [row.cfiRange] : [])))
-
-  const result = locateNotes({ targetRevisionId: book.revisionId, entries, notes, occupied })
+  const result = locateNotes({ targetRevisionId: book.revisionId, entries, notes,
+    occupied: occupied ?? occupiedRanges(getDb(), userId, targetBookVersionId) })
   return { targetRevisionId: result.targetRevisionId, chapters: result.chapters, items: result.items }
 }

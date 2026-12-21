@@ -98,10 +98,39 @@ struct ServerLibrary: Codable, Identifiable, Hashable {
     let id: String
     var name: String
     let type: String
+    var description: String? = nil
+    var visibility: String? = nil
     var workCount: Int? = nil
+    var memberCount: Int? = nil
     var ownerUsername: String? = nil
     var relation: String? = nil
     var updatedAt: Int? = nil
+
+    var isJoined: Bool {
+        relation == "owner" || relation == "admin" || relation == "member"
+    }
+}
+
+struct LibraryInvitePreview: Decodable, Equatable, Sendable {
+    let libraryId: String
+    let name: String
+    let description: String
+    let relation: String
+    let memberCount: Int
+    let workCount: Int
+
+    var isJoined: Bool {
+        relation == "owner" || relation == "admin" || relation == "member"
+    }
+}
+
+struct LibraryJoinReceipt: Decodable {
+    let relation: String
+}
+
+struct LibraryInviteJoinReceipt: Decodable {
+    let libraryId: String
+    let relation: String
 }
 
 struct ServerShelf: Decodable, Identifiable, Hashable {
@@ -1428,6 +1457,22 @@ final class BookDockServer {
 
     func renamePrivateLibrary(_ libraryID: String, name: String) async throws -> ServerLibrary {
         try await readingMutation("PATCH", ["libraries", libraryID], ["name": name])
+    }
+
+    func joinLibrary(_ libraryID: String, accessPassword: String? = nil) async throws -> LibraryJoinReceipt {
+        var body: [String: Any] = [:]
+        if let accessPassword, !accessPassword.isEmpty {
+            body["accessPassword"] = accessPassword
+        }
+        return try await readingMutation("POST", ["libraries", libraryID, "join"], body)
+    }
+
+    func previewLibraryInvite(token: String) async throws -> LibraryInvitePreview {
+        try await readingMutation("POST", ["libraries", "invites", "preview"], ["token": token])
+    }
+
+    func joinLibraryByInvite(token: String) async throws -> LibraryInviteJoinReceipt {
+        try await readingMutation("POST", ["libraries", "invites", "join"], ["token": token])
     }
 
     func shelves(showHidden: Bool = false) async throws -> [ServerShelf] {
@@ -3088,6 +3133,17 @@ extension BookDockServer {
         try await sessionRead(metadataConfigCache, force: force) {
             try await self.metadataConfiguration()
         }
+    }
+
+    func readingImportCoverProxy(url rawURL: String) async throws -> Data {
+        guard let account else { throw ServerError.status(401) }
+        var req = try request(["reading-imports", "cover-proxy"], query: [URLQueryItem(name: "url", value: rawURL)])
+        req.cachePolicy = .returnCacheDataElseLoad
+        let (data, response) = try await session.data(for: req)
+        try check(response, data: data)
+        guard self.account == account, !Task.isCancelled else { throw CancellationError() }
+        guard response.mimeType?.hasPrefix("image/") == true else { throw ServerError.invalidResponse }
+        return data
     }
 
     @MainActor

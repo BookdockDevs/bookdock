@@ -203,7 +203,7 @@ struct CatalogBatchResult: Decodable {
     let failedIds: [String]?
 }
 
-struct CatalogFile {
+nonisolated struct CatalogFile: Sendable {
     let url: URL
     let filename: String
 }
@@ -238,6 +238,32 @@ struct MetadataSearchCandidate: Decodable, Identifiable {
     let seriesIndex: String?
     let category: String?
     let tags: [String]?
+}
+
+extension MetadataSearchCandidate {
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decodeIfPresent(String.self, forKey: .id) ?? ""
+        provider = try fields.decodeIfPresent(String.self, forKey: .provider) ?? ""
+        title = try fields.decodeIfPresent(String.self, forKey: .title) ?? ""
+        authors = try fields.decodeIfPresent([String].self, forKey: .authors) ?? []
+        description = try fields.decodeIfPresent(String.self, forKey: .description)
+        publisher = try fields.decodeIfPresent(String.self, forKey: .publisher)
+        published = try fields.decodeIfPresent(String.self, forKey: .published)
+        isbn = try fields.decodeIfPresent(String.self, forKey: .isbn)
+        language = try fields.decodeIfPresent(String.self, forKey: .language)
+        coverUrl = try fields.decodeIfPresent(String.self, forKey: .coverUrl)
+        sourceUrl = try fields.decodeIfPresent(String.self, forKey: .sourceUrl) ?? ""
+        series = try fields.decodeIfPresent(String.self, forKey: .series)
+        seriesIndex = try fields.decodeIfPresent(String.self, forKey: .seriesIndex)
+        category = try fields.decodeIfPresent(String.self, forKey: .category)
+        tags = try fields.decodeIfPresent([String].self, forKey: .tags)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, provider, title, authors, description, publisher, published, isbn, language, coverUrl
+        case sourceUrl, series, seriesIndex, category, tags
+    }
 }
 
 enum BookMetadataSourceField: String, CaseIterable, Hashable {
@@ -367,8 +393,18 @@ struct BookMetadataSource: Decodable, Equatable {
     }
 }
 
-struct PersonalMetadataSource: Decodable, Identifiable {
-    enum Origin: String, Decodable { case github, zip }
+struct PersonalSourceVariable: Codable, Identifiable {
+    let key: String
+    let label: String
+    let description: String?
+    let required: Bool?
+    let secret: Bool?
+    let `default`: String?
+    var id: String { key }
+}
+
+struct PersonalMetadataSource: Codable, Identifiable {
+    enum Origin: String, Codable { case github, zip }
     let sourceId: String
     let name: String
     let version: String
@@ -382,10 +418,29 @@ struct PersonalMetadataSource: Decodable, Identifiable {
     let hasIcon: Bool
     let hasDetail: Bool
     let createdAt: Int
+    var variables: [PersonalSourceVariable]? = nil
+    var variablesReady: Bool? = nil
     var id: String { sourceId }
 }
 
 extension BookDockServer {
+    func metadataDeviceGrant(provider: String) async throws -> MetadataDeviceGrant {
+        try await get(["integrations", "metadata-lookup", "device-grant", provider])
+    }
+
+    func metadataSourceVariables(_ sourceID: String) async throws -> PersonalSourceConfiguration {
+        try await get(["integrations", "personal-sources", sourceID, "variables"])
+    }
+
+    func saveMetadataSourceVariables(_ sourceID: String, values: [String: String], clearing: Set<String>) async throws {
+        var changes: [String: Any] = values
+        for key in clearing { changes[key] = NSNull() }
+        let _: PersonalSourceConfiguration = try await readingMutation(
+            "PUT", ["integrations", "personal-sources", sourceID, "variables"], ["values": changes]
+        )
+        await MainActor.run { invalidateMetadataLookupCaches(discard: true) }
+    }
+
     func saveSharedWork(libraryID: String, workID: String, work: [String: Any] = [:],
                         versionID: String? = nil, version: [String: Any] = [:],
                         cover: BookCoverChange = .unchanged) async throws -> CatalogReceipt<CatalogPage.Work> {
@@ -540,7 +595,7 @@ extension BookDockServer {
         return try await readingMutation("POST", ["integrations", "metadata-lookup", "search"], fields)
     }
 
-    func metadataDetail(provider: String, id: String) async throws -> MetadataSearchCandidate {
+    func metadataDetail(provider: String, id: String) async throws -> MetadataSearchCandidate? {
         try await readingMutation("POST", ["integrations", "metadata-lookup", "detail"], ["provider": provider, "id": id])
     }
 
@@ -576,6 +631,16 @@ extension BookDockServer {
     func installMetadataSource(zip: URL) async throws -> PersonalMetadataSource {
         let installed: PersonalMetadataSource = try await uploadCatalogForm(
             ["integrations", "personal-sources", "install", "zip"],
+            files: [CatalogUploadPart(name: "file", file: zip, mime: "application/zip")]
+        )
+        await MainActor.run { invalidateMetadataLookupCaches(discard: true) }
+        return installed
+    }
+
+    func transferMetadataSource(zip: URL, id: UUID, values: [String: String]) async throws -> PersonalMetadataSource {
+        let installed: PersonalMetadataSource = try await uploadCatalogForm(
+            ["integrations", "personal-sources", "transfer"], jsonField: "settings",
+            values: ["values": values], textFields: ["id": id.uuidString],
             files: [CatalogUploadPart(name: "file", file: zip, mime: "application/zip")]
         )
         await MainActor.run { invalidateMetadataLookupCaches(discard: true) }

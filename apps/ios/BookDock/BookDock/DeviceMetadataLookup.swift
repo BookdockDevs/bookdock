@@ -125,6 +125,7 @@ final class DeviceMetadataLookup {
         var coverURL: URL?
         var tags: [String] = []
         var category: String? = nil
+        var accountGrant: MetadataDeviceGrant? = nil
     }
 
     private struct RawCandidate: Decodable {
@@ -175,21 +176,28 @@ final class DeviceMetadataLookup {
     deinit { session.invalidateAndCancel() }
 
     @MainActor
-    func search(_ rawQuery: String, in provider: Provider, weReadScope: String? = nil, key: String? = nil) async throws -> [Candidate] {
+    func search(
+        _ rawQuery: String, in provider: Provider, weReadScope: String? = nil,
+        key: String? = nil, grant: MetadataDeviceGrant? = nil
+    ) async throws -> [Candidate] {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty, query.utf16.count <= 200 else { throw DeviceMetadataError.invalidInput }
-        let resolvedKey = try providerKey(for: provider, override: key)
+        let resolvedKey = try providerKey(for: provider, override: grantKey(grant) ?? key)
         let variables = sourceVariables(provider: provider, scope: weReadScope, key: resolvedKey)
         let value = try await runSource(method: "search", provider: provider, argument: query, variables: variables)
         let candidates = try JSONDecoder().decode([RawCandidate].self, from: Data(value.utf8))
-        return candidates.compactMap { mapCandidate($0, provider: provider) }
+        return candidates.compactMap {
+            var candidate = mapCandidate($0, provider: provider)
+            candidate?.accountGrant = grant
+            return candidate
+        }
     }
 
     @MainActor
     func detail(for candidate: Candidate) async throws -> Candidate {
         switch candidate.provider {
         case .douban, .qidian, .weread:
-            let resolvedKey = try providerKey(for: candidate.provider)
+            let resolvedKey = try providerKey(for: candidate.provider, override: grantKey(candidate.accountGrant))
             let variables = sourceVariables(provider: candidate.provider, scope: nil, key: resolvedKey)
             let value = try await runSource(method: "detail", provider: candidate.provider, argument: candidate.id, variables: variables)
             guard let raw = try JSONDecoder().decode(RawCandidate?.self, from: Data(value.utf8)),
@@ -238,6 +246,12 @@ final class DeviceMetadataLookup {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !candidate.isEmpty else { throw DeviceMetadataError.missingKey(provider) }
         return candidate
+    }
+
+    private func grantKey(_ grant: MetadataDeviceGrant?) throws -> String? {
+        guard let grant else { return nil }
+        guard grant.valid, let key = grant.variables["key"], !key.isEmpty else { throw DeviceMetadataError.unavailable }
+        return key
     }
 
     private func sourceVariables(provider: Provider, scope: String?, key: String?) -> [String: String] {

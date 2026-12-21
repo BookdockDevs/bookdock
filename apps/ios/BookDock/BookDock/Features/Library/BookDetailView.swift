@@ -60,18 +60,12 @@ struct BookDetailView: View {
     @State private var collectedVersionIDs: Set<String> = []
     @State private var showNavTitle = false
     @State private var showArchive = false
-    @State private var exportingOriginal = false
-    @State private var exportedOriginalFile: ExportedOriginalFile?
+    @State private var downloadTarget: BookExportTarget?
     @State private var confirmingMigrate = false
     @State private var confirmingDuplicateCleanup = false
     @State private var migrating = false
     @State private var showTocRebuildSheet = false
     @State private var shareContext: BookShareContext?
-
-    private struct ExportedOriginalFile: Identifiable {
-        let id = UUID()
-        let file: CatalogFile
-    }
 
     private enum SharedAction {
         case deleteWork
@@ -502,10 +496,8 @@ struct BookDetailView: View {
                 Task { await loadServerDetailIfNeeded(force: true) }
             }
         }
-        .sheet(item: $exportedOriginalFile) { item in
-            BookDetailShareSheet(url: item.file.url) {
-                try? FileManager.default.removeItem(at: item.file.url)
-            }
+        .sheet(item: $downloadTarget) { target in
+            BookDownloadSheet(model: model, books: [target])
         }
         .sheet(isPresented: $showTocRebuildSheet) {
             BookTocRebuildSheet(model: model, book: book) {
@@ -808,7 +800,7 @@ struct BookDetailView: View {
                 Button {
                     model.downloadBook(serverBook)
                 } label: {
-                    Label(bookDockText("离线下载"), systemImage: "arrow.down.circle")
+                    Label(bookDockText("离线缓存"), systemImage: "arrow.down.circle")
                 }
             }
         }
@@ -824,11 +816,13 @@ struct BookDetailView: View {
 
         if book.isDevice || (book.serverBook?.readable == true && model.isConnected && canReadSelectedVersion) {
             Button {
-                exportOriginalFile()
+                let label = currentSharedWork.flatMap { work in
+                    selectedVersion.map { versionLabel($0, in: work) }
+                }
+                downloadTarget = BookExportTarget(item: book, version: selectedVersion, versionLabel: label)
             } label: {
-                Label(bookDockText("导出原文件"), systemImage: "square.and.arrow.up")
+                Label(bookDockText("下载"), systemImage: "arrow.down.to.line")
             }
-            .disabled(exportingOriginal)
         }
     }
 
@@ -1255,20 +1249,6 @@ struct BookDetailView: View {
         dismiss()
     }
 
-    private func exportOriginalFile() {
-        guard !exportingOriginal else { return }
-        exportingOriginal = true
-        Task {
-            defer { exportingOriginal = false }
-            do {
-                let file = try await CatalogCommands.exportOriginal(book, server: model.server)
-                exportedOriginalFile = ExportedOriginalFile(file: file)
-            } catch {
-                model.showError(error)
-            }
-        }
-    }
-
     private func migrateBookToServer() {
         guard let deviceBook = book.deviceBook, !migrating else { return }
         migrating = true
@@ -1682,14 +1662,31 @@ private struct BookShareSheet: View {
                     }
                 } else {
                     Section {
-                        if !context.badge.isEmpty {
-                            Text(context.badge)
-                                .font(.caption)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                Text(context.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                if !context.badge.isEmpty {
+                                    Text(context.badge)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color(.tertiarySystemFill), in: Capsule())
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            Text(bookDockText("任何拿到链接的人都可以免登录下载此文件。"))
+                                .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
-                        Text(bookDockText("任何拿到链接的人都可以免登录下载此文件。"))
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4))
+                        .listRowBackground(Color.clear)
+                    }
+
+                    Section {
                         Picker(bookDockText("有效期"), selection: durationBinding) {
                             ForEach(BookShareDuration.allCases) { value in
                                 Text(value.label).tag(value)
@@ -1697,71 +1694,116 @@ private struct BookShareSheet: View {
                         }
                         .pickerStyle(.segmented)
                         .disabled(mutating)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                        .listRowBackground(Color.clear)
+                    } header: {
+                        Text(bookDockText("有效期"))
                     }
 
                     if let active, let url = resolvedURL {
-                        Section(bookDockText("下载链接")) {
-                            Text(url)
-                                .font(.system(.footnote, design: .monospaced))
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                            HStack {
+                        Section {
+                            HStack(spacing: 4) {
+                                Text(url)
+                                    .font(.system(.caption, design: .monospaced))
+                                    .foregroundStyle(.primary)
+                                    .textSelection(.enabled)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        copy(url)
+                                    }
+
                                 Button {
                                     confirmation = .regenerate
                                 } label: {
-                                    Label(bookDockText("重新生成链接"), systemImage: "arrow.clockwise")
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 14, weight: .medium))
+                                        .foregroundStyle(.primary)
+                                        .frame(width: 32, height: 32)
+                                        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        .frame(minWidth: 44, minHeight: 44)
+                                        .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
                                 .disabled(mutating)
-                                Spacer()
+                                .accessibilityLabel(bookDockText("重新生成链接"))
+
                                 Button {
                                     copy(url)
                                 } label: {
-                                    Label(copiedUrl == url ? bookDockText("已复制") : bookDockText("复制链接"),
-                                          systemImage: copiedUrl == url ? "checkmark" : "doc.on.doc")
+                                    Image(systemName: copiedUrl == url ? "checkmark" : "doc.on.doc")
+                                        .font(.system(size: 14, weight: .medium))
+                                        .foregroundStyle(copiedUrl == url ? .green : .primary)
+                                        .frame(width: 32, height: 32)
+                                        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        .frame(minWidth: 44, minHeight: 44)
+                                        .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
                                 .disabled(mutating)
+                                .accessibilityLabel(copiedUrl == url ? bookDockText("已复制") : bookDockText("复制链接"))
                             }
-                        }
-                        Section {
-                            Label {
-                                Text(expirationText(active.expiresAt))
-                            } icon: {
+                            .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 6))
+                        } header: {
+                            Text(bookDockText("下载链接"))
+                        } footer: {
+                            HStack(spacing: 4) {
                                 Image(systemName: "clock")
+                                    .font(.caption2)
+                                Text(expirationText(active.expiresAt))
                             }
                             .font(.footnote)
                             .foregroundStyle(.secondary)
+                        }
+
+                        Section {
                             Button(role: .destructive) {
                                 confirmation = .revoke
                             } label: {
-                                Label(bookDockText("撤销链接"), systemImage: "xmark.circle")
-                            }
-                            .disabled(mutating)
-                        }
-                    } else {
-                        Section {
-                            Button {
-                                Task { await generate(replace: false) }
-                            } label: {
-                                HStack {
-                                    Spacer()
-                                    if mutating {
-                                        ProgressView()
-                                    } else {
-                                        Text(bookDockText("生成链接"))
-                                    }
-                                    Spacer()
-                                }
+                                Text(bookDockText("撤销链接"))
+                                    .frame(maxWidth: .infinity)
                             }
                             .disabled(mutating)
                         }
                     }
                 }
             }
-            .navigationTitle(bookDockText("分享《\(context.title)》"))
+            .navigationTitle(bookDockText("分享链接"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(bookDockText("关闭")) { dismiss() }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if !loading && !loadFailed && active == nil {
+                    VStack(spacing: 0) {
+                        Divider()
+                        Button {
+                            Task { await generate(replace: false) }
+                        } label: {
+                            Group {
+                                if mutating {
+                                    ProgressView()
+                                        .tint(.white)
+                                } else {
+                                    Text(bookDockText("生成链接"))
+                                }
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.blue)
+                        .controlSize(.regular)
+                        .disabled(mutating)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .background(.bar)
+                    }
                 }
             }
             .confirmationDialog(
@@ -1782,7 +1824,6 @@ private struct BookShareSheet: View {
                 Text(confirmationMessage(action))
             }
         }
-        .tint(.primary)
         .presentationDetents([.medium, .large])
         .task {
             await loadLink(showLoading: true)
@@ -1854,8 +1895,7 @@ private struct BookShareSheet: View {
         guard let expiresAt = active?.expiresAt else { return }
         let remaining = expiresAt - Int(Date().timeIntervalSince1970 * 1000)
         guard remaining > 0 else { return }
-        let nanoseconds = UInt64(remaining) * 1_000_000
-        try? await Task.sleep(nanoseconds: nanoseconds)
+        try? await Task.sleep(for: .milliseconds(remaining))
         guard !Task.isCancelled else { return }
         await loadLink(showLoading: false)
     }

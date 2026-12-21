@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { errorHandler } from '../../middleware/error'
 import routes from './metadata-lookup.routes'
-import { getPersonalSourceDetail, searchPersonalSource } from './personal-source.service'
+import { getPersonalSourceDetail, getPersonalSourceDevicePackage, searchPersonalSource } from './personal-source.service'
 import { searchWeRead } from './weread.service'
 
 vi.mock('./metadata-lookup.service', () => ({
@@ -11,6 +11,7 @@ vi.mock('./metadata-lookup.service', () => ({
   updateMetadataSecret: vi.fn(() => ({ googlebooks: true })),
   searchMetadata: vi.fn(async () => []),
   getDoubanMetadata: vi.fn(async (id: string) => ({ id, provider: 'douban' })),
+  getMetadataDeviceVariables: vi.fn(() => ({ key: 'test-fixture' })),
   fetchMetadataCover: vi.fn(async () => ({ bytes: Buffer.from('image-data'), contentType: 'image/jpeg' })),
 }))
 vi.mock('./weread.service', () => ({
@@ -21,6 +22,7 @@ vi.mock('./weread.service', () => ({
 vi.mock('./personal-source.service', () => ({
   searchPersonalSource: vi.fn(async () => [{ id: '1', provider: 'personal:my-source', title: 'T', authors: [], sourceUrl: '' }]),
   getPersonalSourceDetail: vi.fn(async () => null),
+  getPersonalSourceDevicePackage: vi.fn(async () => ({ entry: 'export default {}', variables: {} })),
 }))
 
 function appFor(role: 'owner' | 'member' | null) {
@@ -36,6 +38,19 @@ function appFor(role: 'owner' | 'member' | null) {
 }
 
 describe('metadata lookup permissions', () => {
+  it('provisions uncached packages in the requesting account scope', async () => {
+    expect((await appFor(null).request('/metadata/device-grant/personal:my-source')).status).toBe(401)
+    const app = appFor('member')
+    expect((await app.request('/metadata/device-grant/personal:invalid!')).status).toBe(400)
+    const result = await app.request('/metadata/device-grant/personal:my-source')
+    expect(result.status).toBe(200)
+    expect(result.headers.get('cache-control')).toBe('no-store')
+    expect(await result.json()).toEqual({ data: {
+      entry: 'export default {}', variables: {}, expiresAt: expect.any(Number),
+    } })
+    expect(getPersonalSourceDevicePackage).toHaveBeenCalledWith('member', 'my-source')
+  })
+
   it('rejects guests and lets members configure their own credentials', async () => {
     expect((await appFor(null).request('/metadata/config')).status).toBe(401)
     const member = appFor('member')

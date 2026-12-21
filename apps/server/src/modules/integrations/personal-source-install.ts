@@ -19,6 +19,7 @@ import type { PersonalMetadataSourceManifest, PersonalMetadataSourceView } from 
 import { getDb } from '../../db/client'
 import { personalMetadataSources, settings } from '../../db/schema'
 import { createId } from '../../lib/id'
+import { encryptPassword } from '../../lib/secrets'
 import { AppError } from '../../middleware/error'
 import { config } from '../../config'
 import { getStorage } from '../../storage'
@@ -283,13 +284,31 @@ export function toPersonalSourceView(row: typeof personalMetadataSources.$inferS
   }
 }
 
-async function persistSource(userId: string, pkg: ExtractedPackage, origin: InstallOrigin): Promise<PersonalMetadataSourceView> {
+interface DeviceSourceTransfer {
+  id: string
+  values: Record<string, string | null>
+}
+
+async function persistSource(userId: string, pkg: ExtractedPackage, origin: InstallOrigin, transfer?: DeviceSourceTransfer): Promise<PersonalMetadataSourceView> {
   const db = getDb()
   const existing = db
     .select()
     .from(personalMetadataSources)
     .where(and(eq(personalMetadataSources.userId, userId), eq(personalMetadataSources.sourceId, pkg.manifest.id)))
     .get()
+  if (transfer && existing) {
+    if (existing.originType === 'zip' && existing.originRef === `device-transfer:${transfer.id}`) return toPersonalSourceView(existing)
+    throw new AppError('PERSONAL_SOURCE_ALREADY_INSTALLED', 'A source with this ID is already installed')
+  }
+  const transferValues: Record<string, string> = {}
+  if (transfer) {
+    const declarations = new Map((pkg.manifest.variables ?? []).map((variable) => [variable.key, variable]))
+    for (const [key, value] of Object.entries(transfer.values)) {
+      const declaration = declarations.get(key)
+      if (!declaration) throw new AppError('VALIDATION_ERROR', 'Unknown variable for this source')
+      if (value !== null) transferValues[key] = declaration.secret ? encryptPassword(value) : value
+    }
+  }
   const now = Date.now()
   const hasDetail = await personalSourceHasDetail(pkg.entry.toString('utf8'))
   const row: typeof personalMetadataSources.$inferInsert = {
@@ -349,7 +368,14 @@ async function persistSource(userId: string, pkg: ExtractedPackage, origin: Inst
     return toPersonalSourceView(db.select().from(personalMetadataSources).where(eq(personalMetadataSources.id, existing.id)).get()!)
   }
   try {
-    db.insert(personalMetadataSources).values(row).run()
+    db.transaction((tx) => {
+      tx.insert(personalMetadataSources).values(row).run()
+      if (Object.keys(transferValues).length > 0) {
+        tx.insert(settings).values({
+          id: createId('setting'), userId, key: sourceVariablesSettingsKey(row.sourceId), value: transferValues,
+        }).run()
+      }
+    })
   } catch (error) {
     if (error instanceof Error && error.message.includes('UNIQUE')) {
       // Another row owns these storage paths; deleting them would break it.
@@ -418,5 +444,14 @@ export function installPersonalSourceFromZip(userId: string, file: File): Promis
       gitRef: null,
       gitCommit: null,
     })
+  })
+}
+
+export function transferPersonalSourceFromDevice(userId: string, file: File, transfer: DeviceSourceTransfer): Promise<PersonalMetadataSourceView> {
+  return withPersonalSourceLock(userId, async () => {
+    const pkg = await extractPackageFromFile(file)
+    return persistSource(userId, pkg, {
+      originType: 'zip', originRef: `device-transfer:${transfer.id}`, gitRef: null, gitCommit: null,
+    }, transfer)
   })
 }

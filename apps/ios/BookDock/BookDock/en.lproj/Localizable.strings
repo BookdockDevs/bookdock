@@ -43,7 +43,7 @@
 "导入到本机" = "Import to this device";
 "已上传《%@》" = "Uploaded “%@”";
 "已下载" = "Downloaded";
-"已下载《%@》供离线阅读" = "Downloaded “%@” for offline reading";
+"《%@》已离线缓存" = "Cached “%@” for offline reading";
 "离线书籍" = "Offline Books";
 "存储管理" = "Storage";
 "清空离线" = "Clear Offline";
@@ -1168,7 +1168,7 @@
 "登录服务器" = "Sign In to Server";
 "目录规则" = "Chapter Rules";
 "石青" = "Azurite";
-"离线下载" = "Download for Offline Reading";
+"离线缓存" = "Cache for Offline Reading";
 "第一章 · 科学边界" = "Chapter 1 · The Limits of Science";
 "筛选与排序" = "Filter and Sort";
 "米白" = "Cream";
@@ -1582,6 +1582,23 @@
 "所选书籍不可用或已移除。" = "The selected book is unavailable or has been removed.";
 "目标书籍内容已变化，请重新定位后再试。" = "The target book changed. Run the location check again.";
 "本地定位服务当前不可用。" = "On-device location service is currently unavailable.";
-"档案已变化，请重新尝试。" = "The archive changed. Try again.";
+"关联预览已变化，请重新匹配。" = "The match preview changed. Run the match again.";
 "生成链接" = "Generate link";
 "关联到已有本机书籍" = "Link to an Existing Local Book";
+
+"配置" = "Configure";
+"使用账号密钥" = "Use account key";
+"使用账号刮削源" = "Use account source";
+"使用本机刮削源" = "Use device source";
+"请使用当前实例的邀请链接或输入邀请码。" = "Use an invitation link from this instance or enter the invite code.";
+"部分书籍的替换规则未能加载。可重试加载，或关闭替换后下载原文。" = "Some replacement rules could not load. Retry or turn off replacements to download unedited text.";
+"微信读书登录或密钥已更改，请返回并重新获取书单。" = "The WeRead sign-in or key changed. Go back and reload the book list.";
+"%lld 本未导入，可重试。" = "%lld book(s) could not be imported. You can retry.";
+"%lld 本没有所选范围内可导入的记录。" = "%lld book(s) have no records to import in the selected scope.";
+"此记录已关联到本机书籍。" = "This history is already linked to a device book.";
+"本机导入划线、想法和未分日的阅读总时长。逐日时长、完读记录和整书书评可通过实例导入。" = "Device imports include highlights, thoughts, and undated reading totals. Use an instance to import daily time, completions, and book reviews.";
+"使用本机密钥导入划线和想法。整书书评可通过实例导入。" = "Use the device key to import highlights and thoughts. Use an instance to import book reviews.";
+"使用设置中配置的 Key 将笔记导入本机。" = "Use the key from Settings to import notes to this device.";
+"使用账号配置" = "Use account configuration";
+"手机直连" = "Direct from iPhone";
+"通过服务器查询" = "Via server";

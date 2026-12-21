@@ -47,14 +47,14 @@ Check [Web import](../apps/web/src/features/library/components/UploadSheet.tsx),
 | Apply global and per-book text replacements | Yes | Yes | Yes | Yes | Display replacements alone do not rewrite the original. |
 | Edit TXT chapters or EPUB contents and XHTML with drafts and diffs | Yes | Yes | No | No | Full editor is outside iOS scope. |
 | Manually edit the table of contents | Yes | Yes | No | No | Same scope decision as the full editor. Rule-based rebuilding remains separate. |
-| Export a single book file | Yes | Yes | Yes | Yes | iOS offers the original file. A server original requires a connection. |
-| Convert between EPUB and TXT on download | Yes | Yes | No | No | Web offers output format selection. |
-| Export a copy with replacement rules applied | Partial | Partial | No | No | Web requires effective rules and TXT input or TXT output. No equivalent iOS export action found. |
-| Download multiple selected books together | Yes | Yes | No | No | Web prepares the selection per book. iOS single-file export and offline downloads are separate actions. |
+| Export a single book file | Yes | Yes | Yes | Yes | Both clients support format selection and optional replacement rules. A server export requires a connection. |
+| Convert between EPUB and TXT on download | Yes | Yes | Yes | Yes | Both Web and iOS offer output format selection for single and batch downloads. |
+| Export a copy with replacement rules applied | Partial | Partial | Partial | Partial | Both Web and iOS require effective rules and TXT input or TXT output. |
+| Download multiple selected books together | Yes | Yes | Yes | Yes | Both clients prepare the selection per book and package a ZIP with per-book retry on partial failure. Web downloads the file in the browser. iOS delivers it through the system share sheet. |
 
-Downloading a server revision for offline reading does not produce a file with the reader's replacements applied. See [alignment targets](#alignment-targets) for the intended iOS export workflow.
+Downloading a server revision for offline reading does not produce a file with the reader's replacements applied.
 
-Check [Web editor](../apps/web/src/features/content-editor), [device publication edits](../apps/web/src/features/local-library/publication-editor.ts), [download choices](../apps/web/src/features/library/components/DownloadDialog.tsx) and [download representations](architecture/integrations.md#book-download-representations). Compare iOS [chapter rebuilding](../apps/ios/BookDock/BookDock/Features/Library/BookTocRebuildSheet.swift), [reading rules](../apps/ios/BookDock/BookDock/ReadingRules.swift), [book actions](../apps/ios/BookDock/BookDock/Features/Library/BookDetailView.swift) and [file export](../apps/ios/BookDock/BookDock/CatalogCommands.swift).
+Check [Web editor](../apps/web/src/features/content-editor), [device publication edits](../apps/web/src/features/local-library/publication-editor.ts), [download choices](../apps/web/src/features/library/components/DownloadDialog.tsx) and [download representations](architecture/integrations.md#book-download-representations). Compare iOS [chapter rebuilding](../apps/ios/BookDock/BookDock/Features/Library/BookTocRebuildSheet.swift), [reading rules](../apps/ios/BookDock/BookDock/ReadingRules.swift), [book actions](../apps/ios/BookDock/BookDock/Features/Library/BookDetailView.swift), [download sheet](../apps/ios/BookDock/BookDock/Features/Library/BookDownloadSheet.swift) and [export service](../apps/ios/BookDock/BookDock/BookExport.swift).
 
 ## Reading history
 
@@ -66,12 +66,14 @@ Check [Web editor](../apps/web/src/features/content-editor), [device publication
 | Write a private review | Yes | Yes | Yes | Yes | Publishing to other readers requires an eligible server context. |
 | Clear a book's notes, time or entire reading archive | Yes | Yes | Yes | Yes | Clearing personal history is independent of deleting the book. |
 | Import a Legado backup ZIP | No | Yes | Yes | Yes | iOS routes the ZIP to the device importer when disconnected and to the instance when connected. |
-| Import WeRead history | No | Yes | No | Yes | The Web and Skill channels use instance services. Skill requires configuration. |
+| Import WeRead highlights and thoughts | No | Yes | Yes | Yes | iOS imports to the device with its local Skill key or with a device Web QR session while disconnected. Instance imports use the account's own service configuration. |
+| Import WeRead time, completions and book reviews | No | Yes | Partial | Yes | Device Web QR import stores an undated per-book total. Instance imports support book reviews and available completion metadata, and the Web QR channel imports dated reading time. |
 | Link an imported archive to a book | No | Yes | Yes | Yes | iOS links an imported device archive to an existing local book; the server path targets server versions. |
+| Update WeRead records after linking the import to a book | No | Yes | No | Yes | Instance imports reuse the mounted binding. The iOS device import list shows mounted entries as linked and disables re-import for their known source identity. |
 | Load chapter structure in the book archive | Yes | Yes | Yes | Yes | Web [reads device sections](../apps/web/src/features/reader/hooks/useBookChapters.ts). iOS loads local EPUB and TXT chapter structures; device marks fall back to chapter navigation when no CFI is available. |
 | Export reading history as structured files | Yes | Yes | Yes | Yes | Guests with vault access and signed-in users export browser records directly; a global export selects the source when both device and account records exist. iOS offers device and instance export. Available formats depend on scope. |
 
-Check [Web archive actions](../apps/web/src/features/archive/components/ReadingDataManagerButton.tsx), [device archive](../apps/web/src/features/local-library/LocalBookArchive.tsx), [device export](../apps/web/src/features/local-library/archive-export.ts), [server imports and matching](../apps/server/src/modules/reading-imports/reading-imports.routes.ts), iOS [source selection](../apps/ios/BookDock/BookDock/Features/Archive/ArchiveView.swift), [device import](../apps/ios/BookDock/BookDock/DeviceHistoryImport.swift), [chapter and link actions](../apps/ios/BookDock/BookDock/Features/Archive/BookArchiveView.swift) and [export](../apps/ios/BookDock/BookDock/ArchiveTransfer.swift).
+Check [Web archive actions](../apps/web/src/features/archive/components/ReadingDataManagerButton.tsx), [device archive](../apps/web/src/features/local-library/LocalBookArchive.tsx), [device export](../apps/web/src/features/local-library/archive-export.ts), [server imports and matching](../apps/server/src/modules/reading-imports/reading-imports.routes.ts), iOS [source selection](../apps/ios/BookDock/BookDock/Features/Archive/ArchiveView.swift), [device WeRead import](../apps/ios/BookDock/BookDock/DeviceWeReadImport.swift), [device archive storage](../apps/ios/BookDock/BookDock/DeviceHistoryImport.swift), [chapter and link actions](../apps/ios/BookDock/BookDock/Features/Archive/BookArchiveView.swift) and [export](../apps/ios/BookDock/BookDock/ArchiveTransfer.swift).
 
 ## Reader services
 
@@ -79,8 +81,8 @@ Here the columns describe **how the client reaches a service**, independently of
 
 | Task | Web without instance service | iOS without instance service | Through a connected instance |
 | --- | --- | --- | --- |
-| Search for metadata and covers | No | All six built-in sources over the network; WeRead and Google Books need a local key | Both clients use built-in and installed personal sources. Some providers need credentials. |
-| Install and configure personal metadata sources | No | No | Both clients manage account sources. iOS exposes GitHub and ZIP installation under third-party services when connected. |
+| Search for metadata and covers | No | Six built-in sources and installed personal sources. Providers that need credentials use device credentials or a valid grant for the active account. | Both clients use built-in and installed personal sources. iOS can execute a personal account source directly with an account grant. |
+| Install and configure personal metadata sources | No | GitHub and ZIP installation and source variables under third-party services | Both clients manage the same account sources. iOS can explicitly transfer a device source to the account or choose which copy to use when the device and account have the same source ID. |
 | Look up words in MDX dictionaries | No | Local MDX bundles with optional resources | Both clients query the dictionary service. Upload availability depends on instance policy. |
 | Use online dictionary rules and external links | Yes | Yes | Both support account rules. Direct Web requests depend on browser access to the provider. |
 | Translate a selection | No | System translation or a configured device AI connection | Both support instance translation. Web uses a separate selected-text request for device books. |
@@ -98,11 +100,11 @@ These columns indicate which client exposes an action. A server endpoint alone d
 
 | Task | Web | iOS | Server responsibility or limit |
 | --- | --- | --- | --- |
-| Browse shared libraries, collect books and select versions | Yes | Yes | Visibility, membership and access to individual versions apply. |
-| Create shared libraries and manage invitations and member roles | Yes | No | Browsing and managing individual versions on iOS do not imply member administration. |
+| Browse shared libraries, collect books and select versions | Yes | Yes | Visibility, membership and access to individual versions apply. Both clients discover public and password libraries. Web opens invitation links at their instance. Signed-in iOS users paste a link for the connected instance or enter a code in the library directory. |
+| Create shared libraries and manage invitations and member roles | Yes | No | Browsing, joining and managing individual versions on iOS do not imply member administration. |
 | Publish reviews, discuss ideas, react and view notifications | Yes | Yes | Shared activity follows visibility and account permissions. |
 | Edit an account profile and view other profiles | Yes | Yes | Device profile fields alone do not publish an account identity. |
-| Create a download link that opens without sign-in | Yes | No | Creation requires management rights. This is distinct from sharing a quote image. |
+| Create a download link that opens without sign-in | Yes | Yes | Creation requires management rights. This is distinct from sharing a quote image. |
 | Manage access tokens and generate a Legado source | Yes | No | The external client uses its own credentials and permissions. |
 | Configure WebDAV or S3 as server file storage | Yes | No | Instance configuration is independent of personal import connections. |
 | Manage users, registration, guests, invitations and upload policy | Yes | No | Instance owner actions. |
@@ -131,11 +133,7 @@ The tables above describe current behavior. The decisions below guide Web and iO
 
 ### Alignment targets
 
-| Client | Task | Intended scope |
-| --- | --- | --- |
-| iOS | [Download and export books](#editing-and-export) | Match Web single and batch export, format selection and EPUB/TXT conversion. For lightweight edits, allow effective replacements when the input or output is TXT. |
-| iOS | [Link device archives and load chapters](#reading-history) | Link an imported device archive to a device book, use its chapter structure and locate notes where possible. Server archives remain with their account. |
-| iOS | [Create download links](#connected-workflows) | Allow a connected user with management rights to create a link for a server version. Anyone with a valid link can download without signing in. Device books use file sharing. |
+The rows above report the implemented workflows and their limits. The remaining platform decisions are listed below.
 
 ### Intentional differences
 
@@ -157,8 +155,6 @@ Keep these differences out of parity requests unless the underlying use case cha
 | Deferred | iOS | Shared library member and role administration. Keep administrative workflows on Web for now. |
 | Deferred | Web and iOS | Direct device connections to WebDAV or S3. Use file pickers where possible and consider native cloud storage, including iCloud, alongside backup and sync later. |
 | Deferred | Web and iOS | Apply replacements while preserving EPUB output from an EPUB input. This would extend both clients beyond current Web export. |
-| Open | iOS | Public library discovery and opening shared or invitation links to join a library. Consider instance selection and sign-in separately from member administration. |
-| Open | iOS | Import WeRead history without a Bookdock instance. Assess authentication and ongoing provider maintenance. |
 
 **Separate Web reliability review.** Evaluate requesting persistent browser storage and explaining site-data removal, origin changes and backup limits in storage settings. These are suggestions outside the alignment targets.
 

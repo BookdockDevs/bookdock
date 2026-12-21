@@ -34,10 +34,18 @@ export const metadataCoverSchema = z.object({ provider: metadataProviderIdSchema
 export interface MetadataConfiguration {
   googlebooks: boolean
   weread: boolean
+  /** Masked display values. Native execution requests a separate owner-scoped grant. */
   keys?: {
     googlebooks?: string | null
     weread?: string | null
   }
+}
+
+export interface MetadataDeviceGrant {
+  expiresAt: number
+  variables: Record<string, string>
+  entry?: string
+  repository?: string
 }
 
 export interface MetadataCandidate {

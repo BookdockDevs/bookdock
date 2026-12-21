@@ -37,6 +37,7 @@ struct LibraryDirectorySheet: View {
     @State private var clearingScope: DirectoryManagementScope?
     @State private var management: DirectoryManagement?
     @State private var changingClassification = false
+    @State private var showDiscovery = false
 
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -166,6 +167,12 @@ struct LibraryDirectorySheet: View {
             .sheet(item: $management) { request in
                 DirectoryManagementSheet(model: model, kind: request.kind, title: kindTitle(request.kind),
                                          ordersItems: request.ordersItems, scope: request.scope)
+            }
+            .sheet(isPresented: $showDiscovery) {
+                LibraryDiscoverySheet(model: model) { library in
+                    model.switchLibrary(library)
+                    dismiss()
+                }
             }
             .sheet(item: $classificationEdit) { edit in
                 let category = edit.row.kind == .category
@@ -332,6 +339,13 @@ struct LibraryDirectorySheet: View {
                                 .fontWeight(.semibold)
                         }
                     }
+                }
+            }
+            if model.server?.account != nil && trimmedQuery.isEmpty {
+                Button {
+                    showDiscovery = true
+                } label: {
+                    Label(bookDockText("探索共享书库"), systemImage: "safari")
                 }
             }
         }

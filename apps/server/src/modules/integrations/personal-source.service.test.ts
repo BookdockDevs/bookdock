@@ -9,7 +9,7 @@ import * as client from '../../db/client'
 import * as schema from '../../db/schema'
 import { createId } from '../../lib/id'
 import { getPersonalSourceDetail, getPersonalSourceVariables, listPersonalSources, removePersonalSource, searchPersonalSource, updatePersonalSourceVariables } from './personal-source.service'
-import { installPersonalSourceFromZip } from './personal-source-install'
+import { installPersonalSourceFromZip, transferPersonalSourceFromDevice } from './personal-source-install'
 import * as storage from '../../storage'
 import type { StorageDriver } from '../../storage/driver'
 import { Readable } from 'node:stream'
@@ -134,6 +134,24 @@ describe('personal source overwrite install', () => {
     files = memory.files
     vi.spyOn(storage, 'getStorage').mockReturnValue(memory.driver)
     userId = seedUser(db, 'owner')
+  })
+
+  it('transfers source and variables once without replacing another installation', async () => {
+    const zip = new JSZip()
+    zip.file('manifest.json', JSON.stringify({
+      id: 'transferred', name: 'Transferred', version: '1.0.0', apiVersion: 1, entry: 'index.js',
+      variables: [{ key: 'token', label: 'Token', secret: true }],
+    }))
+    zip.file('index.js', 'export default { search(query, ctx) { return [{ id: "1", title: ctx.variables.token }] } }')
+    const file = new File([await zip.generateAsync({ type: 'nodebuffer' })], 'transfer.zip')
+    const receipt = { id: 'c85ee4db-6258-4ed1-8a8b-2e93e82e1c0c', values: { token: 'fixture' } }
+    await transferPersonalSourceFromDevice(userId, file, receipt)
+    await transferPersonalSourceFromDevice(userId, file, receipt)
+    await expect(transferPersonalSourceFromDevice(userId, file, { ...receipt, id: 'another' }))
+      .rejects.toThrow('already installed')
+    expect(listPersonalSources(userId)).toHaveLength(1)
+    expect(getPersonalSourceVariables(userId, 'transferred')).toMatchObject({ values: {}, secrets: { token: true } })
+    await expect(searchPersonalSource(userId, 'transferred', 'book')).resolves.toMatchObject([{ title: 'fixture' }])
   })
 
   it('overwrites an existing source ID in place, keeping createdAt', async () => {

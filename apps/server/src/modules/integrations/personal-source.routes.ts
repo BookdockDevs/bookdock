@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { personalSourceGitHubInstallSchema, personalSourceVariablesUpdateSchema } from '@bookdock/shared'
 
 import { AppError } from '../../middleware/error'
-import { installPersonalSourceFromGitHub, installPersonalSourceFromZip, withPersonalSourceLock } from './personal-source-install'
+import { installPersonalSourceFromGitHub, installPersonalSourceFromZip, transferPersonalSourceFromDevice, withPersonalSourceLock } from './personal-source-install'
 import { getPersonalSourceIcon, getPersonalSourceVariables, listPersonalSources, removePersonalSource, updatePersonalSourceVariables } from './personal-source.service'
 
 const routes = new Hono()
@@ -36,6 +36,21 @@ routes.post('/install/zip', async (c) => {
   const file = body['file']
   if (!file || !(file instanceof File)) throw new AppError('VALIDATION_ERROR', 'Expected a ZIP package upload')
   return c.json({ data: await installPersonalSourceFromZip(c.get('user')!.id, file) })
+})
+
+routes.post('/transfer', async (c) => {
+  const userId = c.get('user')!.id
+  limitInstallations(userId)
+  const body = await c.req.parseBody()
+  const file = body.file
+  const id = body.id
+  let input: unknown
+  try { input = typeof body.settings === 'string' ? JSON.parse(body.settings) : null } catch { input = null }
+  const parsed = personalSourceVariablesUpdateSchema.safeParse(input)
+  if (!(file instanceof File) || typeof id !== 'string' || !/^[\da-f-]{36}$/i.test(id) || !parsed.success) {
+    throw new AppError('VALIDATION_ERROR', 'Invalid device source transfer')
+  }
+  return c.json({ data: await transferPersonalSourceFromDevice(userId, file, { id, values: parsed.data.values }) })
 })
 
 routes.delete('/:sourceId', async (c) => {

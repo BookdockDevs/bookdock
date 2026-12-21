@@ -226,8 +226,8 @@ readingImportsRoutes.post('/archives/:id/locator-report', async (c) => {
 
 readingImportsRoutes.post('/archives/:id/mount', async (c) => {
   const userId = c.get('user')!.id
-  const { targetBookVersionId: target } = parseBody(importTargetBookReqSchema, await readJsonBody(c))
-  return c.json({ data: await mountArchive(userId, c.req.param('id') ?? '', target) })
+  const { targetBookVersionId: target, previewVersion } = parseBody(importTargetBookReqSchema, await readJsonBody(c))
+  return c.json({ data: await mountArchive(userId, c.req.param('id') ?? '', target, previewVersion) })
 })
 
 /** Web channel session: a cookie is a whole-account login, so it is stored on

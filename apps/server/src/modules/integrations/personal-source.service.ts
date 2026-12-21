@@ -1,5 +1,6 @@
 import { and, asc, eq } from 'drizzle-orm'
 
+import { personalSourceDetailResult, personalSourceSearchResult } from '@bookdock/shared'
 import type { MetadataCandidate, PersonalMetadataCandidate, PersonalMetadataFields, PersonalMetadataSourceView, PersonalSourceVariable, PersonalSourceVariablesRes } from '@bookdock/shared'
 
 import { getDb } from '../../db/client'
@@ -149,92 +150,23 @@ async function loadEntryText(userId: string, sourceId: string): Promise<string> 
   return Buffer.concat(parts).toString('utf8')
 }
 
-function boundedText(value: string | undefined, max: number): string | undefined {
-  const text = value?.trim()
-  return text ? text.slice(0, max) : undefined
-}
-
-function normalizeTags(value: string[] | undefined): string[] | undefined {
-  const tags = (value ?? [])
-    .map((tag) => tag.trim().slice(0, 100))
-    .filter((tag, index, all) => tag !== '' && all.indexOf(tag) === index)
-    .slice(0, 50)
-  return tags.length > 0 ? tags : undefined
-}
-
-// Sources frequently return protocol-relative ("//cdn/x.jpg") or http cover
-// URLs. The browser would resolve a protocol-relative URL against the Bookdock
-// origin and the cover proxy rejects it, so personal covers are normalized
-// rather than dropped; anything that is still not a public https URL is.
-function normalizeCoverUrl(value: string | undefined): string | undefined {
-  const text = value?.trim()
-  if (!text) return undefined
-  const upgraded = text.startsWith('//') ? `https:${text}` : text.replace(/^http:\/\//i, 'https://')
-  try {
-    const url = new URL(upgraded)
-    if (url.protocol !== 'https:' || url.username || url.password || url.port) return undefined
-  } catch { return undefined }
-  return upgraded
-}
-
-// Search values and detail values both flow through here: empty and
-// whitespace-only text is dropped, descriptions keep their source whitespace,
-// and a missing source URL falls back to the package repository. Every
-// optional field the contract exposes has to be copied here, or a search-only
-// source loses it before the lookup UI ever sees the candidate.
-function adaptCandidate(sourceId: string, fallbackSourceUrl: string | null, candidate: PersonalMetadataCandidate): MetadataCandidate {
-  return {
-    id: candidate.id.slice(0, 256),
-    provider: `personal:${sourceId}`,
-    title: candidate.title.slice(0, 500),
-    authors: (candidate.authors ?? []).map((author) => author.trim()).filter(Boolean).slice(0, 10),
-    description: boundedText(candidate.description, 20_000),
-    publisher: boundedText(candidate.publisher, 200),
-    published: boundedText(candidate.published, 50),
-    isbn: boundedText(candidate.isbn, 20),
-    language: boundedText(candidate.language, 20),
-    coverUrl: normalizeCoverUrl(candidate.coverUrl),
-    sourceUrl: boundedText(candidate.sourceUrl, 2048) ?? fallbackSourceUrl ?? '',
-    series: boundedText(candidate.series, 200),
-    seriesIndex: boundedText(candidate.seriesIndex, 50),
-    category: boundedText(candidate.category, 200),
-    tags: normalizeTags(candidate.tags),
-  }
-}
-
-// Detail values reach the lookup UI without going through adaptCandidate, so
-// they get the same bounds; only the search result supplies ids and the source
-// URL fallback.
-function adaptDetail(fields: PersonalMetadataFields): PersonalMetadataFields {
-  return {
-    title: boundedText(fields.title, 500),
-    authors: (fields.authors ?? []).map((author) => author.trim()).filter(Boolean).slice(0, 10),
-    description: boundedText(fields.description, 20_000),
-    publisher: boundedText(fields.publisher, 200),
-    published: boundedText(fields.published, 50),
-    isbn: boundedText(fields.isbn, 20),
-    language: boundedText(fields.language, 20),
-    coverUrl: normalizeCoverUrl(fields.coverUrl),
-    sourceUrl: boundedText(fields.sourceUrl, 2048),
-    series: boundedText(fields.series, 200),
-    seriesIndex: boundedText(fields.seriesIndex, 50),
-    category: boundedText(fields.category, 200),
-    tags: normalizeTags(fields.tags),
-  }
-}
-
 export async function searchPersonalSource(userId: string, sourceId: string, query: string): Promise<MetadataCandidate[]> {
   const { entry, variables, repository } = (await loadPersonalSourceExecution(userId, sourceId, 'search'))!
   const result = await runPersonalSource(entry, 'search', query, { fetch: fetchThroughHost, variables })
   const candidates = result as PersonalMetadataCandidate[]
-  return candidates.map((candidate) => adaptCandidate(sourceId, repository, candidate))
+  return candidates.map((candidate) => personalSourceSearchResult(`personal:${sourceId}`, repository, candidate))
 }
 
 export async function getPersonalSourceDetail(userId: string, sourceId: string, id: string): Promise<PersonalMetadataFields | null> {
   const source = await loadPersonalSourceExecution(userId, sourceId, 'getDetail')
   if (!source) return null
   const result = await runPersonalSource(source.entry, 'getDetail', id, { fetch: fetchThroughHost, variables: source.variables })
-  return result ? adaptDetail(result as PersonalMetadataFields) : null
+  return result ? personalSourceDetailResult(result as PersonalMetadataFields) : null
+}
+
+export async function getPersonalSourceDevicePackage(userId: string, sourceId: string) {
+  const source = (await loadPersonalSourceExecution(userId, sourceId, 'search'))!
+  return { ...source, repository: source.repository ?? undefined }
 }
 
 function loadPersonalSourceExecution(userId: string, sourceId: string, operation: 'search' | 'getDetail') {

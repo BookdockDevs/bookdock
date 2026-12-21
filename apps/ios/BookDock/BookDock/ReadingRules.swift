@@ -251,17 +251,29 @@ enum ReadingRules {
             } catch { accountRules = [] }
         } else { accountRules = [] }
         guard case .device = content else { return accountRules }
-        return deviceReplacements(for: content, accountRules: accountRules, account: account)
+        return deviceReplacements(for: content, accountRules: accountRules, account: account,
+                                  device: (try? deviceRules()) ?? DeviceRules())
     }
 
     static func cachedDeviceReplacements(for content: ReadingContent, server: BookDockServer?) -> [ReaderReplacementRule] {
-        deviceReplacements(for: content, accountRules: server?.cachedGlobalReplacementRules() ?? [], account: server?.account)
+        deviceReplacements(for: content, accountRules: server?.cachedGlobalReplacementRules() ?? [], account: server?.account,
+                           device: (try? deviceRules()) ?? DeviceRules())
+    }
+
+    static func deviceReplacementsForExport(for content: ReadingContent, server: BookDockServer?) async throws -> [ReaderReplacementRule] {
+        let account = server?.account
+        let globals = if let server, account != nil {
+            try await server.globalReplacementRules()
+        } else {
+            [ReaderReplacementRule]()
+        }
+        guard server?.account == account else { throw CancellationError() }
+        return try deviceReplacements(for: content, accountRules: globals, account: account, device: deviceRules())
     }
 
     private static func deviceReplacements(for content: ReadingContent, accountRules: [ReaderReplacementRule],
-                                           account: ServerAccount?) -> [ReaderReplacementRule] {
+                                           account: ServerAccount?, device: DeviceRules) -> [ReaderReplacementRule] {
         guard case .device(let id, _) = content else { return [] }
-        let device = (try? deviceRules()) ?? DeviceRules()
         let overrides = device.overrides[content.bookKey] ?? [:]
         let local = device.replacements.filter { rule in
             if rule.matchType == "pattern" && rule.bookId == nil {

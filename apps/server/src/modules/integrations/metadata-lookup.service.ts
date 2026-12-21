@@ -22,6 +22,12 @@ function storedSecrets(userId: string): Secrets {
   return (row?.value ?? {}) as Secrets
 }
 
+function maskKey(key: string | null): string | null {
+  if (!key) return null
+  if (key.length <= 10) return '••••••••'
+  return `${key.slice(0, 4)}••••••••${key.slice(-4)}`
+}
+
 export function metadataConfiguration(userId: string): MetadataConfiguration {
   const secrets = storedSecrets(userId)
   const gbKey = decryptPassword(secrets.googlebooks)
@@ -30,8 +36,8 @@ export function metadataConfiguration(userId: string): MetadataConfiguration {
     googlebooks: Boolean(gbKey),
     weread: Boolean(wrKey),
     keys: {
-      googlebooks: gbKey,
-      weread: wrKey,
+      googlebooks: maskKey(gbKey),
+      weread: maskKey(wrKey),
     },
   }
 }
@@ -61,6 +67,12 @@ function sourceVariables(provider: MetadataProvider, testKey?: string, userId?: 
     return key ? { key } : {}
   }
   return {}
+}
+
+export function getMetadataDeviceVariables(userId: string, provider: MetadataProvider): Record<string, string> {
+  const variables = sourceVariables(provider, undefined, userId)
+  if (!variables.key) throw new AppError('VALIDATION_ERROR', 'Metadata source has no configured key')
+  return variables
 }
 
 export async function searchMetadata(provider: MetadataProvider, query: string, testKey?: string, userId?: string): Promise<MetadataCandidate[]> {

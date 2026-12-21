@@ -1,4 +1,5 @@
 import { copyFile, mkdir, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -24,6 +25,31 @@ const copiedFiles = [
   [fileURLToPath(new URL('../../../packages/shared/src/builtin-font-downloads.json', import.meta.url)), 'builtin-font-downloads.json'],
 ]
 
+const serverRequire = createRequire(new URL('../../server/package.json', import.meta.url))
+const quickJS = serverRequire.resolve('quickjs-emscripten-core')
+const quickJSVariant = dirname(serverRequire.resolve('@jitl/quickjs-wasmfile-release-sync/package.json'))
+const quickJSWasm = serverRequire.resolve('@jitl/quickjs-wasmfile-release-sync/wasm')
+const nativePersonalSource = {
+  name: 'native-personal-source',
+  setup(builder) {
+    builder.onResolve({ filter: /^(quickjs-emscripten|\.\.\/\.\.\/middleware\/error|bookdock-personal-wasm)$/ }, ({ path }) => {
+      if (path === 'bookdock-personal-wasm') return { path: quickJSWasm }
+      return { path, namespace: 'native-personal-source' }
+    })
+    builder.onLoad({ filter: /.*/, namespace: 'native-personal-source' }, ({ path }) => ({
+      contents: path === 'quickjs-emscripten' ? `
+        import { newQuickJSWASMModuleFromVariant, newVariant } from ${JSON.stringify(join(dirname(quickJS), 'index.mjs'))}
+        import variant from ${JSON.stringify(join(quickJSVariant, 'dist/index.mjs'))}
+        import wasm from 'bookdock-personal-wasm'
+        let module
+        export const getQuickJS = () => module ??= newQuickJSWASMModuleFromVariant(newVariant(variant, { wasmBinary: wasm.buffer }))
+        export const shouldInterruptAfterDeadline = (deadline) => () => Date.now() > deadline
+      ` : 'export class AppError extends Error { constructor(code, message) { super(message ?? code) } }',
+      resolveDir: dirname(quickJS),
+    }))
+  },
+}
+
 await mkdir(dirname(outfile), { recursive: true })
 const results = await Promise.all([
   build({ ...options, entryPoints: [fileURLToPath(new URL('../../../packages/shared/src/native-ai.ts', import.meta.url))],
@@ -37,8 +63,15 @@ const results = await Promise.all([
     outfile: join(dirname(outfile), 'native-catalog.js'), format: 'iife', globalName: 'BookDockCatalog' }),
   build({ ...options, entryPoints: [fileURLToPath(new URL('../../../packages/shared/src/metadata-sources/native.ts', import.meta.url))],
     outfile: join(dirname(outfile), 'native-metadata.js'), format: 'iife', globalName: 'BookDockMetadataSources' }),
+  build({ ...options,
+    entryPoints: [fileURLToPath(new URL('../src/reader-core/native-personal-source.ts', import.meta.url))],
+    outfile: join(dirname(outfile), 'native-personal-source.js'), format: 'iife', globalName: 'BookDockPersonalSource',
+    plugins: [nativePersonalSource], loader: { '.wasm': 'binary' },
+    define: { 'import.meta.url': '"https://bookdock.invalid/native-personal-source.js"' } }),
   build({ ...options, entryPoints: [fileURLToPath(new URL('../src/reader-core/native-reading-import.ts', import.meta.url))],
     outfile: join(dirname(outfile), 'native-reading-import.js'), format: 'iife', globalName: 'BookDockReadingImport' }),
+  build({ ...options, entryPoints: [fileURLToPath(new URL('../src/reader-core/native-book-export.ts', import.meta.url))],
+    outfile: join(dirname(outfile), 'native-book-export.js'), format: 'iife', globalName: 'BookDockBookExport' }),
   build({
     ...options,
     entryPoints: [fileURLToPath(new URL('../src/features/reader/lib/highlight.worker.ts', import.meta.url))],

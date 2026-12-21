@@ -6,7 +6,7 @@ vi.hoisted(() => { process.env.JWT_SECRET = 'test-secret' })
 
 import * as client from '../../db/client'
 import { getWeReadKey, getWeReadMetadata, isWeReadCover, searchWeRead, updateWeReadKey, wereadGateway } from './weread.service'
-import { metadataConfiguration, updateMetadataSecret } from './metadata-lookup.service'
+import { getMetadataDeviceVariables, metadataConfiguration, updateMetadataSecret } from './metadata-lookup.service'
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
@@ -21,8 +21,10 @@ describe('WeRead integration', () => {
     updateMetadataSecret('googlebooks', 'private-google-a', 'a')
     expect(getWeReadKey('a')).toBe('private-weread-a')
     expect(getWeReadKey('b')).toBe('private-weread-b')
-    expect(metadataConfiguration('a')).toEqual({ googlebooks: true, weread: true, keys: { googlebooks: 'private-google-a', weread: 'private-weread-a' } })
-    expect(metadataConfiguration('b')).toEqual({ googlebooks: false, weread: true, keys: { googlebooks: null, weread: 'private-weread-b' } })
+    expect(metadataConfiguration('a')).toEqual({ googlebooks: true, weread: true, keys: { googlebooks: 'priv••••••••le-a', weread: 'priv••••••••ad-a' } })
+    expect(metadataConfiguration('b')).toEqual({ googlebooks: false, weread: true, keys: { googlebooks: null, weread: 'priv••••••••ad-b' } })
+    expect(getMetadataDeviceVariables('a', 'googlebooks')).toEqual({ key: 'private-google-a' })
+    expect(() => getMetadataDeviceVariables('b', 'googlebooks')).toThrow('no configured key')
     expect(JSON.stringify(sqlite.prepare('SELECT value FROM settings').all())).not.toContain('private-')
     updateWeReadKey('a', null)
     expect(getWeReadKey('a')).toBeNull()

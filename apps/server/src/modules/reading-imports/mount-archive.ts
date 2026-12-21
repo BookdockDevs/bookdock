@@ -16,7 +16,7 @@ import {
 import { createId } from '../../lib/id'
 import { AppError } from '../../middleware/error'
 import { findBinding, markMounted } from './import-bindings'
-import { buildLocatorReport, resolvedRevisionId } from './locator-report'
+import { buildLocatorReport, currentLocatorPreviewVersion, resolvedRevisionId } from './locator-report'
 
 type Db = ReturnType<typeof getDb>
 
@@ -35,6 +35,7 @@ export async function mountArchive(
   userId: string,
   archiveId: string,
   targetBookVersionId: string,
+  previewVersion?: string,
 ): Promise<ReadingImportMountResult> {
   if (!archiveId || archiveId === targetBookVersionId) {
     throw new AppError('VALIDATION_ERROR', 'Choose a different target book')
@@ -64,6 +65,9 @@ export async function mountArchive(
 
   // Async part: read the target book's text and locate every record.
   const report = await buildLocatorReport(userId, archiveId, targetBookVersionId)
+  if (previewVersion && report.previewVersion !== previewVersion) {
+    throw new AppError('UPDATE_IN_PROGRESS', 'The locator preview has changed; review it again')
+  }
 
   const now = Date.now()
   let reviewsMoved = 0
@@ -80,8 +84,9 @@ export async function mountArchive(
     // the mount is refused instead of silently producing bad positions.
     const revisionId = resolvedRevisionId(tx, userId, targetBookVersionId)
     if (revisionId === null) throw new AppError('BOOK_FILE_MISSING', 'Book file not found')
-    if (revisionId !== report.targetRevisionId) {
-      throw new AppError('VALIDATION_ERROR', 'The target book changed; run the locator report again')
+    if (revisionId !== report.targetRevisionId || (previewVersion
+      && currentLocatorPreviewVersion(tx, userId, archiveId, targetBookVersionId, revisionId) !== previewVersion)) {
+      throw new AppError(previewVersion ? 'UPDATE_IN_PROGRESS' : 'VALIDATION_ERROR', 'The locator preview has changed; review it again')
     }
 
     // The archive and its binding must still be what the report described: a
