@@ -22,6 +22,8 @@ struct LibraryView: View {
     @State private var showBatchExportSheet = false
     @State private var confirmingBatchDelete = false
     @State private var confirmingBatchPurge = false
+    @State private var emptyTrashTargets: [LibraryBookItem]?
+    @State private var confirmingDeleteBook: LibraryBookItem?
     @State private var batchMutating = false
     @State private var uploadToServerBook: LibraryBookItem?
     @State private var duplicateCleanupBook: LibraryBookItem?
@@ -29,9 +31,45 @@ struct LibraryView: View {
 
     private var selectedBooks: [LibraryBookItem] {
         guard !bookSelection.isEmpty else { return [] }
-        let visible = model.visibleBooks.filter { bookSelection[$0.id] != nil }
-        let visibleIDs = Set(visible.map(\.id))
-        return visible + bookSelection.values.filter { !visibleIDs.contains($0.id) }.sorted { $0.id < $1.id }
+        return model.visibleBooks.filter { bookSelection[$0.id] != nil }
+    }
+
+    private struct SelectionScope: Equatable {
+        let activeLibraryID: String?
+        let viewingRecentlyDeleted: Bool
+        let accountKey: String?
+        let showsHiddenBooks: Bool
+        let searchText: String
+        let shelfID: String?
+        let categoryPath: [String]?
+        let categoryDirectOnly: Bool
+        let tagName: String?
+        let sourceFilter: LibrarySourceFilter
+        let formatFilter: String?
+        let authorFilter: String?
+        let seriesFilter: String?
+        let readStatusFilter: ReaderReadStatus?
+    }
+
+    private var selectionScopeKey: SelectionScope {
+        let accountKey = model.server?.account.map { "\($0.instance.absoluteString)|\($0.id)" }
+        let trimmedSearch = model.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return SelectionScope(
+            activeLibraryID: model.activeLibrary?.id,
+            viewingRecentlyDeleted: model.viewingRecentlyDeleted,
+            accountKey: accountKey,
+            showsHiddenBooks: model.showsHiddenBooks,
+            searchText: trimmedSearch,
+            shelfID: model.selectedShelf?.id,
+            categoryPath: model.selectedCategory?.path,
+            categoryDirectOnly: model.categoryDirectOnly,
+            tagName: model.selectedTag?.name,
+            sourceFilter: model.sourceFilter,
+            formatFilter: model.formatFilter,
+            authorFilter: model.authorFilter,
+            seriesFilter: model.seriesFilter,
+            readStatusFilter: model.readStatusFilter
+        )
     }
 
     private var loadingCatalog: Bool {
@@ -50,9 +88,8 @@ struct LibraryView: View {
         model.activeLibrary == nil && !model.visibleBooks.isEmpty
     }
 
-    private var hasVisibleFilterChips: Bool {
-        model.viewingRecentlyDeleted
-            || model.activeLibrary != nil
+    private var hasNonTrashFilterChips: Bool {
+        model.activeLibrary != nil
             || model.selectedShelf != nil
             || model.selectedCategory != nil
             || model.selectedTag != nil
@@ -61,6 +98,10 @@ struct LibraryView: View {
             || model.sourceFilter != .all
             || model.formatFilter != nil
             || model.readStatusFilter != nil
+    }
+
+    private var hasVisibleFilterChips: Bool {
+        model.viewingRecentlyDeleted || hasNonTrashFilterChips
     }
 
     private var gridColumns: [GridItem] {
@@ -81,10 +122,37 @@ struct LibraryView: View {
     }
 
     private func withSheets<Content: View>(_ content: Content) -> some View {
-        content
-            .onChange(of: model.activeLibrary?.id) {
+        let deleteBook = confirmingDeleteBook
+        let deletesCollectedBook = deleteBook?.serverBook?.kind == "shared"
+        return content
+            .removeBooksConfirmationDialog(
+                title: deletesCollectedBook
+                    ? bookDockText("彻底删除《\(deleteBook?.title ?? "")》？")
+                    : bookDockText("将《\(deleteBook?.title ?? "")》移至回收站？"),
+                isPresented: Binding(
+                    get: { confirmingDeleteBook != nil },
+                    set: { if !$0 { confirmingDeleteBook = nil } }
+                ),
+                includesPermanentDeletion: deletesCollectedBook
+            ) { deleteReadingData in
+                guard let book = deleteBook else { return }
+                let connection = model.server
+                let account = connection?.account
+                confirmingDeleteBook = nil
+                Task {
+                    guard book.isDevice || (model.server === connection && connection?.account == account) else { return }
+                    do {
+                        try await model.moveToTrash(book, deleteReadingData: deleteReadingData, undoManager: undoManager)
+                    } catch {
+                        model.showError(error)
+                    }
+                }
+            }
+            .onChange(of: selectionScopeKey) {
                 selectingBooks = false
                 bookSelection.removeAll()
+                confirmingDeleteBook = nil
+                confirmingBatchDelete = false
             }
             .onChange(of: model.viewingRecentlyDeleted) {
                 selectingBooks = false
@@ -92,6 +160,7 @@ struct LibraryView: View {
                 selectedTrashBook = nil
                 confirmingPurgeBook = nil
                 confirmingBatchPurge = false
+                emptyTrashTargets = nil
             }
             .onChange(of: model.server?.account) {
                 selectingBooks = false
@@ -99,6 +168,7 @@ struct LibraryView: View {
                 selectedTrashBook = nil
                 confirmingPurgeBook = nil
                 confirmingBatchPurge = false
+                emptyTrashTargets = nil
             }
             .sheet(isPresented: $showBatchOrganizeSheet) {
                 BatchOrganizeBooksSheet(model: model, books: selectedBooks) {
@@ -224,6 +294,29 @@ struct LibraryView: View {
                 Text(bookDockText("此操作无法撤销。"))
             }
             .alert(
+                bookDockText("清空回收站"),
+                isPresented: Binding(get: { emptyTrashTargets != nil }, set: { if !$0 { emptyTrashTargets = nil } }),
+                presenting: emptyTrashTargets
+            ) { targets in
+                Button(bookDockText("清空回收站"), role: .destructive) {
+                    let connection = model.server
+                    let account = connection?.account
+                    Task {
+                        guard model.server === connection, connection?.account == account else { return }
+                        await performEmptyTrash(targets)
+                    }
+                }
+                Button(bookDockText("取消"), role: .cancel) {}
+            } message: { targets in
+                let bytes = targets.compactMap(\.size).reduce(0, +)
+                if bytes > 0 {
+                    let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+                    Text(bookDockText("将永久删除回收站中的所有书籍，无法恢复。确定清空吗？") + "\n" + bookDockText("书籍文件总大小：\(size)"))
+                } else {
+                    Text(bookDockText("将永久删除回收站中的所有书籍，无法恢复。确定清空吗？"))
+                }
+            }
+            .alert(
                 bookDockText("上传《\(uploadToServerBook?.title ?? "")》到服务器？"),
                 isPresented: Binding(get: { uploadToServerBook != nil }, set: { if !$0 { uploadToServerBook = nil } }),
                 presenting: uploadToServerBook
@@ -275,23 +368,9 @@ struct LibraryView: View {
             }
         }
         .navigationTitle(model.activeLibraryTitle)
-        .searchable(
-            text: $model.searchText,
-            placement: .navigationBarDrawer(displayMode: .automatic),
-            prompt: bookDockText("搜索书名或作者")
-        )
-        .searchSuggestions {
-            if !model.searchHistory.isEmpty && model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                searchSuggestionsContent
-            }
-        }
-        .onSubmit(of: .search) {
-            model.recordSearch(model.searchText)
-            model.applyFilters()
-        }
-        .onChange(of: model.searchText) { _, _ in
-            scheduleServerSearch()
-        }
+        .modifier(LibrarySearchModifier(enabled: !model.viewingRecentlyDeleted, model: model, onSearchChange: scheduleServerSearch) {
+            searchSuggestionsContent
+        })
         .toolbar {
             libraryToolbar
         }
@@ -359,6 +438,14 @@ struct LibraryView: View {
                     .disabled(model.visibleBooks.isEmpty && !hasVisibleFilterChips && !model.hasActiveFilters)
                 if !model.viewingRecentlyDeleted {
                     importMenu
+                } else if !model.recentlyDeleted.isEmpty {
+                    Button(role: .destructive) {
+                        emptyTrashTargets = model.recentlyDeleted
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .accessibilityLabel(bookDockText("清空回收站"))
+                    .disabled(batchMutating)
                 }
             }
         }
@@ -410,15 +497,12 @@ struct LibraryView: View {
                             Label(bookDockText("删除"), systemImage: "trash")
                         }
                         .disabled(selectedBooks.isEmpty)
-                        .confirmationDialog(
-                            bookDockText("删除选中的 \(selectedBooks.count) 本书？"),
+                        .removeBooksConfirmationDialog(
+                            title: bookDockText("删除选中的 \(selectedBooks.count) 本书？"),
                             isPresented: $confirmingBatchDelete,
-                            titleVisibility: .visible
-                        ) {
-                            Button(bookDockText("删除"), role: .destructive) {
-                                Task { await performBatchUpdate(.trash) }
-                            }
-                            Button(bookDockText("取消"), role: .cancel) {}
+                            includesPermanentDeletion: selectedBooks.contains { $0.serverBook?.kind == "shared" }
+                        ) { deleteReadingData in
+                            Task { await performBatchUpdate(.trash(deleteReadingData: deleteReadingData)) }
                         }
                     }
                 }
@@ -479,6 +563,7 @@ struct LibraryView: View {
                                     createShelfForBook = $0
                                 },
                                 onUploadToServer: { uploadToServerBook = $0 },
+                                onDelete: { confirmingDeleteBook = $0 },
                                 onPurgeFromTrash: { confirmingPurgeBook = $0 },
                                 onTap: {
                                     if selectingBooks {
@@ -534,6 +619,7 @@ struct LibraryView: View {
                                     createShelfForBook = $0
                                 },
                                 onUploadToServer: { uploadToServerBook = $0 },
+                                onDelete: { confirmingDeleteBook = $0 },
                                 onPurgeFromTrash: { confirmingPurgeBook = $0 },
                                 onTap: {
                                     if selectingBooks {
@@ -570,12 +656,15 @@ struct LibraryView: View {
         }
     }
 
+    @ViewBuilder
     private var bookCountFooter: some View {
-        Text(bookDockText("\(model.visibleBooks.count) 本书"))
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity)
-            .padding(.bottom, 16)
+        if !model.viewingRecentlyDeleted {
+            Text(bookDockText("\(model.visibleBooks.count) 本书"))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, 16)
+        }
     }
 
     private var libraryLoadingPlaceholder: some View {
@@ -684,7 +773,9 @@ struct LibraryView: View {
 
     private var activeFilterChips: some View {
         VStack(alignment: .leading, spacing: 6) {
-            filterChips
+            if hasNonTrashFilterChips {
+                filterChips
+            }
             let trash = model.viewingRecentlyDeleted ? model.visibleBooks : []
             if !trash.isEmpty {
                 let bytes = trash.compactMap(\.size).reduce(0, +)
@@ -707,11 +798,6 @@ struct LibraryView: View {
     private var filterChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                if model.viewingRecentlyDeleted {
-                    filterChip(title: bookDockText("最近删除"), systemImage: "trash") {
-                        model.switchLibrary(nil)
-                    }
-                }
                 if let library = model.activeLibrary {
                     filterChip(title: library.name, systemImage: "person.2") {
                         model.switchLibrary(nil)
@@ -1038,8 +1124,27 @@ struct LibraryView: View {
             if model.activeLibrary == nil && model.privateLibrary == nil {
                 try? await model.refreshAll()
             } else {
-                try? await model.reloadActiveContext(includeDirectory: false)
+                try? await model.reloadActiveContext(
+                    includeDirectory: model.directoryLoadError != nil,
+                    refreshShelves: model.shelvesLoadError != nil
+                )
             }
+        }
+    }
+
+    private func performEmptyTrash(_ targets: [LibraryBookItem]) async {
+        guard !batchMutating else { return }
+        batchMutating = true
+        defer { batchMutating = false }
+        let receipt = await model.emptyTrash(targets)
+        if receipt.issues.isEmpty {
+            let count = receipt.succeeded.count
+            if count > 0 { model.showToast(.success, bookDockText("已处理 \(count) 本书")) }
+        } else {
+            let succeeded = receipt.succeeded.count
+            let failed = receipt.issues.count
+            let reason = receipt.issues.first.map { BookDockServer.userFacingMessage(for: $0.error) } ?? ""
+            model.alertMessage = bookDockText("已处理 \(succeeded) 本，\(failed) 本失败。") + "\n" + reason
         }
     }
 
@@ -1393,3 +1498,35 @@ private struct BookDocumentPicker: UIViewControllerRepresentable {
     LibraryView(model: .previewRecentlyDeleted())
 }
 #endif
+
+private struct LibrarySearchModifier<Suggestions: View>: ViewModifier {
+    let enabled: Bool
+    @Bindable var model: AppModel
+    let onSearchChange: () -> Void
+    @ViewBuilder let suggestions: () -> Suggestions
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .searchable(
+                    text: $model.searchText,
+                    placement: .navigationBarDrawer(displayMode: .automatic),
+                    prompt: bookDockText("搜索书名或作者")
+                )
+                .searchSuggestions {
+                    if !model.searchHistory.isEmpty && model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        suggestions()
+                    }
+                }
+                .onSubmit(of: .search) {
+                    model.recordSearch(model.searchText)
+                    model.applyFilters()
+                }
+                .onChange(of: model.searchText) { _, _ in
+                    onSearchChange()
+                }
+        } else {
+            content
+        }
+    }
+}

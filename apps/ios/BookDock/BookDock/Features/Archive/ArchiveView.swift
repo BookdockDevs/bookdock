@@ -65,6 +65,25 @@ struct ArchiveView: View {
                         .padding(.vertical, 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    } else if let error = model.archiveLoadError {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle")
+                                .font(.caption)
+                            Text(error)
+                                .font(.caption)
+                                .lineLimit(2)
+                            Spacer(minLength: 8)
+                            Button(bookDockText("重试")) {
+                                Task { await model.refreshArchive() }
+                            }
+                            .font(.caption.weight(.medium))
+                            .disabled(model.archiveRefreshing)
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
 
                     ForEach(visibleModules) { module in
@@ -159,7 +178,7 @@ struct ArchiveView: View {
     }
 
     private var isInitialArchiveLoading: Bool {
-        !isPreview && model.isConnected && !model.archiveHasSnapshot
+        !isPreview && model.isConnected && !model.archiveHasSnapshot && model.archiveLoadError == nil && !model.archiveOfflineFallback
     }
 
     private var summarySection: some View {

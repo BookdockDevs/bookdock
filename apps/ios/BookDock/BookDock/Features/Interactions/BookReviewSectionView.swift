@@ -51,9 +51,16 @@ struct BookReviewSectionView: View {
             }
 
             if let errorMessage {
-                Text(errorMessage)
-                    .font(.caption)
-                    .foregroundStyle(.red)
+                HStack(spacing: 8) {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                    Spacer(minLength: 8)
+                    Button(bookDockText("重试")) {
+                        Task { await reload(force: true) }
+                    }
+                    .font(.caption.weight(.medium))
+                }
             }
         }
         .task(id: book.id) {
@@ -253,7 +260,7 @@ struct BookReviewSectionView: View {
 
                 if let featured, let context {
                     serverReviewCard(featured, composer: context.composer)
-                } else if !loading {
+                } else if !loading && errorMessage == nil {
                     Text(bookDockText("还没有书评"))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -457,6 +464,9 @@ struct BookReviewSectionView: View {
             serverContext = loaded
         } catch {
             guard !Task.isCancelled, !BookDockServer.isCancellation(error) else { return }
+            if let error = error as? ServerError, error.deniesAccess || error.httpStatus == 404 {
+                serverContext = nil
+            }
             errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }

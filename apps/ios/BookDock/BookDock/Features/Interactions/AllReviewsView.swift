@@ -116,10 +116,17 @@ struct AllReviewsView: View {
 
                 filterAndSortBar
 
-                if let errorMessage {
-                    Text(errorMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
+                if let errorMessage, resolvedContext != nil {
+                    HStack(spacing: 8) {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                        Spacer(minLength: 8)
+                        Button(bookDockText("重试")) {
+                            Task { await reload(force: true) }
+                        }
+                        .font(.footnote.weight(.medium))
+                    }
                 }
 
                 if resolvedContext == nil && loading {
@@ -128,6 +135,17 @@ struct AllReviewsView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 32)
                     }
+                } else if resolvedContext == nil, let errorMessage {
+                    ContentUnavailableView {
+                        Label(bookDockText("加载失败"), systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(errorMessage)
+                    } actions: {
+                        Button(bookDockText("重试")) {
+                            Task { await reload(force: true) }
+                        }
+                    }
+                    .padding(.top, 24)
                 } else if filteredReviews.isEmpty {
                     ContentUnavailableView(
                         bookDockText("暂无书评"),
@@ -395,6 +413,9 @@ struct AllReviewsView: View {
             errorMessage = nil
         } catch {
             guard !Task.isCancelled, !BookDockServer.isCancellation(error) else { return }
+            if let error = error as? ServerError, error.deniesAccess || error.httpStatus == 404 {
+                context = nil
+            }
             errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }

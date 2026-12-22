@@ -202,6 +202,8 @@ extension AppModel {
         self.refreshing = false
         self.catalogHomeRequest = nil
         self.catalogLoadError = nil
+        self.directoryLoadError = nil
+        self.shelvesLoadError = nil
         self.catalogAccessDenied = false
         self.trashLoadError = nil
         self.trashRequest = nil
@@ -239,6 +241,7 @@ extension AppModel {
         self.archiveRemoteDaily = []
         self.recentDailyReading = []
         self.archiveOfflineFallback = false
+        self.archiveLoadError = nil
         self.archiveStatsCache.invalidateAll(discard: true)
         self.archiveBookDetailCache.invalidateAll(discard: true)
         self.archiveChaptersCache.invalidateAll(discard: true)
@@ -471,10 +474,10 @@ extension AppModel {
         }
     }
 
-    func moveToTrash(_ item: LibraryBookItem, undoManager: UndoManager? = nil) async throws {
+    func moveToTrash(_ item: LibraryBookItem, deleteReadingData: Bool = false, undoManager: UndoManager? = nil) async throws {
         switch item {
         case .device(let book, _):
-            try DeviceLibrary.trash(book.id, retentionDays: trashAutoCleanDays)
+            try DeviceLibrary.trash(book.id, retentionDays: trashAutoCleanDays, deleteReadingData: deleteReadingData)
             if let deletedAt = try DeviceLibrary.book(book.id).deletedAt {
                 undoManager?.registerUndo(withTarget: self) { model in
                     do {
@@ -488,9 +491,16 @@ extension AppModel {
             try refreshDeviceTrash()
             return
         case .server(let book, _):
-            guard let connection = server, activeLibrary == nil else { throw ServerError.status(403) }
-            let receipt = try await connection.moveToTrash(book.id)
-            guard server === connection else { return }
+            guard let connection = server, let account = connection.account, activeLibrary == nil,
+                  book.sharedLibraryId == nil else { throw ServerError.status(403) }
+            let receipt: CatalogUndo?
+            if book.kind == "shared" {
+                try await connection.removeCollectedBook(book.id, deleteReadingData: deleteReadingData)
+                receipt = nil
+            } else {
+                receipt = try await connection.moveToTrash(book.id, deleteReadingData: deleteReadingData)
+            }
+            guard server === connection, connection.account == account else { return }
             if let receipt {
                 undoManager?.registerUndo(withTarget: self) { model in
                     Task { @MainActor in
@@ -543,6 +553,41 @@ extension AppModel {
             try await refreshCachedServerBooks()
         }
         try await refreshRecentlyDeleted()
+    }
+
+    func emptyTrash(_ targets: [LibraryBookItem]) async -> CatalogCommands.BatchReceipt {
+        var result = CatalogCommands.BatchReceipt()
+        let connection = server
+        let account = connection?.account
+        let store = remoteStore
+        for item in targets {
+            do {
+                guard let deletedAt = item.deletedAt else { throw ReaderServiceError.unavailable }
+                switch item {
+                case .device(let book, _):
+                    try DeviceLibrary.purge(book.id, expectedDeletedAt: deletedAt)
+                case .server(let book, _):
+                    guard let connection, let account, server === connection, connection.account == account else {
+                        throw ServerError.status(403)
+                    }
+                    try await connection.purgeBook(book.id, expectedDeletedAt: deletedAt)
+                    try? await store?.removeDownload(book.id)
+                }
+                result.succeeded.append(item.id)
+            } catch {
+                result.issues.append(.init(id: item.id, error: error))
+            }
+        }
+        let removed = Set(result.succeeded)
+        recentlyDeleted.removeAll { removed.contains($0.id) && ($0.isDevice || (server === connection && connection?.account == account)) }
+        if server === connection, connection?.account == account {
+            try? refreshDownloads()
+            try? await refreshCachedServerBooks()
+            try? await refreshRecentlyDeleted()
+        } else {
+            try? refreshDeviceTrash()
+        }
+        return result
     }
 
     func editDeviceBookMetadata(_ id: UUID, title: String, authors: [String]) throws {
@@ -1227,7 +1272,7 @@ extension AppModel {
             result.issues = items.map { .init(id: $0.id, error: ServerError.status(403)) }
             return result
         }
-        if case .trash = action { return await deleteSelection(items) }
+        if case .trash(let deleteReadingData) = action { return await deleteSelection(items, deleteReadingData: deleteReadingData) }
         let connection = server
         let account = connection?.account
         let visibility = action.visibility
@@ -1354,7 +1399,7 @@ extension AppModel {
         return result
     }
 
-    func deleteSelection(_ items: [LibraryBookItem]) async -> CatalogCommands.BatchReceipt {
+    func deleteSelection(_ items: [LibraryBookItem], deleteReadingData: Bool = false) async -> CatalogCommands.BatchReceipt {
         var result = CatalogCommands.BatchReceipt()
         let connection = server
         let account = connection?.account
@@ -1363,7 +1408,7 @@ extension AppModel {
         for item in items {
             guard let book = item.deviceBook, result.expectedDeletedAt[book.id] == nil else { continue }
             do {
-                result.expectedDeletedAt[book.id] = try DeviceLibrary.trash(book.id, retentionDays: trashAutoCleanDays)
+                result.expectedDeletedAt[book.id] = try DeviceLibrary.trash(book.id, retentionDays: trashAutoCleanDays, deleteReadingData: deleteReadingData)
                 result.succeeded.append(item.id)
             } catch { result.issues.append(.init(id: item.id, error: error)) }
         }
@@ -1373,7 +1418,7 @@ extension AppModel {
                 guard let connection, let account, self.server === connection, connection.account == account else {
                     throw ServerError.status(401)
                 }
-                let response = try await connection.trashBooks(ids: part.map(\.id))
+                let response = try await connection.trashBooks(ids: part.map(\.id), deleteReadingData: deleteReadingData)
                 if ordinary.count <= 2_000 { result.undo = response.undo }
                 let failed = Set(response.data.failedIds ?? [])
                 result.succeeded += part.filter { !failed.contains($0.id) }.map { "server:" + $0.id }
@@ -1387,7 +1432,7 @@ extension AppModel {
                 guard let connection, let account, self.server === connection, connection.account == account else {
                     throw ServerError.status(401)
                 }
-                try await connection.bookLifecycle("DELETE", ["books", book.id])
+                try await connection.removeCollectedBook(book.id, deleteReadingData: deleteReadingData)
                 result.succeeded.append("server:" + book.id)
             } catch { result.issues.append(.init(id: "server:" + book.id, error: error)) }
         }

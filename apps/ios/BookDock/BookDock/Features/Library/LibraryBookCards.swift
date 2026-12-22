@@ -9,6 +9,7 @@ struct BookGridCard: View {
     var onShowDetail: ((LibraryBookItem) -> Void)? = nil
     var onMoveToShelf: ((LibraryBookItem) -> Void)? = nil
     var onUploadToServer: ((LibraryBookItem) -> Void)? = nil
+    var onDelete: ((LibraryBookItem) -> Void)? = nil
     var onPurgeFromTrash: ((LibraryBookItem) -> Void)? = nil
     var onTap: (() -> Void)? = nil
 
@@ -41,6 +42,9 @@ struct BookGridCard: View {
                                     isSelected ? Color.primary : Color.black.opacity(0.35)
                                 )
                                 .padding(6)
+                        } else if model.viewingRecentlyDeleted {
+                            TrashBookInfo(book: book, model: model, style: .pill)
+                                .padding(6)
                         }
                     }
             }
@@ -53,62 +57,86 @@ struct BookGridCard: View {
                         onShowDetail: onShowDetail,
                         onMoveToShelf: onMoveToShelf,
                         onUploadToServer: onUploadToServer,
+                        onDelete: onDelete,
                         onPurgeFromTrash: onPurgeFromTrash
                     )
                 }
             }
 
             if model.viewingRecentlyDeleted {
-                Text(book.title)
-                    .font(.caption.weight(.medium))
-                    .lineLimit(1)
-            }
-            HStack(spacing: 6) {
-                if model.viewingRecentlyDeleted {
-                    TrashBookInfo(book: book, model: model)
-                } else if let progressText {
-                    Text(progressText)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-
-                if !model.viewingRecentlyDeleted && book.isPinned {
-                    Image(systemName: "pin.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                        .accessibilityLabel(bookDockText("置顶"))
-                }
-
-                if !model.viewingRecentlyDeleted && hidden {
-                    Image(systemName: "eye.slash")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel(bookDockText("隐藏"))
-                }
-
-                Spacer(minLength: 4)
-
-                if !isSelecting {
-                    Menu {
-                        BookContextMenuContent(
-                            book: book,
-                            model: model,
-                            onShowDetail: onShowDetail,
-                            onMoveToShelf: onMoveToShelf,
-                            onUploadToServer: onUploadToServer,
-                            onPurgeFromTrash: onPurgeFromTrash
-                        )
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 24, height: 20, alignment: .trailing)
-                            .contentShape(Rectangle())
+                HStack(spacing: 4) {
+                    Text(book.title)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if !isSelecting {
+                        Menu {
+                            BookContextMenuContent(
+                                book: book,
+                                model: model,
+                                onShowDetail: onShowDetail,
+                                onMoveToShelf: onMoveToShelf,
+                                onUploadToServer: onUploadToServer,
+                                onDelete: onDelete,
+                                onPurgeFromTrash: onPurgeFromTrash
+                            )
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24, height: 20, alignment: .trailing)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(bookDockText("更多操作"))
                     }
-                    .accessibilityLabel(bookDockText("更多操作"))
                 }
+            } else {
+                HStack(spacing: 6) {
+                    if let progressText {
+                        Text(progressText)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if book.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .accessibilityLabel(bookDockText("置顶"))
+                    }
+
+                    if hidden {
+                        Image(systemName: "eye.slash")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel(bookDockText("隐藏"))
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if !isSelecting {
+                        Menu {
+                            BookContextMenuContent(
+                                book: book,
+                                model: model,
+                                onShowDetail: onShowDetail,
+                                onMoveToShelf: onMoveToShelf,
+                                onUploadToServer: onUploadToServer,
+                                onDelete: onDelete,
+                                onPurgeFromTrash: onPurgeFromTrash
+                            )
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24, height: 20, alignment: .trailing)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(bookDockText("更多操作"))
+                    }
+                }
+                .frame(minHeight: 20)
             }
-            .frame(minHeight: 20)
         }
         .contentShape(Rectangle())
     }
@@ -122,6 +150,7 @@ struct BookListRow: View {
     var onShowDetail: ((LibraryBookItem) -> Void)? = nil
     var onMoveToShelf: ((LibraryBookItem) -> Void)? = nil
     var onUploadToServer: ((LibraryBookItem) -> Void)? = nil
+    var onDelete: ((LibraryBookItem) -> Void)? = nil
     var onPurgeFromTrash: ((LibraryBookItem) -> Void)? = nil
     var onTap: (() -> Void)? = nil
 
@@ -178,7 +207,10 @@ struct BookListRow: View {
                             statusRow(hidden: hidden)
                         }
                     }
+
+                    Spacer(minLength: 0)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -190,6 +222,7 @@ struct BookListRow: View {
                         onShowDetail: onShowDetail,
                         onMoveToShelf: onMoveToShelf,
                         onUploadToServer: onUploadToServer,
+                        onDelete: onDelete,
                         onPurgeFromTrash: onPurgeFromTrash
                     )
                 }
@@ -203,6 +236,7 @@ struct BookListRow: View {
                         onShowDetail: onShowDetail,
                         onMoveToShelf: onMoveToShelf,
                         onUploadToServer: onUploadToServer,
+                        onDelete: onDelete,
                         onPurgeFromTrash: onPurgeFromTrash
                     )
                 } label: {
@@ -249,6 +283,7 @@ struct BookContextMenuContent: View {
     var onShowDetail: ((LibraryBookItem) -> Void)? = nil
     var onMoveToShelf: ((LibraryBookItem) -> Void)? = nil
     var onUploadToServer: ((LibraryBookItem) -> Void)? = nil
+    var onDelete: ((LibraryBookItem) -> Void)? = nil
     var onPurgeFromTrash: ((LibraryBookItem) -> Void)? = nil
     @Environment(\.undoManager) private var undoManager
 
@@ -350,17 +385,46 @@ struct BookContextMenuContent: View {
             if book.serverBook == nil || (model.activeLibrary == nil && model.isConnected) {
                 Divider()
                 Button(role: .destructive) {
-                    Task {
-                        do {
-                            try await model.moveToTrash(book, undoManager: undoManager)
-                        } catch {
-                            model.showError(error)
+                    if let onDelete {
+                        onDelete(book)
+                    } else {
+                        Task {
+                            do {
+                                try await model.moveToTrash(book, undoManager: undoManager)
+                            } catch {
+                                model.showError(error)
+                            }
                         }
                     }
                 } label: {
                     Label(bookDockText("删除"), systemImage: "trash")
                 }
             }
+        }
+    }
+}
+
+extension View {
+    func removeBooksConfirmationDialog(
+        title: String,
+        isPresented: Binding<Bool>,
+        includesPermanentDeletion: Bool,
+        onConfirm: @escaping (Bool) -> Void
+    ) -> some View {
+        confirmationDialog(title, isPresented: isPresented, titleVisibility: .visible) {
+            Button(includesPermanentDeletion ? bookDockText("删除（保留阅读数据）") : bookDockText("移至回收站（保留阅读数据）"),
+                   role: includesPermanentDeletion ? .destructive : nil) {
+                onConfirm(false)
+            }
+            Button(includesPermanentDeletion ? bookDockText("删除并清除阅读数据") : bookDockText("移至回收站并清除阅读数据"),
+                   role: .destructive) {
+                onConfirm(true)
+            }
+            Button(bookDockText("取消"), role: .cancel) {}
+        } message: {
+            Text(includesPermanentDeletion
+                 ? bookDockText("收藏的书籍会直接移除，无法从回收站恢复。选择清除后，阅读时长、笔记与进度等将随书籍彻底删除。")
+                 : bookDockText("可在“最近删除”中恢复。选择清除后，阅读时长、笔记与进度等将随书籍彻底删除。"))
         }
     }
 }

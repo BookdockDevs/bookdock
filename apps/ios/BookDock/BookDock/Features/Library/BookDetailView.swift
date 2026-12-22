@@ -19,6 +19,7 @@ struct BookDetailView: View {
     @State private var selectedVersionID: String?
     @State private var sharedEdit: SharedBookEditContext?
     @State private var sharedLoadingFailed = false
+    @State private var privateLoadingFailed = false
     @State private var sharedMutation = false
     @State private var pendingSharedAction: SharedAction?
     @State private var loadingDetail = false
@@ -371,6 +372,11 @@ struct BookDetailView: View {
                         .font(.footnote)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 12)
+                } else if !isSharedBook && privateLoadingFailed {
+                    Button(bookDockText("重试")) { Task { await loadServerDetailIfNeeded(force: true) } }
+                        .font(.footnote)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 12)
                 }
 
                 VStack(alignment: .leading, spacing: 22) {
@@ -551,23 +557,21 @@ struct BookDetailView: View {
         } message: {
             Text(bookDockText("删除本机重复文件，保留本机阅读档案。"))
         }
-        .alert(
-            bookDockText("将《\(book.title)》移至回收站？"),
-            isPresented: $confirmingDelete
-        ) {
-            Button(bookDockText("移至回收站"), role: .destructive) {
-                Task {
-                    do {
-                        try await model.moveToTrash(book, undoManager: undoManager)
-                        dismiss()
-                    } catch {
-                        model.showError(error)
-                    }
+        .removeBooksConfirmationDialog(
+            title: book.serverBook?.kind == "shared"
+                ? bookDockText("彻底删除《\(book.title)》？")
+                : bookDockText("将《\(book.title)》移至回收站？"),
+            isPresented: $confirmingDelete,
+            includesPermanentDeletion: book.serverBook?.kind == "shared"
+        ) { deleteReadingData in
+            Task {
+                do {
+                    try await model.moveToTrash(book, deleteReadingData: deleteReadingData, undoManager: undoManager)
+                    dismiss()
+                } catch {
+                    model.showError(error)
                 }
             }
-            Button(bookDockText("取消"), role: .cancel) {}
-        } message: {
-            Text(bookDockText("可在“最近删除”中恢复。"))
         }
         .alert(sharedActionTitle,
                isPresented: Binding(get: { pendingSharedAction != nil }, set: { if !$0 { pendingSharedAction = nil } }),
@@ -1365,7 +1369,16 @@ struct BookDetailView: View {
             }
         } else {
             guard book.serverBook != nil, model.server != nil else { return }
-            try? await loadServerDetail(force: force)
+            privateLoadingFailed = false
+            do {
+                try await loadServerDetail(force: force)
+            } catch {
+                guard !Task.isCancelled, !BookDockServer.isCancellation(error) else { return }
+                if (error as? ServerError)?.deniesAccess == true || (error as? ServerError)?.httpStatus == 404 {
+                    serverDetail = nil
+                }
+                privateLoadingFailed = true
+            }
         }
     }
 

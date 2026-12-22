@@ -23,6 +23,7 @@ Use this page to compare what a reader can do with the same book or data on diff
 | Add EPUB or TXT from a file | Yes | Yes | Yes | Yes | Server uploads require an allowed destination. iOS also accepts files through its share extension. |
 | Search and organize books with shelves, categories and tags | Yes | Yes | Yes | Yes | Shared catalog permissions and personal organization are distinct. |
 | Organize or delete a selection of books | Yes | Yes | Yes | Yes | [Web selection](../apps/web/src/features/library/components/SelectionBar.tsx) and [iOS batch actions](../apps/ios/BookDock/BookDock/Features/Library/LibraryView.swift) depend on source and permissions. |
+| Restore or empty the personal trash and choose whether to clear reading data when deleting books | Yes | Yes | Yes | Yes | [Web library](../apps/web/src/features/library/Library.tsx) and [iOS library](../apps/ios/BookDock/BookDock/Features/Library/LibraryView.swift) use the [personal trash rules](architecture/library.md#shared-library-trash-boundary). Server trash requires an account with trash enabled. |
 | Edit descriptive metadata and cover | Yes | Yes | Yes | Yes | Provider lookup is a separate service below. |
 | Browse WebDAV or S3 and import directly | No | Yes | No | No | Web uses an instance storage connection. Selecting a file through the OS is a separate path. |
 | Move a device book and reading data into the private server library | Yes | — | Yes | — | Explicit upload from the device book requires a connected account. |
@@ -144,6 +145,8 @@ Keep these differences out of parity requests unless the underlying use case cha
 | Web | Run MDX dictionaries in the browser | Account uploads where allowed, instance dictionaries and online rules cover common cases. A browser MDX engine would add parsing, indexing and storage costs. |
 | Web | Import Legado or WeRead history into the vault and link archives to device books | Keep migration and matching on the server. [Linking an archive](../apps/server/src/modules/reading-imports/mount-archive.ts) moves records into a target version. Moving them across storage owners would also require recovery and conflict handling. |
 | iOS | Full TXT/EPUB editing and manual table of contents editing | Keep the full editor on Web. Use chapter rules, replacements and the export workflow for lightweight changes on iOS. |
+| iOS | AI quick commands inside the text selection toolbar | Keep the selection menu compact on mobile. Readers open the AI panel from the selection toolbar to run quick commands. |
+| iOS | Speech auto-next/follow toggles, 3× rate ceiling, and account-synced speech settings | Keep iOS speech controls simple with continuous playback, follow highlighting, and a 0.5×–2.0× rate cap. Speech preferences stay device-local because system voices differ across platforms. |
 
 ### Deferred and open questions
 

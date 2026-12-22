@@ -489,6 +489,7 @@ final class AppModel {
     var archiveRefreshing = false
     var archiveHasSnapshot = false
     var archiveOfflineFallback = false
+    var archiveLoadError: String?
     var archiveRevision = 0
     let archiveStatsCache = KeyedSessionCache<String, ArchiveStatsSnapshot>(maxAge: .seconds(60), limit: 12)
     let archiveBookDetailCache = KeyedSessionCache<String, ArchiveBookDetailData>(maxAge: .seconds(60), limit: 24)
@@ -588,6 +589,8 @@ final class AppModel {
     var isRestoringSession = false
     var deviceLibraryLoadError: String?
     var catalogLoadError: String?
+    var directoryLoadError: String?
+    var shelvesLoadError: String?
     var catalogAccessDenied = false
     var catalogHomeRequest: UUID?
     var deviceTrashLoadError: String?
@@ -1021,7 +1024,7 @@ final class AppModel {
             || authorFilter != nil
             || seriesFilter != nil
             || (!viewingRecentlyDeleted && readStatusFilter != nil)
-            || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || (!viewingRecentlyDeleted && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     var libraryIncludesServer: Bool {
@@ -1030,7 +1033,7 @@ final class AppModel {
 
     var libraryLoadError: String? {
         let includesDevice = activeLibrary == nil && (sourceFilter == .all || sourceFilter == .device)
-        if libraryIncludesServer, let error = viewingRecentlyDeleted ? trashLoadError : catalogLoadError { return error }
+        if libraryIncludesServer, let error = viewingRecentlyDeleted ? trashLoadError : (catalogLoadError ?? directoryLoadError ?? shelvesLoadError) { return error }
         guard includesDevice else { return nil }
         return viewingRecentlyDeleted ? deviceTrashLoadError : deviceLibraryLoadError
     }
@@ -1159,7 +1162,7 @@ final class AppModel {
             if !viewingRecentlyDeleted, let readStatusFilter, item.serverBook?.sharedLibraryId == nil, item.readStatus != readStatusFilter {
                 return false
             }
-            if !query.isEmpty && !serverFiltered {
+            if !viewingRecentlyDeleted && !query.isEmpty && !serverFiltered {
                 let titleAndAuthors = ([item.title] + item.allAuthors).joined(separator: " ")
                 if titleAndAuthors.lowercased().contains(query) { return true }
                 guard let book = item.serverBook else { return false }
@@ -1269,6 +1272,8 @@ final class AppModel {
             }
             sharedLibraries = homes.filter { $0.type == "shared" }
             shelves = home.shelves
+            shelvesLoadError = nil
+            directoryLoadError = nil
             categories = home.categories
             visiblePrivateCategories = home.visibleCategories
             tags = home.tags
@@ -1314,12 +1319,15 @@ final class AppModel {
             throw error
         }
         let fetchedShelves: [ServerShelf]?
+        var shelvesError: Error?
         do {
             fetchedShelves = try await shelvesTask
         } catch {
+            if !BookDockServer.isCancellation(error) { shelvesError = error }
             fetchedShelves = (error as? ServerError)?.deniesAccess == true ? [] : nil
         }
         guard self.server === server, catalogHomeRequest == homeRequest, !Task.isCancelled else { return }
+        shelvesLoadError = shelvesError.map { BookDockServer.userFacingMessage(for: $0) }
         if let fetched = libs.privateLibrary, let current = privateLibrary, current.id == fetched.id,
            (current.updatedAt ?? 0) > (fetched.updatedAt ?? 0) {
             var library = fetched
@@ -1400,23 +1408,37 @@ final class AppModel {
             return try await server.privateCatalogTags()
         }()
 
-        async let shelvesTask: [ServerShelf]? = {
-            guard refreshShelves else { return nil }
-            return try? await server.shelves(showHidden: true)
+        async let shelvesTask: (items: [ServerShelf]?, error: Error?) = {
+            guard refreshShelves else { return (nil, nil) }
+            do { return (try await server.shelves(showHidden: true), nil) }
+            catch { return ((error as? ServerError)?.deniesAccess == true ? [] : nil, error) }
         }()
 
         do {
-            if let fetched = await shelvesTask, isCurrent() {
-                shelves = fetched
-                try reloadDeviceCatalog()
+            let shelvesResult = await shelvesTask
+            guard isCurrent() else { return }
+            if refreshShelves {
+                if let error = shelvesResult.error {
+                    if !BookDockServer.isCancellation(error) {
+                        shelvesLoadError = BookDockServer.userFacingMessage(for: error)
+                    }
+                } else {
+                    shelvesLoadError = nil
+                }
+                if let fetched = shelvesResult.items {
+                    shelves = fetched
+                    try reloadDeviceCatalog()
+                }
             }
             if loadDirectory {
                 var complete = true
+                var dirError: Error?
                 do {
                     if let fetched = try await categoriesTask, isCurrent() { (categories, visiblePrivateCategories) = fetched }
                 } catch {
                     guard isCurrent() else { return }
                     if (error as? ServerError)?.deniesAccess == true { (categories, visiblePrivateCategories) = ([], []) }
+                    if !BookDockServer.isCancellation(error), dirError == nil { dirError = error }
                     complete = false
                 }
                 do {
@@ -1424,9 +1446,15 @@ final class AppModel {
                 } catch {
                     guard isCurrent() else { return }
                     if (error as? ServerError)?.deniesAccess == true { (tags, visiblePrivateTags) = ([], []) }
+                    if !BookDockServer.isCancellation(error), dirError == nil { dirError = error }
                     complete = false
                 }
-                if isCurrent() { loadedDirectoryID = complete ? targetLibraryID : nil }
+                if isCurrent() {
+                    loadedDirectoryID = complete ? targetLibraryID : nil
+                    if complete || dirError != nil {
+                        directoryLoadError = dirError.map { BookDockServer.userFacingMessage(for: $0) }
+                    }
+                }
             }
             let entries = try await mirrorTask
             guard isCurrent() else { return }
@@ -1494,6 +1522,7 @@ final class AppModel {
         catalogHomeRequest = nil
         refreshing = false
         catalogLoadError = nil
+        directoryLoadError = nil
         catalogAccessDenied = false
         serverBooks = []
         serverBookListing = .none

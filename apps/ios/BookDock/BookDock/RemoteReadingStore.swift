@@ -13,20 +13,31 @@ final class RemoteReadingStore: ObservableObject {
     }
 
     struct CatalogProgress: Equatable {
+        struct PendingPosition: Equatable {
+            let readAt: Int
+            let percent: Double
+            let expectedUpdatedAt: Int?
+        }
+
         let revisionID: String
         var lastReadAt: Int?
         var percent: Double?
         var status: ReaderReadStatus?
-        var hasPendingPosition = false
+        var pendingPosition: PendingPosition?
         var hasPendingStatus = false
 
         func applying(to book: ServerBook) -> ServerBook {
             guard book.revisionId == revisionID else { return book }
             var result = book
-            if let lastReadAt, hasPendingPosition || lastReadAt > (book.lastReadAt ?? 0) {
-                result.lastReadAt = max(lastReadAt, book.lastReadAt ?? 0)
+            if let lastReadAt, lastReadAt > (book.lastReadAt ?? 0) {
+                result.lastReadAt = lastReadAt
                 result.progress = percent ?? book.progress
                 result.readStatus = book.readStatus ?? status ?? .reading
+            }
+            if let pending = pendingPosition, pending.expectedUpdatedAt == result.lastReadAt {
+                result.lastReadAt = max(pending.readAt, result.lastReadAt ?? 0)
+                result.progress = pending.percent
+                result.readStatus = result.readStatus ?? status ?? .reading
             }
             if hasPendingStatus { result.readStatus = status }
             return result
@@ -204,18 +215,26 @@ final class RemoteReadingStore: ObservableObject {
             return nil
         }
         var result = CatalogProgress(revisionID: revision)
-        if let progress, progress.progressRevisionId == revision {
-            result.lastReadAt = progress.updatedAt
-            result.percent = progress.percent
+        let confirmedProgress = progress?.progressRevisionId == revision ? progress : nil
+        if let confirmedProgress {
+            result.lastReadAt = confirmedProgress.updatedAt
+            result.percent = confirmedProgress.percent
             if state.observedRevision == revision { result.status = state.snapshot?.records.status }
         }
         for operation in pendingReading where operation.revision == revision {
             switch operation.change {
-            case .progress(let anchor, _):
+            case .progress(let anchor, let expectedUpdatedAt):
                 guard let fraction = anchor.fraction, let readAt = operation.recordedAt ?? state.lastReadAt else { continue }
-                result.lastReadAt = max(result.lastReadAt ?? 0, readAt)
-                result.percent = fraction * 100
-                result.hasPendingPosition = true
+                // Only project pending progress when its server baseline matches the confirmed snapshot.
+                if let confirmedUpdatedAt = confirmedProgress?.updatedAt, expectedUpdatedAt != confirmedUpdatedAt {
+                    result.pendingPosition = nil
+                    continue
+                }
+                result.pendingPosition = CatalogProgress.PendingPosition(
+                    readAt: readAt,
+                    percent: fraction * 100,
+                    expectedUpdatedAt: expectedUpdatedAt
+                )
             case .status(let status):
                 result.status = status
                 result.hasPendingStatus = true
@@ -223,7 +242,7 @@ final class RemoteReadingStore: ObservableObject {
                 break
             }
         }
-        return result.lastReadAt != nil || result.hasPendingStatus ? result : nil
+        return result.lastReadAt != nil || result.pendingPosition != nil || result.hasPendingStatus ? result : nil
     }
 
     func syncStatus() throws -> SyncStatus {

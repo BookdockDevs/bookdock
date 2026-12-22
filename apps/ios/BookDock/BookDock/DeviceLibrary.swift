@@ -79,12 +79,13 @@ enum DeviceLibrary {
     }
 
     @discardableResult
-    static func trash(_ id: UUID, retentionDays: Int = 30, now: Date = .now) throws -> Int {
+    static func trash(_ id: UUID, retentionDays: Int = 30, deleteReadingData: Bool = false, now: Date = .now) throws -> Int {
         var current = try book(id)
         guard current.catalogRemoved != true, current.deletedAt == nil else { throw CocoaError(.fileNoSuchFile) }
         let timestamp = Int(now.timeIntervalSince1970 * 1_000)
         current.deletedAt = timestamp
         current.trashExpiresAt = retentionDays > 0 ? timestamp + retentionDays * 86_400_000 : nil
+        current.removeReadingData = deleteReadingData
         try save(current)
         return timestamp
     }
@@ -95,6 +96,7 @@ enum DeviceLibrary {
         if let expectedDeletedAt, current.deletedAt != expectedDeletedAt { throw ReaderServiceError.unavailable }
         current.deletedAt = nil
         current.trashExpiresAt = nil
+        current.removeReadingData = false
         try save(current)
     }
 

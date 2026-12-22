@@ -664,7 +664,7 @@ extension BookDockServer {
 
 enum CatalogCommands {
     enum SelectionAction {
-        case pin(Bool), hide(Bool), readStatus(ReaderReadStatus), trash, restore, purge
+        case pin(Bool), hide(Bool), readStatus(ReaderReadStatus), trash(deleteReadingData: Bool), restore, purge
 
         var visibility: [String: Bool] {
             switch self {

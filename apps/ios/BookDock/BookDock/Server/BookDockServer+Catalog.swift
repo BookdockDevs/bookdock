@@ -34,10 +34,15 @@ extension BookDockServer {
     }
 
     @discardableResult
-    func moveToTrash(_ id: String) async throws -> CatalogUndo? {
-        let receipt = try await trashBooks(ids: [id])
+    func moveToTrash(_ id: String, deleteReadingData: Bool = false) async throws -> CatalogUndo? {
+        let receipt = try await trashBooks(ids: [id], deleteReadingData: deleteReadingData)
         guard receipt.data.succeeded == 1 else { throw ServerError.api(409, code: "BOOK_NOT_FOUND", message: "This book could not be moved to the trash.") }
         return receipt.undo
+    }
+
+    func removeCollectedBook(_ id: String, deleteReadingData: Bool) async throws {
+        let query = deleteReadingData ? [URLQueryItem(name: "deleteUserData", value: "true")] : []
+        try await bookLifecycle("DELETE", ["books", id], query: query)
     }
 
     func restoreBook(_ id: String) async throws { try await bookLifecycle("POST", ["books", id, "restore"]) }

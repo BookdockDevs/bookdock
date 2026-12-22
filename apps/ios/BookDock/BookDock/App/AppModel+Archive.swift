@@ -304,6 +304,7 @@ extension AppModel {
             recentDailyReading = localDaily
             archiveHasSnapshot = true
             archiveOfflineFallback = false
+            archiveLoadError = nil
             if localDaily != previousLocalDaily {
                 archiveRevision += 1
                 archiveStatsCache.invalidateAll(discard: false)
@@ -322,17 +323,24 @@ extension AppModel {
         async let daily = connection.readingDaily(from: weekRange.from, to: weekRange.to)
         var offline = false
         var accessDenied = false
+        var complete = true
+        var loadFailure: Error?
         do {
             let fetched = try await books
             guard isCurrent() else { return }
             serverArchiveBooks = fetched
         } catch {
-            guard isCurrent() else { return }
+            guard isCurrent(), !BookDockServer.isCancellation(error) else { return }
+            complete = false
             if (error as? ServerError)?.deniesAccess == true {
                 serverArchiveBooks = []
                 accessDenied = true
+                loadFailure = error
+            } else if BookDockServer.isTransportFailure(error) {
+                offline = true
+            } else {
+                loadFailure = error
             }
-            offline = BookDockServer.isTransportFailure(error)
         }
         do {
             let fetched = try await daily
@@ -340,13 +348,18 @@ extension AppModel {
             archiveRemoteDaily = fetched
             archiveDailyWeek = weekRange.from
         } catch {
-            guard isCurrent() else { return }
+            guard isCurrent(), !BookDockServer.isCancellation(error) else { return }
+            complete = false
             if (error as? ServerError)?.deniesAccess == true {
                 archiveRemoteDaily = []
                 archiveDailyWeek = nil
                 accessDenied = true
+                loadFailure = error
+            } else if BookDockServer.isTransportFailure(error) {
+                offline = true
+            } else if loadFailure == nil {
+                loadFailure = error
             }
-            offline = offline || BookDockServer.isTransportFailure(error)
         }
         let currentLocal = localDailyReading(from: weekRange.from, to: weekRange.to)
         if archiveDailyWeek == weekRange.from {
@@ -356,7 +369,8 @@ extension AppModel {
         } else {
             recentDailyReading = currentLocal
         }
-        archiveOfflineFallback = offline
+        archiveOfflineFallback = offline && !accessDenied
+        archiveLoadError = loadFailure.map { BookDockServer.userFacingMessage(for: $0) }
         _ = await home
         guard isCurrent() else { return }
         if accessDenied, let account {
@@ -365,9 +379,11 @@ extension AppModel {
             archiveRevision += 1
             archiveStatsCache.invalidateAll(discard: true)
             archiveBookDetailCache.invalidateAll(discard: true)
-        } else if !offline {
-            archiveHasSnapshot = true
-            persistArchiveSnapshot(for: account)
+        } else {
+            if complete {
+                archiveHasSnapshot = true
+                persistArchiveSnapshot(for: account)
+            }
             let changed = serverArchiveBooks != previousServerBooks
                 || archiveRemoteDaily != previousRemoteDaily
                 || recentDailyReading != previousLocalDaily
