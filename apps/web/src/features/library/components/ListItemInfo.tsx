@@ -4,6 +4,8 @@ import { LIST_INFO_ITEMS, useUiStore } from '@/stores/ui.store'
 
 import { formatRelativeTime } from '@/features/reader/components/format-relative-time'
 
+import { formatDisplayProgress } from '../book-row'
+
 interface ListItemInfoProps {
   book: ListInfoSource
 }
@@ -31,12 +33,15 @@ export default function ListItemInfo({ book }: ListItemInfoProps) {
   const parts: InfoPart[] = []
   for (const item of LIST_INFO_ITEMS) {
     if (!listInfoItems.includes(item)) continue
-    if (item === 'progress' && book.progress != null && book.progress > 0) {
-      parts.push({
-        key: 'progress',
-        text: _('library.listInfoProgress', { n: Math.min(100, Math.round(book.progress)) }),
-        className: 'font-mono font-medium text-stone-600 dark:text-stone-300',
-      })
+    if (item === 'progress') {
+      const displayProgress = formatDisplayProgress(book.progress)
+      if (displayProgress != null) {
+        parts.push({
+          key: 'progress',
+          text: _('library.listInfoProgress', { n: displayProgress }),
+          className: 'font-mono font-medium text-stone-600 dark:text-stone-300',
+        })
+      }
     } else if (item === 'lastRead' && book.lastReadAt) {
       parts.push({ key: 'lastRead', text: formatRelativeTime(_, book.lastReadAt) })
     } else if (item === 'shelf' && book.categoryName) {

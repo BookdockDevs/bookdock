@@ -546,20 +546,32 @@ export default function MetadataSourcesSection() {
           onClose={handleClose}
           size="sm"
           footer={
-            <div className="flex w-full items-center justify-end gap-2">
-              <Button
-                variant="secondary"
-                disabled={busy || testing}
-                onClick={handleClose}
-              >
-                {_('metadataLookup.cancel')}
-              </Button>
-              <Button
-                disabled={busy || testing || !trimmedKey}
-                onClick={() => void save(trimmedKey)}
-              >
-                {_('metadataLookup.save')}
-              </Button>
+            <div className="flex w-full items-center gap-2">
+              {isKeyConfigured && (
+                <button
+                  type="button"
+                  disabled={busy || testing}
+                  onClick={() => void save(null)}
+                  className="inline-flex h-9 items-center justify-center rounded-lg px-3.5 text-xs font-medium tracking-tight text-red-600 transition-all duration-150 ease-out select-none outline-none hover:bg-red-50 hover:text-red-700 focus-visible:ring-2 focus-visible:ring-red-400/50 focus-visible:ring-offset-1 active:scale-[0.985] active:bg-red-100/70 disabled:pointer-events-none disabled:opacity-40 sm:text-sm dark:text-red-400 dark:hover:bg-red-950/40 dark:hover:text-red-300 dark:active:bg-red-950/60"
+                >
+                  {_('metadataLookup.clearKey')}
+                </button>
+              )}
+              <div className="ml-auto flex items-center gap-2">
+                <Button
+                  variant="secondary"
+                  disabled={busy || testing}
+                  onClick={handleClose}
+                >
+                  {_('metadataLookup.cancel')}
+                </Button>
+                <Button
+                  disabled={busy || testing || !trimmedKey}
+                  onClick={() => void save(trimmedKey)}
+                >
+                  {_('metadataLookup.save')}
+                </Button>
+              </div>
             </div>
           }
         >
@@ -608,11 +620,6 @@ export default function MetadataSourcesSection() {
                   </button>}
                 />
               </div>
-              {isKeyConfigured && (
-                <Button variant="secondary" disabled={busy || testing} className="mt-2" onClick={() => void save(null)}>
-                  {_('metadataLookup.clearKey')}
-                </Button>
-              )}
             </div>
           </div>
         </Modal>

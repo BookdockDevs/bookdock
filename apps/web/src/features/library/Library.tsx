@@ -16,7 +16,7 @@ import {
 import { restrictToWindowEdges, snapCenterToCursor } from '@dnd-kit/modifiers'
 import { arrayMove } from '@dnd-kit/sortable'
 
-import type { ClientLibraryBookView, BookSortPrefField, CatalogBook, Library, LibraryListItem, RecentlyReadStyle } from '@bookdock/shared'
+import type { ClientLibraryBookView, CatalogBook, Library, LibraryListItem, RecentlyReadStyle } from '@bookdock/shared'
 
 import { useCatalogRevealHidden } from '@/features/reading-data/useCatalogRevealHidden'
 import { usePageTitle } from '@/hooks/usePageTitle'
@@ -82,8 +82,8 @@ import TrashInfo from './components/TrashInfo'
 import UploadSheet from './components/UploadSheet'
 import { applyLibraryOrder, applyShelfOrder, applyTagOrder, isBookDrag, resolveDropShelfId, type BookDragPayload } from './dnd'
 import { catalogWorkRow, privateBookRow, rowCover, type BookRow } from './book-row'
-import { libraryUrlCorrection, pageRangeCorrection, vanishedFilterCorrection } from './library-filters'
-import { BOOK_SORT_DEFAULT_DIR, sortSidebarItems } from './sort-modes'
+import { libraryUrlCorrection, pageRangeCorrection, resolveLibrarySort, vanishedFilterCorrection } from './library-filters'
+import { sortSidebarItems } from './sort-modes'
 import { categoryPath, sortCategories } from './taxonomy'
 import { useLibrarySearchAuthors, booksQueryParts, loadSearchPage, loadUnifiedSearchPage, catalogQueryParts, useUnifiedBooks, prefetchBooks, prefetchLibraryCatalog, useDeleteBook, useForkBook, useRestoreBook, usePermanentDeleteBook, useEmptyTrash, useRestoreLibraryBook, usePermanentDeleteLibraryBook, useEmptyLibraryTrash, useShelves, useTags, useMoveBooksToShelf, useMoveBooksToCategory, useReorderShelves, useReorderLibraryCategories, useReorderLibraryTags, useTrashEnabled, useTrashCapBytes, useLibraryPrefsState, useHiddenLibraries, useUpdateLibraryPrefs, useLibraries, useLibraryCatalog, useCatalogBookDetail, useLibraryCategories, useLibraryTags, useLibraryRelation, useDeviceTaxonomy } from './hooks'
 
@@ -149,11 +149,11 @@ export default function Library() {
   // reading it would inherit whatever the previous session on a shared browser
   // left behind, so a guest's sort choice would become the owner's default. A
   // linked/shared URL still controls its own view.
-  const serverBookSort = prefsReady ? libraryPrefs?.bookSort : undefined
-  const defaultSortBy = serverBookSort?.field ?? (isGuest ? sortByPref : undefined)
-  const defaultSortOrder = serverBookSort
-    ? (serverBookSort.dir ?? BOOK_SORT_DEFAULT_DIR[serverBookSort.field])
-    : (isGuest ? sortOrderPref : undefined)
+  const personalSort = useMemo(
+    () => isGuest ? { field: sortByPref, dir: sortOrderPref } : prefsReady ? libraryPrefs?.bookSort : undefined,
+    [isGuest, sortByPref, sortOrderPref, prefsReady, libraryPrefs?.bookSort],
+  )
+  const catalogSort = prefsReady ? libraryPrefs?.catalogBookSort : undefined
   const view = search.view ?? (prefsReady ? libraryPrefs?.view : undefined) ?? (isGuest ? viewPref : 'grid')
   const query = search.q ?? ''
   const currentPage = search.page ?? 1
@@ -194,8 +194,7 @@ export default function Library() {
   const trashCapBytes = activeLibrary ? (activeLibrary.trashMaxBytes ? Number(activeLibrary.trashMaxBytes) : undefined) : privateTrashCapBytes
   // The trash defaults to newest-deleted first; the library sort preference
   // is a separate concern and must not be overwritten by trash-only sorting
-  const sortBy = search.sortBy ?? (trash ? 'deletedAt' : defaultSortBy ?? 'createdAt')
-  const sortOrder = search.sortOrder ?? (trash ? 'desc' : defaultSortOrder ?? BOOK_SORT_DEFAULT_DIR[sortBy as BookSortPrefField] ?? 'desc')
+  const { sortBy, sortOrder } = resolveLibrarySort(search, activeLibrary ? catalogSort : personalSort, !!activeLibrary, trash)
   const projection = searchProjection(search.expression)
   const legacyShelfOrCategoryId = search.shelf ?? projection.shelf ?? null
   const shelfId = activeLibrary ? null : legacyShelfOrCategoryId
@@ -230,14 +229,9 @@ export default function Library() {
       const nextTagId = 'tag' in patch ? (patch.tag ?? null) : tagId
       const nextTrash = 'trash' in patch ? (patch.trash ?? false) : false
       const nextStatus = 'status' in patch ? (patch.status ?? null) : readStatus
-      // Mirror navSearch's sort reset so the prefetched key matches the fetch
-      const crossing = nextTrash !== trash
-      // Crossing back out of trash must land on the same default the resolved
-      // `sortBy`/`sortOrder` use, or the prefetched key misses the real fetch.
-      const nextSortBy = crossing ? (nextTrash ? 'deletedAt' : (defaultSortBy ?? 'createdAt')) : sortBy
-      const nextSortOrder = crossing
-        ? (nextTrash ? 'desc' : (defaultSortOrder ?? BOOK_SORT_DEFAULT_DIR.createdAt))
-        : sortOrder
+      const { sortBy: nextSortBy, sortOrder: nextSortOrder } = switching || nextTrash !== trash
+        ? resolveLibrarySort({}, target ? catalogSort : personalSort, !!target, nextTrash)
+        : { sortBy, sortOrder }
       // The hovered row names its own target: inferring from the current
       // context prefetches the wrong list when leaving it (shared -> private
       // would warm the shared catalog instead of the private books).
@@ -278,7 +272,7 @@ export default function Library() {
         showHidden: revealHidden,
       })
     },
-    [search.expression, search.source, queryClient, query, trash, defaultSortBy, defaultSortOrder, sortBy, sortOrder, shelfId, categoryId, tagId, format, readStatus, pageSize, activeLibrary, author, series, revealHidden, categoryScope],
+    [search.expression, search.source, queryClient, query, trash, personalSort, catalogSort, sortBy, sortOrder, shelfId, categoryId, tagId, format, readStatus, pageSize, activeLibrary, author, series, revealHidden, categoryScope],
   )
 
   const [uploadOpen, setUploadOpen] = useState(false)
@@ -981,10 +975,10 @@ export default function Library() {
     (patch: Partial<LibrarySearch>, options?: { replace?: boolean }) => {
       patch = editSearchControls(search, patch)
       patch = clearActivityForLibraryNavigation(patch)
-      // The trash has its own default sort; URL sort params are meaningful only
-      // within the list/trash domain they were set in, so drop them on crossing
+      // URL sort overrides belong to the current library and list.
       const nextTrash = 'trash' in patch ? (patch.trash ?? false) : trash
-      const sortPatch = nextTrash !== trash ? { sortBy: undefined, sortOrder: undefined } : null
+      const switchingLibrary = 'libraryId' in patch && patch.libraryId !== search.libraryId
+      const sortPatch = switchingLibrary || nextTrash !== trash ? { sortBy: undefined, sortOrder: undefined } : null
       const filterChanged = (['expression', 'shelf', 'category', 'tag', 'q', 'format', 'status', 'trash', 'author', 'series', 'categoryScope', 'section', 'activityType'] as const)
         .some((key) => key in patch && patch[key] !== search[key])
       const activityFilterOnly = ('activityType' in patch) && !('section' in patch) && !('shelf' in patch) && !('category' in patch) && !('q' in patch) && !('expression' in patch);
@@ -1129,15 +1123,12 @@ export default function Library() {
     handleSwitchLibrary(null)
   }, [catalogGone, handleSwitchLibrary, _])
 
-  // A shared library's catalog cannot honour the reading-state dimensions, so
-  // the URL is corrected rather than quietly ignored (see library-filters for
-  // the rule and why the sort is replaced instead of cleared).
   useEffect(() => {
     if (libraryContextUnresolved) return
     if (!activeLibrary) return
-    const patch = libraryUrlCorrection({ readStatus: search.status ?? null, source: search.source ?? null, sortBy, sortOrder })
-    if (Object.keys(patch).length > 0) navSearch(patch)
-  }, [libraryContextUnresolved, activeLibrary, search.status, search.source, sortBy, sortOrder, navSearch])
+    const patch = libraryUrlCorrection({ readStatus: search.status ?? null, source: search.source ?? null, sortBy: search.sortBy, trash })
+    if (Object.keys(patch).length > 0) navSearch(patch, { replace: true })
+  }, [libraryContextUnresolved, activeLibrary, search.status, search.source, search.sortBy, trash, navSearch])
 
   useEffect(() => {
     if (libraryContextUnresolved) return

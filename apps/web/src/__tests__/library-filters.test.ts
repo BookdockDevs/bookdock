@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { libraryUrlCorrection, vanishedFilterCorrection } from '../features/library/library-filters'
+import { libraryUrlCorrection, resolveLibrarySort, vanishedFilterCorrection } from '../features/library/library-filters'
 
 /**
  * A shared library's list cannot filter or sort by anything that describes a
@@ -9,7 +9,7 @@ import { libraryUrlCorrection, vanishedFilterCorrection } from '../features/libr
  * another, with nothing to notice it by.
  */
 describe('libraryUrlCorrection', () => {
-  const clean = { readStatus: null, sortBy: 'title', sortOrder: 'asc' as const }
+  const clean = { readStatus: null, sortBy: 'title' }
 
   it('drops read status, which belongs to books someone owns', () => {
     expect(libraryUrlCorrection({ ...clean, readStatus: 'reading' }))
@@ -17,15 +17,26 @@ describe('libraryUrlCorrection', () => {
   })
 
   it('corrects every offender in one pass', () => {
-    expect(libraryUrlCorrection({ readStatus: 'finished', sortBy: 'progress', sortOrder: 'asc' }))
-      .toEqual({ status: undefined, sortBy: 'createdAt', sortOrder: 'desc' })
+    expect(libraryUrlCorrection({ readStatus: 'finished', sortBy: 'progress' }))
+      .toEqual({ status: undefined, sortBy: undefined, sortOrder: undefined })
   })
 
-  it('is idempotent, so the correction cannot loop', () => {
-    const once = libraryUrlCorrection({ readStatus: 'reading', sortBy: 'progress', sortOrder: 'asc' })
-    const settled = { readStatus: null, sortBy: 'createdAt', sortOrder: 'desc' as const }
-    expect(libraryUrlCorrection(settled)).toEqual({})
-    expect(Object.keys(once).length).toBeGreaterThan(0)
+  it('keeps deletion sorting in shared trash', () => {
+    expect(libraryUrlCorrection({ ...clean, sortBy: 'deletedAt', trash: true })).toEqual({})
+  })
+})
+
+describe('resolveLibrarySort', () => {
+  it('uses the catalog preference when a linked sort is unsupported', () => {
+    expect(resolveLibrarySort({ sortBy: 'lastReadAt', sortOrder: 'desc' }, { field: 'title' }, true, false))
+      .toEqual({ sortBy: 'title', sortOrder: 'asc' })
+  })
+
+  it('honors a valid URL override and keeps trash separate from the saved sort', () => {
+    const preference = { field: 'title', dir: 'desc' } as const
+    expect(resolveLibrarySort({ sortBy: 'author', sortOrder: 'asc' }, preference, true, false))
+      .toEqual({ sortBy: 'author', sortOrder: 'asc' })
+    expect(resolveLibrarySort({}, preference, true, true)).toEqual({ sortBy: 'deletedAt', sortOrder: 'desc' })
   })
 })
 

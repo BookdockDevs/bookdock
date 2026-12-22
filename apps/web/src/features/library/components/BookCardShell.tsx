@@ -6,7 +6,7 @@ import { cn, formatAuthorList } from '@/lib/utils'
 import type { GridCardField } from '@bookdock/shared'
 
 import type { BookRow } from '../book-row'
-import { rowCover } from '../book-row'
+import { formatDisplayProgress, rowCover } from '../book-row'
 import BookCover from './BookCover'
 import { CoverRing, SelectedRing, SelectionCheckOverlay } from './RowChrome'
 
@@ -90,8 +90,8 @@ export default function BookCardShell({
   const showTitle = activeFields.includes('title')
   const authorText = formatAuthorList(row.authors, row.author ?? '')
   const showAuthor = activeFields.includes('author') && Boolean(authorText)
-  const showProgress = activeFields.includes('progress') && !trashCard && row.progress != null && row.progress > 0
-  const progressText = showProgress ? `${Math.min(100, Math.round(row.progress!))}%` : null
+  const displayProgress = activeFields.includes('progress') && !trashCard ? formatDisplayProgress(row.progress) : null
+  const progressText = displayProgress != null ? `${displayProgress}%` : null
   const hasSubtitle = showAuthor || Boolean(progressText)
   const hasCardInfo = showTitle || hasSubtitle || !!infoFooter
 

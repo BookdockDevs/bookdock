@@ -44,6 +44,16 @@ export interface BookRow {
   size: number | null
 }
 
+/**
+ * Whole-percent reading progress for library cards, list rows, and recent reads.
+ * Values below 0.5 are hidden so they never round down to a misleading "0%",
+ * matching the iOS client's display threshold.
+ */
+export function formatDisplayProgress(progress: number | null | undefined): number | null {
+  if (progress == null || !Number.isFinite(progress) || progress < 0.5) return null
+  return Math.min(100, Math.round(progress))
+}
+
 /** What the card component needs to draw artwork, in either row's terms. */
 export function rowCover(row: BookRow): CoverSource {
   return {

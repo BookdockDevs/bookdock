@@ -792,18 +792,12 @@ struct LibraryView: View {
                     let fields = model.activeLibrary != nil ? BookSortField.catalogFields : BookSortField.personalFields
                     ForEach(fields) { field in
                         Button {
-                            if model.sortBy == field {
-                                model.sortOrder = model.sortOrder == .asc ? .desc : .asc
-                            } else {
-                                model.sortBy = field
-                                model.sortOrder = field.defaultOrder
-                            }
-                            model.applyFilters()
+                            model.selectSort(field)
                         } label: {
                             HStack {
                                 Text(field.label)
-                                if model.sortBy == field {
-                                    Image(systemName: model.sortOrder == .asc ? "arrow.up" : "arrow.down")
+                                if model.effectiveSort.field == field {
+                                    Image(systemName: model.effectiveSort.order == .asc ? "arrow.up" : "arrow.down")
                                 }
                             }
                         }

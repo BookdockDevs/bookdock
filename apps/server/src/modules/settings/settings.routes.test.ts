@@ -229,6 +229,7 @@ describe('Settings routes - Library preferences', () => {
     vi.mocked(settingsService.getLibrarySettings).mockReturnValue({
       normalizeTitle: false,
       shelfSort: { mode: 'name', dir: 'asc' },
+      bookSort: { field: 'lastReadAt', dir: 'desc' },
       view: 'list',
       hiddenLibraryIds: ['lib-keep'],
     })
@@ -240,7 +241,7 @@ describe('Settings routes - Library preferences', () => {
       body: JSON.stringify({
         library: {
           tagSort: { mode: 'bookCount', dir: 'desc' },
-          bookSort: { field: 'title', dir: 'asc' },
+          catalogBookSort: { field: 'title', dir: 'asc' },
         },
       }),
     })
@@ -250,7 +251,8 @@ describe('Settings routes - Library preferences', () => {
       normalizeTitle: false,
       shelfSort: { mode: 'name', dir: 'asc' },
       tagSort: { mode: 'bookCount', dir: 'desc' },
-      bookSort: { field: 'title', dir: 'asc' },
+      bookSort: { field: 'lastReadAt', dir: 'desc' },
+      catalogBookSort: { field: 'title', dir: 'asc' },
       view: 'list',
       hiddenLibraryIds: ['lib-keep'],
     })

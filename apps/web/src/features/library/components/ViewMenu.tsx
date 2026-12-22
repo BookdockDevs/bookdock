@@ -19,7 +19,7 @@ import { useLocalCatalog } from '@/features/reading-data/catalog-source-context'
 import { cn } from '@/lib/utils'
 
 import type { LibrarySearch } from '@/routes/index'
-import type { BookFormat, BookSortPrefField, ReadStatus } from '@bookdock/shared'
+import type { BookFormat, BookSortPrefField, CatalogBookSortPrefField, ReadStatus } from '@bookdock/shared'
 
 import { useLibraryPrefs, useUpdateLibraryPrefs } from '../hooks'
 
@@ -153,6 +153,8 @@ export default function ViewMenu({
     if (isGuest) {
       setSortBy(field)
       setSortOrder(dir)
+    } else if (catalogMode) {
+      updateLibraryPrefs.mutate({ catalogBookSort: { field: field as CatalogBookSortPrefField, dir } })
     } else {
       updateLibraryPrefs.mutate({ bookSort: { field: field as BookSortPrefField, dir } })
     }
@@ -205,7 +207,7 @@ export default function ViewMenu({
     if (sortBy === field) {
       const next = sortOrder === 'asc' ? 'desc' : 'asc'
       if (!trash) persistSort(field, next)
-      navSearch({ sortOrder: next })
+      navSearch({ sortBy: field, sortOrder: next })
     } else {
       if (!trash) persistSort(field, defaultOrder)
       navSearch({ sortBy: field, sortOrder: defaultOrder })

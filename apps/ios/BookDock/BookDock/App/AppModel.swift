@@ -446,6 +446,8 @@ final class AppModel {
     static let viewModeKey = "bookdock.library.viewMode"
     static let sortByKey = "bookdock.library.sortBy"
     static let sortOrderKey = "bookdock.library.sortOrder"
+    static let catalogSortByKey = "bookdock.library.catalogSortBy"
+    static let catalogSortOrderKey = "bookdock.library.catalogSortOrder"
     static let sourceFilterKey = "bookdock.library.sourceFilter"
     static let showsHiddenBooksKey = "bookdock.library.showsHiddenBooks"
     static let searchHistoryKey = "bookdock.library.searchHistory"
@@ -543,6 +545,32 @@ final class AppModel {
     var sortOrder: BookSortOrder {
         didSet { UserDefaults.standard.set(sortOrder.rawValue, forKey: Self.sortOrderKey) }
     }
+    private var catalogSortBy: BookSortField {
+        didSet { UserDefaults.standard.set(catalogSortBy.rawValue, forKey: Self.catalogSortByKey) }
+    }
+    private var catalogSortOrder: BookSortOrder {
+        didSet { UserDefaults.standard.set(catalogSortOrder.rawValue, forKey: Self.catalogSortOrderKey) }
+    }
+
+    var effectiveSort: (field: BookSortField, order: BookSortOrder) {
+        activeLibrary == nil ? (sortBy, sortOrder) : (catalogSortBy, catalogSortOrder)
+    }
+
+    func selectSort(_ field: BookSortField) {
+        let current = effectiveSort
+        let order: BookSortOrder = current.field == field
+            ? (current.order == .asc ? .desc : .asc)
+            : field.defaultOrder
+        if activeLibrary == nil {
+            sortBy = field
+            sortOrder = order
+        } else {
+            catalogSortBy = field
+            catalogSortOrder = order
+        }
+        applyFilters()
+    }
+
     var searchText: String = ""
 
     var viewMode: LibraryViewMode {
@@ -585,6 +613,15 @@ final class AppModel {
         self.showsHiddenBooks = UserDefaults.standard.bool(forKey: Self.showsHiddenBooksKey)
         self.sortBy = BookSortField(rawValue: UserDefaults.standard.string(forKey: Self.sortByKey) ?? "") ?? .lastReadAt
         self.sortOrder = BookSortOrder(rawValue: UserDefaults.standard.string(forKey: Self.sortOrderKey) ?? "") ?? .desc
+        let savedCatalogSort = BookSortField(rawValue: UserDefaults.standard.string(forKey: Self.catalogSortByKey) ?? "")
+        if let savedCatalogSort, BookSortField.catalogFields.contains(savedCatalogSort) {
+            self.catalogSortBy = savedCatalogSort
+            self.catalogSortOrder = BookSortOrder(rawValue: UserDefaults.standard.string(forKey: Self.catalogSortOrderKey) ?? "")
+                ?? savedCatalogSort.defaultOrder
+        } else {
+            self.catalogSortBy = .createdAt
+            self.catalogSortOrder = .desc
+        }
         self.searchHistory = UserDefaults.standard.stringArray(forKey: Self.searchHistoryKey) ?? []
     }
 
@@ -983,8 +1020,8 @@ final class AppModel {
     var currentQueryFilter: BookQueryFilter {
         BookQueryFilter(
             search: searchText,
-            sortBy: sortBy,
-            sortOrder: sortOrder,
+            sortBy: effectiveSort.field,
+            sortOrder: effectiveSort.order,
             shelfId: activeLibrary == nil && selectedShelf?.id.hasPrefix("device:") != true ? selectedShelf?.id : nil,
             categoryPath: selectedCategory?.path,
             categoryDirectOnly: canSwitchCategoryScope && categoryDirectOnly,
@@ -1110,8 +1147,9 @@ final class AppModel {
 
     func sortItemsLocally(_ items: [LibraryBookItem]) -> [LibraryBookItem] {
         guard items.count > 1 else { return items }
+        let sort = effectiveSort
         let rows: [DeviceCatalogStore.BookOrderValue] = items.map { item in
-            switch sortBy {
+            switch sort.field {
             case .lastReadAt: return .init(id: item.id, number: item.lastReadAt.map(Double.init))
             case .createdAt: return .init(id: item.id, number: item.createdAt.map(Double.init))
             case .title: return .init(id: item.id, text: item.title)
@@ -1120,7 +1158,7 @@ final class AppModel {
             case .size: return .init(id: item.id, number: item.size.map(Double.init))
             }
         }
-        guard let ids = try? deviceCatalog.orderBooks(rows, direction: sortOrder) else { return items }
+        guard let ids = try? deviceCatalog.orderBooks(rows, direction: sort.order) else { return items }
         let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let ordered = ids.compactMap { byID[$0] }
         func pinned(_ item: LibraryBookItem) -> Bool {
@@ -1418,10 +1456,6 @@ final class AppModel {
         selectedShelf = nil
         selectedCategory = nil
         selectedTag = nil
-        if library != nil && !BookSortField.catalogFields.contains(sortBy) {
-            sortBy = .createdAt
-            sortOrder = .desc
-        }
         if let targetID = library?.id ?? privateLibrary?.id, let account = server?.account,
            let cached = try? CatalogSync.shared.entries(for: targetID, account: account) {
             serverBooks = projectCatalogMirror(cached, libraryID: targetID, isPersonal: library == nil)

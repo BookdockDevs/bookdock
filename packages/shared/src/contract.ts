@@ -406,6 +406,8 @@ export interface LibrarySortPreference {
 /** Fields offered as the book-list default sort (mirrors the ViewMenu options). */
 export const BOOK_SORT_PREF_FIELDS = ['createdAt', 'title', 'author', 'size', 'progress', 'lastReadAt'] as const
 export type BookSortPrefField = (typeof BOOK_SORT_PREF_FIELDS)[number]
+export const CATALOG_BOOK_SORT_PREF_FIELDS = ['createdAt', 'title', 'author', 'size'] as const
+export type CatalogBookSortPrefField = (typeof CATALOG_BOOK_SORT_PREF_FIELDS)[number]
 
 /** Fields a grid card can render under the cover, in render order. */
 export const GRID_CARD_FIELDS = ['title', 'author', 'progress'] as const
@@ -426,6 +428,7 @@ export interface LibrarySettings {
   tagSort?: LibrarySortPreference
   sidebarModules?: SidebarModule[]
   bookSort?: { field: BookSortPrefField; dir?: 'asc' | 'desc' }
+  catalogBookSort?: { field: CatalogBookSortPrefField; dir?: 'asc' | 'desc' }
   view?: 'grid' | 'list'
   /**
    * Joined shared libraries this user removed from their own sidebar. A view

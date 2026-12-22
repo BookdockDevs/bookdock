@@ -20,6 +20,9 @@ All notable changes to Bookdock are documented here.
 - The Web end-of-book page now makes its total time, reading days, and notes columns open the matching Statistics or Notes sidebar page for signed-in readers, localizes dates, units, and rating labels, shows placeholders while reading statistics load, and hides the finished-book rank badge for guests. Scroll mode adds a divider and spacing, and paged mode centers the page and hides header and footer margin information on the final page.
 - Active AI conversations are no longer restored after four hours of inactivity, while unsent drafts and chapter references are kept. AI threads created by background tasks now keep the reading scope, tools, and mode chosen at creation and can switch models.
 - Rebuilt the E-Ink Web client bundle with the updated end-of-book page, offline note sync warning, and reading resource duplication.
+- Saved metadata lookup API keys are now masked in Web settings: the server no longer sends stored keys in plaintext to the Web app, the key field no longer prefills the saved key, tests can run against a saved key while the field is empty, saving requires entering a new key, and a borderless red "Clear key" action sits on the left side of the dialog footer to remove the saved key.
+- Web library cards, list rows, and recently read entries now hide reading progress below 0.5% instead of rounding it to `0%`, matching the iOS client.
+- Shared library catalogs now have their own saved sort preference, separate from the personal library and defaulting to newest added; switching libraries clears the URL sort, unsupported URL sorts fall back to this preference instead of being replaced with newest-first, and the trash keeps its own sort.
 
 ### Removed
 
@@ -30,6 +33,8 @@ All notable changes to Bookdock are documented here.
 - Fixed Web read-aloud word highlighting when several sentences share a text node or the text contains skipped links. With automatic page turning enabled, word highlights can now follow a sentence across pages.
 - Reduced flicker and unexpected scroll shifts when jumping between chapters in the Web reader’s scrolling mode.
 - Offline notes with user-written text that are rejected because the book version or permissions changed now show a summary warning in the Web app instead of being discarded silently.
+- The Web archive import link dialog now refreshes its match preview each time it opens and disables confirmation while loading or after an error; if the preview changes before confirmation, it warns and refreshes instead of linking.
+- Switching between paginated and scroll modes in the Web reader now keeps the visible text and reading position, and chapter backgrounds from older TXT books no longer cover the selected palette or wallpaper in paginated mode.
 
 ## [0.8.17] - 2026-12-17
 
@@ -1722,6 +1727,9 @@ All notable changes to Bookdock are documented here.
 - Web 读完页的累计时长、阅读天数和想法笔记三栏改为可点击，登录用户点击可打开侧栏对应的「统计」或「笔记」页；日期、单位和评分文案支持本地化，阅读统计加载中显示占位符，游客不再显示「读完的第 N 本」徽章。滚动模式增加分隔线与间距，翻页模式居中显示并在末页隐藏页眉页脚边距信息。
 - AI 会话闲置超过 4 小时后不再自动恢复，未发送的草稿与章节引用仍保留。后台任务创建的 AI 线程会保留创建时选择的阅读范围、工具与模式，并可切换模型。
 - 重新构建 E-Ink Web 客户端产物，同步新版读完页、离线笔记同步警告与阅读资源复制处理。
+- 三方元数据源已保存的密钥在 Web 设置中改为脱敏显示：服务端不再向 Web 端返回明文密钥，密钥输入框不再回填已保存的 Key，留空时仍可测试已保存的连接，保存需输入新 Key，并在弹窗底部左侧提供无边框红色「清除密钥」按钮。
+- Web 书库卡片、列表行与最近阅读区域现在会隐藏低于 0.5% 的阅读进度，不再四舍五入显示为 `0%`，与 iOS 端保持一致。
+- 共享书库现在有独立的默认排序偏好，与个人书库分开保存，默认按最新加入排序；切换书库时清空 URL 排序参数，共享书库不支持的 URL 排序会回落到该偏好，回收站仍保留独立排序。
 
 #### 移除
 
@@ -1732,6 +1740,8 @@ All notable changes to Bookdock are documented here.
 - 修复 Web 朗读时多句共用同一文本节点或正文中有跳过不读的链接时，逐词高亮错位或缺失的问题。开启自动翻页后，逐词高亮可跟随跨页长句切换到下一页。
 - 减少 Web 阅读器在滚动模式下跨章节跳转时的闪屏和画面抖动。
 - 离线创建或更新且含用户手写内容的笔记因书籍版本或权限变更被服务端拒绝时，Web 端会按条数汇总弹出警告通知，不再静默丢弃。
+- 修复 Web 归档导入关联目标书时使用过期匹配预览的问题：对话框每次打开都会重新获取匹配预览，加载中或出错时禁用确认；若确认前预览发生变化，会提示并刷新预览，不再继续关联。
+- 修复 Web 阅读器在翻页与滚动模式间切换时丢失当前可见文本与落点的问题；分页模式下旧 TXT 章节自带背景不再盖住所选配色或壁纸。
 
 ### [0.8.17] - 2026-12-17
 

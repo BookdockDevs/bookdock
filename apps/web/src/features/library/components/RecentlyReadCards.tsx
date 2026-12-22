@@ -9,6 +9,7 @@ import { useWarmReaderEntry } from '@/features/reading-data/reader-entry-prefetc
 import { useTranslation } from '@/hooks/useTranslation'
 import { formatRelativeTime } from '@/features/reader/components/format-relative-time'
 
+import { formatDisplayProgress } from '../book-row'
 import BookCover from './BookCover'
 
 interface RecentlyReadCardsProps {
@@ -81,7 +82,9 @@ export default function RecentlyReadCards({ books }: RecentlyReadCardsProps) {
         onScroll={updateScrollState}
         className="flex gap-3.5 overflow-x-auto py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
-        {books.map((book) => (
+        {books.map((book) => {
+          const displayProgress = formatDisplayProgress(book.progress)
+          return (
           <Link
             key={book.id}
             {...catalogBookTarget(book)}
@@ -103,23 +106,24 @@ export default function RecentlyReadCards({ books }: RecentlyReadCardsProps) {
                     {formatRelativeTime(_, book.lastReadAt)}
                   </p>
                 )}
-                {book.progress != null && book.progress > 0 && (
+                {displayProgress != null && (
                   <div className="flex items-center gap-2.5">
                     <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-stone-200/80 dark:bg-stone-700/60">
                       <div
                         className="h-full rounded-full bg-stone-600 transition-all dark:bg-stone-300"
-                        style={{ width: `${Math.min(100, Math.max(2, Math.round(book.progress)))}%` }}
+                        style={{ width: `${Math.min(100, Math.max(2, displayProgress))}%` }}
                       />
                     </div>
                     <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-stone-400 dark:text-stone-400">
-                      {Math.round(book.progress)}%
+                      {displayProgress}%
                     </span>
                   </div>
                 )}
               </div>
             </div>
           </Link>
-        ))}
+          )
+        })}
       </div>
     </div>
   )

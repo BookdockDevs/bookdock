@@ -5,7 +5,7 @@ import { categoryPathSchema, tagNameListSchema } from './classification'
 import { isOrderedReadingRange, readingRangeShape } from './reading-range'
 
 import { ACCESS_TOKEN_DURATIONS, ACCESS_TOKEN_NAME_MAX_LENGTH, ACCESS_TOKEN_PERMISSIONS } from './access-tokens'
-import { BOOK_SORT_PREF_FIELDS, GRID_CARD_FIELDS, LIBRARY_SORT_MODES, RECENTLY_READ_STYLES, SELECTION_TOOLBAR_ACTION_KEYS, SIDEBAR_MODULES } from './contract'
+import { BOOK_SORT_PREF_FIELDS, CATALOG_BOOK_SORT_PREF_FIELDS, GRID_CARD_FIELDS, LIBRARY_SORT_MODES, RECENTLY_READ_STYLES, SELECTION_TOOLBAR_ACTION_KEYS, SIDEBAR_MODULES } from './contract'
 import {
   ANNOTATION_MAX_TEXT_LENGTH,
   BOOKMARK_CONTEXT_MAX_LENGTH,
@@ -224,6 +224,10 @@ export const settingsUpdateSchema = z.object({
     sidebarModules: z.array(z.enum(SIDEBAR_MODULES)).min(1).max(SIDEBAR_MODULES.length).optional(),
     bookSort: z.object({
       field: z.enum(BOOK_SORT_PREF_FIELDS),
+      dir: z.enum(['asc', 'desc']).optional(),
+    }).optional(),
+    catalogBookSort: z.object({
+      field: z.enum(CATALOG_BOOK_SORT_PREF_FIELDS),
       dir: z.enum(['asc', 'desc']).optional(),
     }).optional(),
     view: z.enum(['grid', 'list']).optional(),

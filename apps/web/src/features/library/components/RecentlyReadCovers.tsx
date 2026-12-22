@@ -9,6 +9,7 @@ import { useWarmReaderEntry } from '@/features/reading-data/reader-entry-prefetc
 import { useTranslation } from '@/hooks/useTranslation'
 import { formatRelativeTime } from '@/features/reader/components/format-relative-time'
 
+import { formatDisplayProgress } from '../book-row'
 import BookCover from './BookCover'
 
 interface RecentlyReadCoversProps {
@@ -81,7 +82,9 @@ export default function RecentlyReadCovers({ books }: RecentlyReadCoversProps) {
         onScroll={updateScrollState}
         className="flex gap-4 overflow-x-auto py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
-        {books.map((book) => (
+        {books.map((book) => {
+          const displayProgress = formatDisplayProgress(book.progress)
+          return (
           <Link
             key={book.id}
             {...catalogBookTarget(book)}
@@ -91,11 +94,11 @@ export default function RecentlyReadCovers({ books }: RecentlyReadCoversProps) {
           >
             <div className="relative overflow-hidden rounded-xl transition-all duration-200 group-hover/item:-translate-y-1 group-hover/item:shadow-lg dark:group-hover/item:shadow-black/60">
               <BookCover book={book} />
-              {book.progress != null && book.progress > 0 && (
+              {displayProgress != null && (
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-1 overflow-hidden rounded-b-xl bg-black/30 backdrop-blur-[1px]">
                   <div
                     className="h-full bg-white/95 shadow-[0_0_4px_rgba(255,255,255,0.7)] transition-all"
-                    style={{ width: `${Math.min(100, Math.max(2, Math.round(book.progress)))}%` }}
+                    style={{ width: `${Math.min(100, Math.max(2, displayProgress))}%` }}
                   />
                 </div>
               )}
@@ -107,10 +110,10 @@ export default function RecentlyReadCovers({ books }: RecentlyReadCoversProps) {
               {book.title}
             </h3>
             <p className="mt-0.5 flex items-center truncate text-[11px] tabular-nums text-stone-400 dark:text-stone-400">
-              {book.progress != null && book.progress > 0 && (
-                <span>{Math.round(book.progress)}%</span>
+              {displayProgress != null && (
+                <span>{displayProgress}%</span>
               )}
-              {book.progress != null && book.progress > 0 && book.lastReadAt != null && (
+              {displayProgress != null && book.lastReadAt != null && (
                 <span className="mx-1 text-stone-300 dark:text-stone-600">·</span>
               )}
               {book.lastReadAt != null && (
@@ -118,7 +121,8 @@ export default function RecentlyReadCovers({ books }: RecentlyReadCoversProps) {
               )}
             </p>
           </Link>
-        ))}
+          )
+        })}
       </div>
     </div>
   )
