@@ -18,6 +18,7 @@ import english from '../i18n/locales/en.json'
 import chinese from '../i18n/locales/zh-CN.json'
 
 export { ruleGroupCount } from '../lib/highlight-match'
+export { resolveNativeReadingBackground } from './native-appearance'
 
 export function initialThemeLibrary() {
   return serializeThemeLibrary(INITIAL_THEME_LIBRARY)

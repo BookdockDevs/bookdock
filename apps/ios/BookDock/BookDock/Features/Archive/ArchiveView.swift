@@ -423,9 +423,7 @@ private struct ArchiveReadingNowCard: View {
     let server: BookDockServer?
 
     private var progressFraction: Double? {
-        guard let progress = book.progress, progress > 0 else { return nil }
-        let value = progress > 1 ? progress / 100 : progress
-        return value > 0.005 ? min(1, max(0, value)) : nil
+        book.progressPercent.map { Double($0) / 100 }
     }
 
     var body: some View {

@@ -12,6 +12,27 @@ final class RemoteReadingStore: ObservableObject {
         var records: ReaderDeviceRecords
     }
 
+    struct CatalogProgress: Equatable {
+        let revisionID: String
+        var lastReadAt: Int?
+        var percent: Double?
+        var status: ReaderReadStatus?
+        var hasPendingPosition = false
+        var hasPendingStatus = false
+
+        func applying(to book: ServerBook) -> ServerBook {
+            guard book.revisionId == revisionID else { return book }
+            var result = book
+            if let lastReadAt, hasPendingPosition || lastReadAt > (book.lastReadAt ?? 0) {
+                result.lastReadAt = max(lastReadAt, book.lastReadAt ?? 0)
+                result.progress = percent ?? book.progress
+                result.readStatus = book.readStatus ?? status ?? .reading
+            }
+            if hasPendingStatus { result.readStatus = status }
+            return result
+        }
+    }
+
     enum Change: Codable {
         case progress(ReaderAnchor, expectedUpdatedAt: Int?)
         case create(ReaderMark)
@@ -48,6 +69,7 @@ final class RemoteReadingStore: ObservableObject {
         var deletedMark: ReaderMark?
         var deletionUndoExpiresAt: Int?
         var undoRequested: Bool?
+        var recordedAt: Int?
     }
 
     struct AnnotationDeletion: Codable {
@@ -104,6 +126,7 @@ final class RemoteReadingStore: ObservableObject {
     @Published private(set) var changeCount = 0
     private(set) var automaticReceiptCount = 0
     var onUserNotesRejected: ((Int) -> Void)?
+    var onCatalogProgressChanged: ((String, CatalogProgress?) -> Void)?
     private var flushing = false
     private var active = true
     private var writeVersion: UInt64 = 0
@@ -131,18 +154,17 @@ final class RemoteReadingStore: ObservableObject {
 
     func stop() { active = false }
 
-    func downloads() throws -> [ServerBook] {
-        try states().compactMap { state in
+    func catalogState() throws -> (downloads: [ServerBook], progress: [String: CatalogProgress]) {
+        let books = try states()
+        var progress: [String: CatalogProgress] = [:]
+        for book in books { progress[book.bookID] = catalogProgress(for: book) }
+        return (downloads(in: books), progress)
+    }
+
+    private func downloads(in books: [BookState]) -> [ServerBook] {
+        books.compactMap { state in
             guard let download = state.download, FileManager.default.fileExists(atPath: fileURL(download.file).path) else { return nil }
-            var book = download.book
-            if let readAt = state.lastReadAt { book.lastReadAt = max(book.lastReadAt ?? 0, readAt) }
-            if let revision = book.revisionId {
-                let content = ReadingContent.server(instance: account.instance, accountID: account.id, bookVersionID: book.id, revisionID: revision)
-                let (snapshot, pending) = try self.snapshot(content)
-                book.readStatus = snapshot.records.status
-                book.progress = pending?.fraction.map { $0 * 100 } ?? snapshot.progress?.percent ?? book.progress
-            }
-            return book
+            return download.book
         }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
@@ -155,24 +177,53 @@ final class RemoteReadingStore: ObservableObject {
 
     func cachedBooks() async throws -> [CachedBook] {
         let partial = await ReaderContentCache.shared.listings(scope: cacheScope)
-        let complete = try downloads().compactMap { book -> CachedBook? in
+        let complete = try downloads(in: states()).compactMap { book -> CachedBook? in
             guard let download = try state(book.id).download,
                   let bytes = try? fileURL(download.file).resourceValues(forKeys: [.fileSizeKey]).fileSize else { return nil }
             return CachedBook(book: book, bytes: Int64(bytes), isComplete: true)
         }
         let completeIDs = Set(complete.map(\.id))
         let partialBooks = partial.compactMap { listing -> CachedBook? in
-            guard var book = try? JSONDecoder().decode(ServerBook.self, from: listing.book),
-                  !completeIDs.contains(book.id), let revision = book.revisionId else { return nil }
-            let content = ReadingContent.server(instance: account.instance, accountID: account.id, bookVersionID: book.id, revisionID: revision)
-            if let state = try? state(book.id), let (snapshot, pending) = try? snapshot(content) {
-                book.lastReadAt = max(book.lastReadAt ?? 0, state.lastReadAt ?? 0)
-                book.progress = pending?.fraction.map { $0 * 100 } ?? snapshot.progress?.percent ?? book.progress
-                book.readStatus = snapshot.records.status
-            }
+            guard let book = try? JSONDecoder().decode(ServerBook.self, from: listing.book),
+                  !completeIDs.contains(book.id), book.revisionId != nil else { return nil }
             return CachedBook(book: book, bytes: listing.bytes, isComplete: false)
         }
         return (complete + partialBooks).sorted { $0.book.title.localizedStandardCompare($1.book.title) == .orderedAscending }
+    }
+
+    private func catalogProgress(for state: BookState) -> CatalogProgress? {
+        let progress = state.snapshot?.progress
+        let pendingReading = state.operations.filter {
+            guard $0.rejection == nil else { return false }
+            switch $0.change {
+            case .progress, .status: return true
+            default: return false
+            }
+        }
+        guard let revision = state.observedRevision ?? pendingReading.last?.revision ?? progress?.progressRevisionId else {
+            return nil
+        }
+        var result = CatalogProgress(revisionID: revision)
+        if let progress, progress.progressRevisionId == revision {
+            result.lastReadAt = progress.updatedAt
+            result.percent = progress.percent
+            if state.observedRevision == revision { result.status = state.snapshot?.records.status }
+        }
+        for operation in pendingReading where operation.revision == revision {
+            switch operation.change {
+            case .progress(let anchor, _):
+                guard let fraction = anchor.fraction, let readAt = operation.recordedAt ?? state.lastReadAt else { continue }
+                result.lastReadAt = max(result.lastReadAt ?? 0, readAt)
+                result.percent = fraction * 100
+                result.hasPendingPosition = true
+            case .status(let status):
+                result.status = status
+                result.hasPendingStatus = true
+            default:
+                break
+            }
+        }
+        return result.lastReadAt != nil || result.hasPendingStatus ? result : nil
     }
 
     func syncStatus() throws -> SyncStatus {
@@ -500,19 +551,21 @@ final class RemoteReadingStore: ObservableObject {
     func enqueue(_ change: Change, for content: ReadingContent) throws {
         var book = try state(bookID(for: content))
         if case let .progress(anchor, _) = change {
-            book.lastReadAt = Int(Date().timeIntervalSince1970 * 1_000)
+            let recordedAt = Int(Date().timeIntervalSince1970 * 1_000)
+            book.lastReadAt = recordedAt
             if let index = book.operations.lastIndex(where: {
                 guard case .progress = $0.change else { return false }
                 return $0.revision == content.revisionID && !$0.submitted && $0.rejection == nil
             }) {
                 guard case let .progress(_, base) = book.operations[index].change else { return }
                 book.operations[index].change = .progress(anchor, expectedUpdatedAt: base)
+                book.operations[index].recordedAt = recordedAt
                 try save(book)
                 return
             }
             let base = book.snapshot?.progress?.updatedAt
             book.operations.append(Operation(revision: content.revisionID,
-                change: .progress(anchor, expectedUpdatedAt: base)))
+                change: .progress(anchor, expectedUpdatedAt: base), recordedAt: recordedAt))
         } else {
             book.operations.append(Operation(revision: content.revisionID, change: change))
         }
@@ -716,6 +769,7 @@ final class RemoteReadingStore: ObservableObject {
             }
             var book = try state(bookID)
             guard let revision = detail.revisionId else { continue }
+            book.observedRevision = revision
             for i in book.operations.indices where book.operations[i].rejection == nil &&
                 book.operations[i].revision != revision && !book.operations[i].change.isAutomaticTime {
                 if book.operations[i].change.isUserAuthoredNote { newlyRejectedUserNotes += 1 }
@@ -976,6 +1030,9 @@ final class RemoteReadingStore: ObservableObject {
         if let expiry = state.automaticDraft?.expiresAt {
             nextDraftExpiry = min(nextDraftExpiry ?? .max, expiry)
         }
-        if notify { changeCount += 1 }
+        if notify {
+            changeCount += 1
+            onCatalogProgressChanged?(state.bookID, catalogProgress(for: state))
+        }
     }
 }

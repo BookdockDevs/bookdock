@@ -1,5 +1,13 @@
 import SwiftUI
 
+extension ReaderTheme {
+    func openingBackground(systemDark: Bool) -> Color {
+        let hex = try? DeviceCatalogStore().readerBackground(self, systemDark: systemDark)
+        return hex.flatMap(ReaderControls.Layout.color)
+            ?? (systemDark ? ReaderAppearance.Palette.night : .paper).swatchColor
+    }
+}
+
 extension ReaderAppearance.Palette {
     var swatchColor: Color {
         switch self {

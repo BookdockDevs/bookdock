@@ -172,10 +172,10 @@ extension AppModel {
         if let serverID = entry.serverBookID {
             let downloaded = downloadedBooks.contains(where: { $0.id == serverID })
             if let book = serverBooks.first(where: { $0.id == serverID }) {
-                return .server(book, downloaded: downloaded)
+                return .server(applyingCatalogProgress(to: book), downloaded: downloaded)
             }
             if let offline = downloadedBooks.first(where: { $0.id == serverID }) {
-                return .server(offline, downloaded: true)
+                return .server(applyingCatalogProgress(to: offline), downloaded: true)
             }
         }
         return nil

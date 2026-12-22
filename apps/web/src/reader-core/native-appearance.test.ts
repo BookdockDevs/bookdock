@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { composeMarginalLine, estimateRemainingMinutes } from '../features/reader/lib/marginals'
-import { resolveNativeAppearancePatch, resolveNativeReadingTheme } from './native-appearance'
+import { resolveNativeAppearancePatch, resolveNativeReadingBackground, resolveNativeReadingTheme } from './native-appearance'
 
 const personal = JSON.stringify({
   version: 3,
@@ -23,6 +23,29 @@ const readingConfig = JSON.stringify({
 })
 
 describe('native appearance', () => {
+  it('uses the current page color when reopening a book and honors per-slot overrides', () => {
+    const source = {
+      deviceConfig: JSON.stringify({ global: { lightReadingThemeId: 'cream' } }),
+      bookSettings: JSON.stringify({ theme: { selections: { dark: { themeId: 'sepia', paletteId: null } } } }),
+    }
+    const changed = {
+      ...source,
+      customThemes: JSON.stringify({
+        version: 3,
+        palettes: [{ id: 'dual', name: 'Dual', colors: { bg: '#8899aa', outsideBg: '#8899aa', pageBg: '#ddeeff', fg: '#112233', primary: '#445566' } }],
+        css: [], highlights: [],
+        themes: [{ id: 'new', name: 'New', cards: { paletteId: 'dual', cssId: null, highlightIds: [] } }],
+      }),
+      deviceConfig: JSON.stringify({ global: { lightReadingThemeId: 'new' } }),
+    }
+
+    expect(resolveNativeReadingBackground(source, false)).toBe('#F4ECE4')
+    expect(resolveNativeReadingBackground(changed, false)).toBe('#ddeeff')
+    expect(resolveNativeReadingBackground(changed, true)).toBe('#DFECE4')
+    const forcedLight = JSON.stringify({ global: { readingThemeMode: 'light', lightReadingThemeId: 'new' } })
+    expect(resolveNativeReadingBackground({ ...changed, deviceConfig: forcedLight }, true)).toBe('#ddeeff')
+  })
+
   it('exposes the displayed theme match and both slot theme ids', () => {
     const source = {
       deviceConfig: JSON.stringify({ global: { lightReadingThemeId: 'cream', lightPaletteId: 'sepia', darkReadingThemeId: 'night' } }),

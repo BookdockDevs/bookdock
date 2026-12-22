@@ -54,7 +54,7 @@ struct RootTabView: View {
                     try await Task.detached(priority: .userInitiated) { try DeviceVaultDatabase.shared.prepare() }.value
                     model.reloadDeviceBooks()
                 } catch {
-                    model.showError(error)
+                    model.deviceLibraryLoadError = BookDockServer.userFacingMessage(for: error)
                 }
                 preparingDeviceLibrary = false
             }
@@ -95,7 +95,7 @@ struct RootTabView: View {
                 ServerConnectSheet(model: model)
             }
             .fullScreenCover(isPresented: Binding(
-                get: { model.publication != nil || model.openingBookTitle != nil },
+                get: { model.publication != nil || model.openingBook != nil },
                 set: { if !$0 { model.dismissReader() } }
             ), onDismiss: {
                 model.closeReader()
@@ -108,24 +108,22 @@ struct RootTabView: View {
                         model.dismissReader()
                     }
                     .id(book.id)
-                } else if let title = model.openingBookTitle {
-                    let isDark = effectiveColorScheme == .dark
-                    let bgKey = "bookdock.reader.lastGlobalBg.\(isDark ? "dark" : "light")"
-                    let fallback = UserDefaults.standard.string(forKey: bgKey).flatMap(ReaderControls.Layout.color)
-                        ?? (isDark ? ReaderAppearance.Palette.night.swatchColor : ReaderAppearance.Palette.paper.swatchColor)
+                } else if let book = model.openingBook, let server = model.server, let account = server.account {
+                    let bookKey = ReadingContent.serverBookKey(instance: account.instance, accountID: account.id, bookVersionID: book.id)
+                    let theme = (server.cachedReaderTheme(account: account) ?? ReaderTheme()).withDeviceAppearance(bookKey: bookKey)
                     ZStack {
-                        fallback.ignoresSafeArea()
+                        theme.openingBackground(systemDark: effectiveColorScheme == .dark).ignoresSafeArea()
                         if showOpeningIndicator {
-                            ReaderOpeningOverlay(title: title, status: bookDockText("正在打开…")) {
+                            ReaderOpeningOverlay(title: book.title, status: bookDockText("正在打开…")) {
                                 model.dismissReader()
                             }
                             .transition(.opacity)
                         }
                     }
-                    .task(id: model.openingBookTitle) {
+                    .task(id: book.id) {
                         showOpeningIndicator = false
                         try? await Task.sleep(nanoseconds: 650_000_000)
-                        if !Task.isCancelled && model.publication == nil && model.openingBookTitle != nil {
+                        if !Task.isCancelled && model.publication == nil && model.openingBook?.id == book.id {
                             withAnimation(.easeIn(duration: 0.15)) {
                                 showOpeningIndicator = true
                             }

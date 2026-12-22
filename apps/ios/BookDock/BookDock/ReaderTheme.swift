@@ -67,12 +67,17 @@ struct ReaderTheme: Codable, Equatable {
         Self().withDeviceSettings(for: content, account: nil)
     }
 
-    func withDeviceSettings(for content: ReadingContent, account: ServerAccount?) -> Self {
+    func withDeviceAppearance(bookKey: String) -> Self {
         var theme = self
         theme.deviceConfig = Self.deviceSettings()
-        theme.bookSettings = Self.deviceBookSettings(for: content)
-        theme.activePresetId = Self.activePreset(for: account)
+        theme.bookSettings = Self.deviceBookSettings(bookKey: bookKey)
         theme.deviceThemes = ReadingResources.deviceThemes()
+        return theme
+    }
+
+    func withDeviceSettings(for content: ReadingContent, account: ServerAccount?) -> Self {
+        var theme = withDeviceAppearance(bookKey: content.bookKey)
+        theme.activePresetId = Self.activePreset(for: account)
         let fonts = (try? ReadingResources.fontEntries()) ?? []
         let accountFonts = theme.availableFonts.filter { !$0.hasPrefix("device-") }
         let authorized = Set(accountFonts)
@@ -144,15 +149,15 @@ struct ReaderTheme: Codable, Equatable {
         return value
     }
 
-    static func deviceBookSettings(for content: ReadingContent) -> String? {
+    private static func deviceBookSettings(bookKey: String) -> String? {
         let defaults = UserDefaults.standard
-        if let data = defaults.data(forKey: content.bookKey + ".deviceSettings"),
+        if let data = defaults.data(forKey: bookKey + ".deviceSettings"),
            var settings = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
             settings.removeValue(forKey: "presetBindings")
             settings.removeValue(forKey: "boundPresetId")
             return settings.isEmpty ? nil : try? serialize(settings)
         }
-        let legacy = ReaderPreferencesStore.loadEffectiveAppearance(bookKey: content.bookKey)
+        let legacy = ReaderPreferencesStore.loadEffectiveAppearance(bookKey: bookKey)
         guard legacy.isBookOverride else { return nil }
         var groups: [String: Any] = [
             "font": ["fontSize": legacy.appearance.fontSize],

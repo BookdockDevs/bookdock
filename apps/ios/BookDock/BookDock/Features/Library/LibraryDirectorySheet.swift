@@ -217,9 +217,10 @@ struct LibraryDirectorySheet: View {
                 isPresented: Binding(get: { personalLibraryRename != nil }, set: { if !$0 { personalLibraryRename = nil } }),
                 presenting: personalLibraryRename
             ) { rename in
-                let name = renamePersonalLibraryName.trimmingCharacters(in: .whitespacesAndNewlines)
                 TextField(bookDockText("书库名称"), text: $renamePersonalLibraryName)
                 Button(bookDockText("保存")) {
+                    let name = renamePersonalLibraryName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty, name != rename.name else { return }
                     if name.utf16.count > 64 {
                         shelfError = bookDockText("书库名称最多 64 个字符。")
                         return
@@ -234,7 +235,6 @@ struct LibraryDirectorySheet: View {
                         }
                     }
                 }
-                .disabled(name.isEmpty || name == rename.name)
                 Button(bookDockText("取消"), role: .cancel) {}
             }
             .alert(

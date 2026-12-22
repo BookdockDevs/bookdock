@@ -153,6 +153,7 @@ Keep these differences out of parity requests unless the underlying use case cha
 | --- | --- | --- |
 | Deferred | Web | Standalone AI, translation and metadata providers. Reuse instance services for device books where available. |
 | Deferred | iOS | Shared library member and role administration. Keep administrative workflows on Web for now. |
+| Deferred | iOS | Configurable grid card fields, configurable list fields, per-book device indicators in the main catalog, library search expressions, and batch selection for shared-library managers. |
 | Deferred | Web and iOS | Direct device connections to WebDAV or S3. Use file pickers where possible and consider native cloud storage, including iCloud, alongside backup and sync later. |
 | Deferred | Web and iOS | Apply replacements while preserving EPUB output from an EPUB input. This would extend both clients beyond current Web export. |
 

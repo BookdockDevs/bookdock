@@ -34,10 +34,14 @@ export type NativeAppearanceAction =
   | { kind: 'css'; mode: 'follow' | 'off' | 'card'; id?: string | null }
   | { kind: 'highlight'; id: string }
 
+export function resolveNativeReadingBackground(input: NativeReadingThemeInput, systemDark: boolean): string {
+  return resolveNativeThemeState(input, systemDark).pageBackground
+}
+
 export function resolveNativeReadingTheme(
   input: NativeReadingThemeInput | undefined, systemDark: boolean, pickTheme?: string, forBook = false,
 ) {
-  const { layout, theme, library, appearance, book, resolved, presets, effectivePresetId, mode, slot, presetSnapshot } =
+  const { layout, theme, pageBackground, library, appearance, book, resolved, presets, effectivePresetId, mode, slot, presetSnapshot } =
     resolveNativeThemeState(input, systemDark)
   const palettesById = new Map(library.palettes.map(palette => [palette.id, palette]))
   const themes = library.themes.map(({ id, name, cards }) => {
@@ -70,6 +74,7 @@ export function resolveNativeReadingTheme(
   return {
     layout,
     theme,
+    pageBackground,
     themes,
     palettes,
     cssCards,
@@ -247,7 +252,8 @@ function resolveNativeThemeState(input: NativeReadingThemeInput | undefined, sys
     return !hiddenFonts.has(id) && (!availableFonts || availableFonts.has(id) || FONT_OPTIONS.some(option => option.id === id))
   })
   layout.fontFamily = font && !isRetiredLatinFont(font) ? font : 'sans-serif'
-  return { layout, theme, library, appearance, book, resolved, presets, effectivePresetId, mode, slot, presetSnapshot }
+  const pageBackground = theme.colors.pageBg ?? theme.colors.bg
+  return { layout, theme, pageBackground, library, appearance, book, resolved, presets, effectivePresetId, mode, slot, presetSnapshot }
 }
 
 function parseJSON(raw: string | undefined): unknown {

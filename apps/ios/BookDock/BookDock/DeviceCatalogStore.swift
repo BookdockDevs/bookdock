@@ -179,6 +179,10 @@ struct DeviceCatalogStore {
         try call("initialThemeLibrary")
     }
 
+    func readerBackground(_ theme: ReaderTheme, systemDark: Bool) throws -> String {
+        try call("resolveNativeReadingBackground", theme, systemDark)
+    }
+
     func highlightIssue(_ rule: some Encodable) throws -> String {
         try call("themeHighlightIssue", rule)
     }

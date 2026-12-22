@@ -502,6 +502,7 @@ final class AppModel {
     var serverBooks: [ServerBook] = []
     var downloadedBooks: [ServerBook] = []
     var cachedServerBooks: [RemoteReadingStore.CachedBook] = []
+    var catalogReadingProgress: [String: RemoteReadingStore.CatalogProgress] = [:]
     var privateLibrary: ServerLibrary?
     var sharedLibraries: [ServerLibrary] = []
     var shelves: [ServerShelf] = []
@@ -585,6 +586,13 @@ final class AppModel {
     var busy = false
     var refreshing = false
     var isRestoringSession = false
+    var deviceLibraryLoadError: String?
+    var catalogLoadError: String?
+    var catalogAccessDenied = false
+    var catalogHomeRequest: UUID?
+    var deviceTrashLoadError: String?
+    var trashLoadError: String?
+    var trashRequest: UUID?
 
     var toastTask: Task<Void, Never>?
     var catalogRequest: UUID?
@@ -592,7 +600,7 @@ final class AppModel {
     var loginRefreshTask: Task<Void, Never>?
     var readerPrefetchTask: Task<Void, Never>?
     var readerOpenTask: Task<Void, Never>?
-    var openingBookTitle: String?
+    var openingBook: ServerBook?
     enum ServerBookListing: Equatable {
         case none
         case mirror
@@ -723,26 +731,29 @@ final class AppModel {
     var recentBooks: [LibraryBookItem] {
         let device = deviceBooks.filter { deviceTaxonomy.visibleIDs.contains($0.id.uuidString) }
             .map { LibraryBookItem.device($0, readStatus: deviceReadStatuses[$0.id] ?? .idle) }
-        let cached = Dictionary(downloadedBooks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let localProgress = Dictionary((downloadedBooks + cachedServerBooks.map(\.book)).map { ($0.id, $0) },
-                                       uniquingKeysWith: { first, _ in first })
-        let online = Set(serverRecentBooks.map(\.id))
-        let onlineRows = serverRecentBooks.map { mergingDownloadProgress(into: $0, from: localProgress[$0.id]) }
-        let locallyRead = cachedServerBooks.map(\.book).filter { !online.contains($0.id) && cached[$0.id] == nil }
-        let remote = (onlineRows + downloadedBooks.filter { !online.contains($0.id) } + locallyRead)
-            .map { LibraryBookItem.server($0, downloaded: cached[$0.id] != nil) }
+        let downloadedIDs = Set(downloadedBooks.map(\.id))
+        let hidden = !showsHiddenBooks && activeLibrary == nil && !viewingRecentlyDeleted ? makeHiddenServerLookup() : nil
+        let catalogReads = serverBooks.filter { book in
+            guard let revision = book.revisionId else { return false }
+            return catalogReadingProgress[book.id]?.revisionID == revision
+        }
+        let candidates = serverRecentBooks + catalogReads + downloadedBooks + cachedServerBooks.map(\.book)
+        var seen = Set<String>()
+        let remote = candidates
+            .filter { book in
+                guard seen.insert(book.id).inserted, book.deletedAt == nil else { return false }
+                return showsHiddenBooks || (book.effectiveHidden != true && hidden?.isHidden(book) != true)
+            }
+            .map {
+                LibraryBookItem.server(applyingCatalogProgress(to: $0), downloaded: downloadedIDs.contains($0.id))
+            }
+            .filter { $0.lastReadAt != nil }
         return Array((device + remote).filter { $0.progress != nil && $0.readStatus == .reading }
             .sorted { ($0.lastReadAt ?? 0, $0.id) > ($1.lastReadAt ?? 0, $1.id) }.prefix(8))
     }
 
-    func mergingDownloadProgress(into book: ServerBook, from offline: ServerBook?) -> ServerBook {
-        guard let offline, offline.revisionId == book.revisionId,
-              (offline.lastReadAt ?? 0) > (book.lastReadAt ?? 0) else { return book }
-        var updated = book
-        updated.lastReadAt = offline.lastReadAt
-        updated.progress = offline.progress ?? book.progress
-        updated.readStatus = offline.readStatus ?? book.readStatus
-        return updated
+    func applyingCatalogProgress(to book: ServerBook) -> ServerBook {
+        catalogReadingProgress[book.id]?.applying(to: book) ?? book
     }
 
     func setNormalizeTitle(_ enabled: Bool) async throws {
@@ -1005,16 +1016,37 @@ final class AppModel {
     }
 
     var hasActiveFilters: Bool {
-        activeLibrary != nil
-            || selectedShelf != nil
-            || selectedCategory != nil
-            || selectedTag != nil
-            || sourceFilter != .all
+        sourceFilter != .all
             || formatFilter != nil
             || authorFilter != nil
             || seriesFilter != nil
             || (!viewingRecentlyDeleted && readStatusFilter != nil)
             || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var libraryIncludesServer: Bool {
+        server != nil && sourceFilter != .device && selectedShelf?.id.hasPrefix("device:") != true
+    }
+
+    var libraryLoadError: String? {
+        let includesDevice = activeLibrary == nil && (sourceFilter == .all || sourceFilter == .device)
+        if libraryIncludesServer, let error = viewingRecentlyDeleted ? trashLoadError : catalogLoadError { return error }
+        guard includesDevice else { return nil }
+        return viewingRecentlyDeleted ? deviceTrashLoadError : deviceLibraryLoadError
+    }
+
+    func recordCatalogLoadFailure(_ error: Error) {
+        guard !BookDockServer.isCancellation(error) else { return }
+        catalogLoadError = BookDockServer.userFacingMessage(for: error)
+        if let status = (error as? ServerError)?.httpStatus, [401, 403, 404].contains(status) {
+            catalogAccessDenied = true
+            serverBooks = []
+            serverBookListing = .none
+            loadedDirectoryID = nil
+            if let account = server?.account, let libraryID = activeLibrary?.id ?? privateLibrary?.id {
+                CatalogSync.shared.discard(libraryID: libraryID, account: account)
+            }
+        }
     }
 
     var currentQueryFilter: BookQueryFilter {
@@ -1088,17 +1120,16 @@ final class AppModel {
         if showServer {
             let filter = currentQueryFilter
             let membership = DeviceCatalogStore.Filter(shelfId: filter.shelfId, categoryPath: filter.categoryPath, tag: filter.tag)
-            let offlineByID = Dictionary(downloadedBooks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             var listed = sourceFilter == .downloaded ? serverBooks.filter { downloadedIDs.contains($0.id) } : serverBooks
             // A loaded catalog already defines which books belong in this list.
-            if serverBookListing == .none {
+            if serverBookListing == .none && !catalogAccessDenied {
                 let listedIDs = Set(listed.map(\.id))
                 listed += downloadedBooks.filter { !listedIDs.contains($0.id) }
             }
             let serverFiltered = serverBookListing == .paginated(filter)
             let matching = serverFiltered ? listed : (try? deviceCatalog.matchingServerBooks(listed, filter: membership)) ?? []
             items.append(contentsOf: applyLocalSearchAndFormat(to: matching.map { book in
-                .server(mergingDownloadProgress(into: book, from: offlineByID[book.id]), downloaded: downloadedIDs.contains(book.id))
+                .server(applyingCatalogProgress(to: book), downloaded: downloadedIDs.contains(book.id))
             }, serverFiltered: serverFiltered))
         }
 
@@ -1200,21 +1231,28 @@ final class AppModel {
             deviceBooks = books
             deviceReadStatuses = statuses
             try reloadDeviceCatalog()
-            try refreshReadingSummary()
+            deviceLibraryLoadError = nil
         } catch {
-            showError(error)
+            deviceLibraryLoadError = BookDockServer.userFacingMessage(for: error)
+            return
         }
+        do { try refreshReadingSummary() }
+        catch { showError(error) }
     }
 
 
     func refreshAll() async throws {
         guard let server else { return }
+        let homeRequest = UUID()
+        catalogHomeRequest = homeRequest
+        defer { if catalogHomeRequest == homeRequest { catalogHomeRequest = nil } }
         let showHidden = showsHiddenBooks
         let currentSortBy = sortBy
         let currentSortOrder = sortOrder
         if activeLibrary == nil, !viewingRecentlyDeleted,
            let home = try? await server.catalogHome(showHidden: showHidden, sortBy: currentSortBy, sortOrder: currentSortOrder) {
-            guard self.server === server, !Task.isCancelled, activeLibrary == nil, !viewingRecentlyDeleted else { return }
+            guard self.server === server, catalogHomeRequest == homeRequest,
+                  !Task.isCancelled, activeLibrary == nil, !viewingRecentlyDeleted else { return }
             try server.acceptAccount(home.session)
             activeAccount = home.session
             instance = home.instance
@@ -1266,14 +1304,22 @@ final class AppModel {
         guard self.server === server else { return }
         async let libsTask = server.allLibraries()
         async let shelvesTask = server.shelves(showHidden: true)
-        let libs = try await libsTask
+        let libs: (privateLibrary: ServerLibrary?, shared: [ServerLibrary])
+        do {
+            libs = try await libsTask
+        } catch {
+            if self.server === server, catalogHomeRequest == homeRequest, !Task.isCancelled {
+                recordCatalogLoadFailure(error)
+            }
+            throw error
+        }
         let fetchedShelves: [ServerShelf]?
         do {
             fetchedShelves = try await shelvesTask
         } catch {
             fetchedShelves = (error as? ServerError)?.deniesAccess == true ? [] : nil
         }
-        guard self.server === server, !Task.isCancelled else { return }
+        guard self.server === server, catalogHomeRequest == homeRequest, !Task.isCancelled else { return }
         if let fetched = libs.privateLibrary, let current = privateLibrary, current.id == fetched.id,
            (current.updatedAt ?? 0) > (fetched.updatedAt ?? 0) {
             var library = fetched
@@ -1405,8 +1451,15 @@ final class AppModel {
                     break
                 }
             }
+            if isCurrent() {
+                catalogLoadError = nil
+                catalogAccessDenied = false
+            }
         } catch {
-            if isCurrent() { throw error }
+            if isCurrent() {
+                recordCatalogLoadFailure(error)
+                throw error
+            }
         }
     }
 
@@ -1418,13 +1471,7 @@ final class AppModel {
                 || !currentQueryFilter.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         filterTask?.cancel()
         filterTask = Task {
-            do {
-                try await reloadActiveContext(includeDirectory: refreshVisibility, refreshShelves: refreshVisibility)
-            } catch where BookDockServer.isTransportFailure(error) {
-                showToast(.warning, bookDockText("网络不可用，显示本地与已离线书籍"))
-            } catch {
-                showError(error)
-            }
+            _ = try? await reloadActiveContext(includeDirectory: refreshVisibility, refreshShelves: refreshVisibility)
         }
     }
 
@@ -1443,6 +1490,11 @@ final class AppModel {
     func switchLibrary(_ library: ServerLibrary?) {
         guard viewingRecentlyDeleted || activeLibrary?.id != library?.id else { return }
         filterTask?.cancel()
+        catalogRequest = nil
+        catalogHomeRequest = nil
+        refreshing = false
+        catalogLoadError = nil
+        catalogAccessDenied = false
         serverBooks = []
         serverBookListing = .none
         loadedDirectoryID = nil
@@ -1461,69 +1513,31 @@ final class AppModel {
             serverBooks = projectCatalogMirror(cached, libraryID: targetID, isPersonal: library == nil)
             serverBookListing = .mirror
         }
-        filterTask = Task {
-            do {
-                try await reloadActiveContext()
-            } catch where BookDockServer.isTransportFailure(error) {
-                showToast(.warning, bookDockText("网络不可用，显示本地与已离线书籍"))
-            } catch {
-                showError(error)
-            }
-        }
+        filterTask = Task { _ = try? await reloadActiveContext() }
     }
 
     func openRecentlyDeleted() {
         filterTask?.cancel()
         catalogRequest = nil
+        catalogHomeRequest = nil
+        refreshing = false
         viewingRecentlyDeleted = true
         activeLibrary = nil
         selectedShelf = nil
         selectedCategory = nil
         selectedTag = nil
         if sourceFilter == .downloaded { sourceFilter = .all }
-        Task {
-            refreshing = true
-            defer { refreshing = false }
-            do {
-                try await refreshRecentlyDeleted()
-            } catch where BookDockServer.isTransportFailure(error) {
-                showToast(.warning, bookDockText("网络不可用，显示本地与已离线书籍"))
-            } catch {
-                showError(error)
-            }
-        }
+        Task { _ = try? await refreshRecentlyDeleted() }
     }
 
     func clearAllFilters() {
-        let changedLibrary = activeLibrary != nil || viewingRecentlyDeleted
-        if changedLibrary {
-            filterTask?.cancel()
-            serverBooks = []
-            serverBookListing = .none
-            loadedDirectoryID = nil
-            categories = []
-            tags = []
-            visiblePrivateCategories = []
-            visiblePrivateTags = []
-        }
-        viewingRecentlyDeleted = false
-        activeLibrary = nil
-        selectedShelf = nil
-        selectedCategory = nil
-        selectedTag = nil
         sourceFilter = .all
         formatFilter = nil
         readStatusFilter = nil
         authorFilter = nil
         seriesFilter = nil
         searchText = ""
-        guard changedLibrary else {
-            applyFilters()
-            return
-        }
-        filterTask = Task {
-            try? await reloadActiveContext()
-        }
+        applyFilters()
     }
 
 }

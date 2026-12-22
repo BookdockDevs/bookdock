@@ -58,7 +58,6 @@ final class ReaderControls: ObservableObject {
         let fontSize: Int
         let lineHeight: Double
         let scrolling: Bool
-        let backgroundHex: String?
         let background: Color?
         let values: [String: Any]
 
@@ -91,8 +90,7 @@ final class ReaderControls: ObservableObject {
             fontSize = Int(size.rounded())
             self.lineHeight = lineHeight
             self.scrolling = scrolling
-            backgroundHex = fields["background"] as? String
-            background = Self.color(backgroundHex)
+            background = Self.color(fields["background"])
             values = fields
         }
     }

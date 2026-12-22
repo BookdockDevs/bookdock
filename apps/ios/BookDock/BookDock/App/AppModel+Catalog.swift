@@ -78,12 +78,12 @@ extension AppModel {
             if let fresh = serverBooks.first(where: {
                 $0.id == book.id && $0.sharedLibraryId == book.sharedLibraryId && $0.sharedVersionLinkId == book.sharedVersionLinkId
             }) {
-                return .server(fresh, downloaded: downloaded)
+                return .server(applyingCatalogProgress(to: fresh), downloaded: downloaded)
             }
             if book.sharedLibraryId == nil, let offline = downloadedBooks.first(where: { $0.id == book.id }) {
-                return .server(offline, downloaded: true)
+                return .server(applyingCatalogProgress(to: offline), downloaded: true)
             }
-            return .server(book, downloaded: downloaded)
+            return .server(applyingCatalogProgress(to: book), downloaded: downloaded)
         }
     }
 

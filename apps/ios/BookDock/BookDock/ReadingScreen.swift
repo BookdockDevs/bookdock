@@ -302,14 +302,6 @@ struct ReadingScreen: View {
         (systemColorScheme ?? colorScheme) == .dark
     }
 
-    var backgroundCacheKey: String {
-        "bookdock.reader.lastBg.\(publication.content.bookKey).\(effectiveSystemDark ? "dark" : "light")"
-    }
-
-    var globalBackgroundCacheKey: String {
-        "bookdock.reader.lastGlobalBg.\(effectiveSystemDark ? "dark" : "light")"
-    }
-
     var endOfBookStateKey: String {
         let reviewTag: String
         if isRemote {
@@ -408,20 +400,19 @@ struct ReadingScreen: View {
         ))
     }
 
-    var fallbackBackgroundColor: Color {
-        if let hex = UserDefaults.standard.string(forKey: backgroundCacheKey)
-            ?? UserDefaults.standard.string(forKey: globalBackgroundCacheKey),
-           let cached = ReaderControls.Layout.color(hex) {
-            return cached
+    var openingTheme: ReaderTheme {
+        let cached = server.flatMap { server -> ReaderTheme? in
+            guard let account = server.account,
+                  !isRemote || (try? server.readingScope(publication.content)) != nil else { return nil }
+            return server.cachedReaderTheme(account: account)
         }
-        return effectiveSystemDark
-            ? ReaderAppearance.Palette.night.swatchColor
-            : appearance.palette.swatchColor
+        return (cached ?? ReaderTheme()).withDeviceAppearance(bookKey: publication.content.bookKey)
     }
 
     @ViewBuilder
     var readingContent: some View {
-        let background = controls.layout?.background ?? fallbackBackgroundColor
+        let background = (controls.ready ? controls.layout?.background : nil)
+            ?? (trialTheme ?? theme ?? openingTheme).openingBackground(systemDark: effectiveSystemDark)
         ZStack {
             background.ignoresSafeArea()
 
@@ -921,12 +912,6 @@ struct ReadingScreen: View {
             if previous[0] != latest[0] { current.accountFontOrder = cached.accountFontOrder }
             if previous.dropFirst() != latest.dropFirst() { current.customThemes = cached.customThemes }
             theme = current
-        }
-        .onChange(of: controls.layout?.backgroundHex) { _, hex in
-            if let hex, trial == nil {
-                UserDefaults.standard.set(hex, forKey: backgroundCacheKey)
-                UserDefaults.standard.set(hex, forKey: globalBackgroundCacheKey)
-            }
         }
         .task(id: "\(controls.ready)-\(controls.sectionLoading)") {
             if controls.ready && !controls.sectionLoading {

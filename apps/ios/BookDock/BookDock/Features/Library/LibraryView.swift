@@ -17,7 +17,7 @@ struct LibraryView: View {
     @State private var createShelfForBook: LibraryBookItem?
     @State private var newShelfName = ""
     @State private var selectingBooks = false
-    @State private var selectedBookIDs: Set<String> = []
+    @State private var bookSelection: [String: LibraryBookItem] = [:]
     @State private var showBatchOrganizeSheet = false
     @State private var showBatchExportSheet = false
     @State private var confirmingBatchDelete = false
@@ -28,7 +28,15 @@ struct LibraryView: View {
     @State private var uploadingBookToServer = false
 
     private var selectedBooks: [LibraryBookItem] {
-        model.visibleBooks.filter { selectedBookIDs.contains($0.id) }
+        guard !bookSelection.isEmpty else { return [] }
+        let visible = model.visibleBooks.filter { bookSelection[$0.id] != nil }
+        let visibleIDs = Set(visible.map(\.id))
+        return visible + bookSelection.values.filter { !visibleIDs.contains($0.id) }.sorted { $0.id < $1.id }
+    }
+
+    private var loadingCatalog: Bool {
+        if model.viewingRecentlyDeleted { return model.trashRequest != nil }
+        return model.isRestoringSession || (model.libraryIncludesServer && (model.refreshing || model.catalogHomeRequest != nil))
     }
 
     private var exportableSelectedTargets: [BookExportTarget] {
@@ -74,22 +82,20 @@ struct LibraryView: View {
 
     private func withSheets<Content: View>(_ content: Content) -> some View {
         content
-            .onChange(of: model.activeLibrary?.id) { _, newLibraryID in
-                if newLibraryID != nil {
-                    selectingBooks = false
-                    selectedBookIDs.removeAll()
-                }
+            .onChange(of: model.activeLibrary?.id) {
+                selectingBooks = false
+                bookSelection.removeAll()
             }
             .onChange(of: model.viewingRecentlyDeleted) {
                 selectingBooks = false
-                selectedBookIDs.removeAll()
+                bookSelection.removeAll()
                 selectedTrashBook = nil
                 confirmingPurgeBook = nil
                 confirmingBatchPurge = false
             }
             .onChange(of: model.server?.account) {
                 selectingBooks = false
-                selectedBookIDs.removeAll()
+                bookSelection.removeAll()
                 selectedTrashBook = nil
                 confirmingPurgeBook = nil
                 confirmingBatchPurge = false
@@ -97,13 +103,13 @@ struct LibraryView: View {
             .sheet(isPresented: $showBatchOrganizeSheet) {
                 BatchOrganizeBooksSheet(model: model, books: selectedBooks) {
                     selectingBooks = false
-                    selectedBookIDs.removeAll()
+                    bookSelection.removeAll()
                 }
             }
             .sheet(isPresented: $showBatchExportSheet) {
                 BookDownloadSheet(model: model, books: exportableSelectedTargets) {
                     selectingBooks = false
-                    selectedBookIDs.removeAll()
+                    bookSelection.removeAll()
                 }
             }
             .sheet(isPresented: $showDirectory) {
@@ -244,11 +250,20 @@ struct LibraryView: View {
     }
 
     private var libraryContent: some View {
-        Group {
-            if model.visibleBooks.isEmpty {
-                if model.refreshing {
+        let isEmpty = model.visibleBooks.isEmpty
+        return Group {
+            if isEmpty {
+                if loadingCatalog {
                     DelayedLoadingView(active: true) {
                         libraryLoadingPlaceholder
+                    }
+                } else if let error = model.libraryLoadError {
+                    ContentUnavailableView {
+                        Label(bookDockText("加载失败"), systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(error)
+                    } actions: {
+                        retryCatalogButton
                     }
                 } else {
                     emptyView
@@ -283,30 +298,42 @@ struct LibraryView: View {
         .safeAreaInset(edge: .bottom) {
             selectionBottomBar
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !isEmpty, let error = model.libraryLoadError {
+                HStack {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    retryCatalogButton
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(.regularMaterial)
+            }
+        }
     }
 
     @ToolbarContentBuilder
     private var libraryToolbar: some ToolbarContent {
         if selectingBooks {
+            let visible = model.visibleBooks
+            let allSelected = !visible.isEmpty && visible.allSatisfy { bookSelection[$0.id] != nil }
             ToolbarItem(placement: .topBarLeading) {
                 Button {
-                    let allIDs = Set(model.visibleBooks.map(\.id))
-                    if allIDs == selectedBookIDs && !allIDs.isEmpty {
-                        selectedBookIDs.removeAll()
-                    } else {
-                        selectedBookIDs = allIDs
+                    for book in visible {
+                        bookSelection[book.id] = allSelected ? nil : book
                     }
                 } label: {
-                    let allSelected = !model.visibleBooks.isEmpty && selectedBookIDs == Set(model.visibleBooks.map(\.id))
                     Text(bookDockText(allSelected ? "取消全选" : "全选"))
                 }
-                .disabled(batchMutating)
+                .disabled(batchMutating || visible.isEmpty)
             }
 
             ToolbarItem(placement: .topBarTrailing) {
                 Button(bookDockText("完成")) {
                     selectingBooks = false
-                    selectedBookIDs.removeAll()
+                    bookSelection.removeAll()
                 }
                 .fontWeight(.semibold)
                 .disabled(batchMutating)
@@ -329,7 +356,7 @@ struct LibraryView: View {
                     }
                 }
                 filterMenu
-                    .disabled(model.visibleBooks.isEmpty && !model.hasActiveFilters)
+                    .disabled(model.visibleBooks.isEmpty && !hasVisibleFilterChips && !model.hasActiveFilters)
                 if !model.viewingRecentlyDeleted {
                     importMenu
                 }
@@ -445,7 +472,7 @@ struct LibraryView: View {
                                 model: model,
                                 dense: model.viewMode == .grid3,
                                 isSelecting: selectingBooks,
-                                isSelected: selectedBookIDs.contains(book.id),
+                                isSelected: bookSelection[book.id] != nil,
                                 onShowDetail: { detailBook = $0 },
                                 onMoveToShelf: {
                                     newShelfName = ""
@@ -455,7 +482,7 @@ struct LibraryView: View {
                                 onPurgeFromTrash: { confirmingPurgeBook = $0 },
                                 onTap: {
                                     if selectingBooks {
-                                        toggleBookSelection(book.id)
+                                        toggleBookSelection(book)
                                     } else {
                                         if !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                             model.recordSearch(model.searchText)
@@ -500,7 +527,7 @@ struct LibraryView: View {
                                 book: book,
                                 model: model,
                                 isSelecting: selectingBooks,
-                                isSelected: selectedBookIDs.contains(book.id),
+                                isSelected: bookSelection[book.id] != nil,
                                 onShowDetail: { detailBook = $0 },
                                 onMoveToShelf: {
                                     newShelfName = ""
@@ -510,7 +537,7 @@ struct LibraryView: View {
                                 onPurgeFromTrash: { confirmingPurgeBook = $0 },
                                 onTap: {
                                     if selectingBooks {
-                                        toggleBookSelection(book.id)
+                                        toggleBookSelection(book)
                                     } else {
                                         if !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                             model.recordSearch(model.searchText)
@@ -602,7 +629,8 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var emptyView: some View {
-        if model.hasActiveFilters {
+        if model.hasActiveFilters || model.activeLibrary != nil || model.selectedShelf != nil
+            || model.selectedCategory != nil || model.selectedTag != nil {
             VStack(spacing: 0) {
                 if hasVisibleFilterChips {
                     activeFilterChips
@@ -611,13 +639,17 @@ struct LibraryView: View {
                 ContentUnavailableView {
                     Label(bookDockText("未找到匹配的书籍"), systemImage: "magnifyingglass")
                 } description: {
-                    Text(bookDockText("可以尝试调整搜索词或清除当前筛选条件。"))
-                } actions: {
-                    Button(bookDockText("清除筛选")) {
-                        model.clearAllFilters()
+                    if model.hasActiveFilters {
+                        Text(bookDockText("可以尝试调整搜索词或清除当前筛选条件。"))
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.blue)
+                } actions: {
+                    if model.hasActiveFilters {
+                        Button(bookDockText("清除筛选")) {
+                            model.clearAllFilters()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.blue)
+                    }
                 }
                 .frame(maxHeight: .infinity)
             }
@@ -773,7 +805,7 @@ struct LibraryView: View {
         Menu {
             if canSelectBooks {
                 Button {
-                    selectedBookIDs.removeAll()
+                    bookSelection.removeAll()
                     selectingBooks = true
                 } label: {
                     Label(bookDockText("选择书籍"), systemImage: "checkmark.circle")
@@ -986,7 +1018,15 @@ struct LibraryView: View {
         }
     }
 
+    private var retryCatalogButton: some View {
+        Button(bookDockText("重试")) {
+            Task { await refreshLibraryCatalog() }
+        }
+        .disabled(loadingCatalog)
+    }
+
     private func refreshLibraryCatalog() async {
+        guard !loadingCatalog else { return }
         if model.viewingRecentlyDeleted {
             try? await model.refreshRecentlyDeleted()
             return
@@ -994,18 +1034,18 @@ struct LibraryView: View {
         if model.activeLibrary == nil {
             model.reloadDeviceBooks()
         }
-        if model.isConnected, !model.refreshing {
-            try? await model.reloadActiveContext(includeDirectory: false)
+        if model.libraryIncludesServer {
+            if model.activeLibrary == nil && model.privateLibrary == nil {
+                try? await model.refreshAll()
+            } else {
+                try? await model.reloadActiveContext(includeDirectory: false)
+            }
         }
     }
 
-    private func toggleBookSelection(_ id: String) {
+    private func toggleBookSelection(_ book: LibraryBookItem) {
         guard !batchMutating else { return }
-        if selectedBookIDs.contains(id) {
-            selectedBookIDs.remove(id)
-        } else {
-            selectedBookIDs.insert(id)
-        }
+        bookSelection[book.id] = bookSelection[book.id] == nil ? book : nil
     }
 
     private func performBatchUpdate(_ action: CatalogCommands.SelectionAction) async {
@@ -1024,13 +1064,14 @@ struct LibraryView: View {
         guard model.activeLibrary == nil, model.viewingRecentlyDeleted == action.isTrashAction else { return }
         if receipt.issues.isEmpty {
             selectingBooks = false
-            selectedBookIDs.removeAll()
+            bookSelection.removeAll()
             let count = receipt.succeeded.count
             if count > 0 { model.showToast(.success, bookDockText("已处理 \(count) 本书")) }
         } else {
-            selectedBookIDs = Set(receipt.issues.map(\.id))
+            let failedIDs = Set(receipt.issues.map(\.id))
+            bookSelection = bookSelection.filter { failedIDs.contains($0.key) }
             let succeeded = receipt.succeeded.count
-            let failed = selectedBookIDs.count
+            let failed = bookSelection.count
             let reason = receipt.issues.first?.error.localizedDescription ?? ""
             model.alertMessage = bookDockText("已处理 \(succeeded) 本，\(failed) 本失败。") + "\n" + reason
         }
@@ -1335,6 +1376,12 @@ private struct BookDocumentPicker: UIViewControllerRepresentable {
 
 #Preview("书架 - 空状态") {
     LibraryView(model: .preview(empty: true))
+}
+
+#Preview("Library load failed") {
+    let model = AppModel.preview(empty: true)
+    model.deviceLibraryLoadError = bookDockText("无法访问本机书库数据库。请稍后重试。")
+    return LibraryView(model: model)
 }
 
 #Preview("批量整理弹窗") {

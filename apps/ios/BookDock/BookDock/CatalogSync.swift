@@ -137,6 +137,12 @@ actor CatalogSync {
         return sorted
     }
 
+    nonisolated func discard(libraryID: String, account: ServerAccount) {
+        let cacheKey = key(account, libraryID)
+        withMemoryCache { $0[cacheKey] = nil }
+        try? FileManager.default.removeItem(at: file(cacheKey))
+    }
+
     func refresh(libraryID: String, server: BookDockServer) async throws -> [CatalogSyncEntry] {
         guard let account = await server.account else { throw ServerError.status(401) }
         let k = key(account, libraryID)

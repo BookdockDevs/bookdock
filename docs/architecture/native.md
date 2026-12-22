@@ -174,6 +174,8 @@ Multi-selection is transient and independent of enabled state and reading order.
 
 The native palette editor exposes one background color, and the reader uses the page color throughout paginated and scrolled views. New palettes use that color for both shared background fields. Editing an existing dual-color palette preserves its distinct outside color for Web.
 
+The iOS opening surfaces resolve their solid page color from the current appearance settings, including the book's theme overrides and active day/night slot. The native host and embedded reader share this resolution so opening a book reflects global changes made since its last read.
+
 The reflowable reader sets each section's color scheme from the effective page color, including during live theme changes. The shared paginator uses the section's color scheme to adapt publication backgrounds for the selected theme in both reading flows.
 
 The native host passes the stored book format to Foliate before loading the first section, including when a TXT book is delivered as an EPUB. As on Web, TXT chapter backgrounds come from the reader palette or wallpaper, including for older generated EPUBs with a white body background.
@@ -215,6 +217,10 @@ The native personal-library name applies across book source filters. Standalone 
 The native directory uses the existing shelf and classification write APIs for account content, and commits device classification membership and preferences together. Category and tag management follows the active book source. A combined personal directory reports failures by source. Manual order belongs to each catalog, keeps pinned items first, and preserves category sibling boundaries. Classification values appear in the directory after a book uses them. Clearing a value removes the assignment and retains its preferences.
 
 Native library sorting stores separate device preferences for the personal list and shared catalogs. The shared preference applies across shared libraries and defaults to newest added first. The menu, server query, and local catalog mirror use the active list’s sort.
+
+The personal list and the archive's Reading Now module project locally saved server progress for the same account, book version, and revision. Pending checkpoints can change the visible order. Receipts and rejected writes reconcile that projection without changing catalog membership.
+
+The iOS library keeps its adaptive grid and cover settings on the device. Reading Now and reading statistics live in Archive.
 
 Native shared-library cards represent one work and lead with its readable default version. The detail uses the account-authorized work response for version selection and per-version permissions. Changing the selected version changes reading, download, and collection targets. Shared metadata edits use the catalog's atomic work-save request. Classification, pinning, and the default version are work properties. Version metadata and covers belong to the selected version. Shared deletes use the work or version endpoint and honor the library trash policy.
 

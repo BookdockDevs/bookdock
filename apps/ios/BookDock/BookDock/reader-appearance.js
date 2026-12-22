@@ -162,8 +162,8 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     const stamp = ++generation
     highlights.dispose()
     if (Object.prototype.hasOwnProperty.call(options, 'source')) source = options.source
-    const { theme, layout, ...preferences } = resolveNativeReadingTheme(source, options.systemDark)
-    const { bg, fg, primary, pageBg } = theme.colors
+    const { theme, layout, pageBackground: background, ...preferences } = resolveNativeReadingTheme(source, options.systemDark)
+    const { bg, fg, primary } = theme.colors
     const css = theme.contentCss ?? ''
     const allowedAssets = new Set((theme.assets ?? []).map(asset => asset.id))
     const images = new Set(collectCssAssetRefs(css).filter(id => allowedAssets.has(id)))
@@ -207,7 +207,6 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     const fontSize = bounded(layout.fontSize, 12, 64, 20)
     const lineHeight = bounded(layout.lineHeight, 1, 3, 1.6)
     const scrolling = layout.readingMode === 'scroll' || Boolean(reader.book?.rendition?.duokanVerticalComic)
-    const background = pageBg ?? bg
     onThemeBackground({ bg: background, fg, primary })
     document.documentElement.style.backgroundColor = background
     if (reader.isFixedLayout) {

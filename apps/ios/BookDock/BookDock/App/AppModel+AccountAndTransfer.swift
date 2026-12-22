@@ -200,9 +200,15 @@ extension AppModel {
         self.serverBookListing = .none
         self.loadedDirectoryID = nil
         self.refreshing = false
+        self.catalogHomeRequest = nil
+        self.catalogLoadError = nil
+        self.catalogAccessDenied = false
+        self.trashLoadError = nil
+        self.trashRequest = nil
         self.remoteStore = nil
         self.downloadedBooks = []
         self.cachedServerBooks = []
+        self.catalogReadingProgress = [:]
         self.server = nil
         self.serverBooks = []
         self.privateLibrary = nil
@@ -266,11 +272,11 @@ extension AppModel {
             ))
         case .server(let book, _):
             guard let server, let remoteStore else { return }
-            openingBookTitle = book.title
+            openingBook = book
             readerOpenTask = Task {
                 defer {
                     if !Task.isCancelled {
-                        openingBookTitle = nil
+                        openingBook = nil
                         readerOpenTask = nil
                     }
                 }
@@ -283,7 +289,7 @@ extension AppModel {
                         }
                     }
                     try Task.checkCancellation()
-                    guard self.server === server else { throw CancellationError() }
+                    guard self.server === server, self.remoteStore === remoteStore else { throw CancellationError() }
                     pub.startAnchor = archiveMark?.navigation(in: pub.content.revisionID)
                     if archiveMark != nil && pub.startAnchor == nil { throw ReaderServiceError.unavailable }
                     self.open(pub)
@@ -313,7 +319,7 @@ extension AppModel {
     func cancelReaderOpen() {
         readerOpenTask?.cancel()
         readerOpenTask = nil
-        openingBookTitle = nil
+        openingBook = nil
     }
 
     func dismissReader() {
@@ -430,17 +436,39 @@ extension AppModel {
     }
 
     func refreshRecentlyDeleted() async throws {
-        try refreshDeviceTrash()
-        guard let connection = server else { return }
-        let deleted: [ServerBook]
-        do { deleted = try await connection.books(trash: true) }
-        catch let error as ServerError where error.code == "TRASH_DISABLED" {
-            if server === connection { recentlyDeleted = recentlyDeleted.filter(\.isDevice) }
-            return
+        let request = UUID()
+        trashRequest = request
+        defer { if trashRequest == request { trashRequest = nil } }
+        let connection = server
+        let account = connection?.account
+        func isCurrent() -> Bool {
+            trashRequest == request && server === connection && connection?.account == account && !Task.isCancelled
         }
-        catch where BookDockServer.isTransportFailure(error) { return }
-        guard server === connection else { return }
-        recentlyDeleted = recentlyDeleted.filter(\.isDevice) + deleted.map { .server($0, downloaded: false) }
+        do {
+            try refreshDeviceTrash()
+            deviceTrashLoadError = nil
+        } catch {
+            deviceTrashLoadError = BookDockServer.userFacingMessage(for: error)
+            throw error
+        }
+        do {
+            let deleted = try await connection?.books(trash: true) ?? []
+            guard isCurrent() else { return }
+            recentlyDeleted = recentlyDeleted.filter(\.isDevice) + deleted.map { .server($0, downloaded: false) }
+            trashLoadError = nil
+        } catch {
+            guard isCurrent(), !BookDockServer.isCancellation(error) else { return }
+            let serverError = error as? ServerError
+            if serverError?.code == "TRASH_DISABLED" || [401, 403, 404].contains(serverError?.httpStatus ?? 0) {
+                recentlyDeleted = recentlyDeleted.filter(\.isDevice)
+            }
+            if serverError?.code == "TRASH_DISABLED" {
+                trashLoadError = nil
+                return
+            }
+            trashLoadError = BookDockServer.userFacingMessage(for: error)
+            throw error
+        }
     }
 
     func moveToTrash(_ item: LibraryBookItem, undoManager: UndoManager? = nil) async throws {
@@ -655,7 +683,18 @@ extension AppModel {
         catalogRequest = nil
         serverBookListing = .none
         loadedDirectoryID = nil
+        catalogLoadError = nil
+        catalogAccessDenied = false
+        trashLoadError = nil
+        trashRequest = nil
         let readingStore = RemoteReadingStore(account: account)
+        catalogReadingProgress = [:]
+        readingStore.onCatalogProgressChanged = { [weak self, weak readingStore] bookID, progress in
+            guard let self, let readingStore, self.remoteStore === readingStore else { return }
+            if self.catalogReadingProgress[bookID] != progress {
+                self.catalogReadingProgress[bookID] = progress
+            }
+        }
         readingStore.onUserNotesRejected = { [weak self] count in
             self?.showToast(
                 .warning,
@@ -695,7 +734,9 @@ extension AppModel {
     }
 
     func refreshDownloads() throws {
-        downloadedBooks = try remoteStore?.downloads() ?? []
+        let catalog = try remoteStore?.catalogState()
+        downloadedBooks = catalog?.downloads ?? []
+        catalogReadingProgress = catalog?.progress ?? [:]
     }
 
     func refreshCachedServerBooks() async throws {

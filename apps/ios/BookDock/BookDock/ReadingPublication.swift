@@ -86,8 +86,12 @@ nonisolated enum ReadingContent {
         case let .device(bookID, _):
             return "reader.device.\(bookID.uuidString)"
         case let .server(instance, accountID, bookVersionID, _):
-            return "reader.server.\(Self.hash([instance.absoluteString, accountID, bookVersionID]))"
+            return Self.serverBookKey(instance: instance, accountID: accountID, bookVersionID: bookVersionID)
         }
+    }
+
+    static func serverBookKey(instance: URL, accountID: String, bookVersionID: String) -> String {
+        "reader.server.\(Self.hash([instance.absoluteString, accountID, bookVersionID]))"
     }
 
     var positionKey: String {
