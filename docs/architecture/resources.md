@@ -72,10 +72,13 @@ Synthetic speech availability follows the selected engine rather than the book s
 
 An explicit play action permits sequential bounded sentence text (including the existing lookahead) to reach the selected speech gateway/provider. Requests contain text/voice/rate and, for configured speech, that account's service ID; they contain no local book identity/file, notes or progress. Secrets stay on Server and responses remain no-store audio. Account-qualified service/voice caches, queued management commands and speech clients retain their initiating owner/session. Account or source changes stop playback and release preparations/audio; late responses cannot decode/play under the next account. Existing remote guest UI and Server service ownership remain unchanged.
 
-The reader keeps TTS navigation separate from audio acquisition. A session owns an ordered
-lookahead queue of visible-DOM segments, starts from the first fully visible candidate in the
-current viewport, prepares up to three online audio items concurrently, and only commits the
-next reader segment when it is about to play. Online audio is decoded into
+The reader keeps TTS navigation separate from audio acquisition. Playback prefers the first
+sentence whose opening line is inside the viewport, then the first sentence intersecting it.
+With automatic page turning enabled, a sentence that began on an earlier page can continue on
+the visible page without turning backward. The session owns an ordered lookahead queue of
+visible DOM segments and commits the next reader segment when it is about to play. Online
+lookahead targets about 220 characters across two to eight segments when available, buffering
+more short sentences. Up to three audio items are prepared concurrently. Online audio is decoded into
 Web Audio buffers, then the current and next prepared items are scheduled on a shared
 AudioContext with a small rate-scaled sentence gap, so a prepared sentence can start without
 another network request or a per-sentence media-element restart. System speech keeps the session in its playing state while the short inter-sentence gap is bridged, so the controls remain enabled and stable between utterances. Pause, resume, stop, and rate changes preserve the active
@@ -93,12 +96,15 @@ server gateway, which hides the unstable consumer WebSocket protocol from browse
 the server to provide a complete audio response. Its consumer connection uses the current
 upstream v2 `Sec-MS-GEC` handshake. The Edge gateway requests word-boundary
 metadata and returns it with the same synthesis audio in a structured response body; the web
-client maps boundary text into the visible segment and schedules highlights against the shared
-AudioContext playback clock. Sentence highlighting stays visible under a deeper highlight for the
-current word. Missing or unmappable boundaries retain sentence highlighting. The
-web client does not open the consumer WebSocket directly; native Android/iOS TTS remains outside
-the web deployment and requires a platform bridge in a future client. Real upstream boundary
-quality and browser playback synchronization still require runtime acceptance.
+client maps boundaries within the current sentence range, skipping hidden and inert content,
+scripts and internal link text excluded from narration. The range end is exclusive, including
+when several sentences share one text node. Word highlights follow the shared AudioContext
+playback clock and can advance across pages when automatic page turning is on. The word
+highlight sits over the sentence highlight, with colors derived from the reading theme.
+Light and sepia backgrounds use `multiply` blending and dark backgrounds use `screen`.
+Missing or unmappable boundaries retain sentence highlighting. The Web client uses the server
+gateway for this connection. Native speech execution follows the [native host boundaries](native.md).
+Real upstream boundary quality and browser playback synchronization still require runtime acceptance.
 EPUB3 Media Overlay is treated as book media, not as a synthetic-TTS voice. A media-overlay section
 parses SMIL `par` entries into ordered text ranges and exposes the referenced publisher audio to an
 inline reader media control. The control is shown in the current reading surface when the current

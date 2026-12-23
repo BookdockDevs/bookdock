@@ -6,6 +6,8 @@ Resolve the library scope before applying filters. A search expression can narro
 
 ## Library selection and pinning
 
+Web library cards, list rows, and Recently Read hide reading progress below 0.5%. The threshold applies only to the displayed percentage. The stored position and progress retain their original values.
+
 The home view determines the unit of a pin. A private-library card represents
 one book version, so its pin stays on that private version link. A shared-library
 card represents one work, so its pin belongs to the shared work and applies to
@@ -237,6 +239,8 @@ Metadata restore is draft-only: single-field and reset-all actions fetch a read-
 ## Metadata lookup and editing
 
 Online metadata lookup is an explicitly initiated, single-provider read; applying a result only updates the open edit draft and existing book and version write permissions remain authoritative. Douban search returns candidates from its public search page; selecting one retrieves that book's public detail page. If details fail, the search result stays selected and a notification reports the failure; deselecting and selecting it again retries. Access restrictions and unrecognized pages are reported as failures rather than empty results. Empty provider fields never clear a draft. Built-in providers use fixed endpoints and bounded responses and timeouts; personal sources use the sandbox and network policy described below. Google Books credentials belong to the authenticated user and are encrypted at rest. Search sends the entered keyword to the selected external provider. Cover import uses the existing cover validation and draft/save path, with provider-specific restrictions for built-in sources and a public HTTPS policy for personal sources.
+
+The Web metadata configuration read and update responses send `Cache-Control: no-store`. For Google Books and WeRead, they return a configured flag and a masked display value when a key is set. Web shows the mask as a placeholder and initializes the key field empty. A connection test without a new key uses the account's stored key on the server. Saving a credential requires a new key, and the explicit clear action removes it by sending `null`. The [native execution grant](#native-metadata-sources) is a separate, owner-scoped endpoint.
 
 Personal metadata sources: each authenticated user manages their own installed sources, independently of other users and instance administrators. Sources are installed from a GitHub repository (recording the selected reference and resolved commit) or a ZIP containing a manifest and a self-contained JavaScript entry. A source provides search and may provide detail lookup. It returns candidates for the existing metadata lookup workflow under a `personal:<sourceId>` provider id and cannot directly modify books. Sources run in a QuickJS sandbox with a host-proxied bounded fetch (HTTPS-only public addresses, size and time caps).
 
