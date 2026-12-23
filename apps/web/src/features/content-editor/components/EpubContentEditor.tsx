@@ -732,7 +732,7 @@ export default function EpubContentEditor({ book, target }: EpubContentEditorPro
   if (sourceQuery.isPending || !draft) {
     return <ContentEditorPending stage="content" />
   }
-  if (access === 'pending' || (!localDraft.ready && !localDraft.candidate)) {
+  if (access !== 'allowed' || (!localDraft.ready && !localDraft.candidate)) {
     return (
       <main role="status" aria-busy="true" className="flex min-h-screen items-center justify-center bg-stone-50 p-8 text-sm text-stone-500 dark:bg-stone-950 dark:text-stone-400">
         <span className="animate-deferred-loading">正在检查本地草稿…</span>

@@ -1,6 +1,6 @@
 import { and, desc, eq, or } from 'drizzle-orm'
 
-import { mapPointReplacementAnchor, mapAnnotationAnchorWithEvidence, buildTxtEditorSource, createTxtEditorUnits, normalizeTxtEditorContent, normalizeTxtText, pickTxtTocRule } from '@bookdock/shared'
+import { buildTxtEditorSource, createTxtEditorUnits, findRevisionOpeningFallback, mapAnnotationAnchorWithEvidence, mapPointReplacementAnchor, normalizeTxtEditorContent, normalizeTxtText, pickTxtTocRule, txtChapterHref } from '@bookdock/shared'
 import type { AnnotationAnchorFragment, Chapter, EditorEpubDocumentRes, EditorEpubLoadRes, EditorEpubOutlineRes, EditorEpubSaveReq, EditorTxtBodiesReq, EditorTxtBodiesRes, EditorTxtOutlineRes, EditorTxtRechapterPreviewReq, EditorTxtRechapterPreviewRes, EditorTxtSaveReq, EditorTxtSparseSaveReq, EditorTxtSaveRes, TocRulePattern } from '@bookdock/shared'
 
 import { getDb } from '../../db/client'
@@ -540,10 +540,14 @@ async function saveEpubContent(
           ? withRestorableCfi(mapRevisionTextPosition(sourcePosition.spineHref, sourcePosition.textOffset,
               positionMapping.targetSections, positionMapping.segments), positionMapping.targetSections, targetMarkups)
           : null
+        const openingFallback = !mappedPosition && positionMapping && sourcePosition
+          ? findRevisionOpeningFallback(sourcePosition, positionMapping, targetMarkups,
+              positionBasis === input.baseRevisionId ? new Map([[sourcePosition.spineHref, sourcePosition.spineHref]]) : undefined)
+          : undefined
         const mappedIntervals = coverageMapping
           ? projectRevisionCoverage(previous.intervals ?? [], coverageMapping.sourceSections, coverageMapping.targetSections, coverageMapping.segments, coverageMapping.structuralRanges)
           : previous.intervals ?? []
-        if (hadPosition && !mappedPosition) unlocated.progress += 1
+        if ((hadPosition || sourcePosition) && !mappedPosition && !openingFallback) unlocated.progress += 1
         if (hadCoverage && !coverageMapping) unlocated.coverage += 1
         const progressRevisionId = mappedPosition ? revisionId : positionBasis
         const coverageRevisionId = coverageMapping ? revisionId : coverageBasis
@@ -559,7 +563,8 @@ async function saveEpubContent(
           fraction: mappedPosition?.fraction ?? null,
           positionAnchor: mappedPosition
             ? { revisionId, spineHref: mappedPosition.spineHref, textOffset: mappedPosition.textOffset, cfi: mappedPosition.cfi }
-            : previous.positionAnchor ?? null,
+            : sourcePosition ?? previous.positionAnchor ?? null,
+          positionFallback: openingFallback && { revisionId, ...openingFallback },
           intervals: mappedIntervals,
           updatedAt: now,
           ...(historicalPositions ? { historicalPositions } : {}),
@@ -715,6 +720,8 @@ async function saveTxtContent(
   const readerStates = db.select().from(bookStates).where(eq(bookStates.bookVersionId, bookId)).all()
   const stateMappings = await prepareReaderStateRevisionMaps(bookId, input.baseRevisionId, revisionMapping, readerStates)
   const positionAnchors = await resolveReaderPositionAnchors(bookId, input.baseRevisionId, sourceEpub, readerStates)
+  const targetHrefByChapterId = new Map(chaptersToSave.map((chapter, index) => [chapter.id, txtChapterHref(index)]))
+  const retainedChapterPaths = new Map(originalChapters.map((chapter, index) => [txtChapterHref(index), targetHrefByChapterId.get(chapter.id)]))
   const chapterPathsUnchanged = sourceMap.length === originalChapters.length
     && sourceMap.every((segment) => segment.sourceSpineHref === segment.targetSpineHref)
 
@@ -825,13 +832,16 @@ async function saveTxtContent(
           }
           mappedPosition = withRestorableCfi(position, targetSections, targetMarkups)
         }
+        const openingFallback = !mappedPosition && positionMapping && sourcePosition
+          ? findRevisionOpeningFallback(sourcePosition, positionMapping, targetMarkups,
+              positionBasis === input.baseRevisionId ? retainedChapterPaths : undefined)
+          : undefined
         const mappedIntervals = coverageMapping
           ? projectRevisionCoverage(previous.intervals ?? [], coverageMapping.sourceSections, coverageMapping.targetSections,
             coverageMapping.segments, coverageMapping.structuralRanges)
           : previous.intervals ?? []
         if (hadCoverage && !coverageMapping) unlocated.coverage += 1
-        const locationAvailable = !hadPosition || Boolean(mappedPosition)
-        if (hadPosition && !locationAvailable) unlocated.progress += 1
+        if ((hadPosition || sourcePosition) && !mappedPosition && !openingFallback) unlocated.progress += 1
         const progressRevisionId = mappedPosition ? revisionId : positionBasis
         const nextCoverageRevisionId = coverageMapping ? revisionId : coverageBasis
         const nextProgress = {
@@ -840,7 +850,8 @@ async function saveTxtContent(
           percent: mappedPosition ? mappedPosition.fraction * 100 : 0, fraction: mappedPosition?.fraction ?? null,
           positionAnchor: mappedPosition
             ? { revisionId, spineHref: mappedPosition.spineHref, textOffset: mappedPosition.textOffset, cfi: mappedPosition.cfi }
-            : previous.positionAnchor ?? null,
+            : sourcePosition ?? previous.positionAnchor ?? null,
+          positionFallback: openingFallback && { revisionId, ...openingFallback },
           intervals: mappedIntervals, updatedAt: now,
           ...(historicalPositions ? { historicalPositions } : {}),
         }

@@ -11,6 +11,7 @@ interface ContentEditorHeaderProps {
   changeCount: number
   localStatus: 'pending' | 'saved' | 'failed'
   saving: boolean
+  editingLocked?: boolean
   canUndo: boolean
   canRedo: boolean
   onUndo: () => void
@@ -31,6 +32,7 @@ export const ContentEditorHeader = memo(function ContentEditorHeader({
   changeCount,
   localStatus,
   saving,
+  editingLocked = false,
   canUndo,
   canRedo,
   onUndo,
@@ -66,6 +68,7 @@ export const ContentEditorHeader = memo(function ContentEditorHeader({
   const redoLabel = _('editor.redo') || '重做'
   const saveLabel = _('editor.save') || '保存'
   const savingLabel = _('editor.saving') || '保存中…'
+  const controlsDisabled = saving || editingLocked
 
   return (
     <header className="flex h-14 shrink-0 items-center justify-between border-b border-stone-200 bg-white/90 px-3 backdrop-blur-md dark:border-stone-800 dark:bg-stone-900/90 sm:px-4">
@@ -97,7 +100,7 @@ export const ContentEditorHeader = memo(function ContentEditorHeader({
             <button
               type="button"
               onClick={onOpenDiff}
-              disabled={!onOpenDiff}
+              disabled={!onOpenDiff || editingLocked}
               title={_('editor.draftTooltip')}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-amber-100/80 px-2.5 py-0.5 text-xs font-medium text-amber-800 transition-all hover:bg-amber-200/80 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-900/80"
             >
@@ -115,7 +118,7 @@ export const ContentEditorHeader = memo(function ContentEditorHeader({
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={onSplitAtCursor}
-            disabled={saving}
+            disabled={controlsDisabled}
             className="flex h-8 w-8 items-center justify-center rounded-lg text-stone-500 transition-colors hover:bg-stone-500/10 hover:text-stone-800 disabled:cursor-not-allowed disabled:opacity-35 dark:text-stone-400 dark:hover:bg-stone-800 dark:hover:text-stone-200"
             title={_('editor.splitAtCursor') || '在光标处拆分'}
             aria-label={_('editor.splitAtCursor') || '在光标处拆分'}
@@ -134,7 +137,7 @@ export const ContentEditorHeader = memo(function ContentEditorHeader({
           <button
             type="button"
             onClick={onDeleteChapter}
-            disabled={saving}
+            disabled={controlsDisabled}
             className="flex h-8 w-8 items-center justify-center rounded-lg text-stone-500 transition-colors hover:bg-red-500/10 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-35 dark:text-stone-400 dark:hover:bg-red-500/20 dark:hover:text-red-400"
             title={_('editor.deleteChapter') || '删除章节'}
             aria-label={_('editor.deleteChapter') || '删除章节'}
@@ -154,7 +157,7 @@ export const ContentEditorHeader = memo(function ContentEditorHeader({
             type="button"
             aria-label={undoLabel}
             title={`${undoLabel} (Ctrl+Z)`}
-            disabled={!canUndo || saving}
+            disabled={!canUndo || controlsDisabled}
             onClick={onUndo}
             className="flex h-8 w-8 items-center justify-center rounded-lg text-stone-600 transition-colors hover:bg-white hover:text-stone-900 hover:shadow-sm disabled:cursor-not-allowed disabled:opacity-35 dark:text-stone-300 dark:hover:bg-stone-700 dark:hover:text-stone-100"
           >
@@ -167,7 +170,7 @@ export const ContentEditorHeader = memo(function ContentEditorHeader({
             type="button"
             aria-label={redoLabel}
             title={`${redoLabel} (Ctrl+Y)`}
-            disabled={!canRedo || saving}
+            disabled={!canRedo || controlsDisabled}
             onClick={onRedo}
             className="flex h-8 w-8 items-center justify-center rounded-lg text-stone-600 transition-colors hover:bg-white hover:text-stone-900 hover:shadow-sm disabled:cursor-not-allowed disabled:opacity-35 dark:text-stone-300 dark:hover:bg-stone-700 dark:hover:text-stone-100"
           >
@@ -181,7 +184,7 @@ export const ContentEditorHeader = memo(function ContentEditorHeader({
         <Button
           variant="primary"
           size="sm"
-          disabled={!dirty || saving}
+          disabled={!dirty || controlsDisabled}
           onClick={onSave}
           className="shadow-sm"
         >

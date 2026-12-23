@@ -25,6 +25,8 @@ All notable changes to Bookdock are documented here.
 - Shared library catalogs now have their own saved sort preference, separate from the personal library and defaulting to newest added; switching libraries clears the URL sort, unsupported URL sorts fall back to this preference instead of being replaced with newest-first, and the trash keeps its own sort.
 - Web reader headers and footers now size their columns independently based on the configured fields. A center-only chapter title stays centered and can use the full row. Configured fields keep their space while their text is temporarily unavailable.
 - The Web reader now opens device-local EPUBs before calculating a missing book word count. The count updates in the background without reopening the book.
+- Refined Web book cover styling to align with iOS: switched covers and tight cover wrappers (including detail hero, drag preview, and overlays) to smaller asymmetric radii (3px spine / 6px fore-edge for standard covers; 2px / 4px for small covers), unified real and placeholder covers across all sizes with a five-stop spine crease gradient and dual-layer resting shadow, softened small placeholder borders and typography, and updated full-fit mode to render without a gray padding frame—bottom-aligned in the bookshelf grid with overlays and hover shadows hugging the artwork, and vertically centered in list rows.
+- Added a subtle bottom divider beneath the Web Recently Read section to separate it from the library list below.
 
 ### Removed
 
@@ -38,6 +40,10 @@ All notable changes to Bookdock are documented here.
 - The Web archive import link dialog now refreshes its match preview each time it opens and disables confirmation while loading or after an error; if the preview changes before confirmation, it warns and refreshes instead of linking.
 - Switching between paginated and scroll modes in the Web reader now keeps the visible text and reading position, and chapter backgrounds from older TXT books no longer cover the selected palette or wallpaper in paginated mode.
 - Reduced EPUB layout shifts when opening a chapter or restoring a reading position in the Web reader, including text-only pages that follow an illustration in the same chapter.
+- In the Web TXT chapter editor, Enter starts a new paragraph and shows a blank line. Backspace and Delete remove the paragraph break in one step, and Ctrl+Z or Cmd+Z undoes the edit. Pasting plain text also starts a new paragraph at each single line break between text lines and preserves existing blank lines.
+- After saving a TXT edit on Web, the workbench keeps the chapter visible while it checks edit access for the saved revision. Saving server TXT or EPUB edits also clears stale reader opening data for the edited book.
+- When a Web TXT or EPUB edit removes the saved reading position, reopening the book uses nearby surviving text or a reliably matched chapter where available. If an open reader cannot recover its position after an update, it keeps the current page and shows a notice.
+- Replaced background-colored edge fade overlays in the Web Recently Read strips with a CSS alpha mask and added scroll bleed padding, preventing card borders, hover shadows, and overflowing text from clipping or showing past the fade edge.
 
 ## [0.8.17] - 2026-12-17
 
@@ -1735,6 +1741,8 @@ All notable changes to Bookdock are documented here.
 - 共享书库现在有独立的默认排序偏好，与个人书库分开保存，默认按最新加入排序；切换书库时清空 URL 排序参数，共享书库不支持的 URL 排序会回落到该偏好，回收站仍保留独立排序。
 - Web 阅读器的页眉和页脚各自按已配置的字段分配宽度。只在中间显示章节名时，标题保持居中并可使用整行宽度。已配置的字段暂时无内容时仍保留位置。
 - 打开浏览器本机 EPUB 时，Web 阅读器先显示正文，再在后台补算缺失的全书字数。字数更新无需重新打开书籍。
+- 参照 iOS 端优化 Web 封面质感：封面及相关紧贴包装层（含详情大图、拖拽预览与覆盖层）改用更克制的非对称微圆角（常规封面书脊侧 3px / 翻口侧 6px，小封面 2px / 4px），全尺寸真实封面与默认占位封面统一采用 5 段式书脊压痕渐变与双层静止阴影，简化小尺寸占位封面描边并微调字重与居中偏移；「完整显示」模式去除灰底留白框，书架网格改为贴底对齐并让描边、阴影与角标紧贴真实图片，列表小封面垂直居中贴合原图。
+- 在 Web「最近阅读」区域底部增加一条细分隔线，与下方书籍浏览区形成更清晰的层级区分。
 
 #### 移除
 
@@ -1748,6 +1756,10 @@ All notable changes to Bookdock are documented here.
 - 修复 Web 归档导入关联目标书时使用过期匹配预览的问题：对话框每次打开都会重新获取匹配预览，加载中或出错时禁用确认；若确认前预览发生变化，会提示并刷新预览，不再继续关联。
 - 修复 Web 阅读器在翻页与滚动模式间切换时丢失当前可见文本与落点的问题；分页模式下旧 TXT 章节自带背景不再盖住所选配色或壁纸。
 - 减少 Web 阅读器打开 EPUB 章节或恢复阅读位置时的排版跳动，也覆盖同章插图之后的纯文字页。
+- 在 Web TXT 编辑工作台的章节正文中，按一次 Enter 即可另起一段并显示段间空行。Backspace 或 Delete 可一次删除段落间隔，Ctrl+Z 或 Cmd+Z 可以撤销。粘贴纯文本时，单个换行也会分段，已有空行会保留。
+- Web TXT 编辑工作台保存后会保留当前章节画面，并在后台确认新修订的编辑权限。保存服务器 TXT 或 EPUB 书籍的修改时，也会清除这本书过期的阅读启动缓存。
+- Web TXT 或 EPUB 编辑导致原阅读位置失效时，重新打开会优先定位到附近保留的正文或可确认的章节。阅读中遇到更新且无法恢复位置时，会保留当前页面并轻提示。
+- 将 Web「最近阅读」横向滚动区域的纯色背景渐隐遮罩替换为 CSS `mask-image` 渐隐并补充边缘缓冲间距，修复卡片描边、悬停阴影被裁切及右侧文字越过遮罩边重新露出的问题。
 
 ### [0.8.17] - 2026-12-17
 

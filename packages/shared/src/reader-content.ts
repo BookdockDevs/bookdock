@@ -85,7 +85,8 @@ export interface ReaderOpenRes {
 
 export function readerOpeningPath(manifest: ReaderManifest, progress: ReadingProgressRes | null): string | undefined {
   if (progress === null) return manifest.spine.find((item) => item.linear)?.path
-  if (progress.locationAvailable === false) return undefined
+  if (progress.locationAvailable === false) return progress.positionFallback?.revisionId === manifest.revisionId
+    ? progress.positionFallback.spineHref : undefined
   if (progress.positionAnchor?.revisionId === manifest.revisionId) return progress.positionAnchor.spineHref
   if (progress.progressRevisionId !== manifest.revisionId || typeof progress.cfi !== 'string') return undefined
   const chapter = /^chapter:(\d+)(?::(?:0(?:\.\d+)?|1(?:\.0+)?))?$/.exec(progress.cfi)

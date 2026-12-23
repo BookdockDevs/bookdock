@@ -1,10 +1,23 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { ClientBookRef, CoverPaletteId } from '@bookdock/shared'
 
 import { useUiStore } from '@/stores/ui.store'
 import { cn } from '@/lib/utils'
 
 import { getCoverPalette } from './cover-palettes'
+
+/** Shared asymmetric book-cover radii: tighter at the spine, slightly eased at the fore-edge. */
+export const BOOK_COVER_RADIUS = 'rounded-l-[3px] rounded-r-[6px]'
+export const BOOK_COVER_RADIUS_BOTTOM = 'rounded-bl-[3px] rounded-br-[6px]'
+export const BOOK_COVER_RADIUS_SMALL = 'rounded-l-[2px] rounded-r-[4px]'
+
+/** Dual-layer subtle resting shadow matching the physical book elevation on iOS. */
+export const BOOK_COVER_SHADOW =
+  'shadow-[0_1px_2px_rgba(0,0,0,0.05),0_6px_12px_rgba(0,0,0,0.12)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.28),0_6px_14px_rgba(0,0,0,0.44)]'
+
+/** Five-stop spine crease lighting laid over real cover artwork. */
+const BOOK_SPINE_GRADIENT =
+  'bg-[linear-gradient(to_right,rgba(0,0,0,0.04)_0%,rgba(255,255,255,0.06)_1.4%,rgba(0,0,0,0.08)_3.2%,rgba(255,255,255,0.05)_5%,transparent_8.5%)]'
 
 /** In-memory cache of cover URLs loaded during the current browser session. */
 const loadedCoverCache = new Set<string>()
@@ -48,6 +61,10 @@ export interface BookCoverProps {
   coverFit?: 'cover' | 'full'
   /** When true and cover artwork is loaded in 'full' mode, omit the fixed aspect box so border/shadow hug the image. */
   frameless?: boolean
+  /** Extra classes applied directly to the visible cover surface (hugs the image in bottom-aligned 'full' mode). */
+  artworkClassName?: string
+  /** Overlay elements anchored directly to the visible cover surface (hugs the image in bottom-aligned 'full' mode). */
+  artworkOverlay?: ReactNode
 }
 
 const EXT_RE = /\.(epub|txt|pdf|mobi|azw3?|fb2)$/i
@@ -58,7 +75,7 @@ function displayTitle(title: string): string {
   return trimmed.replace(EXT_RE, '') || trimmed
 }
 
-export default function BookCoverImage({ book, size = 'md', showFormat = true, className, coverSrc, coverPaletteId, spine = true, coverFit: coverFitOverride, frameless = false }: BookCoverProps) {
+export default function BookCoverImage({ book, size = 'md', showFormat = true, className, coverSrc, coverPaletteId, spine = true, coverFit: coverFitOverride, frameless = false, artworkClassName, artworkOverlay }: BookCoverProps) {
   const source = coverSrc === undefined
     ? (book.coverKey || book.format === 'epub'
       ? `/api/v1/books/${book.id}/cover?v=${encodeURIComponent(book.coverKey ?? 'auto')}`
@@ -78,6 +95,7 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
   const isCard = size === 'card'
   const hasCover = Boolean(source) && !error
   const isFramelessArtwork = frameless && coverFit === 'full' && hasCover && loaded
+  const isFullArtwork = !frameless && coverFit === 'full' && hasCover && loaded
   const showPlaceholderText = !hasCover || !loaded
 
   useEffect(() => {
@@ -93,12 +111,73 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
   const title = displayTitle(book.title)
   const initial = title.match(/[\p{L}\p{N}]/u)?.[0]?.toUpperCase() ?? '?'
 
+  if (isFullArtwork) {
+    return (
+      <div
+        className={cn(
+          'relative select-none',
+          isSm
+            ? 'h-16 w-12 shrink-0'
+            : isCard
+              ? 'h-20 w-14 shrink-0'
+              : coverRatio === '3:4'
+                ? 'aspect-[3/4] w-full'
+                : 'aspect-[2/3] w-full',
+          className,
+        )}
+      >
+        <div
+          className={cn(
+            'absolute inset-0 flex justify-center',
+            isSm || isCard ? 'items-center' : 'items-end',
+          )}
+        >
+          <div
+            className={cn(
+              'relative inline-flex max-h-full max-w-full min-h-0 min-w-0 overflow-hidden',
+              isSm || isCard
+                ? cn('border border-black/8 shadow-xs dark:border-white/10', BOOK_COVER_RADIUS_SMALL)
+                : cn('border border-stone-200/80 dark:border-stone-700/60 dark:ring-1 dark:ring-inset dark:ring-white/10', BOOK_COVER_RADIUS, BOOK_COVER_SHADOW),
+              artworkClassName,
+            )}
+          >
+            <img
+              ref={(img) => {
+                if (img?.complete && img?.naturalWidth > 0 && !loaded) {
+                  markLoaded()
+                }
+              }}
+              src={source ?? undefined}
+              alt={book.title}
+              decoding={isLocalBlob ? 'sync' : 'async'}
+              onLoad={markLoaded}
+              className="block h-auto max-h-full w-auto max-w-full text-transparent"
+              onError={() => {
+                if (source) loadedCoverCache.delete(source)
+                setError(true)
+              }}
+              loading={isLocalBlob ? 'eager' : 'lazy'}
+            />
+            {spine && (
+              <span className={cn('pointer-events-none absolute inset-0', BOOK_SPINE_GRADIENT)} />
+            )}
+            {artworkOverlay}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div
       className={cn(
         'relative overflow-hidden',
-        !isFramelessArtwork && 'border border-stone-200/80 shadow-xs dark:border-stone-700/60 dark:ring-1 dark:ring-inset dark:ring-white/10',
-        isSm || isCard ? 'rounded-lg' : 'rounded-xl',
+        !isFramelessArtwork && (isSm || isCard
+          ? 'border border-black/8 dark:border-white/10'
+          : 'border border-stone-200/80 dark:border-stone-700/60 dark:ring-1 dark:ring-inset dark:ring-white/10'),
+        !isFramelessArtwork && !isSm && !isCard && BOOK_COVER_SHADOW,
+        !isFramelessArtwork && (isSm || isCard) ? 'shadow-xs' : null,
+        isSm || isCard ? BOOK_COVER_RADIUS_SMALL : BOOK_COVER_RADIUS,
         isFramelessArtwork
           ? 'w-full select-none'
           : isSm
@@ -109,24 +188,20 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
                 ? 'flex aspect-[3/4] w-full select-none flex-col'
                 : 'flex aspect-[2/3] w-full select-none flex-col',
         !isFramelessArtwork && palette.className,
+        artworkClassName,
         className,
       )}
     >
       {isSm ? (
         <>
-          <span className="pointer-events-none absolute inset-y-0 left-0 w-1.5 bg-gradient-to-r from-black/15 to-transparent dark:from-black/30" />
-          <span className="pointer-events-none absolute inset-y-0 left-1.5 w-px bg-white/25 dark:bg-white/10" />
-          {showPlaceholderText && <span className="select-none font-serif text-lg font-medium">{initial}</span>}
+          <span className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/10 via-transparent to-black/10 dark:from-white/5 dark:via-transparent dark:to-black/25" />
+          {showPlaceholderText && <span className="pl-0.5 select-none font-serif text-base font-medium opacity-90">{initial}</span>}
         </>
       ) : isCard ? (
         <>
           {/* Surface matte sheen */}
           <span className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/10 via-transparent to-black/10 dark:from-white/5 dark:via-transparent dark:to-black/25" />
 
-          {/* Spine lighting & crease */}
-          <span className="pointer-events-none absolute inset-y-0 left-0 w-0.5 bg-black/10 dark:bg-black/25" />
-          <span className="pointer-events-none absolute inset-y-0 left-1.5 w-px bg-black/5 dark:bg-white/10" />
-          <span className="pointer-events-none absolute inset-y-0 left-0 w-2.5 bg-gradient-to-r from-black/15 via-black/5 to-transparent dark:from-black/30" />
           {/* Right edge curvature */}
           <span className="pointer-events-none absolute inset-y-0 right-0 w-1 bg-gradient-to-l from-black/5 to-transparent dark:from-white/5 dark:to-transparent" />
 
@@ -140,10 +215,6 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
           {/* Surface matte sheen */}
           <span className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/10 via-transparent to-black/10 dark:from-white/5 dark:via-transparent dark:to-black/25" />
 
-          {/* Spine lighting & crease */}
-          <span className="pointer-events-none absolute inset-y-0 left-0 w-1 bg-black/10 dark:bg-black/25" />
-          <span className="pointer-events-none absolute inset-y-0 left-2 w-px bg-black/5 dark:bg-white/10" />
-          <span className="pointer-events-none absolute inset-y-0 left-0 w-3.5 bg-gradient-to-r from-black/15 via-black/5 to-transparent dark:from-black/30" />
           {/* Right edge curvature */}
           <span className="pointer-events-none absolute inset-y-0 right-0 w-1.5 bg-gradient-to-l from-black/5 to-transparent dark:from-white/5 dark:to-transparent" />
 
@@ -173,7 +244,7 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
           className={cn(
             'block w-full text-transparent',
             isFramelessArtwork
-              ? 'h-auto rounded-xl border border-stone-200/80 shadow-xs dark:border-stone-700/60'
+              ? cn('h-auto border border-stone-200/80 shadow-xs dark:border-stone-700/60', BOOK_COVER_RADIUS)
               : 'absolute inset-0 h-full',
             isCached || isLocalBlob ? undefined : 'transition-opacity duration-300',
             loaded ? 'opacity-100' : 'opacity-0',
@@ -191,13 +262,11 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
         />
       )}
 
-      {/* Subtle spine shadow overlay on real covers */}
-      {hasCover && !isSm && spine && (
-        <>
-          <span className="pointer-events-none absolute inset-y-0 left-0 w-3 bg-gradient-to-r from-black/25 via-black/5 to-transparent" />
-          <span className="pointer-events-none absolute inset-y-0 left-2.5 w-px bg-white/20" />
-        </>
+      {/* Shared spine crease lighting for both placeholders and real covers */}
+      {(!hasCover || spine) && (
+        <span className={cn('pointer-events-none absolute inset-0', BOOK_SPINE_GRADIENT)} />
       )}
+      {artworkOverlay}
     </div>
   )
 }

@@ -30,7 +30,10 @@ export async function saveLocalTxt(ref: ClientBookRef, input: EditorTxtSaveReq, 
   const prepared = await prepareEditedTxtInWorker(draft, book.textSource.fileName, book.title, contentId, signal)
   signal.throwIfAborted()
   const source = { ...prepared.source, ...(ruleSelection ? { ruleSelection } : {}) }
-  return { data: await repository.replacePublication({ book: ref, baseContentId: draft.baseRevisionId, contentId, textSource: source }, prepared.normalizedText, prepared, signal, draft.chapters.flatMap((chapter, index) => chapter.structureOnlyTitle ? [index] : [])) }
+  return { data: await repository.replacePublication({ book: ref, baseContentId: draft.baseRevisionId, contentId, textSource: source }, prepared.normalizedText, prepared, signal, {
+    chapterIds: draft.chapters.map((chapter) => chapter.id),
+    headingIndexes: draft.chapters.flatMap((chapter, index) => chapter.structureOnlyTitle ? [index] : []),
+  }) }
 }
 
 export async function readLocalEpub(ref: ClientBookRef, revision: string, signal: AbortSignal, repository: LocalLibraryRepository = localLibraryRepository) {
@@ -57,5 +60,5 @@ export async function saveLocalEpub(ref: ClientBookRef, draft: import('@bookdock
     await repository.assertPublicationRevision(ref, draft.baseRevisionId)
     return { data: { revisionId: draft.baseRevisionId, changed: false, unlocated: { progress: 0, coverage: 0, highlights: 0, bookmarks: 0, notes: 0, pointReplacements: 0 } } }
   }
-  return { data: await repository.replacePublication({ book: ref, baseContentId: draft.baseRevisionId, contentId }, result.file, undefined, signal) }
+  return { data: await repository.replacePublication({ book: ref, baseContentId: draft.baseRevisionId, contentId }, result.file, undefined, signal, { retainEpubSpinePaths: true }) }
 }

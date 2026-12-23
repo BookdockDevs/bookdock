@@ -4,7 +4,7 @@ import { webcrypto } from 'node:crypto'
 import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { createEpubCfiTextOffset, createEpubCfiTextRange, extractEpubMarkupText, resolveEpubCfiTextRange } from '@bookdock/shared'
+import { createEpubCfiTextOffset, createEpubCfiTextRange, extractEpubMarkupText, resolveEpubCfiTextRange, resolveEpubCfiTextStart } from '@bookdock/shared'
 
 import { processLocalEpub } from './epub-editor'
 import { preparePublicationRelocationInWorker } from './epub-editor-worker'
@@ -81,6 +81,24 @@ it('maps real CFI progress, quotes, bookmarks, coverage and point replacements w
   expect(notes.find((note) => note.id === 'bookmark')?.locator?.content.contentId).toBe('after')
   expect((await repository.readReplacements('relocation', ref.bookId)).data[0]).toMatchObject({ locationAvailable: true, originalText: quote })
   expect(new Uint8Array(await (await repository.getFile(ref)).arrayBuffer())).toEqual(new Uint8Array(await target.arrayBuffer()))
+})
+
+it('stores a nearby opening target without replacing the original device position', async () => {
+  const first = sourceDocuments[0]!
+  const [before, after] = [sourceDocuments, targetDocuments].map((documents) =>
+    extractEpubMarkupText(documents.map(({ href, content: markup }) => ({ href, markup }))).get(first.href)!)
+  const content = { book: ref, contentId: 'before' }
+  const cfi = createEpubCfiTextOffset(first.content, 0, before!.indexOf('Delete this exact quote') + 5)!
+  await repository.saveState({ book: ref, readStatus: 'reading', position: { content, schemaVersion: 1, kind: 'epub-cfi', value: cfi, href: first.href },
+    fraction: 0.4, coverage: { content, fraction: 0, available: true }, lastReadAt: 10, updatedAt: 10, version: 0 }, 0)
+  const saved = await repository.replacePublication({ book: ref, baseContentId: 'before', contentId: 'after' }, target)
+  const state = (await repository.getState(ref))!
+  expect(saved.unlocated.progress).toBe(0)
+  expect(state).toMatchObject({ position: { value: cfi, content: { contentId: 'before' } }, coverage: { fraction: 0 },
+    positionFallback: { content: { contentId: 'after' }, href: first.href } })
+  const fallbackOffset = resolveEpubCfiTextStart(targetDocuments[0]!.content, state.positionFallback!.value)
+  expect(fallbackOffset).not.toBeNull()
+  expect(Math.abs(fallbackOffset! - after!.lastIndexOf('B'))).toBeLessThanOrEqual(1)
 })
 
 it('rejects new notes arriving during preparation rather than promoting bytes with an unmapped late record', async () => {

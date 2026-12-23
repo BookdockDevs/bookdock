@@ -4,3 +4,7 @@ export function localRecordId(): string {
 }
 export const LOCAL_VAULT_ID = 'device'
 
+export function localTxtEditorChapterId(chapter: { startOffset: number }, index: number): string {
+  return `ch-${index}-${chapter.startOffset}`
+}
+

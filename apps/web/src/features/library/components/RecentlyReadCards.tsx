@@ -45,14 +45,16 @@ export default function RecentlyReadCards({ books }: RecentlyReadCardsProps) {
     return () => observer.disconnect()
   }, [books.length])
 
+  const edgeFadeMask = canScrollLeft && canScrollRight
+    ? 'linear-gradient(to right, transparent 0, black 28px, black calc(100% - 28px), transparent 100%)'
+    : canScrollLeft
+      ? 'linear-gradient(to right, transparent 0, black 28px, black 100%)'
+      : canScrollRight
+        ? 'linear-gradient(to right, black 0, black calc(100% - 28px), transparent 100%)'
+        : undefined
+
   return (
     <div className="relative group/cards">
-      {canScrollLeft && (
-        <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-10 bg-gradient-to-r from-stone-50 to-transparent dark:from-stone-950" />
-      )}
-      {canScrollRight && (
-        <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-10 bg-gradient-to-l from-stone-50 to-transparent dark:from-stone-950" />
-      )}
       {canScrollLeft && (
         <button
           type="button"
@@ -80,7 +82,8 @@ export default function RecentlyReadCards({ books }: RecentlyReadCardsProps) {
       <div
         ref={scrollerRef}
         onScroll={updateScrollState}
-        className="flex gap-3.5 overflow-x-auto py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        style={edgeFadeMask ? { maskImage: edgeFadeMask, WebkitMaskImage: edgeFadeMask } : undefined}
+        className="-mx-2.5 -my-1 flex gap-3.5 overflow-x-auto px-2.5 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {books.map((book) => {
           const displayProgress = formatDisplayProgress(book.progress)

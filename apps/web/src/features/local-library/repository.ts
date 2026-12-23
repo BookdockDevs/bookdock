@@ -1,12 +1,12 @@
 import { replacementTransferFileSchema, type ReplacementImportReq, type TocRuleListRes, type TocRuleRes, acceptsReadingTimerClaim, applyReaderBookSettingsPatch, classificationValueKey, clientBookRefSchema, settingsUpdateSchema, clientReplacementSchema, replacementCreateSchema, replacementUpdateSchema, clientNoteImageSchema, CONTENT_DRAFT_TTL_MS, IDEA_IMAGE_MAX_COUNT, clientBookKey, clientBookSchema, clientPublicationReplacementSchema, clientCatalogAttributesSchema, clientCatalogPreferencesSchema, clientManualTimerSnapshotSchema, clientNoteSchema, clientOrganizationSchema, emptyClientOrganization, clientReadingCaptureGroupSchema, clientReadingCaptureSchema, clientReadingEntrySchema, clientReadingCoverageIntervalsSchema, clientReadingGroupEntrySchema, clientReadingSessionSchema, clientReadingSessionCommandSchema, clientReadingLedgerClearSchema, clientReadingSessionUpdateSchema, clientReadingCompletionsSchema, clientReadingStateSchema, clientReadingTimerDraftSchema, clientReviewSchema, migrateLegacyReaderBookSettings, readerBookSettingsPatchSchema, readerBookSettingsSchema, localDraftEnvelopeSchema, CONTENT_EDITOR_MAX_REQUEST_BYTES, mergeTimeFragments, readingTimerClaimSchema, sameClientBook, subtractTimeFragments } from '@bookdock/shared'
 import type { AiMessageRes, AiThreadDetailRes, AiThreadRes, AiThreadSettings, AiThreadUpdateReq, ArchiveDeleteRes, TrashSettings, ClientReplacement, TextReplacementRes, ReplacementCreateReq, ReplacementUpdateReq, ClientNoteImage, ClientBook, ClientTxtPublication, LocalEditorDraftEnvelope, ClientPublicationReplacement, EditorTxtSaveRes, ClientReadingLedgerClear, ClientVaultReadingSnapshot, ClientBookNotesSnapshot, ClientBookRef, ClassificationKind, ClientCatalogAttributes, ClientCatalogPreferences, ClientShelfItem, ClientManualTimerSnapshot, ClientNote, ClientOrganization, ClientReadingCapture, ClientReadingCaptureGroup, ClientReadingEntry, ClientReadingBookSnapshot, ClientReadingGroupEntry, ClientReadingLedger, ClientReadingSession, ClientReadingSessionCommand, ClientReadingSessionUpdate, ClientReadingCompletion, ClientReadingCompletions, ClientReadingState, ClientReadingTimerDraft, ClientReview, ClientReviewInput, ReadingTimerClaimInput, ReadingTimerLease, ReadStatus } from '@bookdock/shared'
-import { validateDeviceOrganization } from '@bookdock/shared'
+import { txtChapterHref, validateDeviceOrganization } from '@bookdock/shared'
 
 import { createCoverThumbnail } from './cover-thumbnail'
 import { preparePublicationRelocationInWorker } from './epub-editor-worker'
 import type { PublicationRelocationSnapshot } from './publication-relocation'
 import { checkTransfer, missingPresets, restorePresets, type DeviceTocRule } from './device-rules'
-import { localRecordId } from './id'
+import { localRecordId, localTxtEditorChapterId } from './id'
 import { localTimerCaptureGroup } from './reading-capture-group'
 import { projectLocalReadingBook } from './reading-projection'
 
@@ -541,7 +541,8 @@ export class LocalLibraryRepository {
     })
   }
 
-  async replacePublication(input: ClientPublicationReplacement, file: Blob, textPublication?: { publication: Blob; normalizedText: Blob }, signal?: AbortSignal, structuralHeadingIndexes?: number[]): Promise<EditorTxtSaveRes> {
+  async replacePublication(input: ClientPublicationReplacement, file: Blob, textPublication?: { publication: Blob; normalizedText: Blob }, signal?: AbortSignal,
+    editorStructure?: { chapterIds: string[]; headingIndexes: number[] } | { retainEpubSpinePaths: true }): Promise<EditorTxtSaveRes> {
     const command = clientPublicationReplacementSchema.parse(input)
     const { book: ref } = command
     this.assertLocal(ref)
@@ -550,7 +551,7 @@ export class LocalLibraryRepository {
     const digest = async (blob: Blob) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())), (byte) => byte.toString(16).padStart(2, '0')).join('')
     const [fileDigest, publicationDigest, normalizedDigest] = await Promise.all([digest(file), textPublication ? digest(textPublication.publication) : null, textPublication ? digest(textPublication.normalizedText) : null])
     if (textPublication && (normalizedDigest !== fileDigest || !textPublication.publication.size || (await textPublication.normalizedText.text()).length !== command.textSource!.normalizedLength)) throw new LocalLibraryError('invalid-input', 'Edited TXT bytes do not match the normalized source')
-    const fingerprint = await readingWriteFingerprint({ command, fileDigest, publicationDigest })
+    const fingerprint = await readingWriteFingerprint({ command, fileDigest, publicationDigest, ...(editorStructure ? { editorStructure } : {}) })
     signal?.throwIfAborted()
     const receiptKey = JSON.stringify(['publication-replacement', ...clientBookKey(ref), command.contentId])
     const preparation = await this.transaction(['books', 'files', 'states', 'notes', 'settings'], 'readonly', async (tx) => {
@@ -562,7 +563,19 @@ export class LocalLibraryRepository {
       const rules = await request<ClientReplacement[] | undefined>(tx.objectStore('settings').get(JSON.stringify(['replacement-rules', ref.scope.kind === 'local' ? ref.scope.vaultId : '']))) ?? []
       const points = rules.filter((row) => row.book && sameClientBook(row.book, ref) && row.rule.matchType === 'point')
       const needed = Boolean(state?.position || state?.fraction != null || state?.coverage || notes.some((note) => note.locator) || points.length)
-      const snapshot: PublicationRelocationSnapshot = { structuralHeadingIndexes, book: ref, baseContentId: command.baseContentId, state, notes, points, intervals: clientReadingCoverageIntervalsSchema.parse(settings.coverageIntervals ?? []) }
+      const snapshot: PublicationRelocationSnapshot = { book: ref, baseContentId: command.baseContentId, state, notes, points, intervals: clientReadingCoverageIntervalsSchema.parse(settings.coverageIntervals ?? []) }
+      if (editorStructure && 'chapterIds' in editorStructure) {
+        const targetPaths = new Map(editorStructure.chapterIds.map((id, index) => [id, txtChapterHref(index)]))
+        snapshot.structuralHeadingIndexes = editorStructure.headingIndexes
+        const retainedChapterPaths = new Map<string, string>()
+        book.textSource?.chapters.forEach((chapter, index) => {
+          const targetPath = targetPaths.get(localTxtEditorChapterId(chapter, index))
+          if (targetPath) retainedChapterPaths.set(txtChapterHref(index), targetPath)
+        })
+        snapshot.retainedChapterPaths = retainedChapterPaths
+      } else if (editorStructure?.retainEpubSpinePaths) {
+        snapshot.retainEpubSpinePaths = true
+      }
       const source = await request<Blob | undefined>(tx.objectStore('files').get(book.format === 'txt' ? `publication:${key(ref)}` : key(ref)))
       if (book.deletedAt != null || book.availability !== 'available' || !source) throw new LocalLibraryError('unavailable-content', 'Publication source was removed')
       return { snapshot, source, needed }
@@ -617,7 +630,9 @@ export class LocalLibraryRepository {
       await request(tx.objectStore('books').put(next, key(ref)))
       await request(settings.put(true, JSON.stringify(['publication-retired', ...clientBookKey(ref), command.baseContentId])))
       await this.advanceReadingVersion(tx, ref.scope.kind === 'local' ? ref.scope.vaultId : '')
-      const result: EditorTxtSaveRes = { revisionId: command.contentId, changed: true, unlocated }
+      const result: EditorTxtSaveRes = { revisionId: command.contentId, changed: true, unlocated,
+        ...(command.textSource ? { chapterIds: command.textSource.chapters.map(localTxtEditorChapterId) } : {}),
+      }
       await request(settings.put({ fingerprint, result }, receiptKey))
       return result
     }, signal)

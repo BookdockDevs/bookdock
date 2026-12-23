@@ -43,7 +43,7 @@ export default function RecentlyRead({ style }: RecentlyReadProps) {
 
   if (isLoading && !data) {
     return (
-      <section className="group mb-8" aria-busy="true">
+      <section className="group mb-6 border-b border-stone-200/70 pb-6 dark:border-stone-800/80" aria-busy="true">
         <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500">{_('library.recentlyRead')}</h2>
         <div className={style === 'covers' ? 'grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-6' : 'grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3'}>
           {Array.from({ length: style === 'covers' ? 6 : 3 }, (_, index) => <div key={index} className={`animate-pulse rounded-xl bg-stone-200/60 motion-reduce:animate-none dark:bg-stone-800/60 ${style === 'covers' ? 'h-36' : 'h-16'}`} />)}
@@ -57,7 +57,7 @@ export default function RecentlyRead({ style }: RecentlyReadProps) {
   if (books.length === 0) return null
 
   return (
-    <section className="group mb-8">
+    <section className="group mb-6 border-b border-stone-200/70 pb-6 dark:border-stone-800/80">
       <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-stone-400 dark:text-stone-500">
         {_('library.recentlyRead')}
       </h2>

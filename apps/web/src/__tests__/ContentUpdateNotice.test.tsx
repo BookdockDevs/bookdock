@@ -93,4 +93,15 @@ describe('ContentUpdateNotice', () => {
     render(view({ ...progress, contentUpdateUnseen: false }))
     expect(notify.warning).toHaveBeenCalledTimes(1)
   })
+
+  it('acknowledges a revision without a position notice when the reader can open nearby', async () => {
+    const progress = { contentUpdateUnseen: true, locationAvailable: false, coverageAvailable: true,
+      positionFallback: { revisionId: 'r1', spineHref: 'chapter.xhtml', cfi: 'epubcfi(/6/2!/4/2/1:8)' } } as ReadingProgressRes
+    render(<QueryClientProvider client={client()}>
+      <ContentUpdateNotice bookId="b1" book={book()} progress={progress} ready guest={false} />
+    </QueryClientProvider>)
+    await waitFor(() => expect(apiPut).toHaveBeenCalledTimes(1))
+    expect(notify.info).not.toHaveBeenCalled()
+    expect(notify.warning).not.toHaveBeenCalled()
+  })
 })

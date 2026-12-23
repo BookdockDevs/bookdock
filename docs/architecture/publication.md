@@ -55,8 +55,9 @@ caller joining an unresolved batch gets its own cancellable consumer lease and
 waits for at most two seconds before using the single-entry endpoint. Explicit
 access revocation blocks later reads from session and Foliate memos while
 leaving already-rendered text in place. Access revocation, content revision
-changes, and unavailable revision targets are handled without toast notifications.
-An unavailable target retains the current text and opens the latest table of contents.
+changes are handled without toast notifications. An unavailable revision target
+retains the current text, briefly reports that the old position could not be
+restored, and makes the latest table of contents available on request.
 Shared
 sessions use view leases, while individual scheduled reads have separate
 cancellable consumer subscriptions. A shared transport is aborted only after its
@@ -73,8 +74,7 @@ source content hashes preserve an exact position. Existing exact-href matching
 remains available for ordinary EPUB spine navigation; generated TXT EPUBs are
 the exception because their filenames are ordinal and shift after chapter
 insertion or deletion. Without an explicit correspondence for those generated
-books, the reader must retain the old-revision view and ask the reader to
-choose from the new table of contents. A replacement renderer is staged in a hidden host and only
+books, the reader must retain the old-revision view. A replacement renderer is staged in a hidden host and only
 becomes current after its first successful render; initialization failure keeps
 the prior host and its revision-bound peripheral state. Dynamic resource loads
 are individual consumers and are cancelled with their element/document owner.

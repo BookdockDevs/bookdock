@@ -10,7 +10,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { formatRelativeTime } from '@/features/reader/components/format-relative-time'
 
 import { formatDisplayProgress } from '../book-row'
-import BookCover from './BookCover'
+import BookCover, { BOOK_COVER_RADIUS_BOTTOM } from './BookCover'
 
 interface RecentlyReadCoversProps {
   books: ClientLibraryBookView[]
@@ -45,14 +45,16 @@ export default function RecentlyReadCovers({ books }: RecentlyReadCoversProps) {
     return () => observer.disconnect()
   }, [books.length])
 
+  const edgeFadeMask = canScrollLeft && canScrollRight
+    ? 'linear-gradient(to right, transparent 0, black 28px, black calc(100% - 28px), transparent 100%)'
+    : canScrollLeft
+      ? 'linear-gradient(to right, transparent 0, black 28px, black 100%)'
+      : canScrollRight
+        ? 'linear-gradient(to right, black 0, black calc(100% - 28px), transparent 100%)'
+        : undefined
+
   return (
     <div className="relative group/covers">
-      {canScrollLeft && (
-        <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-10 bg-gradient-to-r from-stone-50 to-transparent dark:from-stone-950" />
-      )}
-      {canScrollRight && (
-        <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-10 bg-gradient-to-l from-stone-50 to-transparent dark:from-stone-950" />
-      )}
       {canScrollLeft && (
         <button
           type="button"
@@ -80,7 +82,8 @@ export default function RecentlyReadCovers({ books }: RecentlyReadCoversProps) {
       <div
         ref={scrollerRef}
         onScroll={updateScrollState}
-        className="flex gap-4 overflow-x-auto py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        style={edgeFadeMask ? { maskImage: edgeFadeMask, WebkitMaskImage: edgeFadeMask } : undefined}
+        className="-mx-2.5 -my-1.5 flex gap-4 overflow-x-auto px-2.5 py-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {books.map((book) => {
           const displayProgress = formatDisplayProgress(book.progress)
@@ -92,17 +95,18 @@ export default function RecentlyReadCovers({ books }: RecentlyReadCoversProps) {
             onClick={() => warmReader({ bookId: book.id, isLocal: isDeviceBook(book.ref) })}
             className="group/item w-28 shrink-0"
           >
-            <div className="relative overflow-hidden rounded-xl transition-all duration-200 group-hover/item:-translate-y-1 group-hover/item:shadow-lg dark:group-hover/item:shadow-black/60">
-              <BookCover book={book} />
-              {displayProgress != null && (
-                <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-1 overflow-hidden rounded-b-xl bg-black/30 backdrop-blur-[1px]">
+            <BookCover
+              book={book}
+              artworkClassName="transition-all duration-200 group-hover/item:-translate-y-1 group-hover/item:shadow-lg dark:group-hover/item:shadow-black/60"
+              artworkOverlay={displayProgress != null ? (
+                <div className={`pointer-events-none absolute inset-x-0 bottom-0 z-10 h-1 overflow-hidden ${BOOK_COVER_RADIUS_BOTTOM} bg-black/30 backdrop-blur-[1px]`}>
                   <div
                     className="h-full bg-white/95 shadow-[0_0_4px_rgba(255,255,255,0.7)] transition-all"
                     style={{ width: `${Math.min(100, Math.max(2, displayProgress))}%` }}
                   />
                 </div>
-              )}
-            </div>
+              ) : undefined}
+            />
             <h3
               className="mt-2 truncate font-serif text-xs font-medium text-stone-800 transition-colors group-hover/item:text-stone-900 dark:text-stone-200/90 dark:group-hover/item:text-white"
               title={book.title}

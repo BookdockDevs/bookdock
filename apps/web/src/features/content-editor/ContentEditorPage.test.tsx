@@ -10,7 +10,7 @@ import { useToastStore } from '@/stores/toast.store'
 
 import ContentEditorPage from './ContentEditorPage'
 
-const mocks = vi.hoisted(() => ({ save: vi.fn(), clear: vi.fn(), bookRevision: 'rev-1', pending: false, multiChapter: false, sourcePending: false, remote: false, cachedRemote: false, requestedBodies: new Set<string>() }))
+const mocks = vi.hoisted(() => ({ save: vi.fn(), clear: vi.fn(), bookRevision: 'rev-1', access: 'allowed', recoveryReady: true, pending: false, multiChapter: false, sourcePending: false, remote: false, cachedRemote: false, requestedBodies: new Set<string>() }))
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children: ReactNode }) => <a href="/books/book-1">{children}</a>,
@@ -64,8 +64,8 @@ vi.mock('@/api/hooks/useTocRules', () => ({
   useCreateTocRule: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateTocRule: () => ({ mutate: vi.fn(), isPending: false }),
 }))
-vi.mock('./hooks/useEditorAccess', () => ({ useEditorAccess: () => 'allowed' }))
-vi.mock('./hooks/useLocalEditorDraft', () => ({ useLocalEditorDraft: () => ({ ready: true, failure: null, status: 'saved', candidate: null, clear: mocks.clear }) }))
+vi.mock('./hooks/useEditorAccess', () => ({ useEditorAccess: () => mocks.access }))
+vi.mock('./hooks/useLocalEditorDraft', () => ({ useLocalEditorDraft: () => ({ ready: mocks.recoveryReady, failure: null, status: 'saved', candidate: null, clear: mocks.clear }) }))
 vi.mock('./hooks/useDraftNavigationGuard', async () => {
   const React = await import('react')
   return { useDraftNavigationGuard: (dirty: boolean, saving: boolean) => {
@@ -84,6 +84,8 @@ describe('ContentEditorPage', () => {
   beforeEach(async () => {
     await i18n.changeLanguage('zh-CN')
     mocks.bookRevision = 'rev-1'
+    mocks.access = 'allowed'
+    mocks.recoveryReady = true
     mocks.pending = false
     mocks.multiChapter = false
     mocks.sourcePending = false
@@ -154,6 +156,87 @@ describe('ContentEditorPage', () => {
     await waitFor(() => expect(mocks.save).toHaveBeenLastCalledWith(expect.objectContaining({
       baseRevisionId: 'rev-2',
       chapters: [{ id: 'ch-0', title: '第一章', content: '保存后的新修改', level: 1 }],
+    })))
+  })
+
+  it('keeps the saved TXT chapter visible and locked while its revision is checked', async () => {
+    let finishSave!: (value: unknown) => void
+    mocks.save.mockReturnValueOnce(new Promise((resolve) => { finishSave = resolve }))
+    const view = render(<ContentEditorPage />)
+    const body = await screen.findByRole('textbox', { name: '章节正文' })
+    fireEvent.change(body, { target: { value: '保存的正文' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    mocks.bookRevision = 'rev-2'
+    mocks.access = 'rechecking'
+    mocks.recoveryReady = false
+    view.rerender(<ContentEditorPage />)
+    expect(body).toHaveValue('保存的正文')
+    expect(body).toBeDisabled()
+    finishSave({ data: { revisionId: 'rev-2', changed: true, unlocated: {} } })
+    await screen.findByRole('button', { name: '保存' })
+    expect(screen.getByRole('textbox', { name: '章节正文' })).toBe(body)
+    expect(body).toBeDisabled()
+
+    mocks.access = 'allowed'
+    view.rerender(<ContentEditorPage />)
+    expect(body).toBeDisabled()
+    mocks.recoveryReady = true
+    view.rerender(<ContentEditorPage />)
+    expect(body).toBeEnabled()
+    expect(body).toHaveValue('保存的正文')
+  })
+
+  it('edits visible TXT paragraph breaks as a unit with draft undo and redo', async () => {
+    render(<ContentEditorPage />)
+    const body = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '章节正文' })
+    body.setSelectionRange(1, 1)
+
+    expect(fireEvent.keyDown(body, { key: 'Enter', isComposing: true })).toBe(true)
+    expect(fireEvent.keyDown(body, { key: 'Enter', keyCode: 229 })).toBe(true)
+    expect(body).toHaveValue('正文')
+
+    expect(fireEvent.keyDown(body, { key: 'Enter' })).toBe(false)
+    expect(body).toHaveValue('正\n\n文')
+    expect(body.selectionStart).toBe(3)
+    expect(body.selectionEnd).toBe(3)
+
+    expect(fireEvent.keyDown(body, { key: 'Backspace' })).toBe(false)
+    expect(body).toHaveValue('正文')
+    expect(body.selectionStart).toBe(1)
+    expect(fireEvent.keyDown(body, { key: 'z', ctrlKey: true })).toBe(false)
+    expect(body).toHaveValue('正\n\n文')
+    expect(fireEvent.keyDown(body, { key: 'z', ctrlKey: true })).toBe(false)
+    expect(body).toHaveValue('正文')
+    expect(fireEvent.keyDown(body, { key: 'Z', metaKey: true, shiftKey: true })).toBe(false)
+    expect(body).toHaveValue('正\n\n文')
+
+    body.setSelectionRange(1, 1)
+    expect(fireEvent.keyDown(body, { key: 'Delete' })).toBe(false)
+    expect(body).toHaveValue('正文')
+  })
+
+  it('pastes TXT lines as paragraphs in one undoable change and saves those boundaries', async () => {
+    render(<ContentEditorPage />)
+    const body = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '章节正文' })
+    const lines = ['冬月十六，飞霜正降。', '    不单如此。', '　　听闻幽州北端。', '不过儒林中人。', '眼下，洛川外城之中。']
+    const pasted = `${lines[0]}\r\n${lines[1]}\r\n${lines[2]}\r\n \r\n${lines[3]}\r\n\r\n${lines[4]}`
+    const content = `${lines.join('\n\n')}文`
+    const clipboardData = { getData: () => pasted }
+
+    body.setSelectionRange(0, 1)
+    expect(fireEvent.paste(body, { clipboardData })).toBe(false)
+    expect(body).toHaveValue(content)
+    expect(body.selectionStart).toBe(content.length - 1)
+    expect(body.selectionEnd).toBe(body.selectionStart)
+
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }))
+    expect(body).toHaveValue('正文')
+    fireEvent.click(screen.getByRole('button', { name: '重做' }))
+    expect(body).toHaveValue(content)
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({
+      chapters: [{ id: 'chapter-1', title: '第一章', content, level: 1 }],
     })))
   })
 

@@ -7,7 +7,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import type { MenuAnchor } from '@/lib/menu-anchor'
 
-import BookCover, { type CoverSource } from '../BookCover'
+import BookCover, { BOOK_COVER_RADIUS, type CoverSource } from '../BookCover'
 import { MORANDI_PALETTES } from '../cover-palettes'
 
 interface BookCoverEditorProps {
@@ -94,7 +94,8 @@ export default function BookCoverEditor({
         />
         {toolbarVisible && <div
           className={cn(
-            'absolute inset-0 flex items-center justify-center gap-1.5 rounded-xl bg-black/45 transition-opacity',
+            'absolute inset-0 flex items-center justify-center gap-1.5 bg-black/45 transition-opacity',
+            BOOK_COVER_RADIUS,
             toolbarPinned || paletteMenu ? 'opacity-100' : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100',
           )}
         >

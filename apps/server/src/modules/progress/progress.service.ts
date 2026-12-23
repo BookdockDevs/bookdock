@@ -23,13 +23,14 @@ export async function readAuthorizedProgress(userId: string, activeBook: { id: s
   const data = await readProgressFile(userId, bookId)
   if (!data) return null
   // intervals stay server-side; clients get the precomputed union length
-  const { intervals, writeRequestId: _requestId, writeRequestHash: _requestHash, rateSamples: _rateSamples, ...rest } = data
+  const { intervals, positionFallback, writeRequestId: _requestId, writeRequestHash: _requestHash, rateSamples: _rateSamples, ...rest } = data
   const coverageAvailable = !data.coverageRevisionId || data.coverageRevisionId === activeBook.revisionId
   const state = getDb().select({ readRevisionId: bookStates.readRevisionId }).from(bookStates)
     .where(and(eq(bookStates.userId, userId), eq(bookStates.bookVersionId, bookId))).get()
   const readFraction = coverageAvailable ? unionLength(intervals) : 0
   return {
     id: `prog-${bookId}`, userId, bookId, ...rest, readFraction,
+    ...(positionFallback?.revisionId === activeBook.revisionId ? { positionFallback } : {}),
     locationAvailable: !data.progressRevisionId || data.progressRevisionId === activeBook.revisionId,
     coverageAvailable,
     contentUpdateUnseen: Boolean(activeBook.revisionId && state?.readRevisionId !== activeBook.revisionId),

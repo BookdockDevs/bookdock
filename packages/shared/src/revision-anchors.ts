@@ -1,6 +1,68 @@
 import { cfiSpineIndex, createEpubCfiTextOffset, createEpubCfiTextRange, resolveEpubCfiTextRange } from './epub-cfi-position'
 import type { RevisionMapSegment, RevisionSectionPosition } from './revision-map'
 
+export function findRevisionOpeningFallback(
+  position: { spineHref: string; textOffset: number },
+  mapping: { sourceSections: RevisionSectionPosition[]; targetSections: RevisionSectionPosition[]; segments: RevisionMapSegment[] },
+  targetMarkups: ReadonlyMap<string, string>,
+  retainedSections?: ReadonlyMap<string, string | undefined>,
+): { spineHref: string; cfi: string } | undefined {
+  const sourceOrder = new Map(mapping.sourceSections.map((section, index) => [section.spineHref, index]))
+  const sourceIndex = sourceOrder.get(position.spineHref)
+  if (sourceIndex === undefined) return undefined
+
+  let nearby: { segment: RevisionMapSegment; offset: number; distance: number } | undefined
+  let next: { segment: RevisionMapSegment; index: number } | undefined
+  let previous: { segment: RevisionMapSegment; index: number } | undefined
+  for (const segment of mapping.segments) {
+    if (!segment.sourceSpineHref || !segment.targetSpineHref || segment.sourceEnd <= segment.sourceStart) continue
+    const index = sourceOrder.get(segment.sourceSpineHref)
+    if (index === undefined) continue
+    if (index === sourceIndex) {
+      const offset = Math.max(segment.sourceStart, Math.min(position.textOffset, segment.sourceEnd - 1))
+      const distance = Math.abs(offset - position.textOffset)
+      if (!nearby || distance < nearby.distance || (distance === nearby.distance && offset > nearby.offset)) nearby = { segment, offset, distance }
+    } else if (index > sourceIndex) {
+      if (!next || index < next.index || (index === next.index && segment.sourceStart < next.segment.sourceStart)) next = { segment, index }
+    } else if (!previous || index > previous.index || (index === previous.index && segment.sourceEnd > previous.segment.sourceEnd)) {
+      previous = { segment, index }
+    }
+  }
+
+  function targetAt(spineHref: string | undefined, offset: number) {
+    if (!spineHref) return undefined
+    const markup = targetMarkups.get(spineHref)
+    const index = mapping.targetSections.findIndex((section) => section.spineHref === spineHref)
+    if (!markup || index < 0 || offset < 0 || offset >= mapping.targetSections[index]!.textLength) return undefined
+    const cfi = createEpubCfiTextOffset(markup, index, offset)
+    return cfi ? { spineHref, cfi } : undefined
+  }
+
+  const sameSection = (nearby && targetAt(nearby.segment.targetSpineHref, nearby.segment.targetStart + nearby.offset - nearby.segment.sourceStart))
+    ?? targetAt(retainedSections?.get(position.spineHref), 0)
+  if (sameSection) return sameSection
+
+  for (let index = sourceIndex + 1; index < mapping.sourceSections.length; index++) {
+    if (next?.index === index) {
+      const target = targetAt(next.segment.targetSpineHref, next.segment.targetStart)
+      if (target) return target
+    }
+    const target = targetAt(retainedSections?.get(mapping.sourceSections[index]!.spineHref), 0)
+    if (target) return target
+  }
+  for (let index = sourceIndex - 1; index >= 0; index--) {
+    if (previous?.index === index) {
+      const target = targetAt(previous.segment.targetSpineHref, previous.segment.targetEnd - 1)
+      if (target) return target
+    }
+    const href = retainedSections?.get(mapping.sourceSections[index]!.spineHref)
+    const section = href ? mapping.targetSections.find((section) => section.spineHref === href) : undefined
+    const target = section && targetAt(section.spineHref, section.textLength - 1)
+    if (target) return target
+  }
+  return undefined
+}
+
 export interface AnnotationAnchorFragment {
   cfi: string
   chapterHref: string

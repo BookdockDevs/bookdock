@@ -39,6 +39,7 @@ export function evaluateTextEditCoalesce(
     lastEdit
     && lastEdit.key === key
     && !insertedNewline
+    && !before.slice(start, beforeEnd).includes('\n')
     && start <= lastEdit.rangeEnd
     && beforeEnd >= lastEdit.rangeStart,
   )

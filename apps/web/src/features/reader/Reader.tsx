@@ -1125,19 +1125,21 @@ export default function Reader() {
   // Success only: a failed progress fetch must not be latched as "no saved
   // progress" — the reader shows a retry/start-over prompt until it resolves
   if (initialCfiRef.current === undefined) {
-    if (progressQuery.isSuccess && (local || isGuest || progressQuery.isFetchedAfterMount)) {
-      const data = progressQuery.data?.data
-      const restoreTarget = getProgressRestoreTarget(data)
+    const progress = progressQuery.data?.data
+    const book = bookQuery.data?.data
+    const revisionReady = book && (local || isGuest || bookQuery.isFetchedAfterMount)
+    if (progressQuery.isSuccess && (local || isGuest || progressQuery.isFetchedAfterMount) && (!progress?.positionFallback || revisionReady)) {
+      const restoreTarget = getProgressRestoreTarget(progress, book?.revisionId)
       initialCfiRef.current = restoreTarget.cfi
       // Book-level fraction fallback: used when no CFI was saved (stale after
       // a re-TOC) and by the renderer when the saved CFI fails to resolve
       // (content is unchanged, so the fraction still lands on the same text).
       initialFractionRef.current = restoreTarget.fraction
       restoreGateRef.current?.arm()
-    } else if (bookQuery.data?.data && bookQuery.data.data.cfi !== undefined && (local || isGuest || bookQuery.isFetchedAfterMount)) {
-      const bData = bookQuery.data.data
-      initialCfiRef.current = bData.cfi ?? ''
-      initialFractionRef.current = bData.progress && bData.progress > 0 ? (bData.readFraction ?? bData.progress / 100) : undefined
+    } else if (progressQuery.isError && book && revisionReady && book.cfi !== undefined) {
+      // The progress response owns revision-scoped restore targets; book details are the error fallback.
+      initialCfiRef.current = book.cfi ?? ''
+      initialFractionRef.current = book.progress && book.progress > 0 ? (book.readFraction ?? book.progress / 100) : undefined
       restoreGateRef.current?.arm()
     }
   }
@@ -1151,7 +1153,7 @@ export default function Reader() {
   const readerReady = bookReady
     && (readyContentUrl === rendererContentUrl || revisionSwitchingRef.current)
     && !viewRebuilding
-  const needsLocalWordCount = bookQuery.data?.data.format === 'epub' && bookQuery.data.data.meta?.wordCount == null
+  const needsLocalWordCount = bookQuery.data?.data?.format === 'epub' && bookQuery.data.data.meta?.wordCount == null
   useEffect(() => {
     if (!readerReady || !local || !needsLocalWordCount) return
     void local.refreshWordCount().then((updated) => {
@@ -1327,8 +1329,8 @@ export default function Reader() {
             previousContentHash: intent.previousContentHash,
           }
           setTocItems(toc, id)
-          setSidebarOpen(true)
         }
+        notify.info({ key: 'reader.positionUnavailableAfterEdit' }, { dedupeKey: `reader-position:${id}:${latest.manifest.revisionId}` })
         navInFlightRef.current = false
         revisionSwitchingRef.current = false
         revisionSwitchRef.current = null
@@ -1368,10 +1370,10 @@ export default function Reader() {
       }
       notify.error({ key: 'reader.navigationLoadFailed' })
     }
-  }, [bookQuery.data, contentUrl, id, setSidebarOpen, setTocItems])
+  }, [bookQuery.data, contentUrl, id, setTocItems])
 
   const cachedMatchesRevision = Boolean(
-    cachedRevisionId !== undefined && (!bookQuery.data?.data.revisionId || cachedRevisionId === bookQuery.data.data.revisionId),
+    cachedRevisionId !== undefined && (!bookQuery.data?.data?.revisionId || cachedRevisionId === bookQuery.data.data.revisionId),
   )
   const cachedBlobQuery = useQuery({
     queryKey: [...remoteBookCacheQueryKey(cacheScope, id), 'file', cachedRevisionId],
@@ -1452,7 +1454,7 @@ export default function Reader() {
       if (renderedUrl) lastRenderedContentUrlRef.current = renderedUrl
       committedMountGenerationRef.current = revisionMountGeneration
       const activeSwitch = revisionSwitchRef.current
-      const renderedRevisionId = local ? bookQuery.data?.data.revisionId : renderedUrl
+      const renderedRevisionId = local ? bookQuery.data?.data?.revisionId : renderedUrl
         ? new URLSearchParams(new URL(renderedUrl, window.location.href).search).get('revisionId')
         : null
       if (activeSwitch?.revisionId && activeSwitch.revisionId === renderedRevisionId) {
@@ -1589,7 +1591,7 @@ export default function Reader() {
       // TTS maintains its own position and must not overwrite the user's
       // reading progress while it moves the renderer internally.
       if (e.source === 'tts') return
-      const eventRevisionId = local ? bookQuery.data?.data.revisionId : e.revisionId
+      const eventRevisionId = local ? bookQuery.data?.data?.revisionId : e.revisionId
       const expectedRevisionId = revisionSwitchRef.current?.revisionId || displayedRevisionIdRef.current
       if (revisionQuarantinedRef.current || !expectedRevisionId || eventRevisionId !== expectedRevisionId) return
       // Navigation-aware coverage only runs while timing is active
@@ -1601,7 +1603,7 @@ export default function Reader() {
         ? trackPosition(segmentTrackerRef.current, e.fraction)
         : undefined
       const readingPosition = { cfi: e.cfi, fraction: e.fraction, segmentStart: segmentStartFraction,
-        revisionId: expectedRevisionId, wordCount: bookQuery.data?.data.meta?.wordCount ?? undefined }
+        revisionId: expectedRevisionId, wordCount: bookQuery.data?.data?.meta?.wordCount ?? undefined }
       pingReadingTimer(readingPosition)
       manualTimerStore.getState().updatePosition(id, { ...readingPosition, fraction: e.fraction ?? null, chapterIndex: e.chapterIndex })
       scheduleProgressSave({ ...(displayedRevisionIdRef.current ? { revisionId: displayedRevisionIdRef.current } : {}), cfi: e.cfi, ...(e.contentCfi ? { contentCfi: e.contentCfi } : {}), chapter: e.chapter, ...(e.chapterIndex === undefined ? {} : { chapterIndex: e.chapterIndex }), percent: e.percent, fraction: e.fraction })

@@ -1,5 +1,7 @@
 import { cn } from '@/lib/utils'
 
+import { BOOK_COVER_RADIUS } from './BookCoverImage'
+
 /**
  * The select marker, in the two sizes rows use. A book card, a list row, a trash
  * row and a shared library's row all draw the same circle, and they were three
@@ -52,10 +54,10 @@ export function SelectionCheckOverlay({ selected }: { selected: boolean }) {
 
 /** The artwork ring every cover in a list wears, so rows do not each re-declare it. */
 export function CoverRing() {
-  return <div className="pointer-events-none absolute inset-0 rounded-xl ring-1 ring-inset ring-stone-900/10 dark:ring-white/10" />
+  return <div className={cn('pointer-events-none absolute inset-0 ring-1 ring-inset ring-stone-900/10 dark:ring-white/10', BOOK_COVER_RADIUS)} />
 }
 
 /** The selected row's inner ring. */
 export function SelectedRing() {
-  return <div className="pointer-events-none absolute inset-0 z-10 rounded-xl ring-2 ring-inset ring-stone-900 dark:ring-stone-100" />
+  return <div className={cn('pointer-events-none absolute inset-0 z-10 ring-2 ring-inset ring-stone-900 dark:ring-stone-100', BOOK_COVER_RADIUS)} />
 }

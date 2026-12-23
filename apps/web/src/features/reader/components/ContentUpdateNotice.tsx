@@ -57,9 +57,10 @@ export default function ContentUpdateNotice({ bookId, book, progress, progressRe
     if (!book || book.id !== bookId || !progressReady) return
     if (shownFor.current !== bookId) {
       shownFor.current = bookId
-      unreadUpdate.current = Boolean(book.hasUnreadUpdate)
+      const resumedNearby = progress?.locationAvailable === false && progress.positionFallback?.revisionId === book.revisionId
+      unreadUpdate.current = Boolean(book.hasUnreadUpdate && !resumedNearby)
       unavailable.current = progress?.contentUpdateUnseen ? {
-        location: progress.locationAvailable === false,
+        location: progress.locationAvailable === false && !resumedNearby,
         coverage: progress.coverageAvailable === false,
       } : null
     }

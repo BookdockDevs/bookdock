@@ -59,6 +59,9 @@ export async function openLocalReaderSession(ref: ClientBookRef, recordsOnly = f
       cfi: state.position?.layout?.value ?? state.position?.value ?? null, contentCfi: state.position?.value ?? null,
       chapter: state.chapter ?? null, percent: (state.fraction ?? 0) * 100, fraction: state.fraction,
       locationAvailable, coverageAvailable, contentUpdateUnseen: !locationAvailable || !coverageAvailable,
+      ...(state.positionFallback?.content.contentId === content.contentId && state.positionFallback.href
+        ? { positionFallback: { revisionId: content.contentId, spineHref: state.positionFallback.href, cfi: state.positionFallback.value } }
+        : {}),
       readFraction: coverageAvailable ? state.coverage?.fraction ?? 0 : 0, updatedAt: state.updatedAt,
     }
   }

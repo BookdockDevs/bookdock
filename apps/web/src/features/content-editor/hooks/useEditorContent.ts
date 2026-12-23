@@ -6,9 +6,11 @@ import type { BookDetailRes, ClientLibraryDetailView, EditorAccessRes, EditorEpu
 import { apiGet, apiPut, apiUpload } from '@/api/client'
 import { useBook } from '@/features/library/hooks'
 import { useLocalCatalog } from '@/features/reading-data/catalog-source-context'
+import { invalidateReaderOpeningAfterEdit } from '@/features/reading-data/remote-reader-opening'
 import { getAuthSessionRevision, useAuthStore } from '@/stores/auth.store'
-import { localRecordId } from '@/features/local-library/id'
+import { localRecordId, localTxtEditorChapterId } from '@/features/local-library/id'
 import { withReveal } from '@/lib/reveal-hidden'
+import { getSessionEpoch } from '@/lib/session-scope'
 import type { EditorPublicationSource } from '../lib/editor-publication-source'
 import { editorSourceRevision } from '../lib/editor-publication-source'
 import {
@@ -105,6 +107,8 @@ function useSaveEditorContent<T extends EditorTxtSparseSaveReq | EditorEpubSaveR
         return
       }
       if (data.changed) {
+        if (account) await invalidateReaderOpeningAfterEdit(queryClient, bookId, account.id, getSessionEpoch())
+        if (getAuthSessionRevision() !== epoch) return
         // A returning reader can mount from inactive cache entries before
         // their refetch completes. Old TXT chapter paths are ordinal.
         for (const key of ['book', 'chapters', 'progress']) {
@@ -176,7 +180,7 @@ export function useEditorChapters(bookId: string, enabled: boolean, revisionId?:
     queryFn: async () => {
       const entry = await local!.operations.detail({ scope: local!.scope, bookId })
       if (entry.book.content?.contentId !== revisionId || !entry.book.textSource) throw new Error('TXT content revision changed')
-      return { data: entry.book.textSource.chapters.map((chapter, index) => ({ ...chapter, id: `ch-${index}-${chapter.startOffset}` })) }
+      return { data: entry.book.textSource.chapters.map((chapter, index) => ({ ...chapter, id: localTxtEditorChapterId(chapter, index) })) }
     },
   })
 }

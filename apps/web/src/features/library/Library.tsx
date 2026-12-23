@@ -53,7 +53,7 @@ import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import { useInstanceInfo } from '@/features/auth/hooks'
 import BookCard from './components/BookCard'
 import BookCardShell from './components/BookCardShell'
-import BookCover from './components/BookCover'
+import BookCover, { BOOK_COVER_RADIUS } from './components/BookCover'
 import BookGrid from './components/BookGrid'
 import CatalogCard from './components/CatalogCard'
 import CatalogListRow from './components/CatalogListRow'
@@ -2015,7 +2015,7 @@ function BookDragPreview({ bookIds, rows }: { bookIds: string[]; rows: BookRow[]
   // at its own size when the measuring node is small (list-view cover thumb).
   return (
     <div className="flex h-full w-full items-center justify-center">
-      <div className="relative w-24 shrink-0 overflow-hidden rounded-xl shadow-xl shadow-stone-900/20 ring-1 ring-stone-900/10 dark:ring-white/10">
+      <div className={`relative w-24 shrink-0 overflow-hidden ${BOOK_COVER_RADIUS} shadow-xl shadow-stone-900/20 ring-1 ring-stone-900/10 dark:ring-white/10`}>
         <BookCover book={rowCover(first)} coverSrc={first.coverSrc} size="md" />
         {count > 1 && (
           <span className="absolute right-1 top-1 rounded-full bg-stone-900/90 px-1.5 py-0.5 text-[10px] font-semibold text-white">
@@ -2240,7 +2240,7 @@ function TrashListRow({ book, selected, selectionActive, onToggleSelect, onResto
       onClick={handleRowClick}
       className={`group flex items-center gap-3.5 rounded-xl px-3 py-2.5 select-none transition-all hover:bg-white hover:shadow-sm dark:hover:bg-stone-900 ${selectionActive ? 'cursor-pointer' : ''} ${selected ? 'bg-white shadow-sm ring-1 ring-stone-200 dark:bg-stone-900 dark:ring-stone-700' : ''}`}
     >
-      <div className="shrink-0 rounded-xl opacity-80 grayscale-[60%]">
+      <div className="shrink-0 opacity-80 grayscale-[60%]">
         <BookCover book={book} size="sm" />
       </div>
       <div className="min-w-0 flex-1">
@@ -2357,7 +2357,7 @@ function LibraryTrashWorkRow({ work, autoCleanDays, selected, selectionActive, o
       onClick={handleRowClick}
       className={`group flex items-center gap-3.5 rounded-xl px-3 py-2.5 select-none transition-all hover:bg-white hover:shadow-sm dark:hover:bg-stone-900 ${selectionActive ? 'cursor-pointer' : ''} ${selected ? 'bg-white shadow-sm ring-1 ring-stone-200 dark:bg-stone-900 dark:ring-stone-700' : ''}`}
     >
-      <div className="shrink-0 rounded-xl opacity-80 grayscale-[60%]">
+      <div className="shrink-0 opacity-80 grayscale-[60%]">
         <BookCover book={rowCover(row)} coverSrc={row.coverSrc} size="sm" />
       </div>
       <div className="min-w-0 flex-1">

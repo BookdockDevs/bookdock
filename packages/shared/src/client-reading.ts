@@ -68,6 +68,7 @@ export const clientReadingStateSchema = z.object({
   book: clientBookRefSchema,
   readStatus: z.enum(['wishlist', 'reading', 'idle', 'finished', 'abandoned']),
   position: clientLocatorSchema.nullable(),
+  positionFallback: clientLocatorSchema.optional(),
   fraction: clientFractionSchema.nullable(),
   fractionContent: clientContentRefSchema.nullable().optional(),
   chapter: z.string().nullable().optional(),
@@ -80,6 +81,7 @@ export const clientReadingStateSchema = z.object({
   if (state.fractionContent && !sameClientBook(state.fractionContent.book, state.book)) ctx.addIssue({ code: 'custom', path: ['fractionContent'], message: 'Fraction basis must belong to the same book' })
   if (state.positionHistory?.some((entry) => entry.position && !sameClientBook(entry.position.content.book, state.book))) ctx.addIssue({ code: 'custom', path: ['positionHistory'], message: 'Position history must belong to the same book' })
   if (state.position && !sameClientBook(state.position.content.book, state.book)) ctx.addIssue({ code: 'custom', path: ['position'], message: 'Position must belong to the same book' })
+  if (state.positionFallback && !sameClientBook(state.positionFallback.content.book, state.book)) ctx.addIssue({ code: 'custom', path: ['positionFallback'], message: 'Opening target must belong to the same book' })
   if (state.coverage && !sameClientBook(state.coverage.content.book, state.book)) ctx.addIssue({ code: 'custom', path: ['coverage'], message: 'Coverage must belong to the same book' })
 })
 export type ClientReadingState = z.infer<typeof clientReadingStateSchema>

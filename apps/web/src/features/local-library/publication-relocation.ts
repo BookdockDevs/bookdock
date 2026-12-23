@@ -1,10 +1,12 @@
-import { cfiSpineIndex, createEpubMarkupRevisionMap, extractEpubMarkupText, mapAnnotationAnchor, mapPointReplacementAnchor, mapRevisionFraction, mapRevisionTextPosition, projectRevisionCoverage, resolveEpubCfiTextStart } from '@bookdock/shared'
+import { cfiSpineIndex, createEpubMarkupRevisionMap, extractEpubMarkupText, findRevisionOpeningFallback, mapAnnotationAnchor, mapPointReplacementAnchor, mapRevisionFraction, mapRevisionTextPosition, projectRevisionCoverage, resolveEpubCfiTextStart } from '@bookdock/shared'
 import type { ClientBookRef, ClientNote, ClientReadingState, ClientReplacement, EditorTxtSaveRes } from '@bookdock/shared'
 
 export interface PublicationRelocationSnapshot {
   book: ClientBookRef
   baseContentId: string
   structuralHeadingIndexes?: number[]
+  retainedChapterPaths?: Map<string, string>
+  retainEpubSpinePaths?: boolean
   state: ClientReadingState | null
   notes: ClientNote[]
   intervals: Array<[number, number]>
@@ -65,6 +67,8 @@ export function relocatePublication(snapshot: PublicationRelocationSnapshot, con
   let intervals = snapshot.intervals
   if (state) {
     const previousPosition = state.position
+    const openingBasis = previousPosition?.content.contentId === snapshot.baseContentId ? previousPosition : state.positionFallback
+    delete state.positionFallback
     if (state.fraction !== null) state.fractionContent = state.position?.content ?? state.fractionContent ?? state.coverage?.content ?? null
     const previousFraction = state.fraction
     const position = state.position ? mapLocator(state.position) : null
@@ -82,7 +86,20 @@ export function relocatePublication(snapshot: PublicationRelocationSnapshot, con
         const mapped = mapRevisionFraction(state.fraction, mapping.sourceSections, mapping.targetSections, mapping.segments)
         if (mapped) { state.fraction = mapped.fraction; state.fractionContent = content }
         else unlocated.progress++
-      } else unlocated.progress++
+      } else {
+        if (openingBasis?.content.contentId === snapshot.baseContentId) {
+          const index = cfiSpineIndex(openingBasis.value)
+          const href = index === null ? undefined : sourceOrder[index]
+          const markup = href && sourceMarkups.get(href)
+          const textOffset = markup ? resolveEpubCfiTextStart(markup, openingBasis.value) : null
+          const fallback = href && textOffset !== null
+            ? findRevisionOpeningFallback({ spineHref: href, textOffset }, mapping, targetMarkups,
+                snapshot.retainEpubSpinePaths ? new Map([[href, href]]) : snapshot.retainedChapterPaths)
+            : undefined
+          if (fallback) state.positionFallback = { content, schemaVersion: 1, kind: 'epub-cfi', value: fallback.cfi, href: fallback.spineHref }
+        }
+        if (!state.positionFallback) unlocated.progress++
+      }
     }
     if (state.coverage?.content.contentId === snapshot.baseContentId && state.coverage.available && (state.coverage.fraction === 0 || intervals.length > 0)) {
       intervals = projectCoverage(intervals)

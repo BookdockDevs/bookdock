@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { READER_MANIFEST_FORMAT_VERSION, type ReaderManifest } from '@bookdock/shared'
 
 import * as apiClient from '@/api/client'
+import { personalOpeningQueryKey } from '@/features/reading-data/remote-reader-opening'
 import { getSessionEpoch } from '@/lib/session-scope'
 import { ReaderContentSession } from '@/features/reader/lib/reader-content-client'
 
@@ -39,6 +40,14 @@ describe('editor save retires the caches it paints from', () => {
   })
 
   it.each([['TXT', useSaveEditorTxt], ['EPUB', useSaveEditorEpub]] as const)('clears the %s draft before refreshing the saved revision', async (_format, useSave) => {
+    const epoch = getSessionEpoch()
+    const openingKeys = [
+      personalOpeningQueryKey(epoch, 'user', bookId),
+      ['reader-opening', epoch, `/books/${bookId}/reader/open?view=web&expectedUserId=user`],
+      ['reader-opening', epoch, `/books/${bookId}/reader/open?view=web&expectedUserId=user&showHidden=1`],
+    ]
+    const otherOpening = ['reader-opening', epoch, '/books/other/reader/open?view=web&expectedUserId=user']
+    for (const key of [...openingKeys, otherOpening]) queryClient.setQueryData(key, { revisionId: 'rev-1' })
     let finishClear!: (cleared: boolean) => void
     const clearSavedDraft = vi.fn(() => new Promise<boolean>((resolve) => { finishClear = resolve }))
     vi.mocked(apiClient.apiPut).mockResolvedValue({ data: { revisionId: 'rev-2', changed: true, unlocated: {} } } as never)
@@ -48,10 +57,13 @@ describe('editor save retires the caches it paints from', () => {
 
     await waitFor(() => expect(clearSavedDraft).toHaveBeenCalledOnce())
     for (const key of paintedKeys) expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false)
+    for (const key of openingKeys) expect(queryClient.getQueryData(key)).toEqual({ revisionId: 'rev-1' })
     finishClear(true)
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     // The reader can mount from inactive query data before the background refetch.
     for (const key of readerEntryKeys) expect(queryClient.getQueryData(key)).toBeUndefined()
+    for (const key of openingKeys) expect(queryClient.getQueryData(key)).toBeUndefined()
+    expect(queryClient.getQueryData(otherOpening)).toEqual({ revisionId: 'rev-1' })
     for (const key of editorKeys) expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true)
   })
 

@@ -300,6 +300,7 @@ function ContentEditorWorkbench() {
   const [diffUnitId, setDiffUnitId] = useState<string | undefined>()
   const [saveError, setSaveError] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [workbenchOpened, setWorkbenchOpened] = useState(false)
   const [saveConflict, setSaveConflict] = useState(false)
   const [contentTool, setContentTool] = useState<'add' | 'rechapter' | null>(null)
   const [preparingBodies, setPreparingBodies] = useState(false)
@@ -496,8 +497,14 @@ function ContentEditorWorkbench() {
   }
 
   function update(change: (current: EditorDraft) => EditorDraft) {
-    if (savingRef.current) return
+    if (savingRef.current || editingLocked) return
     setDraft((current) => (current ? change(current) : current))
+  }
+
+  function insertChapterText(body: HTMLTextAreaElement, unitId: string, text: string) {
+    body.setRangeText(text, body.selectionStart, body.selectionEnd, 'end')
+    const content = body.value
+    update((current) => editEditorUnit(current, unitId, { content }))
   }
 
   useEffect(() => {
@@ -526,7 +533,7 @@ function ContentEditorWorkbench() {
   }
 
   async function saveDraft() {
-    if (savingRef.current || preparingBodies || !draftRevisionId.current || !draft || (differences.length === 0 && !ruleSelectionChanged)) return
+    if (savingRef.current || editingLocked || preparingBodies || !draftRevisionId.current || !draft || (differences.length === 0 && !ruleSelectionChanged)) return
     if ((libraryId || libraryBookId || versionLinkId) && !managedTarget) {
       setSaveError(true)
       return
@@ -638,6 +645,11 @@ function ContentEditorWorkbench() {
     },
   })
   const saveMutation = useSaveEditorTxt(id, managedTarget, localDraft.clear)
+  const editingLocked = access !== 'allowed' || !localDraft.ready
+  const canEditDraft = Boolean(draft) && !editingLocked
+  useEffect(() => {
+    if (canEditDraft) setWorkbenchOpened(true)
+  }, [canEditDraft])
   const navigation = useDraftNavigationGuard(hasChanges || (hasHistory && localDraft.status !== 'saved'), saving || saveMutation.isPending, id)
 
   if (bookQuery.isPending) {
@@ -669,14 +681,14 @@ function ContentEditorWorkbench() {
   if (!draft) {
     return <ContentEditorLoading bookId={book.id} title={book.title} chapters={chaptersQuery.data?.data} />
   }
-  if (access === 'pending' || (!localDraft.ready && !localDraft.candidate)) {
+  if (access === 'pending' || (!workbenchOpened && editingLocked && !localDraft.candidate)) {
     return (
       <main role="status" aria-busy="true" className="flex min-h-screen items-center justify-center bg-stone-50 p-8 text-sm text-stone-500 dark:bg-stone-950 dark:text-stone-400">
-        <span className="animate-deferred-loading">{access === 'pending' ? _('editor.checkingAccess') : _('editor.loadingContent')}</span>
+        <span className="animate-deferred-loading">{access !== 'allowed' ? _('editor.checkingAccess') : _('editor.loadingContent')}</span>
       </main>
     )
   }
-  if (localDraft.candidate) return <LocalDraftRecovery record={localDraft.candidate} revisionId={draftRevisionId.current!}
+  if (access === 'allowed' && localDraft.candidate) return <LocalDraftRecovery record={localDraft.candidate} revisionId={draftRevisionId.current!}
     text={localDraft.candidate.payload.units.map((item) => [item.title, item.content].filter(Boolean).join('\n\n')).filter(Boolean).join('\n\n')}
     onRestore={localDraft.restore} onDiscard={localDraft.discard} failure={localDraft.failure} />
 
@@ -694,6 +706,7 @@ function ContentEditorWorkbench() {
         changeCount={differences.length + Number(ruleSelectionChanged)}
         localStatus={localDraft.failure ? 'failed' : localDraft.status === 'saved' ? 'saved' : 'pending'}
         saving={saving || saveMutation.isPending}
+        editingLocked={editingLocked}
         canUndo={draft.undoStack.length > 0}
         canRedo={draft.redoStack.length > 0}
         onUndo={() => update(undoEditorDraft)}
@@ -717,7 +730,7 @@ function ContentEditorWorkbench() {
       )}
       {/* Main Workbench Body */}
       {preparingBodies && <div role="status" className="px-4 py-2 text-sm text-stone-500 animate-deferred-loading">{_('editor.loadingContent')}</div>}
-      <fieldset disabled={saving || saveMutation.isPending || preparingBodies} className="contents">
+      <fieldset disabled={saving || saveMutation.isPending || editingLocked || preparingBodies} className="contents">
         <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,2fr)_minmax(0,3fr)] md:grid-cols-[280px_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] lg:grid-cols-[320px_minmax(0,1fr)]">
           {/* Left: Table of Contents & Structure Navigation */}
           <aside className="flex min-h-0 flex-col overflow-hidden border-b border-stone-200 bg-white dark:border-stone-800 dark:bg-stone-900 md:border-b-0 md:border-r">
@@ -1050,6 +1063,44 @@ function ContentEditorWorkbench() {
                     onChange={(event) =>
                       update((current) => editEditorUnit(current, activeUnit.id, { content: event.target.value }))
                     }
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                      const key = event.key.toLowerCase()
+                      if (!event.altKey && (event.ctrlKey || event.metaKey)) {
+                        if (key === 'z' || (key === 'y' && event.ctrlKey && !event.shiftKey)) {
+                          event.preventDefault()
+                          update(key === 'y' || event.shiftKey ? redoEditorDraft : undoEditorDraft)
+                        }
+                        return
+                      }
+                      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+
+                      const body = event.currentTarget
+                      if (key === 'enter') {
+                        event.preventDefault()
+                        insertChapterText(body, activeUnit.id, '\n\n')
+                      } else if ((key === 'backspace' || key === 'delete') && body.selectionStart === body.selectionEnd) {
+                        const newlineIndex = key === 'backspace' ? body.selectionStart - 1 : body.selectionStart
+                        if (body.value[newlineIndex] !== '\n') return
+                        const start = body.value[newlineIndex - 1] === '\n' ? newlineIndex - 1 : newlineIndex
+                        if (body.value.slice(start, start + 2) !== '\n\n') return
+
+                        event.preventDefault()
+                        body.setSelectionRange(start, start + 2)
+                        insertChapterText(body, activeUnit.id, '')
+                      }
+                    }}
+                    onPaste={(event) => {
+                      const pasted = event.clipboardData.getData('text/plain')
+                      const text = pasted.replace(/\r\n?/g, '\n')
+                      const paragraphs = text
+                        .replace(/\n[\t \u3000]+(?=\n)/g, '\n')
+                        .replace(/(\S[\t \u3000]*)\n(?=[\t \u3000]*\S)/g, '$1\n\n')
+                      if (paragraphs === text) return
+
+                      event.preventDefault()
+                      insertChapterText(event.currentTarget, activeUnit.id, paragraphs)
+                    }}
                     onFocus={() => setHasCursor(true)}
                     onBlur={() => setHasCursor(false)}
                     onSelect={() => setHasCursor(true)}
@@ -1089,7 +1140,7 @@ function ContentEditorWorkbench() {
             setDiffModalOpen(false)
             setDiscardConfirm(true)
           }}
-          saving={saving || saveMutation.isPending}
+          saving={saving || saveMutation.isPending || editingLocked}
         />}
 
         {/* Leave Page Confirm Dialog */}

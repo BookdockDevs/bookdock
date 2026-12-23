@@ -52,6 +52,23 @@ export function revokePersonalOpening(bookId: string, userId: string, epoch: num
   persistOpening(key, null, epoch)
 }
 
+export async function invalidateReaderOpeningAfterEdit(client: QueryClient, bookId: string, userId: string, epoch: number) {
+  revokePersonalOpening(bookId, userId, epoch)
+  const localKey = personalOpeningQueryKey(epoch, userId, bookId)
+  const path = `/books/${encodeURIComponent(bookId)}/reader/open`
+  const filters = {
+    predicate: ({ queryKey }: { queryKey: readonly unknown[] }) => {
+      if (queryKey[0] === localKey[0]) return queryKey[1] === epoch && queryKey[2] === userId && queryKey[3] === bookId
+      if (queryKey[0] !== 'reader-opening' || queryKey[1] !== epoch || typeof queryKey[2] !== 'string') return false
+      const [pathname, search] = queryKey[2].split('?')
+      return pathname === path && new URLSearchParams(search).get('expectedUserId') === userId
+    },
+  }
+  await client.cancelQueries(filters)
+  client.removeQueries({ ...filters, type: 'inactive' })
+  await client.invalidateQueries({ ...filters, refetchType: 'none' })
+}
+
 export async function readPersonalOpening(bookId: string, userId: string) {
   const epoch = getSessionEpoch()
   const key = personalOpeningKey(bookId, userId)

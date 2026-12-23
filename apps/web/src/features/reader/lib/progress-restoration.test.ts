@@ -29,6 +29,14 @@ describe('progress reader restoration', () => {
       .toEqual({ cfi: 'chapter:1:0.25', contentCfi: 'epubcfi(/6/4)', fraction: 0.5 })
   })
 
+  it('uses a nearby opening target only for the revision that owns it', () => {
+    const cfi = 'epubcfi(/6/4!/4/2/1:25)'
+    const progress = { locationAvailable: false, cfi: 'old', percent: 90,
+      positionFallback: { cfi, revisionId: 'revision-2', spineHref: 'chapter.xhtml' } }
+    expect(getProgressRestoreTarget(progress, 'revision-2')).toEqual({ cfi, contentCfi: cfi, fraction: undefined })
+    expect(getProgressRestoreTarget(progress, 'revision-3')).toEqual({ cfi: '', contentCfi: '', fraction: undefined })
+  })
+
   it('uses percentage as the fractional fallback', () => {
     expect(getProgressRestoreTarget({ cfi: null, percent: 60 })).toEqual({ cfi: '', contentCfi: '', fraction: 0.6 })
   })

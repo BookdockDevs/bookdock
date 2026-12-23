@@ -1,5 +1,7 @@
 import { and, eq } from 'drizzle-orm'
 
+import type { ReadingProgressRes } from '@bookdock/shared'
+
 import { getDb } from '../db/client'
 import { bookStates } from '../db/schema'
 import { isProgressMigrationCompleted } from '../modules/progress/progress-migration'
@@ -19,6 +21,7 @@ export interface ProgressFileData {
     textOffset: number
     cfi?: string
   } | null
+  positionFallback?: ReadingProgressRes['positionFallback']
   percent: number
   fraction?: number | null
   intervals: FractionInterval[]

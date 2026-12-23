@@ -72,7 +72,7 @@ import { getReaderBookSettings, updateReaderBookSettings } from './reader-settin
 import { getLegadoToc } from './legado.service'
 import { createShelf, updateShelf } from '../shelves/shelves.service'
 import { updateTagValue } from '../classification/classification.service'
-import { upsertProgress } from '../progress/progress.service'
+import { getProgress, upsertProgress } from '../progress/progress.service'
 import { createTocRule } from '../toc-rules/toc-rules.service'
 import { getEditorAccess, getEditorEpubContent, getEditorEpubDocument, getEditorEpubOutline, getEditorTxtBodies, getEditorTxtOutline, previewEditorTxtRechapter, saveEditorEpubContent, saveEditorTxtContent } from './content-editor.service'
 import { extractEpubSpineText } from './epub-revision-map'
@@ -2772,6 +2772,48 @@ describe('editor TXT save', () => {
       sourceSpineHref: section.href, targetSpineHref: 'OEBPS/chapter-0001.xhtml', sourceStart: 0, targetStart: 0,
     }))
   })
+
+  it.each([{ removed: 1, landing: 2, atEnd: false }, { removed: 2, landing: 1, atEnd: true }])(
+    'opens near a deleted TXT chapter without recording the fallback as reading progress ($removed)',
+    async ({ removed, landing, atEnd }) => {
+      const chapters = [
+        { title: '第一章 冬日', content: '冰封湖面，暮色晴朗。'.repeat(20) },
+        { title: '第二章 城中', content: '酒旗掩映，车马络绎。'.repeat(20) },
+        { title: '第三章 江畔', content: '渡口平沙，归帆入雾。'.repeat(20) },
+      ]
+      const text = chapters.map(({ title, content }) => `${title}\n\n${content}`).join('\n\n')
+      const { book } = await uploadBook(ownerId, new File([text], 'remove-current-chapter.txt', { type: 'text/plain' }))
+      const cfi = `epubcfi(/6/${(removed + 1) * 2}!/4/4/1:10)`
+      await upsertProgress(ownerId, book.id, { revisionId: book.revisionId!, cfi, chapterIndex: removed, percent: 90, fraction: 0.9 })
+      const sourceChapters = await getBookChapters(ownerId, book.id)
+      const result = await saveEditorTxtContent(ownerId, book.id, {
+        baseRevisionId: book.revisionId!,
+        chapters: chapters.map((chapter, index) => ({ ...chapter, id: sourceChapters[index]!.id, level: sourceChapters[index]!.level }))
+          .filter((_, index) => index !== removed),
+      })
+      const active = await getActiveBook(ownerId, book.id)
+      const file = await bufferFromStream(await storage.getStorage().get(active.filePath))
+      const spine = (await loadEpubSpineMarkup(file))[1]!
+      expect(spine.markup).toContain(chapters[landing]!.content)
+      const progress = await getProgress(ownerId, book.id)
+      expect(result.unlocated.progress).toBe(0)
+      expect(progress).toMatchObject({ locationAvailable: false, progressRevisionId: book.revisionId, readFraction: 0,
+        positionFallback: { revisionId: result.revisionId, spineHref: spine.href } })
+      const fallbackRange = resolveEpubCfiTextRange(spine.markup, progress!.positionFallback!.cfi)
+      const targetText = (await extractEpubSpineText(file)).get(spine.href)!
+      expect(fallbackRange?.start).toBe(atEnd ? targetText.length - 1 : 0)
+      const saved = db.select().from(schema.bookStates).where(and(eq(schema.bookStates.userId, ownerId), eq(schema.bookStates.bookVersionId, book.id))).get()!
+      expect(saved.progressData?.historicalPositions).toContainEqual(expect.objectContaining({ cfi, percent: 90, intervals: [] }))
+
+      const reordered = await saveEditorTxtContent(ownerId, book.id, {
+        baseRevisionId: result.revisionId,
+        chapters: chapters.filter((_, index) => index !== removed)
+          .map((chapter, index) => ({ ...chapter, id: result.chapterIds![index]!, level: 1 })).reverse(),
+      })
+      expect(await getProgress(ownerId, book.id)).toMatchObject({ locationAvailable: false, progressRevisionId: book.revisionId, readFraction: 0,
+        positionFallback: { revisionId: reordered.revisionId, spineHref: 'OEBPS/chapter-0001.xhtml' } })
+    },
+  )
 
   it('maps visible text from a scroll position after a small TXT edit', async () => {
     const body = Array.from({ length: 24 }, (_, index) => `第${index}段记录北方旧城的独特街巷、河流和星光，保留可验证的正文锚点。`).join('')

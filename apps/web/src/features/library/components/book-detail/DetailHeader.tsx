@@ -1,6 +1,9 @@
 import type { ReactNode } from 'react'
 
 import { useTranslation } from '@/hooks/useTranslation'
+import { cn } from '@/lib/utils'
+
+import { BOOK_COVER_RADIUS } from '../BookCover'
 
 
 /**
@@ -49,7 +52,7 @@ export default function DetailHeader({
   const _ = useTranslation()
   return (
     <div className="flex flex-col gap-4 sm:flex-row sm:gap-5">
-      <div className="group/cover relative w-32 shrink-0 self-center overflow-hidden rounded-xl shadow-md shadow-stone-900/10 sm:self-start">
+      <div className={cn('group/cover relative w-32 shrink-0 self-center overflow-hidden shadow-md shadow-stone-900/10 sm:self-start', BOOK_COVER_RADIUS)}>
         {cover}
         {hasCoverImage && !coverEditing && (
           <>

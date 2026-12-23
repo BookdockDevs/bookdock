@@ -7,7 +7,7 @@ import type { GridCardField } from '@bookdock/shared'
 
 import type { BookRow } from '../book-row'
 import { formatDisplayProgress, rowCover } from '../book-row'
-import BookCover from './BookCover'
+import BookCover, { BOOK_COVER_RADIUS_BOTTOM } from './BookCover'
 import { CoverRing, SelectedRing, SelectionCheckOverlay } from './RowChrome'
 
 const DEFAULT_CARD_FIELDS: GridCardField[] = ['title', 'author', 'progress']
@@ -105,56 +105,57 @@ export default function BookCardShell({
         className,
       )}
     >
-      <div
-        className={cn(
-          'relative rounded-xl transition-all duration-200 ease-out',
-          selectionActive
-            ? ''
-            : cn(
-                'group-hover:-translate-y-1.5 group-hover:shadow-xl group-hover:shadow-stone-900/15 dark:group-hover:shadow-black/50',
-                menuOpen && '-translate-y-1.5 shadow-xl shadow-stone-900/15 dark:shadow-black/50',
-              ),
+      <BookCover
+        book={rowCover(row)}
+        coverSrc={row.coverSrc}
+        artworkClassName={cn(
+          'transition-all duration-200 ease-out',
+          !selectionActive && cn(
+            'group-hover:-translate-y-1.5 group-hover:shadow-xl group-hover:shadow-stone-900/15 dark:group-hover:shadow-black/50',
+            menuOpen && '-translate-y-1.5 shadow-xl shadow-stone-900/15 dark:shadow-black/50',
+          ),
+          trashCard && 'opacity-80 grayscale-[60%]',
         )}
-      >
-        <div className={cn('rounded-xl', trashCard && 'opacity-80 grayscale-[60%]')}>
-          <BookCover book={rowCover(row)} coverSrc={row.coverSrc} />
-        </div>
-        <CoverRing />
-        {!selectionActive && pinAffordance}
-        {selected && <SelectedRing />}
-        {selectable && selectionActive && <SelectionCheckOverlay selected={selected} />}
-        {showMenu && (
-          <div
-            className={cn(
-              'absolute right-1.5 top-1.5 z-10 opacity-100 transition-opacity duration-150 md:group-hover:opacity-100 md:focus-within:opacity-100',
-              menuOpen ? 'md:opacity-100' : 'md:opacity-0',
+        artworkOverlay={(
+          <>
+            <CoverRing />
+            {!selectionActive && pinAffordance}
+            {selected && <SelectedRing />}
+            {selectable && selectionActive && <SelectionCheckOverlay selected={selected} />}
+            {showMenu && (
+              <div
+                className={cn(
+                  'absolute right-1.5 top-1.5 z-10 opacity-100 transition-opacity duration-150 md:group-hover:opacity-100 md:focus-within:opacity-100',
+                  menuOpen ? 'md:opacity-100' : 'md:opacity-0',
+                )}
+              >
+                {menu}
+              </div>
             )}
-          >
-            {menu}
-          </div>
+            {coverOverlay}
+            {coverBadge && (
+              <div className="absolute bottom-1.5 left-1.5 z-10 flex items-center gap-1">
+                {coverBadge}
+              </div>
+            )}
+            {trashCard && !selectionActive && (
+              <div className={cn('absolute inset-x-0 bottom-0 z-10 flex items-center justify-center gap-2.5 bg-gradient-to-t from-black/75 via-black/45 to-transparent p-2.5 pt-8 opacity-100 transition-opacity duration-150 md:opacity-0 md:group-hover:opacity-100', BOOK_COVER_RADIUS_BOTTOM)}>
+                <OverlayAction
+                  label={_('library.restore')}
+                  icon={<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5" />}
+                  onClick={() => onRestore?.()}
+                />
+                <OverlayAction
+                  danger
+                  label={_('library.permanentDelete')}
+                  icon={<path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6h14zM10 11v6M14 11v6" />}
+                  onClick={() => onPermanentDelete?.()}
+                />
+              </div>
+            )}
+          </>
         )}
-        {coverOverlay}
-        {coverBadge && (
-          <div className="absolute bottom-1.5 left-1.5 z-10 flex items-center gap-1">
-            {coverBadge}
-          </div>
-        )}
-        {trashCard && !selectionActive && (
-          <div className="absolute inset-x-0 bottom-0 z-10 flex items-center justify-center gap-2.5 rounded-b-xl bg-gradient-to-t from-black/75 via-black/45 to-transparent p-2.5 pt-8 opacity-100 transition-opacity duration-150 md:opacity-0 md:group-hover:opacity-100">
-            <OverlayAction
-              label={_('library.restore')}
-              icon={<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5" />}
-              onClick={() => onRestore?.()}
-            />
-            <OverlayAction
-              danger
-              label={_('library.permanentDelete')}
-              icon={<path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6h14zM10 11v6M14 11v6" />}
-              onClick={() => onPermanentDelete?.()}
-            />
-          </div>
-        )}
-      </div>
+      />
       {hasCardInfo && (
         <div className="min-w-0 px-0.5">
           {showTitle && (

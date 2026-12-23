@@ -47,6 +47,7 @@ Check [Web import](../apps/web/src/features/library/components/UploadSheet.tsx),
 | Preview and rebuild TXT chapters from rules | Yes | Yes | Yes | Yes | Rebuilding a server edition requires write access. |
 | Apply global and per-book text replacements | Yes | Yes | Yes | Yes | Display replacements alone do not rewrite the original. |
 | Edit TXT chapters or EPUB contents and XHTML with drafts and diffs | Yes | Yes | No | No | Full editor is outside iOS scope. |
+| Resume near a saved position removed by a workbench edit | Yes | Yes | No | No | Web uses revision-bound [opening targets](architecture/editor.md#revision-maps-and-relocation) for local and server editions. |
 | Manually edit the table of contents | Yes | Yes | No | No | Same scope decision as the full editor. Rule-based rebuilding remains separate. |
 | Export a single book file | Yes | Yes | Yes | Yes | Both clients support format selection and optional replacement rules. A server export requires a connection. |
 | Convert between EPUB and TXT on download | Yes | Yes | Yes | Yes | Both Web and iOS offer output format selection for single and batch downloads. |
