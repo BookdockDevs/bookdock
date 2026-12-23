@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Paginator inline image test</title>
+<output id="result">Running</output>
+<div id="host" style="width: 560px; height: 380px"></div>
+<script type="module">
+const result = document.querySelector('#result')
+const nextPaint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+let scenario
+
+try {
+    const root = new URL('/foliate-js/', location.href)
+    const { EPUB } = await import(/* @vite-ignore */ new URL('epub.js', root).href)
+    await import(/* @vite-ignore */ new URL('paginator.js', root).href)
+
+    const canvas = document.createElement('canvas')
+    canvas.width = 180
+    canvas.height = 320
+    canvas.getContext('2d').fillRect(0, 0, canvas.width, canvas.height)
+    const illustration = await new Promise(resolve => canvas.toBlob(resolve))
+    const text = new Map([
+        ['META-INF/container.xml', '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'],
+        ['package.opf', '<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata/><manifest><item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/><item id="image" href="page.png" media-type="image/png"/></manifest><spine><itemref idref="chapter"/></spine></package>'],
+    ])
+    async function open({ flow, warm = false, mode = 'ready', atStart = false }) {
+        scenario = { flow, warm, mode, atStart }
+        const paragraphs = '<p>A line of text in the chapter.</p>'.repeat(22)
+        const source = warm ? 'loading="lazy" src="page.png" srcset="page.png 1x"' : 'src="page.png"'
+        text.set('chapter.xhtml', `<html xmlns="http://www.w3.org/1999/xhtml"><body><img ${source} alt=""/>${paragraphs}<p id="target">Restored position</p>${paragraphs}</body></html>`)
+        let releaseImage
+        const pending = new Promise(resolve => { releaseImage = resolve })
+        const book = await new EPUB({
+            entries: [...text.keys(), 'page.png'].map(filename => ({ filename })),
+            loadText: name => text.get(name) ?? null,
+            loadBlob: () => mode === 'slow' ? pending
+                : mode === 'broken' ? new Blob(['invalid png'], { type: 'image/png' }) : illustration,
+            isBlobCached: () => warm,
+            getSize: () => 1,
+        }).init()
+        const renderer = document.createElement('foliate-paginator')
+        renderer.setAttribute('flow', flow)
+        renderer.setAttribute('no-preload', '')
+        renderer.setAttribute('max-column-count', '1')
+        renderer.style.cssText = 'display: block; width: 100%; height: 100%'
+        document.querySelector('#host').append(renderer)
+        try {
+            renderer.open(book)
+            let first
+            await renderer.goTo({ index: 0, anchor: doc => {
+                first = measure(doc)
+                if (atStart) return 0
+                const range = doc.createRange()
+                range.setStart(doc.querySelector('#target').firstChild, 0)
+                range.collapse(true)
+                return range
+            } })
+            if (!first) throw new Error('Navigation did not resolve its anchor')
+            if (mode === 'ready') {
+                const position = renderer.containerPosition
+                await nextPaint()
+                const later = measure(renderer.getContents()[0].doc)
+                if (!first.imageReady || first.top !== later.top || first.left !== later.left
+                    || position !== renderer.containerPosition)
+                    throw new Error(`The illustration moved the first layout: ${JSON.stringify({ first, later })}`)
+            } else if (mode === 'slow') {
+                if (first.imageReady) throw new Error('Navigation did not fall back while the image was pending')
+                releaseImage(illustration)
+                const deadline = performance.now() + 1500
+                while (!measure(renderer.getContents()[0].doc).imageReady) {
+                    if (performance.now() > deadline) throw new Error('Slow image never arrived')
+                    await nextPaint()
+                }
+            }
+        } finally {
+            renderer.destroy()
+            renderer.remove()
+            book.destroy()
+        }
+    }
+
+    function measure(doc) {
+        const { top, left } = doc.querySelector('#target').getBoundingClientRect()
+        return { top, left, imageReady: doc.querySelector('img').naturalHeight === 320 }
+    }
+
+    for (const flow of ['paginated', 'scrolled']) {
+        await open({ flow, atStart: true })
+        await open({ flow })
+        await open({ flow, warm: true })
+    }
+    await open({ flow: 'paginated', mode: 'broken' })
+    await open({ flow: 'paginated', mode: 'slow' })
+    result.textContent = 'Passed: chapter images were stable at the first anchor'
+} catch (error) {
+    result.textContent = `Failed (${JSON.stringify(scenario ?? {})}): ${error?.stack ?? String(error)}`
+}
+</script>
+</html>

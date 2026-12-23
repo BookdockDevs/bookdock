@@ -1,6 +1,7 @@
 export { indexEpubEntries } from './epub-entries'
 export { pushSearchTerm } from '../features/reader/lib/search-history'
 export { openNativeReaderContent } from './native-reader-content'
+export { cacheLocalArchiveRanges } from './native-archive-range'
 export { createTextCache } from './text-cache'
 export { transformEpubMarkup, transformEpubStylesheet } from './epub-styles'
 export { createExcerptBuilder, findMatches, findUniqueQuoteRange, prepareSearchDocument } from '../features/reader/lib/book-search'

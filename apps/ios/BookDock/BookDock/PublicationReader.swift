@@ -1084,20 +1084,29 @@ struct PublicationReader: UIViewRepresentable {
                       let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
                       let offset = query.first(where: { $0.name == "offset" })?.value.flatMap(Int.init),
                       let length = query.first(where: { $0.name == "length" })?.value.flatMap(Int.init) {
-                do {
-                    let size = try input.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-                    guard size > 0, size <= ReadingPublication.maxFileSize,
-                          offset >= 0, offset < size, length > 0,
-                          length <= min(1024 * 1024, size - offset) else {
-                        throw PublicationError.size
+                let taskID = ObjectIdentifier(task)
+                let maxSize = ReadingPublication.maxFileSize
+                entryRequests[taskID] = Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    defer { entryRequests.removeValue(forKey: taskID) }
+                    do {
+                        let data = try await Task.detached(priority: .userInitiated) {
+                            let size = try input.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                            guard size > 0, size <= maxSize,
+                                  offset >= 0, offset < size, length > 0,
+                                  length <= min(1024 * 1024, size - offset) else {
+                                throw PublicationError.size
+                            }
+                            let handle = try FileHandle(forReadingFrom: input)
+                            defer { try? handle.close() }
+                            try handle.seek(toOffset: UInt64(offset))
+                            return try handle.read(upToCount: length) ?? Data()
+                        }.value
+                        guard !closed, !Task.isCancelled else { return }
+                        send(data: data, mime: "application/octet-stream", to: task, url: url)
+                    } catch {
+                        if !closed, !Task.isCancelled { task.didFailWithError(error) }
                     }
-                    let handle = try FileHandle(forReadingFrom: input)
-                    defer { try? handle.close() }
-                    try handle.seek(toOffset: UInt64(offset))
-                    let data = try handle.read(upToCount: length) ?? Data()
-                    send(data: data, mime: "application/octet-stream", to: task, url: url)
-                } catch {
-                    task.didFailWithError(error)
                 }
                 return
             }

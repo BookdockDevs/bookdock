@@ -729,6 +729,9 @@ const makeMarginals = (length, part) => Array.from({ length }, () => {
     return div
 })
 
+const configuredMarginalSlots = configured => ['left', 'center', 'right']
+    .filter((_, index) => configured[index]).join(' ')
+
 // Page geometry as custom properties on the section root. The unprefixed names
 // are the ones the paginator has always published; the `--bd-` aliases are what
 // the reader's injected stylesheet consumes (see
@@ -919,14 +922,19 @@ class View {
                 // frame would paint the section with the book's own CSS only
                 // (no theme, no reader typography). Keep it hidden instead:
                 // the caller destroys the stale view right after.
-                const current = afterLoad?.(doc) !== false
+                if (afterLoad?.(doc) === false || settled || this.document !== doc) return
                 this.#disposeDynamicResources?.()
-                this.#disposeDynamicResources = observeDynamicResources?.(doc) ?? null
+                this.#disposeDynamicResources = observeDynamicResources?.(doc, { prepareImages: true }) ?? null
+                const imagesReady = this.#disposeDynamicResources?.imagesReady
+                // An earlier illustration can move the saved anchor even
+                // when the destination page contains only text.
+                let imageTimer
+                const imageLayoutReady = imagesReady && Promise.race([
+                    imagesReady,
+                    new Promise(resolve => { imageTimer = setTimeout(resolve, 200) }),
+                ]).finally(() => clearTimeout(imageTimer))
 
                 this.#iframe.setAttribute('aria-label', doc.title)
-                // Keep the iframe laid out while scripts initialize their canvas.
-                // display:none would make container measurements zero.
-                this.#iframe.style.visibility = current ? 'visible' : 'hidden'
                 const { vertical, rtl } = getDirection(doc)
                 const isTxt = this.container?.getAttribute('book-format') === 'txt'
                 this.docBackground = isTxt ? '' : getBackground(doc)
@@ -983,11 +991,11 @@ class View {
                     ])
                     clearTimeout(timer)
                 }
-                // Awaiting the background image yields control, so the view may
+                if (imageLayoutReady) await imageLayoutReady
+                // Awaiting images yields control, so the view may
                 // have been torn down or reloaded meanwhile — don't render into
                 // a stale document.
-                if (settled || this.document !== doc || !current) return
-                this.#iframe.style.visibility = 'hidden'
+                if (settled || this.document !== doc) return
 
                 this.#vertical = vertical
                 this.#rtl = rtl
@@ -1924,11 +1932,30 @@ export class Paginator extends HTMLElement {
             grid-column: 1 / -1;
             z-index: 1;
             display: grid;
+            grid-template-areas: "left center right";
             grid-template-columns: minmax(0, 1fr) minmax(0, 1.8fr) minmax(0, 1fr);
             gap: 12px;
             direction: ltr;
             box-sizing: border-box;
             padding: 0 max(16px, min(28px, var(--_gutter, 16px)));
+        }
+        :is(#header, #footer)[data-slots="left"] { grid-template: "left" auto / minmax(0, 1fr); }
+        :is(#header, #footer)[data-slots="center"] { grid-template: "center" auto / minmax(0, 1fr); }
+        :is(#header, #footer)[data-slots="right"] { grid-template: "right" auto / minmax(0, 1fr); }
+        :is(#header, #footer)[data-slots="left right"] {
+            grid-template: "left right" auto / repeat(2, minmax(0, 1fr));
+        }
+        /* Reserve equal side tracks so a one-sided field cannot shift the center. */
+        :is(#header, #footer):is([data-slots="left center"], [data-slots="center right"]) {
+            grid-template-columns: minmax(0, 1fr) minmax(0, 3fr) minmax(0, 1fr);
+        }
+        :is(#header, #footer) > :first-child { grid-area: left; }
+        :is(#header, #footer) > :nth-child(2) { grid-area: center; }
+        :is(#header, #footer) > :last-child { grid-area: right; }
+        :is(#header, #footer)[data-slots]:not([data-slots~="left"]) > :first-child,
+        :is(#header, #footer)[data-slots]:not([data-slots~="center"]) > :nth-child(2),
+        :is(#header, #footer)[data-slots]:not([data-slots~="right"]) > :last-child {
+            display: none;
         }
         :host([flow="scrolled"]) #top {
             grid-template-rows: 0 minmax(0, 1fr) 0;
@@ -2859,14 +2886,12 @@ export class Paginator extends HTMLElement {
                 const text = this.#headerText[i] ?? ''
                 if (el.textContent !== text) el.textContent = text
             }
-            this.#header.dataset.layout = 'three-up'
         }
         if (this.feet) {
             for (const [i, el] of this.feet.entries()) {
                 const text = this.#footerText[i] ?? ''
                 if (el.textContent !== text) el.textContent = text
             }
-            this.#footer.dataset.layout = 'three-up'
         }
         this.#syncScrolledMarginalSurfaces()
     }
@@ -2921,10 +2946,12 @@ export class Paginator extends HTMLElement {
         const prevFooterActive = this.#top.hasAttribute('data-footer-active')
         if (configuredHeader !== undefined) {
             this.#headerConfigured = true
+            this.#header.dataset.slots = configuredMarginalSlots(configuredHeader)
             this.#top.toggleAttribute('data-header-active', configuredHeader.some(Boolean))
         }
         if (configuredFooter !== undefined) {
             this.#footerConfigured = true
+            this.#footer.dataset.slots = configuredMarginalSlots(configuredFooter)
             this.#top.toggleAttribute('data-footer-active', configuredFooter.some(Boolean))
         }
         if (fontSize !== undefined) {

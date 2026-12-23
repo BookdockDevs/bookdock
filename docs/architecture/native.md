@@ -186,6 +186,12 @@ An unnamed editor draft can be tried with a temporary name. Saving still require
 
 ### Content caching and reader open
 
+Native local EPUBs up to 1 MiB open from a single archive read. Larger local
+archives use bounded range reads, with a small per-open cache for nearby ZIP
+headers and entries. The host performs range file I/O off the main actor.
+Opening from a saved fractional position loads the target directly and falls
+back to the text start if no page was positioned.
+
 Native server-book storage is scoped to the instance, account, book version and content revision. Normal reading persists the publication manifest and bounded-size entries already acquired by the reader. One Storage Management row represents the local content of each book. An explicit full download replaces the partial cache after the revision-bound EPUB has been validated and published. A failed download leaves the earlier cache usable. Clearing a book's cached content preserves its reading records and pending writes. Automatic eviction responds to low device space and applies only to partial caches. Full downloads stay until removed or replaced.
 
 The authenticated `GET /api/v1/books/:id/reader/open` entry point resolves read access and the active revision once and returns the book, account progress, and the publication delivery mode in one response. A client can identify a local revision and omit the manifest when it matches, or request metadata and progress only while revalidating an already open reader. Otherwise the response carries the manifest and may include a small initial spine entry when the position is known. The native client falls back to its existing read endpoints when connected to a server without this route.

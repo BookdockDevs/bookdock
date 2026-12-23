@@ -1014,7 +1014,7 @@ export class Loader {
         const url = await this.loadItem(item, loadParents, signal)
         return url ?? href
     }
-    observeDynamicResources(doc, base) {
+    observeDynamicResources(doc, base, { prepareImages = false } = {}) {
         const Observer = doc?.defaultView?.MutationObserver
             ?? globalThis.MutationObserver
         if (!Observer || !doc?.documentElement) return () => {}
@@ -1033,53 +1033,51 @@ export class Loader {
                 win.requestAnimationFrame(() => win.requestAnimationFrame(fn))
             } else setTimeout(fn, 0)
         }
-        const hydrateDeferredImage = (el, signal) => {
+        const hydrateDeferredImage = async (el, signal, initial) => {
             const src = el.getAttribute('data-bd-deferred-src')
             const srcset = el.getAttribute('data-bd-deferred-srcset')
             const href = el.getAttribute('data-bd-deferred-href')
             const xlinkHref = el.getAttribute('data-bd-deferred-xlink-href')
             if (!src && !srcset && !href && !xlinkHref) return
-            const firstPaint = new Promise(resolve => afterFirstPaint(resolve))
-            ;(async () => {
-                try {
-                    const resolvedSrc = src ? await load(src, signal) : null
-                    const replacedSrcset = srcset ? await replaceSeries(srcset,
-                        /(\s*)(.+?)\s*((?:\s[\d.]+[wx])+\s*(?:,|$)|,\s+|$)/g,
-                        (_, p1, p2, p3) => load(p2, signal).then(p2 => `${p1}${p2}${p3}`)) : null
-                    const resolvedHref = href ? await load(href, signal) : null
-                    const resolvedXlink = xlinkHref ? await load(xlinkHref, signal) : null
-                    await firstPaint
-                    if (disposed || signal.aborted || controllers.get(el)?.signal !== signal || !el.isConnected) return
-                    if (resolvedSrc) {
-                        el.setAttribute('src', resolvedSrc)
-                        el.removeAttribute('data-bd-deferred-src')
-                    }
-                    if (replacedSrcset) {
-                        el.setAttribute('srcset', replacedSrcset)
-                        el.removeAttribute('data-bd-deferred-srcset')
-                    }
-                    if (resolvedHref) {
-                        el.setAttribute('href', resolvedHref)
-                        el.removeAttribute('data-bd-deferred-href')
-                    }
-                    if (resolvedXlink) {
-                        el.setAttributeNS(NS.XLINK, 'href', resolvedXlink)
-                        el.removeAttribute('data-bd-deferred-xlink-href')
-                    }
-                } catch {
-                    // Keep the deferred marker: a later retry can hydrate it,
-                    // and a failed image must never take the text down with it.
+            const firstPaint = initial ? null : new Promise(resolve => afterFirstPaint(resolve))
+            try {
+                const resolvedSrc = src ? await load(src, signal) : null
+                const replacedSrcset = srcset ? await replaceSeries(srcset,
+                    /(\s*)(.+?)\s*((?:\s[\d.]+[wx])+\s*(?:,|$)|,\s+|$)/g,
+                    (_, p1, p2, p3) => load(p2, signal).then(p2 => `${p1}${p2}${p3}`)) : null
+                const resolvedHref = href ? await load(href, signal) : null
+                const resolvedXlink = xlinkHref ? await load(xlinkHref, signal) : null
+                if (firstPaint) await firstPaint
+                if (disposed || signal.aborted || controllers.get(el)?.signal !== signal || !el.isConnected) return
+                if (resolvedSrc) {
+                    el.setAttribute('src', resolvedSrc)
+                    el.removeAttribute('data-bd-deferred-src')
                 }
-            })()
+                if (replacedSrcset) {
+                    el.setAttribute('srcset', replacedSrcset)
+                    el.removeAttribute('data-bd-deferred-srcset')
+                }
+                if (resolvedHref) {
+                    el.setAttribute('href', resolvedHref)
+                    el.removeAttribute('data-bd-deferred-href')
+                }
+                if (resolvedXlink) {
+                    el.setAttributeNS(NS.XLINK, 'href', resolvedXlink)
+                    el.removeAttribute('data-bd-deferred-xlink-href')
+                }
+            } catch {
+                // Keep the deferred marker so the text can render and the image can be retried.
+            }
         }
-        const process = async el => {
+        const process = async (el, initial = false) => {
             if (disposed || !el.isConnected) return
             controllers.get(el)?.abort()
             const controller = new AbortController()
             controllers.set(el, controller)
             const signal = controller.signal
             if (el.localName === 'img' || el.localName === 'image') {
-                hydrateDeferredImage(el, signal)
+                const hydration = hydrateDeferredImage(el, signal, initial)
+                if (initial) return hydration
                 if (!el.hasAttribute('src') && !el.hasAttribute('href')) return
             }
             const resolve = async attr => {
@@ -1135,7 +1133,7 @@ export class Loader {
                     for (const node of record.removedNodes) cancelRemoved(node)
                 }
             }
-            return Promise.all([...elements].map(process))
+            return Promise.all([...elements].map(el => process(el)))
         }
 
         const observer = new Observer(records => {
@@ -1148,9 +1146,28 @@ export class Loader {
             attributeFilter: ['src', 'poster', 'data', 'href', 'srcset', 'style', 'xlink:href'],
         })
         const initial = [...doc.querySelectorAll(
-            '[src], [poster], object[data], link[href], [srcset], [style], [*|href]:not([href]), [data-bd-deferred-src], [data-bd-deferred-srcset], [data-bd-deferred-href], [data-bd-deferred-xlink-href]')]
-        for (const el of initial) void process(el).catch(() => {})
-        return () => {
+            'img[loading], [src], [poster], object[data], link[href], [srcset], [style], [*|href]:not([href]), [data-bd-deferred-src], [data-bd-deferred-srcset], [data-bd-deferred-href], [data-bd-deferred-xlink-href]')]
+        const images = []
+        for (const el of initial) {
+            const isLazy = el.localName === 'img' && el.loading === 'lazy'
+            const isDeferred = (el.localName === 'img' || el.localName === 'image')
+                && ['src', 'srcset', 'href', 'xlink-href'].some(attr => el.hasAttribute(`data-bd-deferred-${attr}`))
+            if (!prepareImages || (!isLazy && !isDeferred)) {
+                void process(el).catch(() => {})
+                continue
+            }
+            if (isLazy) el.loading = 'eager'
+            images.push(process(el, true).then(() => {
+                if (disposed || !el.isConnected) return
+                if (el.localName === 'img') return el.decode?.()
+                const src = el.getAttribute('href') ?? el.getAttributeNS(NS.XLINK, 'href')
+                if (!src || !/^(?:blob|data):/.test(src)) return
+                const probe = new Image()
+                probe.src = src
+                return probe.decode()
+            }))
+        }
+        const dispose = () => {
             if (disposed) return
             disposed = true
             observer.disconnect()
@@ -1158,6 +1175,7 @@ export class Loader {
             controllers.clear()
             this.#releaseChildren(parent)
         }
+        return Object.assign(dispose, { imagesReady: images.length ? Promise.allSettled(images) : null })
     }
     async loadReplaced(item, parents = [], signal, options) {
         const { href, mediaType } = item
@@ -1474,8 +1492,8 @@ ${doc.querySelector('parsererror').innerText}`)
                 loadText: () => this.#loader.loadText(item.href),
                 loadContent: signal => this.#loader.loadItemXHTMLContent(item, [], signal),
                 loadHref: (href, base = item.href) => this.#loader.loadHref(href, base),
-                observeDynamicResources: doc =>
-                    this.#loader.observeDynamicResources(doc, item.href),
+                observeDynamicResources: (doc, options) =>
+                    this.#loader.observeDynamicResources(doc, item.href, options),
                 createDocument: () => this.loadDocument(item),
                 size: this.getSize(item.href),
                 cfi: this.resources.cfis[index],

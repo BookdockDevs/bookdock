@@ -34,10 +34,14 @@ export async function openLocalReaderSession(ref: ClientBookRef, recordsOnly = f
   const book = await repository.getBook(ref)
   const content = book.content
   if (!content) throw new LocalLibraryError('storage-unavailable', 'Stored local content identity is missing')
-  const blob = recordsOnly ? null : await repository.getPublicationFile(ref, content.contentId)
-  const sourceAvailable = recordsOnly ? await repository.hasPublication(ref) : Boolean(blob)
+  const [file, initialState] = await Promise.all([
+    recordsOnly ? repository.hasPublication(ref) : repository.getPublicationFile(ref, content.contentId),
+    repository.getState(ref),
+  ])
+  const blob = typeof file === 'boolean' ? null : file
+  const sourceAvailable = Boolean(file)
   const namespace = `local:${JSON.stringify([ref.scope, ref.bookId, content.contentId])}`
-  let state = await repository.getState(ref)
+  let state = initialState
   let coverage: Array<[number, number]> = state?.coverage?.content.contentId === content.contentId ? ((await repository.getPreferences(ref)).coverageIntervals as Array<[number, number]> | undefined) ?? [] : []
   if (!Array.isArray(coverage) || coverage.some((interval) => !Array.isArray(interval) || interval.length !== 2 || !interval.every((value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1) || interval[0] > interval[1])) throw new LocalLibraryError('storage-unavailable', 'Stored reading coverage is invalid')
   const locator = (cfi: string | null | undefined, href?: string | null): ClientLocator | null => {
@@ -74,16 +78,22 @@ export async function openLocalReaderSession(ref: ClientBookRef, recordsOnly = f
       return localEpubProvider(namespace, await repository.getPublicationFile(ref, content.contentId), { cache: true }).open(foliate, signal)
     } },
     async getBook() {
-      let current = await repository.getBook(ref)
-      if (!recordsOnly && current.content?.contentId === content.contentId && await fillLocalEpubWordCount(repository, current)) {
-        current = await repository.getBook(ref)
-      }
+      const current = await repository.getBook(ref)
       if (!recordsOnly && current.content?.contentId !== content.contentId) throw new LocalLibraryError('conflict', 'Publication revision changed')
       if (!recordsOnly && current.availability !== 'available') throw new Error('Local source file was removed')
-      const currentState = await repository.getState(ref)
-      const settings = await repository.getPreferences(ref)
-      const organization = await repository.getOrganization(ref.scope.kind === 'local' ? ref.scope.vaultId : '')
+      const [currentState, settings, organization] = await Promise.all([
+        repository.getState(ref),
+        repository.getPreferences(ref),
+        repository.getOrganization(ref.scope.kind === 'local' ? ref.scope.vaultId : ''),
+      ])
       return { data: localCatalogDetailView(current, currentState, organization, settings) }
+    },
+    async refreshWordCount() {
+      if (recordsOnly) return false
+      const current = await repository.getBook(ref)
+      if (current.content?.contentId !== content.contentId || current.format !== 'epub') return false
+      return current.epubWordCounts?.some(count => count.contentId === content.contentId)
+        || await fillLocalEpubWordCount(repository, current)
     },
     async getStructure(signal) {
       const structure = await readPublicationStructure(repository, ref, signal)

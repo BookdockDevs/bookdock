@@ -1151,6 +1151,13 @@ export default function Reader() {
   const readerReady = bookReady
     && (readyContentUrl === rendererContentUrl || revisionSwitchingRef.current)
     && !viewRebuilding
+  const needsLocalWordCount = bookQuery.data?.data.format === 'epub' && bookQuery.data.data.meta?.wordCount == null
+  useEffect(() => {
+    if (!readerReady || !local || !needsLocalWordCount) return
+    void local.refreshWordCount().then((updated) => {
+      if (updated) return queryClient.invalidateQueries({ queryKey: ['book', cacheId], exact: true })
+    }).catch(() => {})
+  }, [cacheId, local, needsLocalWordCount, queryClient, readerReady])
   const localOpeningCheck = useQuery({
     queryKey: ['reader-local-opening-check', authUser?.id, id],
     queryFn: ({ signal }) => remote.revalidateLocalOpening(signal),

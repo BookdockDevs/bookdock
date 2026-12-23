@@ -151,6 +151,30 @@ describe('foliate paginator renderer contract', () => {
     expect(renderer.shadowRoot?.textContent).not.toContain('padding-inline-start: max(var(--_margin-top)')
   })
 
+  it('assigns each marginal rail its configured slots even when their text is unavailable', () => {
+    const renderer = document.createElement('foliate-paginator') as InstanceType<typeof Paginator>
+    const header = renderer.shadowRoot?.querySelector('#header') as HTMLElement
+    const footer = renderer.shadowRoot?.querySelector('#footer') as HTMLElement
+
+    renderer.setMarginals({
+      header: ['Title', '', '42%'],
+      footer: ['', 'A long chapter title', ''],
+      configuredHeader: [true, false, true],
+      configuredFooter: [false, true, false],
+    })
+    expect(header.dataset.slots).toBe('left right')
+    expect(footer.dataset.slots).toBe('center')
+    expect(footer.children[1].textContent).toBe('A long chapter title')
+
+    renderer.setMarginals({ footer: ['', '', ''], configuredFooter: [false, true, true] })
+    expect(footer.dataset.slots).toBe('center right')
+
+    renderer.setMarginals({ footer: ['', 'Next chapter', ''] })
+    expect(footer.dataset.slots).toBe('center right')
+    expect(footer.children[1].textContent).toBe('Next chapter')
+    expect(header.dataset.slots).toBe('left right')
+  })
+
   it('matches scrolled marginal pill backgrounds to the page column or outside surface by geometry', () => {
     const renderer = document.createElement('foliate-paginator') as InstanceType<typeof Paginator>
     const top = renderer.shadowRoot?.querySelector('#top') as HTMLElement

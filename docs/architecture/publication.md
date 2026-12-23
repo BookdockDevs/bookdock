@@ -16,6 +16,15 @@ Core reader CSS is synchronous and independent of external font imports. A font
 timeout may reveal fallback glyphs, but never unstyled book content. Connected
 chapter documents must expose the computed reader-style marker before reveal;
 the final document and font stylesheet are rechecked after startup navigation.
+For reflowable EPUB, the shared paginator gives initial deferred and lazy
+images up to 200 ms to become ready before measuring the chapter and restoring
+its anchor. An illustration before the target can change the layout of a
+text-only page later in the chapter. Slow or broken images do not block
+reading beyond that budget.
+
+Web device books open with their stored metadata and reading settings. Missing
+EPUB word counts are calculated after the first page is ready, then published
+through the book detail query for the same publication revision.
 
 ## Reader content delivery
 

@@ -23,6 +23,8 @@ All notable changes to Bookdock are documented here.
 - Saved metadata lookup API keys are now masked in Web settings: the server no longer sends stored keys in plaintext to the Web app, the key field no longer prefills the saved key, tests can run against a saved key while the field is empty, saving requires entering a new key, and a borderless red "Clear key" action sits on the left side of the dialog footer to remove the saved key.
 - Web library cards, list rows, and recently read entries now hide reading progress below 0.5% instead of rounding it to `0%`, matching the iOS client.
 - Shared library catalogs now have their own saved sort preference, separate from the personal library and defaulting to newest added; switching libraries clears the URL sort, unsupported URL sorts fall back to this preference instead of being replaced with newest-first, and the trash keeps its own sort.
+- Web reader headers and footers now size their columns independently based on the configured fields. A center-only chapter title stays centered and can use the full row. Configured fields keep their space while their text is temporarily unavailable.
+- The Web reader now opens device-local EPUBs before calculating a missing book word count. The count updates in the background without reopening the book.
 
 ### Removed
 
@@ -35,6 +37,7 @@ All notable changes to Bookdock are documented here.
 - Offline notes with user-written text that are rejected because the book version or permissions changed now show a summary warning in the Web app instead of being discarded silently.
 - The Web archive import link dialog now refreshes its match preview each time it opens and disables confirmation while loading or after an error; if the preview changes before confirmation, it warns and refreshes instead of linking.
 - Switching between paginated and scroll modes in the Web reader now keeps the visible text and reading position, and chapter backgrounds from older TXT books no longer cover the selected palette or wallpaper in paginated mode.
+- Reduced EPUB layout shifts when opening a chapter or restoring a reading position in the Web reader, including text-only pages that follow an illustration in the same chapter.
 
 ## [0.8.17] - 2026-12-17
 
@@ -1730,6 +1733,8 @@ All notable changes to Bookdock are documented here.
 - 三方元数据源已保存的密钥在 Web 设置中改为脱敏显示：服务端不再向 Web 端返回明文密钥，密钥输入框不再回填已保存的 Key，留空时仍可测试已保存的连接，保存需输入新 Key，并在弹窗底部左侧提供无边框红色「清除密钥」按钮。
 - Web 书库卡片、列表行与最近阅读区域现在会隐藏低于 0.5% 的阅读进度，不再四舍五入显示为 `0%`，与 iOS 端保持一致。
 - 共享书库现在有独立的默认排序偏好，与个人书库分开保存，默认按最新加入排序；切换书库时清空 URL 排序参数，共享书库不支持的 URL 排序会回落到该偏好，回收站仍保留独立排序。
+- Web 阅读器的页眉和页脚各自按已配置的字段分配宽度。只在中间显示章节名时，标题保持居中并可使用整行宽度。已配置的字段暂时无内容时仍保留位置。
+- 打开浏览器本机 EPUB 时，Web 阅读器先显示正文，再在后台补算缺失的全书字数。字数更新无需重新打开书籍。
 
 #### 移除
 
@@ -1742,6 +1747,7 @@ All notable changes to Bookdock are documented here.
 - 离线创建或更新且含用户手写内容的笔记因书籍版本或权限变更被服务端拒绝时，Web 端会按条数汇总弹出警告通知，不再静默丢弃。
 - 修复 Web 归档导入关联目标书时使用过期匹配预览的问题：对话框每次打开都会重新获取匹配预览，加载中或出错时禁用确认；若确认前预览发生变化，会提示并刷新预览，不再继续关联。
 - 修复 Web 阅读器在翻页与滚动模式间切换时丢失当前可见文本与落点的问题；分页模式下旧 TXT 章节自带背景不再盖住所选配色或壁纸。
+- 减少 Web 阅读器打开 EPUB 章节或恢复阅读位置时的排版跳动，也覆盖同章插图之后的纯文字页。
 
 ### [0.8.17] - 2026-12-17
 

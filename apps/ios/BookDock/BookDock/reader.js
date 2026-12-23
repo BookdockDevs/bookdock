@@ -8,7 +8,7 @@ import { TTS_PREFETCH_MAX_SEGMENTS, pickVisibleTtsStartIndex, resolveTtsHighligh
 import { applyReplacementsWithWorker, applyTitleReplacementsWithWorker, countPatternMatches, textContentRangeNearOffset } from './reader-core.js'
 import { transformEpubMarkup, transformEpubStylesheet, sanitizeCleanReadingMarkup, shouldSkipCleanReadingResource } from './reader-core.js'
 import { READER_SEARCH_RESULT_LIMIT, createExcerptBuilder, findMatches, findUniqueQuoteRange, prepareSearchDocument, pushSearchTerm, readerSearchEventSchema, readerSearchRequestSchema } from './reader-core.js'
-import { createPublicationKnowledge, executeLocalAiTool, createTextCache } from './reader-core.js'
+import { cacheLocalArchiveRanges, createPublicationKnowledge, executeLocalAiTool, createTextCache } from './reader-core.js'
 
 const reader = document.querySelector('foliate-view')
 reader.setAttribute('touch-annotation-hit-area', '')
@@ -752,13 +752,14 @@ function archiveSource(archive) {
   })
 }
 
-async function openOversizedArchive(size) {
+async function openOversizedArchive(size, local = false) {
   const chunkSize = 1024 * 1024
   class RangeUnavailable extends Error {}
   class RangeReader extends BlobReader {
     constructor() {
       super(new Blob())
       this.size = size
+      if (local) this.readUint8Array = cacheLocalArchiveRanges(size, this.readUint8Array.bind(this))
     }
 
     async readUint8Array(offset, length) {
@@ -784,7 +785,7 @@ async function openOversizedArchive(size) {
     return source
   } catch (error) {
     await archive.close()
-    if (!(error instanceof RangeUnavailable)) throw error
+    if (local || !(error instanceof RangeUnavailable)) throw error
     const response = await fetch('publication-download')
     if (!response.ok) throw new Error(`Publication download failed (HTTP ${response.status})`)
     archive = new ZipReader(new BlobReader(await response.blob()))
@@ -801,9 +802,9 @@ async function openOversizedArchive(size) {
 
 async function openArchive() {
   const conversion = window.publicationInput.conversion
-  if (!conversion && window.publicationInput.localArchiveSize > 0) {
+  if (!conversion && window.publicationInput.localArchiveSize > 1024 * 1024) {
     try {
-      return { source: await openOversizedArchive(window.publicationInput.localArchiveSize) }
+      return { source: await openOversizedArchive(window.publicationInput.localArchiveSize, true) }
     } catch {}
   }
   const response = await fetch('publication')
@@ -1864,7 +1865,6 @@ async function loadPublication() {
   }
   applyTtsHighlightVars(reader.renderer)
   const layout = await appearance.apply(window.publicationInput.appearance, false)
-  if (layout) await send('appearance-layout', { layout })
   reader.renderer.setPageBufferActive?.(prefetchActive && !document.hidden)
   let sectionLoadGeneration
   let sectionLoadingVisible = false
@@ -1892,8 +1892,8 @@ async function loadPublication() {
   })
   const progress = getProgressRestoreTarget(window.publicationInput.progress)
   const lastLocation = progress.contentCfi || (progress.fraction === undefined ? window.publicationInput.position : '')
-  await reader.init({ lastLocation, showTextStart: true })
   if (!lastLocation && progress.fraction !== undefined) await reader.goToFraction(progress.fraction)
+  if (lastLocation || !reader.lastLocation?.cfi) await reader.init({ lastLocation, showTextStart: true })
   if (!reader.lastLocation?.cfi) throw new Error('No readable page')
   renderEndOfBookMount()
   nextSection = remote?.prefetchSections(book.sections)

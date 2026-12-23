@@ -2,6 +2,7 @@ import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ClientBook } from '@bookdock/shared'
 import { resolveClientPresetBinding } from '@bookdock/shared'
+import * as epubWordCount from './epub-word-count'
 import { localLibraryRepository as repository } from './repository'
 import { openLocalReaderSession } from './reader-session'
 
@@ -69,6 +70,22 @@ describe('local reader adapter behavior', () => {
     expect((await reopened.getBook()).data.readerSettings?.font).toEqual({ fontSize: 29 })
     expect((await reopened.getBook()).data.readerSettings?.layout).toEqual({ lineHeight: 2 })
     expect((await reopened.getBook()).data.readerSettings?.theme?.selections).toBeUndefined()
+  })
+
+  it('returns reader details while the optional EPUB word count is unavailable', async () => {
+    const fill = vi.spyOn(epubWordCount, 'fillLocalEpubWordCount')
+      .mockImplementation(() => repository.saveEpubWordCount(ref, 'content', 150))
+    try {
+      const session = await openLocalReaderSession(ref)
+      expect((await session.getBook()).data.meta?.wordCount).toBeUndefined()
+      expect(fill).not.toHaveBeenCalled()
+
+      expect(await session.refreshWordCount()).toBe(true)
+      expect((await session.getBook()).data.meta?.wordCount).toBe(150)
+      expect(fill).toHaveBeenCalledOnce()
+    } finally {
+      fill.mockRestore()
+    }
   })
 
   it('reads actual catalog metadata and percentages without fabricating a server file path', async () => {

@@ -24,6 +24,13 @@
 - A valid text anchor can fall on collapsed indentation before the generated TXT heading. When its range has no layout box, scroll to the selected section's start and emit relocation so startup can prepare that section.
 - Verification: `paginator-navigation.html` restores to leading indentation and checks relocation, then switches layout in the target chapter's load event and checks that its document receives the navigation anchor.
 
+## Inline images before chapter positioning
+
+- Baseline: Readest foliate-js `74d8022c3700ea76088afd58c3ae6dabfcaf2cc4`.
+- `epub.js` starts the reflowable chapter's initial deferred images without the post-paint delay. `paginator.js` gives these images up to 200 ms to become ready before measuring the section and positioning its anchor. An image earlier in the chapter can move the anchor even when the target page contains only text.
+- The Loader owns image URLs and the paginator owns section geometry, so Web and iOS share the fix. Slow images can still arrive after the deadline and media retains its existing deferred loading.
+- Verification: `paginator-inline-images.html` exercises cold and repeated opens, paginated and scrolled anchors, and the fallback for broken and slow images.
+
 ## Personal annotation ink (2026-10-03)
 
 - Ideas additionally opt into `Overlayer.ink({ style: 'dashed' })` for softly tapered dash segments. Generic `dashedUnderline` remains unchanged. The host maps new amber ideas independently of highlight preferences, preserves existing colors, and repaints ideas on reading-theme changes.
@@ -349,6 +356,7 @@
     - 需求：分页页眉必须在第一页可见且位于正文外；scroll/continuous 标签不应占据整行或挡住正文，也不能因空字段拦截指针。
     - 实现：page 模式保留 header/content/footer 三行，栏高取用户 margin 与已配置字段所需字号高度的最大值；三个字段均为 none 时无额外信息栏最小高度。scroll/continuous 用零高栏轨道，三槽标签浮在正文上，空槽透明且 pointer-transparent；滚动区在物理顶部/底部复用用户 margin 和当前标签 clearance，竖排沿用相同物理 margin。基础主题背景由 `#top` 承担，三栏物理 L/C/R 在所有方向稳定；移除第一页 `visibility` 隐藏逻辑。
     - 浮动标签只在实际文字周围使用不透明阅读主题底色，不使用背景模糊或整体透明度；次要文字色单独混合，避免正文透入标签。
+    - iOS 和 Web 共用按配置分配宽度的信息槽。单槽使用整行并保留对齐，两侧独用时平分宽度，中间和一侧启用时使用等宽的两侧轨道保持居中。已配置字段临时无内容时仍保留宽度。
     - 影响/验证：分页正文不会被栏位覆盖，滚动正文能越过浮动标签且空字段不拦截。`foliate-paginator.test.ts` 覆盖配置字段/字号几何和滚动边距契约；浏览器验证需覆盖三栏、空栏点击穿透、滚动首尾与竖排方向。
 
 36. **`paginator.js` / explicit page column count**

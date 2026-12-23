@@ -21,6 +21,7 @@ export interface LocalReaderSession {
   readonly sourceAvailable: boolean
   readonly provider: ReaderBookProvider
   getBook(): Promise<{ data: ClientLibraryDetailView }>
+  refreshWordCount(): Promise<boolean>
   getStructure(signal: AbortSignal): Promise<ClientPublicationStructure>
   getReadingLedger(): Promise<{ data: ReadingLedgerOverview }>
   getReadingStats(range?: ReadingRange): Promise<{ data: ReadingLedgerStatsRes }>

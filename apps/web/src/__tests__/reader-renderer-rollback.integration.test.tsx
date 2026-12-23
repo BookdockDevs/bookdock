@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Blob as NativeBlob } from 'node:buffer'
 import { webcrypto } from 'node:crypto'
@@ -17,7 +17,7 @@ import { useSettingsSyncStore } from '@/stores/settings-sync.store'
 import { useToastStore } from '@/stores/toast.store'
 
 const { mockState, navigate, timerCalls, timerPing } = vi.hoisted(() => ({
-  mockState: { instances: [] as Array<{ url: string; mountCount: number; destroyed: boolean; position: { cfi: string; fraction: number }; emit: (type: string, value?: unknown) => void }> },
+  mockState: { holdFirstPaint: false, instances: [] as Array<{ url: string; mountCount: number; destroyed: boolean; position: { cfi: string; fraction: number }; emit: (type: string, value?: unknown) => void }> },
   navigate: vi.fn(),
   timerCalls: [] as unknown[][],
   timerPing: vi.fn(),
@@ -56,7 +56,7 @@ vi.mock('@/features/reader/renderers/FoliateReader', () => ({
       this.mountCount += 1
       ready()
       if (this.url.includes('revisionId=rev-2')) return Promise.reject(new Error('candidate renderer failed'))
-      queueMicrotask(() => this.emit('rendered'))
+      if (!mockState.holdFirstPaint) queueMicrotask(() => this.emit('rendered'))
       return Promise.resolve()
     }
     getCurrentPosition() { return this.position }
@@ -88,6 +88,7 @@ let client: QueryClient
 beforeEach(() => {
   vi.clearAllMocks()
   mockState.instances = []
+  mockState.holdFirstPaint = false
   timerCalls.length = 0
   useToastStore.getState().clearToasts()
   localStorage.clear()
@@ -114,6 +115,36 @@ afterEach(async () => {
 })
 
 describe('Reader staged-renderer rollback with the real renderer hook', () => {
+  it('opens a device EPUB before scanning its word count and refreshes the same book after the scan', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    vi.stubGlobal('crypto', webcrypto)
+    vi.stubGlobal('Blob', NativeBlob)
+    useAuthStore.getState().clearAuth()
+    mockState.holdFirstPaint = true
+    const ref = { scope: { kind: 'local' as const, vaultId: 'reader-vault' }, bookId: 'reader-book' }
+    const content = { book: ref, contentId: 'local-revision' }
+    await localLibraryRepository.addBook({ ref, content, title: 'Local fixture', authors: [], format: 'epub', availability: 'available', size: 3, createdAt: 1, updatedAt: 1, version: 0 }, new Blob(['abc']))
+    const session = await openLocalReaderSession(ref)
+    session.getStructure = async () => ({ content, sections: [], navigation: [] })
+    const scan = Promise.withResolvers<void>()
+    const refresh = vi.spyOn(session, 'refreshWordCount').mockImplementation(async () => {
+      await scan.promise
+      return localLibraryRepository.saveEpubWordCount(ref, content.contentId, 120)
+    })
+
+    render(<QueryClientProvider client={client}><LocalReaderContext.Provider value={session}><Reader /></LocalReaderContext.Provider></QueryClientProvider>)
+    await waitFor(() => expect(mockState.instances[0]?.mountCount).toBe(1))
+    expect(refresh).not.toHaveBeenCalled()
+
+    await act(async () => mockState.instances[0]!.emit('rendered'))
+    expect(screen.queryByTestId('reader-loading-surface')).not.toBeInTheDocument()
+    expect(refresh).toHaveBeenCalledOnce()
+
+    await act(async () => scan.resolve())
+    await waitFor(() => expect(client.getQueryData(['book', session.namespace])).toMatchObject({ data: { meta: { wordCount: 120 } } }))
+    expect(mockState.instances).toHaveLength(1)
+  })
+
   it('dispatches actual local relocation activity to the source-owned automatic timer', async () => {
     vi.stubGlobal('indexedDB', new IDBFactory())
     vi.stubGlobal('crypto', webcrypto)
