@@ -250,7 +250,8 @@ extension AppModel {
         try? self.refreshReadingSummary()
     }
 
-    func openBook(_ item: LibraryBookItem) {
+    func openBook(_ item: LibraryBookItem, transitionSourceID: String? = nil) {
+        readerTransitionSourceID = transitionSourceID
         openBook(item, archiveMark: nil)
     }
 

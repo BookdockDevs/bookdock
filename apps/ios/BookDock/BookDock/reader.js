@@ -1837,21 +1837,14 @@ async function loadPublication() {
   if (layout) await send('appearance-layout', { layout })
   reader.renderer.setPageBufferActive?.(prefetchActive && !document.hidden)
   let sectionLoadGeneration
-  let sectionLoadTimer
   let sectionLoadingVisible = false
   let failedNavigation
   let publicationReady = false
-  window.addEventListener('pagehide', () => clearTimeout(sectionLoadTimer), { once: true })
   reader.renderer.addEventListener('cover-load', ({ detail: { index, generation, state, cover } }) => {
     if (state === 'loading') {
       sectionLoadGeneration = generation
-      clearTimeout(sectionLoadTimer)
-      const showLoading = () => {
-        sectionLoadingVisible = true
-        void send('section-loading', { loading: true, cover }).catch(() => {})
-      }
-      if (!publicationReady || sectionLoadingVisible) showLoading()
-      else sectionLoadTimer = setTimeout(showLoading, 350)
+      sectionLoadingVisible = true
+      void send('section-loading', { loading: true, cover }).catch(() => {})
       return
     }
     if (generation !== sectionLoadGeneration) return
@@ -1861,7 +1854,6 @@ async function loadPublication() {
     }
     if (state === 'finished') {
       sectionLoadGeneration = undefined
-      clearTimeout(sectionLoadTimer)
       if (sectionLoadingVisible) {
         sectionLoadingVisible = false
         void send('section-loading', { loading: false }).catch(() => {})
@@ -1882,19 +1874,25 @@ async function loadPublication() {
     failedNavigation = undefined
     if (speechActive && kind !== 'passive') stopSpeech()
     navigationKind = kind
+    if (kind !== 'passive') {
+      publishAutoEvent('userJump')
+      void send('navigation-state', { active: true, kind }).catch(() => {})
+    }
     publishBookmarkState()
-    if (kind !== 'passive') publishAutoEvent('userJump')
     publishAutoEvent('navigatePending', { pending: true })
     try {
       return await operation()
     } catch (error) {
       if (error?.name !== 'AbortError' && kind !== 'passive') {
         failedNavigation = { kind, operation }
-        await send('navigation-failed').catch(() => {})
+        void send('navigation-failed').catch(() => {})
       }
       if (kind === 'passive') throw error
     } finally {
       navigationKind = undefined
+      if (kind !== 'passive') {
+        void send('navigation-state', { active: false, kind }).catch(() => {})
+      }
       publishBookmarkState()
       publishAutoEvent('navigatePending', { pending: false })
     }
@@ -2260,38 +2258,22 @@ async function loadPublication() {
       }
     },
     jumpToCitation: async ({ cfi, href, chapterIndex, quote } = {}) => {
-      try {
-        if (cfi && cfi !== 'none') {
-          await reader.goTo(cfi)
-          if (quote && quote.trim()) {
-            const view = (reader.renderer?.getContents?.() ?? []).find(v => v?.doc)
-            if (view?.doc) highlightCitationQuote(view.doc, quote)
-          }
-          return true
-        }
-        if (href) {
-          const matched = book.sections.find(section => section.id === href || href.startsWith(section.id + '#'))
-          if (matched) {
-            await reader.goTo(href)
-            if (quote && quote.trim()) {
-              const view = (reader.renderer?.getContents?.() ?? []).find(v => v?.doc)
-              if (view?.doc) highlightCitationQuote(view.doc, quote)
-            }
-            return true
-          }
-        }
-        if (Number.isInteger(chapterIndex) && book.sections[chapterIndex]?.id) {
-          await reader.goTo(book.sections[chapterIndex].id)
-          if (quote && quote.trim()) {
-            const view = (reader.renderer?.getContents?.() ?? []).find(v => v?.doc)
-            if (view?.doc) highlightCitationQuote(view.doc, quote)
-          }
-          return true
-        }
-        return false
-      } catch {
-        return false
+      let target = cfi && cfi !== 'none' ? cfi : undefined
+      if (!target && href && book.sections.some(section => section.id === href || href.startsWith(section.id + '#'))) {
+        target = href
       }
+      if (!target && Number.isInteger(chapterIndex)) {
+        target = book.sections[chapterIndex]?.id
+      }
+      if (!target) return false
+      return await navigate('jump', async () => {
+        await reader.goTo(target)
+        if (quote && quote.trim()) {
+          const view = (reader.renderer?.getContents?.() ?? []).find(v => v?.doc)
+          if (view?.doc) highlightCitationQuote(view.doc, quote)
+        }
+        return true
+      }) ?? false
       function highlightCitationQuote(doc, text) {
         const needle = text.trim().slice(0, 120)
         if (!needle || !doc.body) return

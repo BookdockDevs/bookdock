@@ -8,6 +8,7 @@ struct LibraryView: View {
     @Environment(\.undoManager) private var undoManager
 
     @State private var showDirectory = false
+    @State private var lastGridMode: LibraryViewMode = .grid2
     @State private var importing = false
     @State private var uploadToServer = false
     @State private var searchDebounceTask: Task<Void, Never>?
@@ -575,7 +576,7 @@ struct LibraryView: View {
                                         if model.viewingRecentlyDeleted {
                                             selectedTrashBook = book
                                         } else {
-                                            model.openBook(book)
+                                            model.openBook(book, transitionSourceID: "grid-\(book.id)")
                                         }
                                     }
                                 }
@@ -601,10 +602,12 @@ struct LibraryView: View {
         GeometryReader { geo in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    LazyVStack(spacing: 0) {
+                    let isEditorialList = model.appPreferences.libraryListDensity.showsAmbientBackground && !model.viewingRecentlyDeleted
+                    let dividerLeading = 16 + model.appPreferences.libraryListDensity.coverWidth + 14
+                    LazyVStack(spacing: isEditorialList ? 12 : 0) {
                         if hasVisibleFilterChips {
                             activeFilterChips
-                                .padding(.bottom, 8)
+                                .padding(.bottom, isEditorialList ? 0 : 8)
                         }
 
                         ForEach(model.visibleBooks) { book in
@@ -631,15 +634,19 @@ struct LibraryView: View {
                                         if model.viewingRecentlyDeleted {
                                             selectedTrashBook = book
                                         } else {
-                                            model.openBook(book)
+                                            model.openBook(book, transitionSourceID: "list-\(book.id)")
                                         }
                                     }
                                 }
                             )
-                            .padding(.horizontal, 16)
+                            .padding(.horizontal, isEditorialList ? 16 : 4)
 
-                            Divider()
-                                .padding(.leading, 84)
+                            if !isEditorialList {
+                                Rectangle()
+                                    .fill(Color.primary.opacity(0.07))
+                                    .frame(height: 0.5)
+                                    .padding(.leading, dividerLeading)
+                            }
                         }
                     }
 
@@ -899,10 +906,52 @@ struct LibraryView: View {
                 Divider()
             }
 
-            Picker(bookDockText("视图"), selection: $model.viewMode) {
-                Label(bookDockText("两列网格"), systemImage: "square.grid.2x2").tag(LibraryViewMode.grid2)
-                Label(bookDockText("三列网格"), systemImage: "square.grid.3x3").tag(LibraryViewMode.grid3)
-                Label(bookDockText("列表"), systemImage: "list.bullet").tag(LibraryViewMode.list)
+            Picker(bookDockText("显示模式"), selection: Binding(
+                get: { model.viewMode.isGrid ? 0 : 1 },
+                set: { value in
+                    if value == 0 {
+                        model.viewMode = lastGridMode
+                    } else {
+                        if model.viewMode.isGrid {
+                            lastGridMode = model.viewMode
+                        }
+                        model.viewMode = .list
+                    }
+                }
+            )) {
+                Label(bookDockText("网格"), systemImage: "square.grid.2x2").tag(0)
+                Label(bookDockText("列表"), systemImage: "list.bullet").tag(1)
+            }
+
+            Menu {
+                if model.viewMode.isGrid {
+                    Picker(bookDockText("网格列数"), selection: Binding(
+                        get: { model.viewMode == .grid3 ? LibraryViewMode.grid3 : LibraryViewMode.grid2 },
+                        set: { mode in
+                            lastGridMode = mode
+                            model.viewMode = mode
+                        }
+                    )) {
+                        Text(bookDockText("两列")).tag(LibraryViewMode.grid2)
+                        Text(bookDockText("三列")).tag(LibraryViewMode.grid3)
+                    }
+                } else {
+                    Picker(bookDockText("列表样式"), selection: $model.appPreferences.libraryListDensity) {
+                        ForEach(LibraryListDensity.allCases) { density in
+                            Text(density.label).tag(density)
+                        }
+                    }
+                }
+
+                Divider()
+
+                Picker(bookDockText("封面显示"), selection: $model.appPreferences.coverDisplayMode) {
+                    ForEach(CoverDisplayMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+            } label: {
+                Label(bookDockText("显示选项"), systemImage: "slider.horizontal.3")
             }
 
             if !model.viewingRecentlyDeleted {

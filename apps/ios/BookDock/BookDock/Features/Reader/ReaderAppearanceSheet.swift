@@ -97,7 +97,7 @@ enum ReaderPageTurnStyle: String, CaseIterable, Identifiable {
 }
 
 private enum ReaderAppearanceRoute: Hashable {
-    case font, layout, display, theme, presets, replacements
+    case font, layout, display, theme, presets, replacements, toolbar, moreSettings
 }
 
 enum ReaderCssMode: String, Equatable {
@@ -469,6 +469,9 @@ struct ReaderAppearanceSheet: View {
     var onResetBuiltin: (String, String, ReaderThemeResourceScope) async throws -> Void = { _, _, _ in }
     var onDeleteThemeCards: (Set<ReaderResourceKey>) async throws -> Void = { _ in }
     var replacements: ReaderBookReplacementsContext? = nil
+    var onChromePreferencesChanged: (ReaderChromePreferences) -> Void = { _ in }
+    var automaticTimingEnabled = true
+    var onAutomaticTimingChanged: (Bool) -> Void = { _ in }
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -567,6 +570,8 @@ struct ReaderAppearanceSheet: View {
                     if let replacements {
                         replacementsEntryCard(effectiveCount: replacements.effectiveCount)
                     }
+                    toolbarEntryCard
+                    moreSettingsEntryCard
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -749,6 +754,15 @@ struct ReaderAppearanceSheet: View {
                             onAppearLoadCounts: replacements.onAppearLoadCounts
                         )
                     }
+                case .toolbar:
+                    ReaderToolbarSettingsView(
+                        onChromePreferencesChanged: onChromePreferencesChanged
+                    )
+                case .moreSettings:
+                    ReaderMoreSettingsView(
+                        automaticTimingEnabled: automaticTimingEnabled,
+                        onAutomaticTimingChanged: onAutomaticTimingChanged
+                    )
                 }
             }
         }
@@ -1325,6 +1339,50 @@ struct ReaderAppearanceSheet: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 46)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var toolbarEntryCard: some View {
+        NavigationLink(value: ReaderAppearanceRoute.toolbar) {
+            HStack(spacing: 10) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                Text(bookDockText("工具栏与操作"))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 46)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var moreSettingsEntryCard: some View {
+        NavigationLink(value: ReaderAppearanceRoute.moreSettings) {
+            HStack(spacing: 10) {
+                Image(systemName: "gearshape")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                Text(bookDockText("更多设置"))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.tertiary)

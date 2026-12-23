@@ -69,6 +69,7 @@ struct ReaderTopBar: View {
     var autoReadingStatus: ReaderControls.AutoReadingState.Status = .idle
     var canAutoRead = true
     var speechState: ReaderSpeech.State = .idle
+    var actionOrder: [ReaderTopRightAction] = ReaderTopRightAction.defaultOrder
     let onClose: () -> Void
     let onBookmark: () -> Void
     let onToggleTimer: () -> Void
@@ -90,7 +91,34 @@ struct ReaderTopBar: View {
         }
     }
 
+    private var bookmarkTitle: String {
+        bookDockText(bookmarkActive ? "移除书签" : "添加书签")
+    }
+
+    private var bookmarkIcon: String {
+        bookmarkActive ? "bookmark.fill" : "bookmark"
+    }
+
+    private var timerTitle: String {
+        // Intentional iOS adaptation: explicit start/stop label paired with
+        // a confirmation dialog, instead of Web's click-to-save / long-press-to-discard hint.
+        timerRunning ? bookDockText("结束计时") : bookDockText("开始计时")
+    }
+
+    private var resolvedActionOrder: [ReaderTopRightAction] {
+        var seen = Set<ReaderTopRightAction>()
+        let normalized = (actionOrder + ReaderTopRightAction.defaultOrder).filter { seen.insert($0).inserted }
+        return normalized.filter { action in
+            if action == .speech { return onSpeech != nil }
+            return true
+        }
+    }
+
     var body: some View {
+        let ordered = resolvedActionOrder
+        let primaryAction = ordered.first
+        let overflowActions = Array(ordered.dropFirst())
+
         HStack {
             Button(action: onClose) {
                 Image(systemName: "xmark")
@@ -105,45 +133,23 @@ struct ReaderTopBar: View {
             Spacer()
 
             HStack(spacing: 2) {
-                Button(action: onBookmark) {
-                    Image(systemName: bookmarkActive ? "bookmark.fill" : "bookmark")
-                        .font(.body.weight(.medium))
-                        .frame(width: 42, height: 44)
-                        .contentShape(Rectangle())
+                if let primaryAction {
+                    topRightPrimaryButton(for: primaryAction)
                 }
-                .disabled(!canBookmark || busy)
-                .accessibilityLabel(bookDockText(bookmarkActive ? "移除书签" : "添加书签"))
-                .accessibilityAddTraits(bookmarkActive ? .isSelected : [])
 
-                Menu {
-                    if let onSpeech {
-                        Button(action: onSpeech) {
-                            Label(speechAction.title, systemImage: speechAction.icon)
+                if !overflowActions.isEmpty {
+                    Menu {
+                        ForEach(overflowActions) { action in
+                            topRightMenuItem(for: action)
                         }
-                    }
-
-                    Button(action: onAutoReading) {
-                        Label(autoReadingAction.title, systemImage: autoReadingAction.icon)
-                    }
-                    .disabled(busy || !canAutoRead)
-
-                    Button {
-                        onToggleTimer()
                     } label: {
-                        // Intentional iOS adaptation: explicit start/stop menu label paired with
-                        // a confirmation dialog, instead of Web's click-to-save / long-press-to-discard hint.
-                        Label(
-                            timerRunning ? bookDockText("结束计时") : bookDockText("开始计时"),
-                            systemImage: "timer"
-                        )
+                        Image(systemName: "ellipsis")
+                            .font(.body.weight(.medium))
+                            .frame(width: 42, height: 44)
+                            .contentShape(Rectangle())
                     }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.body.weight(.medium))
-                        .frame(width: 42, height: 44)
-                        .contentShape(Rectangle())
+                    .accessibilityLabel(bookDockText("更多操作"))
                 }
-                .accessibilityLabel(bookDockText("更多操作"))
             }
             .padding(.horizontal, 4)
             .readerGlass(in: Capsule())
@@ -151,6 +157,77 @@ struct ReaderTopBar: View {
         .foregroundStyle(.primary)
         .padding(.horizontal, 16)
         .padding(.top, 6)
+    }
+
+    @ViewBuilder
+    private func topRightPrimaryButton(for action: ReaderTopRightAction) -> some View {
+        switch action {
+        case .bookmark:
+            Button(action: onBookmark) {
+                Image(systemName: bookmarkIcon)
+                    .font(.body.weight(.medium))
+                    .frame(width: 42, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .disabled(!canBookmark || busy)
+            .accessibilityLabel(bookmarkTitle)
+            .accessibilityAddTraits(bookmarkActive ? .isSelected : [])
+        case .speech:
+            Button {
+                onSpeech?()
+            } label: {
+                Image(systemName: speechAction.icon)
+                    .font(.body.weight(.medium))
+                    .frame(width: 42, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(speechAction.title)
+        case .autoReading:
+            Button(action: onAutoReading) {
+                Image(systemName: autoReadingAction.icon)
+                    .font(.body.weight(.medium))
+                    .frame(width: 42, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .disabled(busy || !canAutoRead)
+            .accessibilityLabel(autoReadingAction.title)
+        case .timer:
+            Button(action: onToggleTimer) {
+                Image(systemName: "timer")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(timerRunning ? Color.accentColor : Color.primary)
+                    .frame(width: 42, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .disabled(busy)
+            .accessibilityLabel(timerTitle)
+        }
+    }
+
+    @ViewBuilder
+    private func topRightMenuItem(for action: ReaderTopRightAction) -> some View {
+        switch action {
+        case .bookmark:
+            Button(action: onBookmark) {
+                Label(bookmarkTitle, systemImage: bookmarkIcon)
+            }
+            .disabled(!canBookmark || busy)
+        case .speech:
+            if let onSpeech {
+                Button(action: onSpeech) {
+                    Label(speechAction.title, systemImage: speechAction.icon)
+                }
+            }
+        case .autoReading:
+            Button(action: onAutoReading) {
+                Label(autoReadingAction.title, systemImage: autoReadingAction.icon)
+            }
+            .disabled(busy || !canAutoRead)
+        case .timer:
+            Button(action: onToggleTimer) {
+                Label(timerTitle, systemImage: "timer")
+            }
+        }
     }
 }
 
@@ -234,6 +311,7 @@ struct ReaderHistoryPill: View {
 
 struct ReaderBottomBar: View {
     let canOpenContents: Bool
+    var hiddenTabs: Set<ReaderOptionalBottomTab> = []
     let onContents: () -> Void
     let onNotes: () -> Void
     let onData: () -> Void
@@ -249,21 +327,25 @@ struct ReaderBottomBar: View {
                 action: onContents
             )
 
-            tabButton(
-                systemImage: "highlighter",
-                label: bookDockText("笔记"),
-                disabled: false,
-                action: onNotes
-            )
+            if !hiddenTabs.contains(.notes) {
+                tabButton(
+                    systemImage: "highlighter",
+                    label: bookDockText("笔记"),
+                    disabled: false,
+                    action: onNotes
+                )
+            }
 
-            tabButton(
-                systemImage: "chart.bar",
-                label: bookDockText("数据"),
-                disabled: false,
-                action: onData
-            )
+            if !hiddenTabs.contains(.data) {
+                tabButton(
+                    systemImage: "chart.bar",
+                    label: bookDockText("数据"),
+                    disabled: false,
+                    action: onData
+                )
+            }
 
-            if let onAI {
+            if let onAI, !hiddenTabs.contains(.ai) {
                 tabButton(
                     systemImage: "sparkles",
                     label: bookDockText("AI"),

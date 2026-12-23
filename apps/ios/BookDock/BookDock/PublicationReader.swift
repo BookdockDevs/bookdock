@@ -100,6 +100,7 @@ final class ReaderControls: ObservableObject {
     @Published var ready = false
     @Published var coverLoading = false
     @Published var sectionLoading = false
+    @Published var jumping = false
     @Published var chapters: [Chapter] = []
     @Published var position: ReaderAnchor?
     struct BookmarkState: Equatable {
@@ -211,6 +212,7 @@ final class ReaderControls: ObservableObject {
         horizontalPaddingLimit = 0
         coverLoading = false
         sectionLoading = false
+        jumping = false
         bookmarkState = nil
         atBookEnd = false
         inLastSection = false
@@ -987,6 +989,7 @@ struct PublicationReader: UIViewRepresentable {
                 reader.controls.ready = false
                 reader.controls.coverLoading = false
                 reader.controls.sectionLoading = false
+                reader.controls.jumping = false
                 let detail = message?.trimmingCharacters(in: .whitespacesAndNewlines)
                 reader.onFailure(detail?.isEmpty == false ? detail! : PublicationError.invalid.localizedDescription)
             }
@@ -1392,6 +1395,12 @@ struct PublicationReader: UIViewRepresentable {
                         reader.controls.coverLoading = loading && body["cover"] as? Bool == true
                         reader.controls.sectionLoading = loading
                     }
+                case "navigation-state":
+                    if importDirectory == nil {
+                        let active = body["active"] as? Bool == true
+                        let kind = body["kind"] as? String
+                        reader.controls.jumping = active && kind == "jump"
+                    }
                 case "position":
                     guard ready, reader.controls.ready, let position = body["position"] as? String, position.count <= 16_384,
                           position.hasPrefix("epubcfi(") else { throw PublicationError.invalid }
@@ -1566,6 +1575,7 @@ struct PublicationReader: UIViewRepresentable {
                     }
                 case "failed": fail(body["reason"] as? String)
                 case "navigation-failed":
+                    reader.controls.jumping = false
                     if ready && reader.controls.ready { reader.onNavigationFailure?() }
                 default: throw PublicationError.invalid
                 }

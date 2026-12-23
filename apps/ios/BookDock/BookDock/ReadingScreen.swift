@@ -89,6 +89,7 @@ struct ReadingScreen: View {
     var systemColorScheme: ColorScheme? = nil
     var automaticTimingEnabled = true
     var initiallyShowingLoadingIndicator = false
+    var onAutomaticTimingChanged: (Bool) -> Void = { _ in }
     let onClose: () -> Void
 
     @Environment(\.colorScheme) var colorScheme
@@ -101,6 +102,7 @@ struct ReadingScreen: View {
     @State var failure: String?
     @State var toastState = ReaderToastState()
     @State var navigationFailed = false
+    @State var showNavigationRetry = false
     @State var panel: Panel?
     @State var chromeVisible = false
     @State var records = ReaderDeviceRecords()
@@ -170,6 +172,7 @@ struct ReadingScreen: View {
     @State var finishAfterSavingTime = false
     @State var autoReadingPrefs = ReaderPreferencesStore.loadAutoReadingPreferences()
     @State var speechPrefs = ReaderPreferencesStore.loadSpeechPreferences()
+    @State var chromePrefs = ReaderPreferencesStore.loadChromePreferences()
 
     let timerLog = BookDockLog.timer
     let readerLog = BookDockLog.reader
@@ -441,7 +444,10 @@ struct ReadingScreen: View {
                         replacementVersion += 1
                     },
                     onTapZone: handleTapZone,
-                    onNavigationFailure: { navigationFailed = true },
+                    onNavigationFailure: {
+                        navigationFailed = true
+                        showNavigationRetry = true
+                    },
                     onInlineMediaFailure: { showToast(bookDockText("无法播放此音频或视频。"), style: .warning) },
                     onPlayMedia: { item in
                         pauseAutomatic()
@@ -477,10 +483,20 @@ struct ReadingScreen: View {
             }
 
             // WebKit can paint its default canvas before Foliate applies the theme.
-            if initialized && !controls.ready {
+            if initialized {
                 background
                     .ignoresSafeArea()
-                    .transition(.identity)
+                    .opacity(controls.ready ? 0 : 1)
+                    .animation(.easeOut(duration: 0.2), value: controls.ready)
+                    .allowsHitTesting(false)
+            }
+
+            if controls.ready && failure == nil {
+                (controls.layout?.background ?? Color(.systemBackground))
+                    .ignoresSafeArea()
+                    .opacity(controls.jumping ? 0.32 : 0)
+                    .animation(.easeOut(duration: 0.15), value: controls.jumping)
+                    .allowsHitTesting(false)
             }
 
             if let failure {
@@ -499,7 +515,7 @@ struct ReadingScreen: View {
                 .padding()
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .padding()
-            } else if showLoadingIndicator && (!controls.ready || controls.sectionLoading) {
+            } else if showLoadingIndicator && (!controls.ready || controls.sectionLoading || controls.jumping) {
                 if !controls.ready {
                     ReaderOpeningOverlay(
                         title: publication.title,
@@ -508,12 +524,32 @@ struct ReadingScreen: View {
                     )
                     .transition(.opacity)
                 } else {
-                    ProgressView(controls.coverLoading ? bookDockText("正在加载封面…") : bookDockText("正在加载章节…"))
-                        .padding(20)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    ProgressView()
+                        .controlSize(.regular)
+                        .frame(width: 48, height: 48)
+                        .readerGlass(in: Circle())
+                        .accessibilityLabel(bookDockText(controls.coverLoading ? "正在加载封面…" : "正在加载章节…"))
                         .transition(.opacity)
                         .allowsHitTesting(false)
                 }
+            } else if showNavigationRetry && !navigationFailed && failure == nil {
+                VStack {
+                    Spacer()
+                    Button {
+                        showNavigationRetry = false
+                        controls.command("retryNavigation", "")
+                    } label: {
+                        Label(bookDockText("重试"), systemImage: "arrow.clockwise")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 14)
+                            .frame(height: 36)
+                            .readerGlass(in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.bottom, chromeVisible ? 88 : 28)
+                }
+                .transition(.opacity)
             }
 
             if let selection = controls.selection, dictionaryDraft == nil, translationDraft == nil {
@@ -822,7 +858,7 @@ struct ReadingScreen: View {
             releaseTimerClaim()
             ReadingTimerFocus.release(timerFocusID)
         }
-        .task {
+        .task(id: automaticTimingEnabled || isRemote) {
             guard automaticTimingEnabled || isRemote else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(5)) } catch { break }
@@ -913,8 +949,9 @@ struct ReadingScreen: View {
             if previous.dropFirst() != latest.dropFirst() { current.customThemes = cached.customThemes }
             theme = current
         }
-        .task(id: "\(controls.ready)-\(controls.sectionLoading)") {
-            if controls.ready && !controls.sectionLoading {
+        .task(id: "\(controls.ready)-\(controls.sectionLoading)-\(controls.jumping)") {
+            let loading = !controls.ready || controls.sectionLoading || controls.jumping
+            if !loading {
                 withAnimation(.easeOut(duration: 0.15)) {
                     showLoadingIndicator = false
                 }
@@ -925,12 +962,24 @@ struct ReadingScreen: View {
                 return
             }
             showLoadingIndicator = false
-            let delay: UInt64 = controls.ready ? 400_000_000 : 650_000_000
+            let delay: UInt64
+            if !controls.ready {
+                delay = 650_000_000
+            } else if controls.jumping {
+                delay = 120_000_000
+            } else {
+                delay = 250_000_000
+            }
             try? await Task.sleep(nanoseconds: delay)
-            if !Task.isCancelled && (!controls.ready || controls.sectionLoading) {
+            if !Task.isCancelled && (!controls.ready || controls.sectionLoading || controls.jumping) {
                 withAnimation(.easeIn(duration: 0.15)) {
                     showLoadingIndicator = true
                 }
+            }
+        }
+        .onChange(of: controls.position?.cfi) { _, newValue in
+            if newValue != nil && showNavigationRetry {
+                showNavigationRetry = false
             }
         }
     }
@@ -1260,7 +1309,10 @@ struct ReadingScreen: View {
             }
         }
         .alert(bookDockText("无法读取此章节，请重试。"), isPresented: $navigationFailed) {
-            Button(bookDockText("重试")) { controls.command("retryNavigation", "") }
+            Button(bookDockText("重试")) {
+                showNavigationRetry = false
+                controls.command("retryNavigation", "")
+            }
             Button(bookDockText("取消"), role: .cancel) {}
         }
     }
@@ -1277,6 +1329,7 @@ struct ReadingScreen: View {
                 autoReadingStatus: controls.autoReadingState?.status ?? .idle,
                 canAutoRead: controls.ready && !controls.atBookEnd,
                 speechState: speechState,
+                actionOrder: chromePrefs.topRightOrder,
                 onClose: close,
                 onBookmark: toggleBookmark,
                 onToggleTimer: {
@@ -1328,18 +1381,20 @@ struct ReadingScreen: View {
                         onStop: { controls.speech.stop() }
                     )
                 }
-                ReaderTimerPill(
-                    timerRunning: timerStart != nil,
-                    timerStart: timerStart,
-                    busy: busy,
-                    onToggleTimer: {
-                        if timerStart != nil {
-                            stopTimer()
-                        } else {
-                            startTimer()
+                if chromePrefs.showTimerPill || timerStart != nil {
+                    ReaderTimerPill(
+                        timerRunning: timerStart != nil,
+                        timerStart: timerStart,
+                        busy: busy,
+                        onToggleTimer: {
+                            if timerStart != nil {
+                                stopTimer()
+                            } else {
+                                startTimer()
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
             .padding(.horizontal, 16)
 
@@ -1348,6 +1403,7 @@ struct ReadingScreen: View {
             } else {
                 ReaderBottomBar(
                     canOpenContents: controls.ready,
+                    hiddenTabs: chromePrefs.hiddenBottomTabs,
                     onContents: { openContents(.contents) },
                     onNotes: { panel = .notes },
                     onData: { panel = .data },
@@ -1616,7 +1672,12 @@ struct ReadingScreen: View {
                     onAppearLoadCounts: {
                         await loadReplacementMatchCounts()
                     }
-                )
+                ),
+                onChromePreferencesChanged: { next in
+                    chromePrefs = next
+                },
+                automaticTimingEnabled: automaticTimingEnabled,
+                onAutomaticTimingChanged: onAutomaticTimingChanged
             )
             .environment(\.startReaderTrial, startTrial)
             .environment(\.canPublishReaderResources, server?.accountInfo?.role == "owner")

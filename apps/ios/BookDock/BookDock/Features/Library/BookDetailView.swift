@@ -12,6 +12,7 @@ struct BookDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.undoManager) private var undoManager
+    @Environment(\.readerTransitionNamespace) private var readerTransitionNamespace
 
     @State private var serverDetail: ServerBookDetail?
     @State private var sharedWork: BookDockServer.CatalogPage.Work?
@@ -848,12 +849,12 @@ struct BookDetailView: View {
             BookCoverView(
                 book: book,
                 server: model.server,
-                displayMode: .fullBottom,
-                cornerRadius: 12
+                displayMode: .fullBottom
             )
                 .frame(width: 144)
                 .shadow(color: .black.opacity(colorScheme == .dark ? 0.45 : 0.14), radius: 18, y: 10)
                 .shadow(color: .black.opacity(0.05), radius: 3, y: 2)
+                .readerTransitionSource(id: "detail-\(book.id)", in: readerTransitionNamespace)
                 .padding(.top, 12)
 
                 VStack(spacing: 4) {
@@ -924,7 +925,7 @@ struct BookDetailView: View {
     private var heroActionRow: some View {
         HStack(spacing: 10) {
             Button {
-                model.openBook(book)
+                model.openBook(book, transitionSourceID: "detail-\(book.id)")
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "book.fill")

@@ -215,6 +215,7 @@ struct BookCoverView: View {
     let server: BookDockServer?
     var compact = false
     var dense = false
+    var showsCompactPlaceholder = false
     var displayMode: CoverDisplayMode = .fullBottom
     var paletteOverride: String? = nil
     var archiveCover = false
@@ -253,8 +254,29 @@ struct BookCoverView: View {
         return CoverImageCache.shared.image(for: coverCacheKey, maxPixelSize: targetPixelSize)
     }
 
+    private func bookShape(cornerOverride: CGFloat? = nil) -> UnevenRoundedRectangle {
+        if let cornerOverride {
+            return UnevenRoundedRectangle(
+                topLeadingRadius: cornerOverride,
+                bottomLeadingRadius: cornerOverride,
+                bottomTrailingRadius: cornerOverride,
+                topTrailingRadius: cornerOverride,
+                style: .continuous
+            )
+        }
+        let spineRadius: CGFloat = compact ? 1.0 : 1.5
+        let edgeRadius: CGFloat = compact ? 2.5 : (dense ? 3.5 : 4.0)
+        return UnevenRoundedRectangle(
+            topLeadingRadius: spineRadius,
+            bottomLeadingRadius: spineRadius,
+            bottomTrailingRadius: edgeRadius,
+            topTrailingRadius: edgeRadius,
+            style: .continuous
+        )
+    }
+
     var body: some View {
-        let radius: CGFloat = cornerRadius ?? (compact ? 6 : 10)
+        let shape = bookShape(cornerOverride: cornerRadius)
         let ratio: CGFloat = compact ? (2.0 / 3.0) : displayMode.aspectRatio
         Color.clear
             .aspectRatio(ratio, contentMode: .fit)
@@ -268,20 +290,16 @@ struct BookCoverView: View {
                                 .frame(width: geo.size.width, height: geo.size.height)
                                 .clipped()
                         }
-                        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                        )
+                        .overlay { bookSpineOverlay }
+                        .clipShape(shape)
+                        .overlay(bookEdgeBorder(shape: shape))
                     } else {
                         Image(uiImage: displayedImage)
                             .resizable()
                             .scaledToFit()
-                            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                            )
+                            .overlay { bookSpineOverlay }
+                            .clipShape(shape)
+                            .overlay(bookEdgeBorder(shape: shape))
                     }
                 } else if let url = importedCoverURL, url.scheme?.lowercased() == "https" {
                     AsyncImage(url: url) { phase in
@@ -291,14 +309,14 @@ struct BookCoverView: View {
                             placeholderCover
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                    .overlay { bookSpineOverlay }
+                    .clipShape(shape)
+                    .overlay(bookEdgeBorder(shape: shape))
                 } else {
                     placeholderCover
-                        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                        )
+                        .overlay { bookSpineOverlay }
+                        .clipShape(shape)
+                        .overlay(bookEdgeBorder(shape: shape))
                 }
             }
             .task(id: archiveDeviceID) {
@@ -316,46 +334,63 @@ struct BookCoverView: View {
             }
     }
 
+    private var bookSpineOverlay: some View {
+        LinearGradient(
+            stops: [
+                .init(color: .black.opacity(0.04), location: 0.00),
+                .init(color: .white.opacity(0.06), location: 0.014),
+                .init(color: .black.opacity(0.08), location: 0.032),
+                .init(color: .white.opacity(0.05), location: 0.050),
+                .init(color: .clear, location: 0.085),
+            ],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+        .allowsHitTesting(false)
+    }
+
+    private func bookEdgeBorder(shape: UnevenRoundedRectangle) -> some View {
+        shape
+            .strokeBorder(Color.black.opacity(colorScheme == .dark ? 0.18 : 0.04), lineWidth: 0.5)
+            .allowsHitTesting(false)
+    }
+
     private var placeholderCover: some View {
         let bg = palette.background(for: colorScheme)
         let fg = palette.foreground(for: colorScheme)
         return ZStack(alignment: .leading) {
             bg
-            // Subtle spine groove on the left edge
-            Rectangle()
-                .fill(fg.opacity(0.10))
-                .frame(width: compact ? 3 : 6)
 
-            if !compact {
-                VStack(alignment: .leading, spacing: 6) {
+            if !compact && !showsCompactPlaceholder {
+                VStack(alignment: .leading, spacing: dense ? 4 : 6) {
                     Text(book.format.uppercased())
-                        .font(.system(size: 9, weight: .semibold, design: .rounded))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
+                        .font(.system(size: dense ? 8 : 9, weight: .semibold, design: .rounded))
+                        .padding(.horizontal, dense ? 5 : 6)
+                        .padding(.vertical, dense ? 1.5 : 2)
                         .background(fg.opacity(0.12), in: Capsule())
                         .foregroundStyle(fg.opacity(0.85))
 
                     Spacer(minLength: 4)
 
                     Text(book.title)
-                        .font(.system(dense ? .caption : .subheadline, design: .serif, weight: .semibold))
+                        .font(.system(dense ? .caption2 : .subheadline, design: .serif, weight: .semibold))
                         .foregroundStyle(fg)
                         .lineLimit(3)
                         .multilineTextAlignment(.leading)
 
                     if let author = book.author {
                         Text(author)
-                            .font(.caption2)
+                            .font(.system(size: dense ? 9 : 11))
                             .foregroundStyle(fg.opacity(0.72))
                             .lineLimit(1)
                     }
                 }
-                .padding(.leading, dense ? 10 : 14)
-                .padding(.trailing, dense ? 8 : 10)
-                .padding(.vertical, dense ? 8 : 10)
+                .padding(.leading, dense ? 12 : 16)
+                .padding(.trailing, dense ? 6 : 10)
+                .padding(.vertical, dense ? 8 : 12)
             } else {
                 Text(book.title.prefix(2))
-                    .font(.system(.caption2, design: .serif, weight: .bold))
+                    .font(.system(compact ? .caption2 : .caption, design: .serif, weight: .bold))
                     .foregroundStyle(fg.opacity(0.85))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }

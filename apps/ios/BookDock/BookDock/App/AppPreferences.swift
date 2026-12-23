@@ -28,6 +28,42 @@ enum CoverDisplayMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum LibraryListDensity: String, Codable, CaseIterable, Identifiable {
+    case compact, comfortable, editorial
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .compact: return bookDockText("紧凑")
+        case .comfortable: return bookDockText("舒适")
+        case .editorial: return bookDockText("大图")
+        }
+    }
+
+    var coverWidth: CGFloat {
+        switch self {
+        case .compact: return 54
+        case .comfortable: return 68
+        case .editorial: return 84
+        }
+    }
+
+    var verticalPadding: CGFloat {
+        switch self {
+        case .compact: return 10
+        case .comfortable: return 12
+        case .editorial: return 12
+        }
+    }
+
+    var showsAmbientBackground: Bool { self == .editorial }
+    var showsProgressBar: Bool { self != .compact }
+    var showsTaxonomy: Bool { self != .compact }
+    var showsMetadata: Bool { self != .compact }
+    var showsActionButton: Bool { self != .compact }
+}
+
 struct DirectorySortPreference: Codable, Equatable {
     enum Mode: String, Codable, CaseIterable { case manual, name, bookCount, recentlyAdded, recentlyUpdated }
     enum Direction: String, Codable, CaseIterable { case asc, desc }
@@ -86,7 +122,7 @@ enum ArchiveSummaryCard: String, Codable, CaseIterable, Identifiable {
 }
 
 enum BookSummaryCard: String, Codable, CaseIterable, Identifiable {
-    case duration, days, average, peak, words, streak
+    case duration, days, average, peak, words, streak, remaining, started, pace
 
     var id: String { rawValue }
 
@@ -98,11 +134,14 @@ enum BookSummaryCard: String, Codable, CaseIterable, Identifiable {
         case .peak: return bookDockText("单日最久")
         case .words: return bookDockText("已读字数")
         case .streak: return bookDockText("连续阅读")
+        case .remaining: return bookDockText("预计剩余")
+        case .started: return bookDockText("开始日期")
+        case .pace: return bookDockText("每千字耗时")
         }
     }
 
     static let defaults: Set<Self> = [.duration, .days, .average, .words]
-    static let defaultOrder: [Self] = [.duration, .days, .average, .words, .peak, .streak]
+    static let defaultOrder: [Self] = [.duration, .days, .average, .words, .peak, .streak, .remaining, .started, .pace]
 }
 
 struct AppPreferences: Codable {
@@ -139,6 +178,7 @@ struct AppPreferences: Codable {
     var enabledBookSummaryCards = BookSummaryCard.defaults
     var automaticReadingTimer = true
     var coverDisplayMode: CoverDisplayMode = .fullBottom
+    var libraryListDensity: LibraryListDensity = .compact
 
     init() {}
 
@@ -166,6 +206,7 @@ struct AppPreferences: Codable {
             ?? BookSummaryCard.defaults
         automaticReadingTimer = try container.decodeIfPresent(Bool.self, forKey: .automaticReadingTimer) ?? true
         coverDisplayMode = try container.decodeIfPresent(CoverDisplayMode.self, forKey: .coverDisplayMode) ?? .fullBottom
+        libraryListDensity = try container.decodeIfPresent(LibraryListDensity.self, forKey: .libraryListDensity) ?? .compact
     }
 
     var visibleArchiveModules: [ArchiveModule] {

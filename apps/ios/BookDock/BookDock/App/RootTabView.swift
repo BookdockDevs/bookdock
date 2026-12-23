@@ -1,8 +1,40 @@
 import SwiftUI
 
+struct ReaderTransitionNamespaceKey: EnvironmentKey {
+    static let defaultValue: Namespace.ID? = nil
+}
+
+extension EnvironmentValues {
+    var readerTransitionNamespace: Namespace.ID? {
+        get { self[ReaderTransitionNamespaceKey.self] }
+        set { self[ReaderTransitionNamespaceKey.self] = newValue }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func readerTransitionSource(id: String, in namespace: Namespace.ID?) -> some View {
+        if #available(iOS 18.0, *), let namespace {
+            self.matchedTransitionSource(id: id, in: namespace)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func readerZoomTransition(sourceID: String?, in namespace: Namespace.ID) -> some View {
+        if #available(iOS 18.0, *), let sourceID {
+            self.navigationTransition(.zoom(sourceID: sourceID, in: namespace))
+        } else {
+            self
+        }
+    }
+}
+
 struct RootTabView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var systemColorScheme
+    @Namespace private var readerTransitionNamespace
     @State private var model: AppModel
     @State private var showConnectSheet = false
     @State private var showOpeningIndicator = false
@@ -94,42 +126,50 @@ struct RootTabView: View {
             .sheet(isPresented: $showConnectSheet) {
                 ServerConnectSheet(model: model)
             }
+            .environment(\.readerTransitionNamespace, readerTransitionNamespace)
             .fullScreenCover(isPresented: Binding(
                 get: { model.publication != nil || model.openingBook != nil },
                 set: { if !$0 { model.dismissReader() } }
             ), onDismiss: {
                 model.closeReader()
+                model.readerTransitionSourceID = nil
             }) {
-                if let book = model.publication {
-                    ReadingScreen(publication: book, server: model.server, remoteStore: model.remoteStore,
-                                  shareAuthor: model.shareAuthorIdentity, systemColorScheme: effectiveColorScheme,
-                                  automaticTimingEnabled: model.appPreferences.automaticReadingTimer,
-                                  initiallyShowingLoadingIndicator: showOpeningIndicator) {
-                        model.dismissReader()
-                    }
-                    .id(book.id)
-                } else if let book = model.openingBook, let server = model.server, let account = server.account {
-                    let bookKey = ReadingContent.serverBookKey(instance: account.instance, accountID: account.id, bookVersionID: book.id)
-                    let theme = (server.cachedReaderTheme(account: account) ?? ReaderTheme()).withDeviceAppearance(bookKey: bookKey)
-                    ZStack {
-                        theme.openingBackground(systemDark: effectiveColorScheme == .dark).ignoresSafeArea()
-                        if showOpeningIndicator {
-                            ReaderOpeningOverlay(title: book.title, status: bookDockText("正在打开…")) {
-                                model.dismissReader()
-                            }
-                            .transition(.opacity)
+                Group {
+                    if let book = model.publication {
+                        ReadingScreen(publication: book, server: model.server, remoteStore: model.remoteStore,
+                                      shareAuthor: model.shareAuthorIdentity, systemColorScheme: effectiveColorScheme,
+                                      automaticTimingEnabled: model.appPreferences.automaticReadingTimer,
+                                      initiallyShowingLoadingIndicator: showOpeningIndicator,
+                                      onAutomaticTimingChanged: { enabled in
+                                          model.appPreferences.automaticReadingTimer = enabled
+                                      }) {
+                            model.dismissReader()
                         }
-                    }
-                    .task(id: book.id) {
-                        showOpeningIndicator = false
-                        try? await Task.sleep(nanoseconds: 650_000_000)
-                        if !Task.isCancelled && model.publication == nil && model.openingBook?.id == book.id {
-                            withAnimation(.easeIn(duration: 0.15)) {
-                                showOpeningIndicator = true
+                        .id(book.id)
+                    } else if let book = model.openingBook, let server = model.server, let account = server.account {
+                        let bookKey = ReadingContent.serverBookKey(instance: account.instance, accountID: account.id, bookVersionID: book.id)
+                        let theme = (server.cachedReaderTheme(account: account) ?? ReaderTheme()).withDeviceAppearance(bookKey: bookKey)
+                        ZStack {
+                            theme.openingBackground(systemDark: effectiveColorScheme == .dark).ignoresSafeArea()
+                            if showOpeningIndicator {
+                                ReaderOpeningOverlay(title: book.title, status: bookDockText("正在打开…")) {
+                                    model.dismissReader()
+                                }
+                                .transition(.opacity)
+                            }
+                        }
+                        .task(id: book.id) {
+                            showOpeningIndicator = false
+                            try? await Task.sleep(nanoseconds: 650_000_000)
+                            if !Task.isCancelled && model.publication == nil && model.openingBook?.id == book.id {
+                                withAnimation(.easeIn(duration: 0.15)) {
+                                    showOpeningIndicator = true
+                                }
                             }
                         }
                     }
                 }
+                .readerZoomTransition(sourceID: model.readerTransitionSourceID, in: readerTransitionNamespace)
             }
             .alert(
                 bookDockText("已有对应的 TXT"),

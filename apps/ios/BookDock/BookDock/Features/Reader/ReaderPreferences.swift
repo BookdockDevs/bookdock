@@ -176,6 +176,84 @@ struct ReaderSelectionToolbarPreferences: Codable, Equatable {
     }
 }
 
+enum ReaderTopRightAction: String, Codable, CaseIterable, Identifiable {
+    case bookmark
+    case speech
+    case autoReading
+    case timer
+
+    var id: String { rawValue }
+
+    static let defaultOrder: [Self] = [.bookmark, .speech, .autoReading, .timer]
+
+    var label: String {
+        switch self {
+        case .bookmark: return bookDockText("书签")
+        case .speech: return bookDockText("朗读")
+        case .autoReading: return bookDockText("自动阅读")
+        case .timer: return bookDockText("计时")
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .bookmark: return "bookmark"
+        case .speech: return "speaker.wave.2"
+        case .autoReading: return "play.circle"
+        case .timer: return "timer"
+        }
+    }
+}
+
+enum ReaderOptionalBottomTab: String, Codable, CaseIterable, Identifiable {
+    case notes
+    case data
+    case ai
+
+    var id: String { rawValue }
+
+    static let displayOrder: [Self] = [.notes, .data, .ai]
+
+    var label: String {
+        switch self {
+        case .notes: return bookDockText("笔记")
+        case .data: return bookDockText("数据")
+        case .ai: return bookDockText("AI")
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .notes: return "highlighter"
+        case .data: return "chart.bar"
+        case .ai: return "sparkles"
+        }
+    }
+}
+
+struct ReaderChromePreferences: Codable, Equatable {
+    var topRightOrder: [ReaderTopRightAction] = ReaderTopRightAction.defaultOrder
+    var hiddenBottomTabs: Set<ReaderOptionalBottomTab> = []
+    var showTimerPill: Bool = true
+
+    var isDefault: Bool {
+        let normalized = normalized()
+        return normalized.topRightOrder == ReaderTopRightAction.defaultOrder
+            && normalized.hiddenBottomTabs.isEmpty
+            && normalized.showTimerPill
+    }
+
+    func normalized() -> Self {
+        var seen = Set<ReaderTopRightAction>()
+        let resolvedOrder = (topRightOrder + ReaderTopRightAction.defaultOrder).filter { seen.insert($0).inserted }
+        return Self(
+            topRightOrder: resolvedOrder,
+            hiddenBottomTabs: hiddenBottomTabs,
+            showTimerPill: showTimerPill
+        )
+    }
+}
+
 enum ReaderPreferencesStore {
     private static let globalAppearanceKey = "bookdock.reader.defaultAppearance"
     private static let showHeaderFooterKey = "bookdock.reader.showHeaderFooter"
@@ -186,6 +264,22 @@ enum ReaderPreferencesStore {
     private static let translationTargetLangKey = "bookdock.reader.translationTargetLang"
     private static let speechPreferencesKey = "bookdock.reader.speechPreferences"
     private static let selectionToolbarPreferencesKey = "bookdock.reader.selectionToolbarPreferences"
+    private static let chromePreferencesKey = "bookdock.reader.chromePreferences"
+
+    static func loadChromePreferences() -> ReaderChromePreferences {
+        guard let data = UserDefaults.standard.data(forKey: chromePreferencesKey),
+              let decoded = try? JSONDecoder().decode(ReaderChromePreferences.self, from: data) else {
+            return ReaderChromePreferences()
+        }
+        return decoded.normalized()
+    }
+
+    static func saveChromePreferences(_ prefs: ReaderChromePreferences) {
+        let normalized = prefs.normalized()
+        if let data = try? JSONEncoder().encode(normalized) {
+            UserDefaults.standard.set(data, forKey: chromePreferencesKey)
+        }
+    }
 
     static func loadSelectionToolbarPreferences() -> ReaderSelectionToolbarPreferences {
         guard let data = UserDefaults.standard.data(forKey: selectionToolbarPreferencesKey),

@@ -843,6 +843,9 @@ struct BookArchiveView: View {
             case .peak: return ("flame.fill", ArchiveTheme.indigoAccent)
             case .words: return ("text.alignleft", ArchiveTheme.plumAccent)
             case .streak: return ("bolt.fill", ArchiveTheme.indigoAccent)
+            case .remaining: return ("hourglass", ArchiveTheme.amberAccent)
+            case .started: return ("calendar.badge.clock", ArchiveTheme.chartAccent)
+            case .pace: return ("speedometer", ArchiveTheme.plumAccent)
             }
         }()
 
@@ -887,9 +890,71 @@ struct BookArchiveView: View {
                     }
                 case .streak:
                     ArchiveMetricNumberUnit(number: "\(longestStreak(in: effectiveDetail.daily))", unit: bookDockText("天"))
+                case .remaining:
+                    if let remaining = effectiveDetail.remainingSeconds, remaining > 0 {
+                        ArchiveDurationHeroText(seconds: remaining, numberSize: 22, unitSize: 12)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    } else {
+                        Text("—")
+                            .font(.system(size: 22, weight: .bold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                    }
+                case .started:
+                    if let dateText = startedDateText {
+                        Text(dateText)
+                            .font(.system(size: 18, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    } else {
+                        Text("—")
+                            .font(.system(size: 22, weight: .bold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                    }
+                case .pace:
+                    if let words = effectiveDetail.totalWordsRead, words > 0, totalSeconds > 0 {
+                        let secondsPerThousand = Int((Double(totalSeconds) / Double(words) * 1000).rounded())
+                        if secondsPerThousand > 0 && secondsPerThousand < 60 {
+                            ArchiveMetricNumberUnit(number: "\(secondsPerThousand)", unit: bookDockText("秒"))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        } else if secondsPerThousand >= 60 && secondsPerThousand < 3600 {
+                            ArchiveMetricNumberUnit(
+                                number: String(format: "%.1f", Double(secondsPerThousand) / 60),
+                                unit: bookDockText("分钟")
+                            )
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        } else if secondsPerThousand >= 3600 {
+                            ArchiveDurationHeroText(seconds: secondsPerThousand, numberSize: 22, unitSize: 12)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        } else {
+                            Text("—")
+                                .font(.system(size: 22, weight: .bold, design: .rounded))
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("—")
+                            .font(.system(size: 22, weight: .bold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
+    }
+
+    private var startedDateText: String? {
+        if let earliest = effectiveDetail.earliestDate, !earliest.isEmpty {
+            return earliest
+        }
+        guard let firstMs = entry.firstRecordAt else { return nil }
+        let date = Date(timeIntervalSince1970: Double(firstMs) / 1000)
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return formatter.string(from: date)
     }
 
     private func longestStreak(in daily: [BookDockServer.ReadingDailyItem]) -> Int {

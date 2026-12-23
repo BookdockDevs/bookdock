@@ -169,6 +169,21 @@ enum LibraryBookItem: Identifiable, Hashable {
         }
     }
 
+    var categoryLabel: String? {
+        guard case .server(let book, _) = self else { return nil }
+        let raw = book.categoryName ?? book.categoryPath?.last
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (trimmed?.isEmpty == false) ? trimmed : nil
+    }
+
+    var tagLabels: [String] {
+        let raw: [String] = switch self {
+        case .device(let book, _): book.effectiveMetadata.subjects ?? []
+        case .server(let book, _): book.tags ?? []
+        }
+        return raw.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
     var customPaletteId: String? {
         switch self {
         case .device(let book, _): return book.coverPaletteId
@@ -604,6 +619,7 @@ final class AppModel {
     var readerPrefetchTask: Task<Void, Never>?
     var readerOpenTask: Task<Void, Never>?
     var openingBook: ServerBook?
+    var readerTransitionSourceID: String?
     enum ServerBookListing: Equatable {
         case none
         case mirror

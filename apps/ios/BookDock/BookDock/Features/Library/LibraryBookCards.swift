@@ -12,6 +12,7 @@ struct BookGridCard: View {
     var onDelete: ((LibraryBookItem) -> Void)? = nil
     var onPurgeFromTrash: ((LibraryBookItem) -> Void)? = nil
     var onTap: (() -> Void)? = nil
+    @Environment(\.readerTransitionNamespace) private var readerTransitionNamespace
 
     private var progressText: String? {
         guard let percent = book.progressPercent else { return nil }
@@ -31,7 +32,9 @@ struct BookGridCard: View {
                     displayMode: model.appPreferences.coverDisplayMode
                 )
                     .opacity(hidden ? 0.65 : 1)
-                    .shadow(color: .black.opacity(0.08), radius: 6, y: 3)
+                    .shadow(color: .black.opacity(0.05), radius: 2, y: 1)
+                    .shadow(color: .black.opacity(0.12), radius: 12, y: 6)
+                    .readerTransitionSource(id: "grid-\(book.id)", in: readerTransitionNamespace)
                     .overlay(alignment: .topTrailing) {
                         if isSelecting {
                             Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
@@ -49,6 +52,16 @@ struct BookGridCard: View {
                     }
             }
             .buttonStyle(.plain)
+            .contentShape(
+                .contextMenuPreview,
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 1.5,
+                    bottomLeadingRadius: 1.5,
+                    bottomTrailingRadius: dense ? 3.5 : 4.0,
+                    topTrailingRadius: dense ? 3.5 : 4.0,
+                    style: .continuous
+                )
+            )
             .contextMenu {
                 if !isSelecting {
                     BookContextMenuContent(
@@ -153,112 +166,316 @@ struct BookListRow: View {
     var onDelete: ((LibraryBookItem) -> Void)? = nil
     var onPurgeFromTrash: ((LibraryBookItem) -> Void)? = nil
     var onTap: (() -> Void)? = nil
+    @Environment(\.readerTransitionNamespace) private var readerTransitionNamespace
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var density: LibraryListDensity {
+        model.appPreferences.libraryListDensity
+    }
+
+    private var progressValue: Double? {
+        guard let progress = book.progress, progress.isFinite, progress >= 0.5 else { return nil }
+        return min(100, progress)
+    }
 
     private var progressText: String? {
         guard let percent = book.progressPercent else { return nil }
         return "\(percent)%"
     }
 
+    private var palette: MorandiPalette {
+        MorandiPalette.palette(for: book.paletteSeed, customID: book.customPaletteId)
+    }
+
+    private var isEditorialCard: Bool {
+        density.showsAmbientBackground && !model.viewingRecentlyDeleted
+    }
+
+    private var actionTitle: String {
+        bookDockText("阅读")
+    }
+
+    private var taxonomyItems: (category: String?, tags: [String]) {
+        guard density.showsTaxonomy, !model.viewingRecentlyDeleted else { return (nil, []) }
+        let tags = Array(book.tagLabels.prefix(2))
+        return (book.categoryLabel, tags)
+    }
+
+    private var metadataText: String? {
+        guard density.showsMetadata, !model.viewingRecentlyDeleted, let lastReadAt = book.lastReadAt, lastReadAt > 0 else { return nil }
+        let date = Date(timeIntervalSince1970: Double(lastReadAt) / 1000)
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: date, relativeTo: .now)
+    }
+
+    private var hasActionButton: Bool {
+        !isSelecting && !model.viewingRecentlyDeleted && density.showsActionButton
+    }
+
+    private var expectedCoverHeight: CGFloat {
+        let ratio = density == .compact ? (2.0 / 3.0) : model.appPreferences.coverDisplayMode.aspectRatio
+        return density.coverWidth / ratio
+    }
+
+    private func handleCardTap() {
+        if hasActionButton, let onShowDetail {
+            onShowDetail(book)
+        } else {
+            onTap?()
+        }
+    }
+
     var body: some View {
         let hidden = book.isHidden || (book.serverBook.map(model.isServerBookHidden) ?? false)
-        HStack(spacing: 12) {
-            Button {
-                onTap?()
-            } label: {
-                HStack(spacing: 14) {
-                    if isSelecting {
-                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                            .font(.title3)
-                            .foregroundStyle(isSelected ? Color.primary : Color.secondary.opacity(0.6))
-                    }
+        let rowContent = HStack(alignment: .center, spacing: 12) {
+            HStack(alignment: .center, spacing: 14) {
+                if isSelecting {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(isSelected ? Color.primary : Color.secondary.opacity(0.6))
+                        .accessibilityHidden(true)
+                }
 
-                    BookCoverView(
-                        book: book,
-                        server: model.server,
-                        compact: true,
-                        displayMode: model.appPreferences.coverDisplayMode
-                    )
-                        .frame(width: 54)
-                        .opacity(hidden ? 0.65 : 1)
-                        .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
+                BookCoverView(
+                    book: book,
+                    server: model.server,
+                    compact: density == .compact,
+                    dense: density == .editorial,
+                    showsCompactPlaceholder: density != .editorial,
+                    displayMode: model.appPreferences.coverDisplayMode
+                )
+                .frame(width: density.coverWidth)
+                .opacity(hidden ? 0.65 : 1)
+                .shadow(color: .black.opacity(0.08), radius: 1.5, y: 1)
+                .shadow(color: .black.opacity(isEditorialCard ? 0.14 : 0.10), radius: isEditorialCard ? 8 : 5, y: isEditorialCard ? 4 : 2.5)
+                .readerTransitionSource(id: "list-\(book.id)", in: readerTransitionNamespace)
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(book.title)
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
+                VStack(alignment: .leading, spacing: density == .compact ? 3 : 6) {
+                    Text(book.title)
+                        .font(density == .compact ? .body.weight(.regular) : .body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityRepresentation {
+                            Button(book.title, action: handleCardTap)
+                                .accessibilityAddTraits(isSelecting && isSelected ? .isSelected : [])
+                        }
 
+                    if model.viewingRecentlyDeleted {
                         Text(book.author ?? book.format.uppercased())
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
 
-                        if model.viewingRecentlyDeleted {
-                            HStack(spacing: 8) {
-                                TrashBookInfo(book: book, model: model)
-                                if model.isConnected {
-                                    Text(bookDockText(book.isDevice ? "本机" : "服务器"))
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            TrashBookInfo(book: book, model: model)
+                            if model.isConnected {
+                                Text(bookDockText(book.isDevice ? "本机" : "服务器"))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.top, 2)
+                    } else {
+                        HStack(alignment: .center, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(book.author ?? book.format.uppercased())
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+
+                                let taxonomy = taxonomyItems
+                                if taxonomy.category != nil || !taxonomy.tags.isEmpty {
+                                    HStack(spacing: 6) {
+                                        if let category = taxonomy.category {
+                                            Text(category)
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(.primary.opacity(0.8))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(
+                                                    Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.06),
+                                                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                )
+                                                .lineLimit(1)
+                                                .layoutPriority(1)
+                                        }
+                                        ForEach(taxonomy.tags, id: \.self) { tag in
+                                            Text("#\(tag)")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
                                 }
                             }
-                            .padding(.top, 2)
-                        } else {
-                            statusRow(hidden: hidden)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            if hasActionButton {
+                                Button {
+                                    onTap?()
+                                } label: {
+                                    Text(actionTitle)
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.08),
+                                            in: Capsule()
+                                        )
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.12), lineWidth: 0.5)
+                                        )
+                                        .foregroundStyle(.primary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        if density != .compact {
+                            Spacer(minLength: 2)
+                        }
+
+                        progressRow(hidden: hidden)
+
+                        if density.showsMetadata {
+                            HStack(spacing: 6) {
+                                if let metadataText {
+                                    Text(metadataText)
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                                if hasActionButton {
+                                    moreMenuButton
+                                        .frame(width: 28, height: 22, alignment: .trailing)
+                                }
+                            }
                         }
                     }
-
-                    Spacer(minLength: 0)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                .frame(maxWidth: .infinity, minHeight: density == .compact ? nil : expectedCoverHeight, alignment: .leading)
             }
-            .buttonStyle(.plain)
-            .contextMenu {
-                if !isSelecting {
-                    BookContextMenuContent(
-                        book: book,
-                        model: model,
-                        onShowDetail: onShowDetail,
-                        onMoveToShelf: onMoveToShelf,
-                        onUploadToServer: onUploadToServer,
-                        onDelete: onDelete,
-                        onPurgeFromTrash: onPurgeFromTrash
-                    )
-                }
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            if !isSelecting {
-                Menu {
-                    BookContextMenuContent(
-                        book: book,
-                        model: model,
-                        onShowDetail: onShowDetail,
-                        onMoveToShelf: onMoveToShelf,
-                        onUploadToServer: onUploadToServer,
-                        onDelete: onDelete,
-                        onPurgeFromTrash: onPurgeFromTrash
-                    )
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28, alignment: .center)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel(bookDockText("更多操作"))
+            if !isSelecting && !hasActionButton {
+                moreMenuButton
             }
         }
-        .padding(.vertical, 6)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            handleCardTap()
+        }
+
+        Group {
+            if isEditorialCard {
+                let ambient = palette.background(for: colorScheme)
+                rowContent
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, density.verticalPadding)
+                    .background {
+                        ZStack {
+                            Color(.secondarySystemGroupedBackground)
+                            LinearGradient(
+                                colors: [
+                                    ambient.opacity(colorScheme == .dark ? 0.34 : 0.42),
+                                    ambient.opacity(colorScheme == .dark ? 0.12 : 0.14),
+                                    Color.clear
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), lineWidth: 0.5)
+                    )
+                    .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12, style: .continuous))
+            } else {
+                rowContent
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, density.verticalPadding)
+                    .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        }
+        .contextMenu {
+            if !isSelecting {
+                BookContextMenuContent(
+                    book: book,
+                    model: model,
+                    onShowDetail: onShowDetail,
+                    onMoveToShelf: onMoveToShelf,
+                    onUploadToServer: onUploadToServer,
+                    onDelete: onDelete,
+                    onPurgeFromTrash: onPurgeFromTrash
+                )
+            }
+        }
     }
 
-    private func statusRow(hidden: Bool) -> some View {
+    private var moreMenuButton: some View {
+        Menu {
+            BookContextMenuContent(
+                book: book,
+                model: model,
+                onShowDetail: onShowDetail,
+                onMoveToShelf: onMoveToShelf,
+                onUploadToServer: onUploadToServer,
+                onDelete: onDelete,
+                onPurgeFromTrash: onPurgeFromTrash
+            )
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(width: 28, height: 28, alignment: .center)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(bookDockText("更多操作"))
+    }
+
+    private func progressRow(hidden: Bool) -> some View {
         HStack(spacing: 8) {
-            if let progressText {
+            if let value = progressValue, let progressText {
+                if density.showsProgressBar {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08))
+                            Capsule()
+                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.65 : 0.45))
+                                .frame(width: max(4, geo.size.width * CGFloat(value / 100)))
+                        }
+                    }
+                    .frame(height: 4)
+                }
+
                 Text(progressText)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
+            } else if book.readStatus == .finished {
+                Text(bookDockText("已读"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
+
+            if book.isPinned || hidden {
+                statusBadges(hidden: hidden)
+            }
+
+            Spacer(minLength: 4)
+        }
+        .padding(.top, 1)
+    }
+
+    private func statusBadges(hidden: Bool) -> some View {
+        HStack(spacing: 6) {
             if book.isPinned {
                 Image(systemName: "pin.fill")
                     .font(.caption2)
@@ -271,9 +488,7 @@ struct BookListRow: View {
                     .foregroundStyle(.secondary)
                     .accessibilityLabel(bookDockText("隐藏"))
             }
-            Spacer(minLength: 4)
         }
-        .padding(.top, 2)
     }
 }
 

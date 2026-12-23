@@ -178,12 +178,6 @@ struct SettingsView: View {
 
     private var librarySection: some View {
         Section(bookDockText("书库")) {
-            Picker(bookDockText("封面显示"), selection: $model.appPreferences.coverDisplayMode) {
-                ForEach(CoverDisplayMode.allCases) { mode in
-                    Text(mode.label).tag(mode)
-                }
-            }
-
             if model.allowsServerUpload {
                 Picker(bookDockText("默认添加位置"), selection: $model.appPreferences.defaultImportDestination) {
                     Text(bookDockText("本机")).tag(BookImportDestination.device)
@@ -240,14 +234,6 @@ struct SettingsView: View {
 
     private var readingSection: some View {
         Section(bookDockText("阅读")) {
-            Toggle(bookDockText("自动阅读计时"), isOn: $model.appPreferences.automaticReadingTimer)
-
-            NavigationLink {
-                SelectionToolbarSettingsView()
-            } label: {
-                Text(bookDockText("选中文本工具"))
-            }
-
             NavigationLink {
                 TTSSettingsView(server: model.server)
                     .id(model.server.map(ObjectIdentifier.init))
