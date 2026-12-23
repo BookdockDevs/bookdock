@@ -20,7 +20,7 @@ Use this page to compare what a reader can do with the same book or data on diff
 
 | User task | Web device | Web server | iOS device | iOS server | Conditions and differences |
 | --- | --- | --- | --- | --- | --- |
-| Add EPUB or TXT from a file | Yes | Yes | Yes | Yes | Server uploads require an allowed destination. iOS also accepts files through its share extension. |
+| Add EPUB or TXT from a file | Yes | Yes | Yes | Yes | Server uploads require an allowed destination. iOS also accepts files through its share extension. [iOS device import](../apps/ios/BookDock/BookDock/reader.js) saves a usable embedded EPUB cover with the book. |
 | Search and organize books with shelves, categories and tags | Yes | Yes | Yes | Yes | Shared catalog permissions and personal organization are distinct. |
 | Organize or delete a selection of books | Yes | Yes | Yes | Yes | [Web selection](../apps/web/src/features/library/components/SelectionBar.tsx) and [iOS batch actions](../apps/ios/BookDock/BookDock/Features/Library/LibraryView.swift) depend on source and permissions. |
 | Restore or empty the personal trash and choose whether to clear reading data when deleting books | Yes | Yes | Yes | Yes | [Web library](../apps/web/src/features/library/Library.tsx) and [iOS library](../apps/ios/BookDock/BookDock/Features/Library/LibraryView.swift) use the [personal trash rules](architecture/library.md#shared-library-trash-boundary). Server trash requires an account with trash enabled. |

@@ -511,9 +511,17 @@ extension AppModel {
     }
 
     func archiveBookCacheKey(for entry: ArchiveBookEntry) -> String {
-        if entry.isDevice { return "local|\(entry.id)" }
+        archiveBookCacheKey(id: entry.id, isDevice: entry.isDevice)
+    }
+
+    func archiveBookCacheKey(for book: LibraryBookItem) -> String {
+        archiveBookCacheKey(id: book.id, isDevice: book.isDevice)
+    }
+
+    private func archiveBookCacheKey(id: String, isDevice: Bool) -> String {
+        if isDevice { return "local|\(id)" }
         let scope = server?.account.map { "\($0.instance.absoluteString)|\($0.id)" } ?? "disconnected"
-        return "\(scope)|\(entry.id)"
+        return "\(scope)|\(id)"
     }
 
     func archiveChaptersCacheKey(for entry: ArchiveBookEntry) -> String {

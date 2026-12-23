@@ -18,8 +18,8 @@ enum CoverDisplayMode: String, Codable, CaseIterable, Identifiable {
 
     var aspectRatio: CGFloat {
         switch self {
-        case .fullBottom, .crop2x3: return 2.0 / 3.0
-        case .crop3x4: return 3.0 / 4.0
+        case .fullBottom, .crop3x4: return 3.0 / 4.0
+        case .crop2x3: return 2.0 / 3.0
         }
     }
 

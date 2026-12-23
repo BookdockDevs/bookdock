@@ -329,16 +329,27 @@ struct BookCoverView: View {
     var compact = false
     var dense = false
     var showsCompactPlaceholder = false
+    var heroPlaceholder = false
+    var naturalAspectInFullMode = false
     var displayMode: CoverDisplayMode = .fullBottom
     var paletteOverride: String? = nil
     var archiveCover = false
     var importedCoverURL: URL? = nil
     var cornerRadius: CGFloat? = nil
+    var contentAlignment: Alignment = .bottom
     var onResolvedImage: ((UIImage?) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var archiveDeviceCover: (id: UUID, image: UIImage)?
+    @State private var deviceCover: (request: DeviceCoverRequest, image: UIImage)?
+    @State private var deviceCoverUpdate = 0
     @State private var loadedCover: (key: String, image: UIImage)?
+
+    private nonisolated struct DeviceCoverRequest: Equatable, Sendable {
+        let bookID: UUID
+        let archive: Bool
+        let maxPixelSize: CGFloat
+        let update: Int
+    }
 
     private var palette: MorandiPalette {
         MorandiPalette.palette(for: book.paletteSeed, customID: paletteOverride ?? book.customPaletteId)
@@ -351,9 +362,9 @@ struct BookCoverView: View {
         return namespace + ReadingContent.hash([account.instance.absoluteString, account.id, bookID, coverKey])
     }
 
-    private var archiveDeviceID: UUID? {
-        guard archiveCover, case .device(let device, _) = book else { return nil }
-        return device.id
+    private var deviceCoverRequest: DeviceCoverRequest? {
+        guard case .device(let device, _) = book else { return nil }
+        return DeviceCoverRequest(bookID: device.id, archive: archiveCover, maxPixelSize: targetPixelSize, update: deviceCoverUpdate)
     }
 
     private var targetPixelSize: CGFloat {
@@ -361,7 +372,7 @@ struct BookCoverView: View {
     }
 
     private var displayedImage: UIImage? {
-        if let archiveDeviceID, archiveDeviceCover?.id == archiveDeviceID { return archiveDeviceCover?.image }
+        if let deviceCoverRequest, deviceCover?.request == deviceCoverRequest { return deviceCover?.image }
         guard let coverCacheKey else { return nil }
         let sizedKey = CoverImageCache.shared.memoryKey(for: coverCacheKey, maxPixelSize: targetPixelSize)
         if let loadedCover, loadedCover.key == sizedKey { return loadedCover.image }
@@ -391,10 +402,16 @@ struct BookCoverView: View {
 
     var body: some View {
         let shape = bookShape(cornerOverride: cornerRadius)
-        let ratio: CGFloat = displayMode.aspectRatio
+        let ratio: CGFloat = {
+            if naturalAspectInFullMode, !displayMode.cropsToFill,
+               let image = displayedImage, image.size.height > 0 {
+                return min(max(image.size.width / image.size.height, 0.52), 1.4)
+            }
+            return displayMode.aspectRatio
+        }()
         Color.clear
             .aspectRatio(ratio, contentMode: .fit)
-            .overlay(alignment: .bottom) {
+            .overlay(alignment: contentAlignment) {
                 if let displayedImage {
                     if displayMode.cropsToFill {
                         GeometryReader { geo in
@@ -433,18 +450,22 @@ struct BookCoverView: View {
                         .overlay(bookEdgeBorder(shape: shape))
                 }
             }
-            .task(id: archiveDeviceID) {
-                guard let id = archiveDeviceID else { return }
-                let maxPixels: CGFloat = compact ? 180 : 540
+            .onReceive(NotificationCenter.default.publisher(for: DeviceLibrary.coverDidChange)) { notification in
+                guard let request = deviceCoverRequest, notification.object as? UUID == request.bookID else { return }
+                deviceCoverUpdate &+= 1
+            }
+            .task(id: deviceCoverRequest) {
+                guard let request = deviceCoverRequest else { return }
                 let image = await Task.detached(priority: .utility) { () -> UIImage? in
-                    guard let bytes = try? DeviceLibrary.coverData(id, archive: true) else { return nil }
-                    return DiskImageCache.decodeThumbnail(data: bytes, maxPixelSize: maxPixels)
+                    guard let bytes = try? DeviceLibrary.coverData(request.bookID, archive: request.archive) else { return nil }
+                    return DiskImageCache.decodeThumbnail(data: bytes, maxPixelSize: request.maxPixelSize)
                 }.value
-                guard !Task.isCancelled, let image else { return }
-                archiveDeviceCover = (id, image)
+                guard !Task.isCancelled else { return }
+                deviceCover = image.map { (request, $0) }
                 onResolvedImage?(image)
             }
             .task(id: coverCacheKey.map { CoverImageCache.shared.memoryKey(for: $0, maxPixelSize: targetPixelSize) }) {
+                guard deviceCoverRequest == nil else { return }
                 await loadCoverIfNeeded()
             }
             .onChange(of: coverCacheKey) { _, _ in
@@ -481,7 +502,52 @@ struct BookCoverView: View {
         return ZStack(alignment: .leading) {
             bg
 
-            if !compact && !showsCompactPlaceholder {
+            if heroPlaceholder {
+                // Clothbound centered edition style aligned with Web for hero gallery scale.
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(colorScheme == .dark ? 0.05 : 0.16),
+                        .clear,
+                        Color.black.opacity(colorScheme == .dark ? 0.20 : 0.08),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(fg.opacity(0.10), lineWidth: 0.75)
+                    .padding(.leading, 22)
+                    .padding(.trailing, 18)
+                    .padding(.vertical, 20)
+
+                VStack(spacing: 14) {
+                    Spacer(minLength: 24)
+
+                    Text(book.title)
+                        .font(.system(size: 24, weight: .medium, design: .serif))
+                        .tracking(0.8)
+                        .lineSpacing(6)
+                        .foregroundStyle(fg)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(4)
+                        .minimumScaleFactor(0.75)
+                        .padding(.horizontal, 28)
+
+                    Rectangle()
+                        .fill(fg.opacity(0.22))
+                        .frame(width: 24, height: 0.75)
+
+                    Spacer(minLength: 16)
+
+                    Text(book.format.uppercased())
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .tracking(2.4)
+                        .foregroundStyle(fg.opacity(0.40))
+                        .padding(.bottom, 30)
+                }
+                .padding(.leading, 6)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !compact && !showsCompactPlaceholder {
                 VStack(alignment: .leading, spacing: dense ? 4 : 6) {
                     Text(book.format.uppercased())
                         .font(.system(size: dense ? 8 : 9, weight: .semibold, design: .rounded))

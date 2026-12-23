@@ -24,6 +24,32 @@ async function persist(kind, blob) {
   }
 }
 
+async function loadEmbeddedCover(book) {
+  const cover = await book.getCover()
+  if (!cover?.size || cover.size > 20 * 1024 * 1024) return null
+  if (cover.type !== 'image/svg+xml') return cover
+
+  const svg = securePublicationMarkup(await cover.text(), cover.type)
+  const url = URL.createObjectURL(new Blob([svg], { type: cover.type }))
+  try {
+    const image = new Image()
+    image.src = url
+    await image.decode()
+    if (!image.naturalWidth || !image.naturalHeight) return null
+    const scale = Math.min(1, 1600 / Math.max(image.naturalWidth, image.naturalHeight))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
+    const context = canvas.getContext('2d')
+    context.fillStyle = '#fff'
+    context.fillRect(0, 0, canvas.width, canvas.height)
+    context.drawImage(image, 0, 0, canvas.width, canvas.height)
+    return await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
 function chapters(items, depth = 0) {
   return (items ?? []).flatMap(item => [
     ...(item.href || item.subitems?.length ? [{ title: (item.label ?? '').trim(), href: item.href ?? '', depth }] : []),
@@ -907,6 +933,10 @@ async function loadPublication() {
     await reader.init({ showTextStart: true })
     if (!reader.lastLocation?.cfi) throw new Error('No readable page')
     const metadata = sourceMetadata ?? publicationMetadata(book.metadata ?? {}, fileName, normalizeTitle)
+    if (!window.publicationInput.conversion) {
+      const cover = await loadEmbeddedCover(book).catch(() => null)
+      if (cover?.size) await persist('cover', cover)
+    }
     await send('validated', { metadata: metadata.values })
     return
   }

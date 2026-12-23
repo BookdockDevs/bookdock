@@ -168,6 +168,8 @@ nonisolated struct ServerPublicationManifest: Sendable {
 }
 
 nonisolated struct DevicePublicationImport {
+    static let coverStagingName = "embedded-cover"
+
     let book: DeviceBook
     let directory: URL
     let input: URL
@@ -187,6 +189,18 @@ nonisolated struct DevicePublicationImport {
         defer { try? FileManager.default.removeItem(at: staged.directory) }
         let metadata = try await PublicationReader.validateImport(staged, normalizeTitle: normalizeTitle)
         try Task.checkCancellation()
+        if staged.book.format == "epub" {
+            let directory = staged.directory
+            try await Task.detached(priority: .userInitiated) {
+                let source = directory.appending(component: coverStagingName)
+                guard FileManager.default.fileExists(atPath: source.path) else { return }
+                if let jpeg = try DeviceLibrary.coverJPEG(from: source) {
+                    try jpeg.write(to: directory.appending(component: "cover.jpg"), options: .atomic)
+                }
+                try FileManager.default.removeItem(at: source)
+            }.value
+            try Task.checkCancellation()
+        }
         let publication = try staged.commit(metadata: metadata)
         if staged.book.format == "epub", let book = try? DeviceLibrary.book(staged.book.id) {
             Task(priority: .utility) { _ = await DeviceReadingStatistics.cacheEpubWordCount(book) }

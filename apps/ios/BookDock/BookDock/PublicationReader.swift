@@ -1586,14 +1586,21 @@ struct PublicationReader: UIViewRepresentable {
         }
 
         private func receiveChunk(_ body: [String: Any]) throws {
-            let names = ["epub": "book.epub", "text": "normalized.txt", "facts": "txt.json"]
-            guard !ready, reader.publication.conversion != nil,
+            let names = ["epub": "book.epub", "text": "normalized.txt", "facts": "txt.json",
+                         "cover": DevicePublicationImport.coverStagingName]
+            guard !ready,
                   let directory = importDirectory,
-                  let kind = body["kind"] as? String, let name = names[kind],
-                  let offset = body["offset"] as? Int, offset == written[kind, default: 0],
+                  let kind = body["kind"] as? String, let name = names[kind] else { throw PublicationError.invalid }
+            let publication = reader.publication
+            let isCover = kind == "cover"
+            guard isCover ? (publication.format == "epub" && !publication.wordCountOnly) : publication.conversion != nil else {
+                throw PublicationError.invalid
+            }
+            let limit = isCover ? DeviceLibrary.maxCoverBytes : ReadingPublication.maxFileSize
+            guard let offset = body["offset"] as? Int, offset == written[kind, default: 0],
                   let base64 = body["base64"] as? String, base64.count <= 350_000,
                   let bytes = Data(base64Encoded: base64), !bytes.isEmpty,
-                  offset + bytes.count <= ReadingPublication.maxFileSize else { throw PublicationError.size }
+                  offset + bytes.count <= limit else { throw PublicationError.size }
             let destination = directory.appendingPathComponent(name)
             if offset == 0 {
                 try bytes.write(to: destination, options: .withoutOverwriting)

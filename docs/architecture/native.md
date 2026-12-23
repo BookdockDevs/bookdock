@@ -200,7 +200,7 @@ E Ink uses the opening endpoint with `view=eink`, which adds effective replaceme
 
 ### Library directory, shared works, and trash
 
-Native import prepares and validates device publications with the shared browser reader code. A separate import command publishes the validated device files. Server upload uses the original file and the existing multipart books endpoint, including duplicate and corresponding-book results. Native reading views consume reading records through the device repository or remote outbox.
+Native import prepares and validates device publications with the shared browser reader code. For a device EPUB, the importer extracts the embedded cover and stages a JPEG beside the original book when the image is usable. The library reads the saved image independently of the publication. A separate import command publishes the validated device files. Server upload uses the original file and the existing multipart books endpoint, including duplicate and corresponding-book results. Native reading views consume reading records through the device repository or remote outbox.
 
 Native device organization uses the shared catalog membership, shelf and value-state contracts. The device repository stores organization and book membership together independently of publication files, so books imported before organization support have empty membership. Web and native clients use the same category keys, matching, visibility and taxonomy projection. A connected instance owns its server catalog. Native directory filtering must distinguish device shelf IDs from account shelf IDs.
 

@@ -24,8 +24,9 @@ enum LibraryViewMode: String, CaseIterable {
     case grid2
     case grid3
     case list
+    case gallery
 
-    var isGrid: Bool { self != .list }
+    var isGrid: Bool { self == .grid2 || self == .grid3 }
 }
 
 struct ToastMessage: Identifiable, Equatable {

@@ -1893,3 +1893,12 @@
 "开始" = "Start";
 "阅读按钮" = "Read Button";
 "阅读" = "Read";
+
+"画廊" = "Gallery";
+"快速跳转书籍" = "Jump to book";
+"上滑查看书籍手记与详情" = "Swipe up for notes and details";
+"收起抽屉" = "Collapse drawer";
+"最近划线与想法" = "Recent Highlights & Ideas";
+"正在加载阅读记录…" = "Loading reading records…";
+"内容简介" = "Description";
+"未读" = "Unread";

@@ -3,6 +3,9 @@ import ImageIO
 import UniformTypeIdentifiers
 
 enum DeviceLibrary {
+    static let coverDidChange = Notification.Name("DeviceLibrary.coverDidChange")
+    nonisolated static let maxCoverBytes = 20 * 1024 * 1024
+
     nonisolated static func book(_ id: UUID, database: DeviceVaultDatabase = .shared) throws -> DeviceBook {
         try database.book(id)
     }
@@ -152,26 +155,35 @@ enum DeviceLibrary {
         guard current.deletedAt == nil, current.catalogRemoved != true else { throw CocoaError(.fileNoSuchFile) }
         let target = current.directory.appending(component: "cover.jpg")
         guard let image else {
-            if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
+            if FileManager.default.fileExists(atPath: target.path) {
+                try FileManager.default.removeItem(at: target)
+                NotificationCenter.default.post(name: coverDidChange, object: id)
+            }
             return
         }
         let access = image.startAccessingSecurityScopedResource()
         defer { if access { image.stopAccessingSecurityScopedResource() } }
+        guard let bytes = try coverJPEG(from: image) else { throw PublicationError.invalid }
+        try bytes.write(to: target, options: .atomic)
+        NotificationCenter.default.post(name: coverDidChange, object: id)
+    }
+
+    nonisolated static func coverJPEG(from image: URL) throws -> Data? {
         let size = try image.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard size > 0 && size <= 20 * 1024 * 1024,
-              let source = CGImageSourceCreateWithURL(image as CFURL, nil),
+        guard size > 0 && size <= maxCoverBytes,
+              let source = CGImageSourceCreateWithURL(image as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
               let raster = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: 1600
-              ] as CFDictionary) else { throw PublicationError.invalid }
+              ] as CFDictionary) else { return nil }
         let bytes = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil) else {
             throw PublicationError.invalid
         }
         CGImageDestinationAddImage(destination, raster, [kCGImageDestinationLossyCompressionQuality: 0.86] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { throw PublicationError.invalid }
-        try (bytes as Data).write(to: target, options: .atomic)
+        return bytes as Data
     }
 
     private static func finishPurge(_ book: DeviceBook) throws {

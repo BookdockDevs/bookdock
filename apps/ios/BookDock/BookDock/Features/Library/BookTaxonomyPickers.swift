@@ -15,38 +15,26 @@ struct BookShelfMenu: View {
     }
 
     var body: some View {
-        Menu {
-            ForEach(shelves) { shelf in
-                Button {
-                    move(to: shelf)
-                } label: {
-                    if currentShelfID == shelf.id {
-                        Label(shelf.name, systemImage: "checkmark")
-                    } else {
-                        Label(shelf.name, systemImage: shelf.pinned ? "pin.fill" : "tray")
-                    }
-                }
-            }
+        menuItem
+    }
 
-            if currentShelfID != nil {
-                Divider()
-                Button(role: .destructive) {
-                    removeFromShelf()
-                } label: {
-                    Label(bookDockText("移出书架"), systemImage: "tray.and.arrow.up")
-                }
+    var menuItem: LibraryBookMenuItem {
+        let currentShelfID = currentShelfID
+        var items: [LibraryBookMenuItem] = shelves.map { shelf in
+            let icon = currentShelfID == shelf.id ? "checkmark" : (shelf.pinned ? "pin.fill" : "tray")
+            return .action(shelf.name, icon) {
+                move(to: shelf)
             }
-
-            Divider()
-
-            Button {
-                onRequestCreateShelf()
-            } label: {
-                Label(bookDockText("新建书架…"), systemImage: "plus")
-            }
-        } label: {
-            Label(bookDockText("移至书架"), systemImage: "tray")
         }
+        if currentShelfID != nil {
+            items.append(.divider)
+            items.append(.action(bookDockText("移出书架"), "tray.and.arrow.up", destructive: true) {
+                removeFromShelf()
+            })
+        }
+        items.append(.divider)
+        items.append(.action(bookDockText("新建书架…"), "plus", handler: onRequestCreateShelf))
+        return .submenu(bookDockText("移至书架"), "tray", items)
     }
 
     private func move(to shelf: ServerShelf) {

@@ -263,7 +263,8 @@ struct BookListRow: View {
                     compact: density == .compact,
                     dense: density == .editorial,
                     showsCompactPlaceholder: density != .editorial,
-                    displayMode: model.appPreferences.coverDisplayMode
+                    displayMode: model.appPreferences.coverDisplayMode,
+                    contentAlignment: .center
                 )
                 .frame(width: density.coverWidth)
                 .opacity(hidden ? 0.65 : 1)
@@ -518,6 +519,29 @@ struct BookListRow: View {
     }
 }
 
+indirect enum LibraryBookMenuItem: View {
+    case action(_ title: String, _ icon: String, destructive: Bool = false, handler: () -> Void)
+    case submenu(_ title: String, _ icon: String, _ items: [LibraryBookMenuItem])
+    case divider
+
+    var body: some View {
+        switch self {
+        case let .action(title, icon, destructive, handler):
+            Button(role: destructive ? .destructive : nil, action: handler) {
+                Label(title, systemImage: icon)
+            }
+        case let .submenu(title, icon, items):
+            Menu {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in item }
+            } label: {
+                Label(title, systemImage: icon)
+            }
+        case .divider:
+            Divider()
+        }
+    }
+}
+
 struct BookContextMenuContent: View {
     let book: LibraryBookItem
     let model: AppModel
@@ -529,8 +553,13 @@ struct BookContextMenuContent: View {
     @Environment(\.undoManager) private var undoManager
 
     var body: some View {
+        ForEach(Array(items(undoManager: undoManager).enumerated()), id: \.offset) { _, item in item }
+    }
+
+    func items(undoManager: UndoManager?) -> [LibraryBookMenuItem] {
+        var items: [LibraryBookMenuItem] = []
         if model.viewingRecentlyDeleted {
-            Button {
+            items.append(.action(bookDockText("恢复"), "arrow.uturn.backward") {
                 Task {
                     do {
                         try await model.restoreFromTrash(book)
@@ -538,110 +567,91 @@ struct BookContextMenuContent: View {
                         model.showError(error)
                     }
                 }
-            } label: {
-                Label(bookDockText("恢复"), systemImage: "arrow.uturn.backward")
-            }
-
+            })
             if let onPurgeFromTrash {
-                Button(role: .destructive) {
+                items.append(.action(bookDockText("彻底删除"), "trash.slash", destructive: true) {
                     onPurgeFromTrash(book)
-                } label: {
-                    Label(bookDockText("彻底删除"), systemImage: "trash.slash")
-                }
+                })
             }
-        } else {
-            Button {
-                model.openBook(book)
-            } label: {
-                Label(bookDockText("开始阅读"), systemImage: "book")
-            }
+            return items
+        }
 
-            if let onShowDetail {
-                Button {
-                    onShowDetail(book)
-                } label: {
-                    Label(bookDockText("书籍详情"), systemImage: "info.circle")
-                }
-            }
+        items.append(.action(bookDockText("开始阅读"), "book") {
+            model.openBook(book)
+        })
 
-            if let onMoveToShelf, model.isBookEditable(book), model.activeLibrary == nil {
-                BookShelfMenu(model: model, book: book) {
-                    onMoveToShelf(book)
-                }
-            }
+        if let onShowDetail {
+            items.append(.action(bookDockText("书籍详情"), "info.circle") {
+                onShowDetail(book)
+            })
+        }
 
-            if model.isBookEditable(book), model.activeLibrary == nil {
-                Button {
-                    let nextPinned = !book.isPinned
-                    Task {
-                        do {
-                            try await model.updateBookVisibility(book, pinned: nextPinned)
-                        } catch {
-                            model.showError(error)
-                        }
-                    }
-                } label: {
-                    Label(bookDockText(book.isPinned ? "取消置顶" : "置顶"), systemImage: book.isPinned ? "pin.slash" : "pin")
-                }
+        if let onMoveToShelf, model.isBookEditable(book), model.activeLibrary == nil {
+            items.append(BookShelfMenu(model: model, book: book) {
+                onMoveToShelf(book)
+            }.menuItem)
+        }
 
-                Button {
-                    let nextHidden = !book.isHidden
-                    Task {
-                        do {
-                            try await model.updateBookVisibility(book, hidden: nextHidden)
-                        } catch {
-                            model.showError(error)
-                        }
-                    }
-                } label: {
-                    Label(bookDockText(book.isHidden ? "取消隐藏" : "隐藏"), systemImage: book.isHidden ? "eye" : "eye.slash")
-                }
-            }
-
-            if let serverBook = book.serverBook {
-                if book.isDownloaded {
-                    Button(role: .destructive) {
-                        model.removeDownload(serverBook)
-                    } label: {
-                        Label(bookDockText("移除离线缓存"), systemImage: "icloud.slash")
-                    }
-                } else {
-                    Button {
-                        model.downloadBook(serverBook)
-                    } label: {
-                        Label(bookDockText("离线缓存"), systemImage: "arrow.down.circle")
+        if model.isBookEditable(book), model.activeLibrary == nil {
+            items.append(.action(bookDockText(book.isPinned ? "取消置顶" : "置顶"), "pin.slash") {
+                let nextPinned = !book.isPinned
+                Task {
+                    do {
+                        try await model.updateBookVisibility(book, pinned: nextPinned)
+                    } catch {
+                        model.showError(error)
                     }
                 }
-            }
+            })
 
-            if let onUploadToServer, book.isDevice,
-               model.isConnected && model.allowsServerUpload && model.activeLibrary == nil {
-                Button {
-                    onUploadToServer(book)
-                } label: {
-                    Label(bookDockText("上传到服务器"), systemImage: "icloud.and.arrow.up")
-                }
-            }
-
-            if book.serverBook == nil || (model.activeLibrary == nil && model.isConnected) {
-                Divider()
-                Button(role: .destructive) {
-                    if let onDelete {
-                        onDelete(book)
-                    } else {
-                        Task {
-                            do {
-                                try await model.moveToTrash(book, undoManager: undoManager)
-                            } catch {
-                                model.showError(error)
-                            }
-                        }
+            items.append(.action(bookDockText(book.isHidden ? "取消隐藏" : "隐藏"), book.isHidden ? "eye" : "eye.slash") {
+                let nextHidden = !book.isHidden
+                Task {
+                    do {
+                        try await model.updateBookVisibility(book, hidden: nextHidden)
+                    } catch {
+                        model.showError(error)
                     }
-                } label: {
-                    Label(bookDockText("删除"), systemImage: "trash")
                 }
+            })
+        }
+
+        if let serverBook = book.serverBook {
+            if book.isDownloaded {
+                items.append(.action(bookDockText("移除离线缓存"), "icloud.slash", destructive: true) {
+                    model.removeDownload(serverBook)
+                })
+            } else {
+                items.append(.action(bookDockText("离线缓存"), "arrow.down.circle") {
+                    model.downloadBook(serverBook)
+                })
             }
         }
+
+        if let onUploadToServer, book.isDevice,
+           model.isConnected && model.allowsServerUpload && model.activeLibrary == nil {
+            items.append(.action(bookDockText("上传到服务器"), "icloud.and.arrow.up") {
+                onUploadToServer(book)
+            })
+        }
+
+        if book.serverBook == nil || (model.activeLibrary == nil && model.isConnected) {
+            items.append(.divider)
+            items.append(.action(bookDockText("删除"), "trash", destructive: true) {
+                if let onDelete {
+                    onDelete(book)
+                } else {
+                    Task {
+                        do {
+                            try await model.moveToTrash(book, undoManager: undoManager)
+                        } catch {
+                            model.showError(error)
+                        }
+                    }
+                }
+            })
+        }
+        return items
     }
 }
 

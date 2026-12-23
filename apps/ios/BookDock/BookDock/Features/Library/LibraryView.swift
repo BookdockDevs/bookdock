@@ -73,6 +73,13 @@ struct LibraryView: View {
         )
     }
 
+    private var effectiveViewMode: LibraryViewMode {
+        if model.viewMode == .gallery && (model.viewingRecentlyDeleted || selectingBooks) {
+            return lastGridMode
+        }
+        return model.viewMode
+    }
+
     private var loadingCatalog: Bool {
         if model.viewingRecentlyDeleted { return model.trashRequest != nil }
         return model.isRestoringSession || (model.libraryIncludesServer && (model.refreshing || model.catalogHomeRequest != nil))
@@ -363,14 +370,31 @@ struct LibraryView: View {
                 } else {
                     emptyView
                 }
-            } else if model.viewMode.isGrid {
+            } else if effectiveViewMode == .gallery {
+                LibraryGalleryView(
+                    model: model,
+                    books: model.visibleBooks,
+                    hasFilterChips: hasVisibleFilterChips,
+                    filterChips: { AnyView(activeFilterChips) },
+                    onShowDetail: { detailBook = $0 },
+                    onMoveToShelf: {
+                        newShelfName = ""
+                        createShelfForBook = $0
+                    },
+                    onUploadToServer: { uploadToServerBook = $0 },
+                    onDelete: { confirmingDeleteBook = $0 },
+                    onPurgeFromTrash: { confirmingPurgeBook = $0 },
+                    onRefresh: refreshLibraryCatalog
+                )
+            } else if effectiveViewMode.isGrid {
                 gridContent
             } else {
                 listContent
             }
         }
-        .navigationTitle(model.activeLibraryTitle)
-        .modifier(LibrarySearchModifier(enabled: !model.viewingRecentlyDeleted, model: model, onSearchChange: scheduleServerSearch) {
+        .navigationTitle(effectiveViewMode == .gallery ? "" : model.activeLibraryTitle)
+        .navigationBarTitleDisplayMode(effectiveViewMode == .gallery ? .inline : .large)
+        .modifier(LibrarySearchModifier(enabled: !model.viewingRecentlyDeleted && effectiveViewMode != .gallery, model: model, onSearchChange: scheduleServerSearch) {
             searchSuggestionsContent
         })
         .toolbar {
@@ -899,7 +923,7 @@ struct LibraryView: View {
 
     private var filterMenu: some View {
         Menu {
-            if canSelectBooks {
+            if canSelectBooks && effectiveViewMode != .gallery {
                 Button {
                     bookSelection.removeAll()
                     selectingBooks = true
@@ -910,51 +934,75 @@ struct LibraryView: View {
             }
 
             Picker(bookDockText("显示模式"), selection: Binding(
-                get: { model.viewMode.isGrid ? 0 : 1 },
+                get: {
+                    if model.viewMode.isGrid { return 0 }
+                    if model.viewMode == .list { return 1 }
+                    return 2
+                },
                 set: { value in
                     if value == 0 {
                         model.viewMode = lastGridMode
-                    } else {
+                    } else if value == 1 {
                         if model.viewMode.isGrid {
                             lastGridMode = model.viewMode
                         }
                         model.viewMode = .list
+                    } else {
+                        if model.viewMode.isGrid {
+                            lastGridMode = model.viewMode
+                        }
+                        model.viewMode = .gallery
                     }
                 }
             )) {
                 Label(bookDockText("网格"), systemImage: "square.grid.2x2").tag(0)
                 Label(bookDockText("列表"), systemImage: "list.bullet").tag(1)
+                if !model.viewingRecentlyDeleted && !selectingBooks {
+                    Label(bookDockText("画廊"), systemImage: "rectangle.stack").tag(2)
+                }
             }
 
-            Menu {
-                if model.viewMode.isGrid {
-                    Picker(bookDockText("网格列数"), selection: Binding(
-                        get: { model.viewMode == .grid3 ? LibraryViewMode.grid3 : LibraryViewMode.grid2 },
-                        set: { mode in
-                            lastGridMode = mode
-                            model.viewMode = mode
+            if model.viewMode != .gallery || model.viewingRecentlyDeleted || selectingBooks {
+                Menu {
+                    if effectiveViewMode.isGrid {
+                        Picker(bookDockText("网格列数"), selection: Binding(
+                            get: { model.viewMode == .grid3 ? LibraryViewMode.grid3 : LibraryViewMode.grid2 },
+                            set: { mode in
+                                lastGridMode = mode
+                                model.viewMode = mode
+                            }
+                        )) {
+                            Text(bookDockText("两列")).tag(LibraryViewMode.grid2)
+                            Text(bookDockText("三列")).tag(LibraryViewMode.grid3)
                         }
-                    )) {
-                        Text(bookDockText("两列")).tag(LibraryViewMode.grid2)
-                        Text(bookDockText("三列")).tag(LibraryViewMode.grid3)
-                    }
-                } else {
-                    Picker(bookDockText("列表样式"), selection: $model.appPreferences.libraryListDensity) {
-                        ForEach(LibraryListDensity.allCases) { density in
-                            Text(density.label).tag(density)
+                    } else {
+                        Picker(bookDockText("列表样式"), selection: $model.appPreferences.libraryListDensity) {
+                            ForEach(LibraryListDensity.allCases) { density in
+                                Text(density.label).tag(density)
+                            }
                         }
                     }
-                }
 
-                Divider()
+                    Divider()
 
-                Picker(bookDockText("封面显示"), selection: $model.appPreferences.coverDisplayMode) {
-                    ForEach(CoverDisplayMode.allCases) { mode in
-                        Text(mode.label).tag(mode)
+                    Picker(bookDockText("封面显示"), selection: $model.appPreferences.coverDisplayMode) {
+                        ForEach(CoverDisplayMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
                     }
+                } label: {
+                    Label(bookDockText("显示选项"), systemImage: "slider.horizontal.3")
                 }
-            } label: {
-                Label(bookDockText("显示选项"), systemImage: "slider.horizontal.3")
+            } else {
+                Menu {
+                    Picker(bookDockText("封面显示"), selection: $model.appPreferences.coverDisplayMode) {
+                        ForEach(CoverDisplayMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                } label: {
+                    Label(bookDockText("显示选项"), systemImage: "slider.horizontal.3")
+                }
             }
 
             if !model.viewingRecentlyDeleted {
