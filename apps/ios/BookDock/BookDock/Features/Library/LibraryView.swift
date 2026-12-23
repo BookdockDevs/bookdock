@@ -28,7 +28,7 @@ struct LibraryView: View {
     @State private var batchMutating = false
     @State private var uploadToServerBook: LibraryBookItem?
     @State private var duplicateCleanupBook: LibraryBookItem?
-    @State private var uploadingBookToServer = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var selectedBooks: [LibraryBookItem] {
         guard !bookSelection.isEmpty else { return [] }
@@ -212,7 +212,21 @@ struct LibraryView: View {
                 .ignoresSafeArea()
             }
             .overlay {
-                if model.busy {
+                if model.importingDeviceBook {
+                    DelayedLoadingView(active: true, delay: .milliseconds(250)) {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text(bookDockText("正在导入…"))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                        .background(.regularMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.1), radius: 10, y: 4)
+                    }
+                } else if model.busy {
                     ProgressView()
                         .padding(20)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -404,18 +418,27 @@ struct LibraryView: View {
             selectionBottomBar
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if !isEmpty, let error = model.libraryLoadError {
-                HStack {
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    retryCatalogButton
+            VStack(spacing: 0) {
+                if !model.visibleFileUploads.isEmpty {
+                    UploadActivityBanner(
+                        uploads: model.visibleFileUploads,
+                        onCancel: { model.cancelUpload(id: $0) }
+                    )
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(.regularMaterial)
+                if !isEmpty, let error = model.libraryLoadError {
+                    HStack {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        retryCatalogButton
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(.regularMaterial)
+                }
             }
+            .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: model.visibleFileUploads.map(\.id))
         }
     }
 
@@ -607,8 +630,10 @@ struct LibraryView: View {
                                     }
                                 }
                             )
+                            .transition(reduceMotion ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
                         }
                     }
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.32), value: model.visibleBooks.map(\.id))
                     .padding(.horizontal, 16)
 
                     Spacer(minLength: 16)
@@ -666,6 +691,7 @@ struct LibraryView: View {
                                 }
                             )
                             .padding(.horizontal, isEditorialList ? 16 : 4)
+                            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
 
                             if !isEditorialList {
                                 Rectangle()
@@ -675,6 +701,7 @@ struct LibraryView: View {
                             }
                         }
                     }
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.32), value: model.visibleBooks.map(\.id))
 
                     Spacer(minLength: 16)
 
@@ -1283,15 +1310,15 @@ struct LibraryView: View {
     }
 
     private func performUploadToServer(_ book: LibraryBookItem) async {
-        guard let deviceBook = book.deviceBook, !uploadingBookToServer else { return }
-        uploadingBookToServer = true
-        defer { uploadingBookToServer = false }
+        guard let deviceBook = book.deviceBook, !model.isMigrating(book) else { return }
         do {
             let result = try await model.migrateDeviceBook(deviceBook.id, removeDeviceCopy: true)
             model.showToast(
                 .success,
                 bookDockText(result.removedDeviceCopy ? "已上传到服务器" : "已上传至服务器，本机副本已保留")
             )
+        } catch is CancellationError {
+        } catch let error as URLError where error.code == .cancelled {
         } catch let error as ServerError where error.code == "BOOK_DUPLICATE" {
             duplicateCleanupBook = book
         } catch {

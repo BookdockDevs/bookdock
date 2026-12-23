@@ -11,6 +11,7 @@ struct BookDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.undoManager) private var undoManager
     @Environment(\.readerTransitionNamespace) private var readerTransitionNamespace
 
@@ -68,7 +69,6 @@ struct BookDetailView: View {
     @State private var downloadTarget: BookExportTarget?
     @State private var confirmingMigrate = false
     @State private var confirmingDuplicateCleanup = false
-    @State private var migrating = false
     @State private var showTocRebuildSheet = false
     @State private var shareContext: BookShareContext?
     @State private var scopedReviewMenuState: (scope: ReviewScope, state: BookReviewMenuState)?
@@ -433,6 +433,18 @@ struct BookDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 heroSection
+                Group {
+                    if let upload = model.activeUpload(for: book), upload.isVisible {
+                        UploadDetailBanner(upload: upload) {
+                            if let deviceBook = book.deviceBook {
+                                model.cancelMigration(for: deviceBook.id)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 14)
+                    }
+                }
+                .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: model.activeUpload(for: book)?.isVisible == true)
                 if let work = currentSharedWork, work.readableVersions.count > 1 {
                     versionPicker(work)
                         .frame(maxWidth: .infinity)
@@ -896,9 +908,12 @@ struct BookDetailView: View {
             Button {
                 confirmingMigrate = true
             } label: {
-                Label(bookDockText("上传到服务器"), systemImage: "icloud.and.arrow.up")
+                Label(
+                    bookDockText(model.isMigrating(book) ? "上传中…" : "上传到服务器"),
+                    systemImage: "icloud.and.arrow.up"
+                )
             }
-            .disabled(migrating)
+            .disabled(model.isMigrating(book))
         }
 
         if book.isDevice || (book.serverBook?.readable == true && model.isConnected && canReadSelectedVersion) {
@@ -1370,10 +1385,8 @@ struct BookDetailView: View {
     }
 
     private func migrateBookToServer() {
-        guard let deviceBook = book.deviceBook, !migrating else { return }
-        migrating = true
+        guard let deviceBook = book.deviceBook, !model.isMigrating(book) else { return }
         Task {
-            defer { migrating = false }
             do {
                 let result = try await model.migrateDeviceBook(deviceBook.id, removeDeviceCopy: true)
                 if result.removedDeviceCopy {
@@ -1382,6 +1395,8 @@ struct BookDetailView: View {
                 } else {
                     model.showToast(.info, bookDockText("已上传至服务器，本机副本已保留"))
                 }
+            } catch is CancellationError {
+            } catch let error as URLError where error.code == .cancelled {
             } catch let error as ServerError where error.code == "BOOK_DUPLICATE" {
                 confirmingDuplicateCleanup = true
             } catch {

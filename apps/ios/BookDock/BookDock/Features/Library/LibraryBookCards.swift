@@ -13,10 +13,20 @@ struct BookGridCard: View {
     var onPurgeFromTrash: ((LibraryBookItem) -> Void)? = nil
     var onTap: (() -> Void)? = nil
     @Environment(\.readerTransitionNamespace) private var readerTransitionNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var progressText: String? {
         guard let percent = book.progressPercent else { return nil }
         return "\(percent)%"
+    }
+
+    private var isHighlighted: Bool {
+        model.highlightedBookID == book.id
+    }
+
+    private var activeUpload: AppModel.ActiveUpload? {
+        guard let upload = model.activeUpload(for: book), upload.isVisible else { return nil }
+        return upload
     }
 
     var body: some View {
@@ -35,6 +45,36 @@ struct BookGridCard: View {
                     .shadow(color: .black.opacity(0.05), radius: 2, y: 1)
                     .shadow(color: .black.opacity(0.12), radius: 12, y: 6)
                     .readerTransitionSource(id: "grid-\(book.id)", in: readerTransitionNamespace)
+                    .overlay {
+                        if let activeUpload {
+                            UploadCoverOverlay(progress: activeUpload.progress)
+                                .clipShape(
+                                    UnevenRoundedRectangle(
+                                        topLeadingRadius: 1.5,
+                                        bottomLeadingRadius: 1.5,
+                                        bottomTrailingRadius: dense ? 3.5 : 4.0,
+                                        topTrailingRadius: dense ? 3.5 : 4.0,
+                                        style: .continuous
+                                    )
+                                )
+                                .transition(.opacity)
+                        }
+                    }
+                    .overlay {
+                        if isHighlighted {
+                            UnevenRoundedRectangle(
+                                topLeadingRadius: 1.5,
+                                bottomLeadingRadius: 1.5,
+                                bottomTrailingRadius: dense ? 3.5 : 4.0,
+                                topTrailingRadius: dense ? 3.5 : 4.0,
+                                style: .continuous
+                            )
+                            .strokeBorder(Color.primary.opacity(0.42), lineWidth: 2)
+                            .transition(.opacity)
+                        }
+                    }
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isHighlighted)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: activeUpload?.id)
                     .overlay(alignment: .topTrailing) {
                         if isSelecting {
                             Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
@@ -62,7 +102,12 @@ struct BookGridCard: View {
                     style: .continuous
                 )
             )
-            .contextMenu {
+            .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(isHighlighted ? 0.35 : 0), lineWidth: 1.5)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: isHighlighted)
+        )
+        .contextMenu {
                 if !isSelecting {
                     BookContextMenuContent(
                         book: book,
@@ -168,6 +213,16 @@ struct BookListRow: View {
     var onTap: (() -> Void)? = nil
     @Environment(\.readerTransitionNamespace) private var readerTransitionNamespace
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isHighlighted: Bool {
+        model.highlightedBookID == book.id
+    }
+
+    private var activeUpload: AppModel.ActiveUpload? {
+        guard let upload = model.activeUpload(for: book), upload.isVisible else { return nil }
+        return upload
+    }
 
     private var density: LibraryListDensity {
         model.appPreferences.libraryListDensity
@@ -385,7 +440,12 @@ struct BookListRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if !isSelecting && !hasActionButton {
-                moreMenuButton
+                if let activeUpload {
+                    UploadInlineStatus(progress: activeUpload.progress)
+                        .transition(.opacity)
+                } else {
+                    moreMenuButton
+                }
             }
         }
         // Attach the row tap behind interactive controls so Menu and Read Button always win hit-testing.
@@ -431,6 +491,11 @@ struct BookListRow: View {
                     .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
         }
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(isHighlighted ? 0.35 : 0), lineWidth: 1.5)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: isHighlighted)
+        )
         .contextMenu {
             if !isSelecting {
                 BookContextMenuContent(
@@ -629,7 +694,8 @@ struct BookContextMenuContent: View {
         }
 
         if let onUploadToServer, book.isDevice,
-           model.isConnected && model.allowsServerUpload && model.activeLibrary == nil {
+           model.isConnected && model.allowsServerUpload && model.activeLibrary == nil,
+           !model.isMigrating(book) {
             items.append(.action(bookDockText("上传到服务器"), "icloud.and.arrow.up") {
                 onUploadToServer(book)
             })

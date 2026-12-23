@@ -188,6 +188,7 @@ extension AppModel {
         self.loginRefreshTask = nil
         self.readerPrefetchTask?.cancel()
         self.readerPrefetchTask = nil
+        self.clearAllUploadStates()
         if let account = self.server?.account {
             ArchiveSnapshotCache.shared.clear(for: account)
         } else if let baseURL = self.server?.baseURL, let id = self.activeAccount?.id {
@@ -364,7 +365,10 @@ extension AppModel {
     }
 
     func importDeviceFile(_ file: URL) {
+        guard !busy, !isUploadingFile(file) else { return }
+        importingDeviceBook = true
         Task {
+            defer { importingDeviceBook = false }
             await runBusy {
                 let pub = try await BackgroundTaskGuard.run(name: "BookDock.DeviceImport") {
                     try await DevicePublicationImport.importFile(file, normalizeTitle: self.normalizeTitle)
@@ -377,14 +381,38 @@ extension AppModel {
     }
 
     func uploadFileToServer(_ file: URL, allowCorresponding: Bool = false) {
-        guard let connection = server else { return }
-        Task {
-            await runBusy {
+        guard !isUploadingFile(file), let connection = server, let account = connection.account else { return }
+        let uploadID = "file:\(UUID().uuidString)"
+        beginUploadState(id: uploadID, files: [file])
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
                 try await BackgroundTaskGuard.run(name: "BookDock.ServerUpload") {
-                    try await self.performUpload(file, to: connection, allowCorresponding: allowCorresponding)
+                    try await self.performUpload(
+                        file,
+                        to: connection,
+                        account: account,
+                        allowCorresponding: allowCorresponding,
+                        uploadID: uploadID
+                    )
+                }
+                if self.server === connection, connection.account == account {
+                    self.finishUploadState(id: uploadID, showCompleted: true)
+                } else {
+                    self.finishUploadState(id: uploadID, showCompleted: false)
+                }
+            } catch is CancellationError {
+                self.finishUploadState(id: uploadID, showCompleted: false)
+            } catch let error as URLError where error.code == .cancelled {
+                self.finishUploadState(id: uploadID, showCompleted: false)
+            } catch {
+                self.finishUploadState(id: uploadID, showCompleted: false)
+                if self.server === connection, connection.account == account {
+                    self.showError(error)
                 }
             }
         }
+        uploadTasks[uploadID] = task
     }
 
     func receiveExternalBook(_ url: URL) async {
@@ -404,24 +432,54 @@ extension AppModel {
         switch destination {
         case .device: importDeviceFile(file)
         case .server:
-            let connection = server
-            Task {
-                await runBusy {
+            guard !isUploadingFile(file) else { return }
+            guard let connection = server, let account = connection.account else {
+                showError(ServerError.status(401))
+                return
+            }
+            let uploadID = "file:\(UUID().uuidString)"
+            beginUploadState(id: uploadID, files: [file])
+            let task = Task { [weak self] in
+                guard let self else { return }
+                do {
                     let staged: URL
                     if self.incomingBooks.contains(where: { $0.file == file }) {
                         staged = file
                     } else {
                         staged = try await Task.detached(priority: .userInitiated) { try IncomingBookImport.receive(file) }.value
+                        self.activeUploads[uploadID]?.files.insert(staged)
                         try self.reloadIncomingBooks()
                     }
-                    guard let connection, self.server === connection, self.allowsServerUpload else {
+                    try Task.checkCancellation()
+                    guard self.server === connection, connection.account == account, self.allowsServerUpload else {
                         throw ServerError.status(403)
                     }
                     try await BackgroundTaskGuard.run(name: "BookDock.ServerUpload") {
-                        try await self.performUpload(staged, to: connection, allowCorresponding: false)
+                        try await self.performUpload(
+                            staged,
+                            to: connection,
+                            account: account,
+                            allowCorresponding: false,
+                            uploadID: uploadID
+                        )
+                    }
+                    if self.server === connection, connection.account == account {
+                        self.finishUploadState(id: uploadID, showCompleted: true)
+                    } else {
+                        self.finishUploadState(id: uploadID, showCompleted: false)
+                    }
+                } catch is CancellationError {
+                    self.finishUploadState(id: uploadID, showCompleted: false)
+                } catch let error as URLError where error.code == .cancelled {
+                    self.finishUploadState(id: uploadID, showCompleted: false)
+                } catch {
+                    self.finishUploadState(id: uploadID, showCompleted: false)
+                    if self.server === connection, connection.account == account {
+                        self.showError(error)
                     }
                 }
             }
+            uploadTasks[uploadID] = task
         }
     }
 
@@ -647,20 +705,119 @@ extension AppModel {
         publication = book
     }
 
-    func performUpload(_ file: URL, to connection: BookDockServer, allowCorresponding: Bool) async throws {
-        guard server === connection else { throw CancellationError() }
-        let result = try await connection.upload(file, allowCorresponding: allowCorresponding)
-        guard server === connection else { return }
+    func performUpload(_ file: URL, to connection: BookDockServer, account: ServerAccount? = nil,
+                       allowCorresponding: Bool, uploadID: String? = nil) async throws {
+        let expectedAccount = account ?? connection.account
+        guard server === connection, connection.account == expectedAccount else { throw CancellationError() }
+        let result = try await connection.upload(file, allowCorresponding: allowCorresponding) { [weak self] progress in
+            guard let uploadID else { return }
+            Task { @MainActor [weak self] in
+                self?.updateUploadProgress(id: uploadID, progress: progress, connection: connection, account: expectedAccount)
+            }
+        }
+        try Task.checkCancellation()
+        guard server === connection, connection.account == expectedAccount else { return }
         if let matching = result.corresponding {
             correspondingUpload = CorrespondingUpload(connection: connection, file: file, title: matching.title)
             return
         }
         try finishIncomingFile(file)
         try await reloadActiveContext(using: connection)
+        guard server === connection, connection.account == expectedAccount else { return }
         if result.duplicated {
             showToast(.info, bookDockText("服务器已有相同文件：\(result.data.title)"))
         } else {
+            highlightLibraryBook(id: "server:\(result.data.id)")
             showToast(.success, bookDockText("已上传《\(result.data.title)》"))
+        }
+    }
+
+    func beginUploadState(id: String, deviceBookID: UUID? = nil, files: Set<URL> = []) {
+        uploadVisibilityTasks[id]?.cancel()
+        activeUploads[id] = ActiveUpload(
+            id: id,
+            deviceBookID: deviceBookID,
+            progress: UploadTransferProgress(phase: .preparing),
+            files: files
+        )
+        // Delay showing indicators so near-instant transfers do not flash.
+        uploadVisibilityTasks[id] = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(260))
+                try Task.checkCancellation()
+            } catch {
+                return
+            }
+            guard let self, var current = self.activeUploads[id] else { return }
+            current.isVisible = true
+            self.activeUploads[id] = current
+            self.uploadVisibilityTasks[id] = nil
+        }
+    }
+
+    func updateUploadProgress(id: String, progress: UploadTransferProgress,
+                              connection: BookDockServer, account: ServerAccount?) {
+        guard server === connection, connection.account == account,
+              var current = activeUploads[id], current.progress.phase != .completed,
+              current.progress != progress else { return }
+        current.progress = progress
+        activeUploads[id] = current
+    }
+
+    func finishUploadState(id: String, showCompleted: Bool) {
+        uploadTasks[id] = nil
+        uploadVisibilityTasks[id]?.cancel()
+        uploadVisibilityTasks[id] = nil
+        guard var current = activeUploads[id] else { return }
+        if showCompleted && current.isVisible {
+            current.progress = UploadTransferProgress(phase: .completed)
+            current.files.removeAll()
+            activeUploads[id] = current
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(550))
+                guard let self, self.activeUploads[id]?.progress.phase == .completed else { return }
+                self.activeUploads.removeValue(forKey: id)
+            }
+        } else {
+            activeUploads.removeValue(forKey: id)
+        }
+    }
+
+    func cancelUpload(id: String) {
+        guard let current = activeUploads[id], current.canCancel else { return }
+        uploadTasks[id]?.cancel()
+        finishUploadState(id: id, showCompleted: false)
+    }
+
+    func cancelMigration(for deviceBookID: UUID) {
+        guard let upload = activeMigration(for: deviceBookID) else { return }
+        cancelUpload(id: upload.id)
+    }
+
+    func clearAllUploadStates() {
+        for task in uploadTasks.values { task.cancel() }
+        uploadTasks.removeAll()
+        for task in uploadVisibilityTasks.values { task.cancel() }
+        uploadVisibilityTasks.removeAll()
+        activeUploads.removeAll()
+        highlightClearTask?.cancel()
+        highlightClearTask = nil
+        highlightedBookID = nil
+    }
+
+    func highlightLibraryBook(id: String) {
+        highlightClearTask?.cancel()
+        highlightedBookID = id
+        highlightClearTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(1500))
+                try Task.checkCancellation()
+            } catch {
+                return
+            }
+            guard let self, self.highlightedBookID == id else { return }
+            self.highlightedBookID = nil
+            self.highlightClearTask = nil
         }
     }
 
@@ -1488,11 +1645,44 @@ extension AppModel {
     }
 
     func migrateDeviceBook(_ id: UUID, removeDeviceCopy: Bool = true) async throws -> BookTransfer.Result {
-        guard let server else { throw ServerError.status(401) }
-        let result = try await BookTransfer.shared.migrate(id, server: server, removeDeviceCopy: removeDeviceCopy)
-        reloadDeviceBooks()
-        if self.server === server { applyFilters() }
-        return result
+        guard let connection = server, let account = connection.account else { throw ServerError.status(401) }
+        guard activeMigration(for: id) == nil else { throw ReaderServiceError.busy }
+        let uploadID = "device:\(UUID().uuidString)"
+        beginUploadState(id: uploadID, deviceBookID: id)
+        let task = Task<BookTransfer.Result, Error> { [weak self] in
+            try await BookTransfer.shared.migrate(id, server: connection, removeDeviceCopy: removeDeviceCopy) { [weak self] progress in
+                Task { @MainActor [weak self] in
+                    self?.updateUploadProgress(id: uploadID, progress: progress, connection: connection, account: account)
+                }
+            }
+        }
+        uploadTasks[uploadID] = Task {
+            await withTaskCancellationHandler {
+                _ = try? await task.value
+            } onCancel: {
+                task.cancel()
+            }
+        }
+        do {
+            let result = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+            guard activeUploads[uploadID] != nil, server === connection, connection.account == account else {
+                throw CancellationError()
+            }
+            finishUploadState(id: uploadID, showCompleted: true)
+            reloadDeviceBooks()
+            highlightLibraryBook(id: "server:\(result.serverBook.id)")
+            applyFilters()
+            return result
+        } catch {
+            let isCurrent = activeUploads[uploadID] != nil && server === connection && connection.account == account
+            finishUploadState(id: uploadID, showCompleted: false)
+            guard isCurrent else { throw CancellationError() }
+            throw error
+        }
     }
 
     func purgeDuplicateDeviceBook(_ id: UUID) async throws {

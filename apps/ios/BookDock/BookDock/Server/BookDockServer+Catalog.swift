@@ -64,8 +64,10 @@ extension BookDockServer {
         try check(response, data: data)
     }
 
-    func upload(_ file: URL, allowCorresponding: Bool = false) async throws -> UploadResult {
+    func upload(_ file: URL, allowCorresponding: Bool = false,
+                onProgress: (@Sendable (UploadTransferProgress) -> Void)? = nil) async throws -> UploadResult {
         guard accountID != nil else { throw ServerError.status(401) }
+        onProgress?(UploadTransferProgress(phase: .preparing))
         let account = try await currentAccount()
         let instance = try await instanceInfo()
         guard account.role == "owner" || instance.allowUserUpload != false else { throw ServerError.status(403) }
@@ -75,10 +77,12 @@ extension BookDockServer {
             try Self.uploadPayload(file, boundary: boundary, allowCorresponding: allowCorresponding, maxBytes: maxBytes)
         }.value
         defer { try? FileManager.default.removeItem(at: payload) }
+        try Task.checkCancellation()
         var request = try request(["books"])
         request.httpMethod = "POST"
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        let (data, response) = try await session.upload(for: request, fromFile: payload)
+        let delegate = onProgress.map(UploadProgressDelegate.init(onProgress:))
+        let (data, response) = try await session.upload(for: request, fromFile: payload, delegate: delegate)
         try check(response, data: data)
         return try JSONDecoder().decode(UploadResult.self, from: data)
     }

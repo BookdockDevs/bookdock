@@ -1902,3 +1902,15 @@
 "正在加载阅读记录…" = "Loading reading records…";
 "内容简介" = "Description";
 "未读" = "Unread";
+
+"校验中…" = "Preparing…";
+"正在准备…" = "Preparing…";
+"上传中…" = "Uploading…";
+"上传中 · %@" = "Uploading · %@";
+"处理中…" = "Processing…";
+"服务器处理中…" = "Processing on server…";
+"已完成" = "Done";
+"正在上传 %lld 本书 · %@" = "Uploading %lld books · %@";
+"正在上传 %lld 本书…" = "Uploading %lld books…";
+"取消上传" = "Cancel upload";
+"正在导入…" = "Importing…";

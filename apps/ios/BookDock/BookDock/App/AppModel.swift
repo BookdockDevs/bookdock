@@ -514,7 +514,7 @@ final class AppModel {
     var incomingBooks: [IncomingBookImport] = []
     var pendingImport: IncomingBookImport? {
         guard !busy, alertMessage == nil, correspondingUpload == nil else { return nil }
-        return incomingBooks.first
+        return incomingBooks.first { !isUploadingFile($0.file) }
     }
     var serverBooks: [ServerBook] = []
     var downloadedBooks: [ServerBook] = []
@@ -601,8 +601,53 @@ final class AppModel {
     var toast: ToastMessage?
     var alertMessage: String?
     var busy = false
+    var importingDeviceBook = false
     var refreshing = false
     var isRestoringSession = false
+
+    struct ActiveUpload: Identifiable, Equatable {
+        let id: String
+        let deviceBookID: UUID?
+        var progress: UploadTransferProgress
+        var isVisible = false
+        var files: Set<URL> = []
+
+        var canCancel: Bool {
+            switch progress.phase {
+            case .preparing, .uploading: return true
+            case .processing, .completed: return false
+            }
+        }
+    }
+
+    var activeUploads: [String: ActiveUpload] = [:]
+    var highlightedBookID: String?
+    var uploadTasks: [String: Task<Void, Never>] = [:]
+    var uploadVisibilityTasks: [String: Task<Void, Never>] = [:]
+    var highlightClearTask: Task<Void, Never>?
+
+    var visibleFileUploads: [ActiveUpload] {
+        activeUploads.values
+            .filter { $0.deviceBookID == nil && $0.isVisible }
+            .sorted { $0.id < $1.id }
+    }
+
+    func activeUpload(for book: LibraryBookItem) -> ActiveUpload? {
+        guard let deviceBook = book.deviceBook else { return nil }
+        return activeMigration(for: deviceBook.id)
+    }
+
+    func activeMigration(for deviceBookID: UUID) -> ActiveUpload? {
+        activeUploads.values.first { $0.deviceBookID == deviceBookID }
+    }
+
+    func isUploadingFile(_ file: URL) -> Bool {
+        activeUploads.values.contains { $0.files.contains(file) }
+    }
+
+    func isMigrating(_ book: LibraryBookItem) -> Bool {
+        activeUpload(for: book) != nil
+    }
     var deviceLibraryLoadError: String?
     var catalogLoadError: String?
     var directoryLoadError: String?

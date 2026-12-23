@@ -707,6 +707,20 @@ private struct GalleryCoverCard: View {
             )
             .environment(\.colorScheme, colorScheme)
             .opacity(hidden ? 0.65 : 1)
+            .overlay {
+                if let upload = model.activeUpload(for: book), upload.isVisible {
+                    UploadCoverOverlay(progress: upload.progress)
+                        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                        .transition(.opacity)
+                }
+            }
+            .overlay {
+                if model.highlightedBookID == book.id {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.42), lineWidth: 2)
+                        .transition(.opacity)
+                }
+            }
             .overlay(alignment: .topTrailing) {
                 if book.isPinned {
                     Image(systemName: "pin.fill")

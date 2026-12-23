@@ -34,16 +34,19 @@ final class BookTransfer {
 
     init(directory: URL) { self.directory = directory }
 
-    func migrate(_ id: UUID, server: BookDockServer, removeDeviceCopy: Bool = true) async throws -> Result {
+    func migrate(_ id: UUID, server: BookDockServer, removeDeviceCopy: Bool = true,
+                 onProgress: (@Sendable (UploadTransferProgress) -> Void)? = nil) async throws -> Result {
         try await BackgroundTaskGuard.run(name: "BookDock.BookTransfer") {
-            try await performMigrate(id, server: server, removeDeviceCopy: removeDeviceCopy)
+            try await performMigrate(id, server: server, removeDeviceCopy: removeDeviceCopy, onProgress: onProgress)
         }
     }
 
-    private func performMigrate(_ id: UUID, server: BookDockServer, removeDeviceCopy: Bool) async throws -> Result {
+    private func performMigrate(_ id: UUID, server: BookDockServer, removeDeviceCopy: Bool,
+                                onProgress: (@Sendable (UploadTransferProgress) -> Void)?) async throws -> Result {
         guard let account = server.account else { throw ServerError.status(401) }
         guard active.insert(id).inserted else { throw ReaderServiceError.busy }
         defer { active.remove(id) }
+        onProgress?(UploadTransferProgress(phase: .preparing))
         let journal = directory.appending(component: ReadingContent.hash([account.instance.absoluteString, account.id, id.uuidString]) + ".json")
         let previous: Pending?
         do { previous = try JSONDecoder().decode(Pending.self, from: Data(contentsOf: journal)) }
@@ -105,7 +108,7 @@ final class BookTransfer {
             files += try ideaImages.flatMap { $0 }.map { image in
                 CatalogUploadPart(name: "image_\(image.id)", file: try imageStore.file(image), mime: image.mimeType, filename: image.name)
             }
-            receipt = try await server.importDeviceBook(payload, files: files, requestID: requestID)
+            receipt = try await server.importDeviceBook(payload, files: files, requestID: requestID, onProgress: onProgress)
             entry.serverBook = receipt
             try JSONEncoder().encode(entry).write(to: journal, options: .atomic)
         }
@@ -248,10 +251,11 @@ extension BookDockServer {
         if duplicate.duplicated { throw ServerError.api(409, code: "BOOK_DUPLICATE", message: "This book already exists.") }
     }
 
-    func importDeviceBook(_ payload: [String: Any], files: [CatalogUploadPart], requestID: String) async throws -> ServerBook {
+    func importDeviceBook(_ payload: [String: Any], files: [CatalogUploadPart], requestID: String,
+                          onProgress: (@Sendable (UploadTransferProgress) -> Void)? = nil) async throws -> ServerBook {
         struct Receipt: Decodable { let book: ServerBook; let requestId: String }
         let receipt: Receipt = try await uploadCatalogForm(["books", "import-from-local"], jsonField: "payload",
-                                                          values: payload, files: files)
+                                                          values: payload, files: files, onProgress: onProgress)
         guard receipt.requestId == requestID else { throw ServerError.invalidResponse }
         return receipt.book
     }

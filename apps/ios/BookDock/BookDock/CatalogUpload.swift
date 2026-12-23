@@ -1,5 +1,63 @@
 import Foundation
 
+nonisolated struct UploadTransferProgress: Sendable, Equatable {
+    enum Phase: Sendable, Equatable {
+        case preparing
+        case uploading(sent: Int64, total: Int64)
+        case processing
+        case completed
+    }
+
+    let phase: Phase
+}
+
+nonisolated final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastReportTime: ContinuousClock.Instant?
+    private var lastSent: Int64 = -1
+    private var reportedProcessing = false
+    private let onProgress: @Sendable (UploadTransferProgress) -> Void
+
+    init(onProgress: @escaping @Sendable (UploadTransferProgress) -> Void) {
+        self.onProgress = onProgress
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        guard totalBytesExpectedToSend > 0 else { return }
+        let now = ContinuousClock.now
+        let isComplete = totalBytesSent >= totalBytesExpectedToSend
+        var update: UploadTransferProgress?
+
+        lock.lock()
+        if isComplete {
+            if !reportedProcessing {
+                reportedProcessing = true
+                lastSent = totalBytesSent
+                lastReportTime = now
+                update = UploadTransferProgress(phase: .processing)
+            }
+        } else {
+            let elapsed = lastReportTime.map { $0.duration(to: now) } ?? .seconds(1)
+            if totalBytesSent != lastSent && elapsed >= .milliseconds(100) {
+                lastSent = totalBytesSent
+                lastReportTime = now
+                update = UploadTransferProgress(phase: .uploading(sent: totalBytesSent, total: totalBytesExpectedToSend))
+            }
+        }
+        lock.unlock()
+
+        if let update {
+            onProgress(update)
+        }
+    }
+}
+
 nonisolated struct CatalogUploadPart: Sendable {
     let name: String
     let file: URL
@@ -9,17 +67,20 @@ nonisolated struct CatalogUploadPart: Sendable {
 
 extension BookDockServer {
     func uploadCatalogForm<Value: Decodable>(_ path: [String], jsonField: String? = nil,
-        values: [String: Any] = [:], textFields: [String: String] = [:], query: [URLQueryItem] = [], files: [CatalogUploadPart]) async throws -> Value {
+        values: [String: Any] = [:], textFields: [String: String] = [:], query: [URLQueryItem] = [],
+        files: [CatalogUploadPart], onProgress: (@Sendable (UploadTransferProgress) -> Void)? = nil) async throws -> Value {
         let receipt: CatalogReceipt<Value> = try await uploadCatalogFormReceipt(
-            path, jsonField: jsonField, values: values, textFields: textFields, query: query, files: files
+            path, jsonField: jsonField, values: values, textFields: textFields, query: query, files: files,
+            onProgress: onProgress
         )
         return receipt.data
     }
 
     func uploadCatalogFormReceipt<Value: Decodable>(_ path: [String], jsonField: String? = nil,
         values: [String: Any] = [:], textFields: [String: String] = [:], query: [URLQueryItem] = [],
-        files: [CatalogUploadPart]) async throws -> CatalogReceipt<Value> {
+        files: [CatalogUploadPart], onProgress: (@Sendable (UploadTransferProgress) -> Void)? = nil) async throws -> CatalogReceipt<Value> {
         guard let account else { throw ServerError.status(401) }
+        onProgress?(UploadTransferProgress(phase: .preparing))
         let json = try jsonField.map { _ in try JSONSerialization.data(withJSONObject: values) }
         let boundary = UUID().uuidString
         let temporary = try await Task.detached(priority: .userInitiated) {
@@ -40,7 +101,8 @@ extension BookDockServer {
         var request = try request(path, query: query)
         request.httpMethod = "POST"
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        let (data, response) = try await session.upload(for: request, fromFile: temporary)
+        let delegate = onProgress.map(UploadProgressDelegate.init(onProgress:))
+        let (data, response) = try await session.upload(for: request, fromFile: temporary, delegate: delegate)
         try check(response, data: data)
         guard self.account == account else { throw ServerError.status(403) }
         return try JSONDecoder().decode(CatalogReceipt<Value>.self, from: data)
