@@ -213,9 +213,29 @@ struct BookListRow: View {
         !isSelecting && !model.viewingRecentlyDeleted && density.showsActionButton
     }
 
+    private var isThreeFourCover: Bool {
+        model.appPreferences.coverDisplayMode == .crop3x4
+    }
+
     private var expectedCoverHeight: CGFloat {
-        let ratio = density == .compact ? (2.0 / 3.0) : model.appPreferences.coverDisplayMode.aspectRatio
-        return density.coverWidth / ratio
+        density.coverWidth / model.appPreferences.coverDisplayMode.aspectRatio
+    }
+
+    private var rowVerticalPadding: CGFloat {
+        guard isThreeFourCover else { return density.verticalPadding }
+        switch density {
+        case .compact: return 9
+        case .comfortable: return 10
+        case .editorial: return 11
+        }
+    }
+
+    private var textColumnSpacing: CGFloat {
+        switch density {
+        case .compact: return isThreeFourCover ? 2.5 : 3
+        case .comfortable: return isThreeFourCover ? 4 : 6
+        case .editorial: return isThreeFourCover ? 5 : 6
+        }
     }
 
     private func handleCardTap() {
@@ -250,8 +270,9 @@ struct BookListRow: View {
                 .shadow(color: .black.opacity(0.08), radius: 1.5, y: 1)
                 .shadow(color: .black.opacity(isEditorialCard ? 0.14 : 0.10), radius: isEditorialCard ? 8 : 5, y: isEditorialCard ? 4 : 2.5)
                 .readerTransitionSource(id: "list-\(book.id)", in: readerTransitionNamespace)
+                .allowsHitTesting(false)
 
-                VStack(alignment: .leading, spacing: density == .compact ? 3 : 6) {
+                VStack(alignment: .leading, spacing: textColumnSpacing) {
                     Text(book.title)
                         .font(density == .compact ? .body.weight(.regular) : .body.weight(.semibold))
                         .foregroundStyle(.primary)
@@ -339,6 +360,7 @@ struct BookListRow: View {
                         }
 
                         progressRow(hidden: hidden)
+                            .allowsHitTesting(false)
 
                         if density.showsMetadata {
                             HStack(spacing: 6) {
@@ -351,7 +373,7 @@ struct BookListRow: View {
                                 Spacer(minLength: 0)
                                 if hasActionButton {
                                     moreMenuButton
-                                        .frame(width: 28, height: 22, alignment: .trailing)
+                                        .frame(width: 36, height: 28, alignment: .trailing)
                                 }
                             }
                         }
@@ -365,9 +387,13 @@ struct BookListRow: View {
                 moreMenuButton
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            handleCardTap()
+        // Attach the row tap behind interactive controls so Menu and Read Button always win hit-testing.
+        .background {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    handleCardTap()
+                }
         }
 
         Group {
@@ -375,7 +401,7 @@ struct BookListRow: View {
                 let ambient = palette.background(for: colorScheme)
                 rowContent
                     .padding(.horizontal, 14)
-                    .padding(.vertical, density.verticalPadding)
+                    .padding(.vertical, rowVerticalPadding)
                     .background {
                         ZStack {
                             Color(.secondarySystemGroupedBackground)
@@ -399,7 +425,7 @@ struct BookListRow: View {
             } else {
                 rowContent
                     .padding(.horizontal, 12)
-                    .padding(.vertical, density.verticalPadding)
+                    .padding(.vertical, rowVerticalPadding)
                     .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12, style: .continuous))
             }

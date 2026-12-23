@@ -186,6 +186,7 @@ struct LibraryView: View {
             .sheet(isPresented: $showDirectory) {
                 LibraryDirectorySheet(model: model)
             }
+            .minimalBackButton()
             .navigationDestination(item: $detailBook) { book in
                 BookDetailView(model: model, initialBook: book)
             }
@@ -550,7 +551,8 @@ struct LibraryView: View {
                     if hasVisibleFilterChips {
                         activeFilterChips
                     }
-                    LazyVGrid(columns: gridColumns, spacing: model.viewMode == .grid3 ? 16 : 20) {
+                    let isThreeFour = model.appPreferences.coverDisplayMode == .crop3x4
+                    LazyVGrid(columns: gridColumns, spacing: model.viewMode == .grid3 ? (isThreeFour ? 14 : 16) : (isThreeFour ? 18 : 20)) {
                         ForEach(model.visibleBooks) { book in
                             BookGridCard(
                                 book: book,
@@ -677,7 +679,8 @@ struct LibraryView: View {
     private var libraryLoadingPlaceholder: some View {
         ScrollView {
             if model.viewMode.isGrid {
-                LazyVGrid(columns: gridColumns, spacing: model.viewMode == .grid3 ? 16 : 20) {
+                let isThreeFour = model.appPreferences.coverDisplayMode == .crop3x4
+                LazyVGrid(columns: gridColumns, spacing: model.viewMode == .grid3 ? (isThreeFour ? 14 : 16) : (isThreeFour ? 18 : 20)) {
                     ForEach(0..<(model.viewMode == .grid3 ? 9 : 6), id: \.self) { _ in
                         VStack(alignment: .leading, spacing: 8) {
                             SkeletonBlock(height: model.viewMode == .grid3 ? 148 : 186, cornerRadius: 10)

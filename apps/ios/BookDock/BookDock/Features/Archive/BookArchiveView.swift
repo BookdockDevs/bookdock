@@ -616,6 +616,7 @@ struct BookArchiveView: View {
                     bookIdentity
                 }
                 .buttonStyle(.plain)
+                .minimalBackButton()
             } else {
                 bookIdentity
             }

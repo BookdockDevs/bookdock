@@ -519,6 +519,7 @@ extension AppModel {
             try await refreshCachedServerBooks()
             serverBooks.removeAll { $0.id == book.id }
             serverRecentBooks.removeAll { $0.id == book.id }
+            connection.invalidateBookDetailCache(for: book.id, discard: true)
         }
         try await refreshRecentlyDeleted()
     }

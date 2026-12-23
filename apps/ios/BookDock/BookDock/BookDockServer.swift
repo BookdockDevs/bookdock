@@ -408,7 +408,7 @@ final class BookDockServer {
     let personalActivityCache = KeyedSessionCache<String, ActivityPage>(maxAge: .seconds(45), limit: 16)
     let libraryActivityCache = KeyedSessionCache<String, ActivityPage>(maxAge: .seconds(45), limit: 24)
     let bookDetailCache = KeyedSessionCache<String, ServerBookDetail>(maxAge: .seconds(60), limit: 32)
-    let sharedWorkCache = KeyedSessionCache<String, CatalogPage.Work>(maxAge: .seconds(60), limit: 32)
+    let sharedWorkCache = KeyedSessionCache<String, CatalogPage.Work>(maxAge: .seconds(30), limit: 32)
     let reviewContextCache = KeyedSessionCache<String, InstanceReviewContext>(maxAge: .seconds(60), limit: 32)
     let metadataConfigCache = SessionReadCache<MetadataLookupConfiguration>(maxAge: .seconds(60))
     let personalMetadataSourcesCache = SessionReadCache<[PersonalMetadataSource]>(maxAge: .seconds(30))

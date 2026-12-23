@@ -128,6 +128,7 @@ struct ProfileView: View {
                 }
             }
         }
+        .minimalBackButton()
         .navigationDestination(item: $selectedBook) { book in
             if let model {
                 AnyView(BookDetailView(model: model, initialBook: book))

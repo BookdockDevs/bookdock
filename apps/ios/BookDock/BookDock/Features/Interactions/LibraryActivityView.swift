@@ -142,6 +142,7 @@ struct LibraryActivityView: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle(bookDockText("书库动态"))
         .navigationBarTitleDisplayMode(.inline)
+        .minimalBackButton()
         .navigationDestination(item: $selectedBook) { book in
             BookDetailView(model: model, initialBook: book)
         }

@@ -1,12 +1,21 @@
 import SwiftUI
 
+struct BookReviewMenuState: Equatable {
+    var canCompose = false
+    var hasOwnReview = false
+}
+
 struct BookReviewSectionView: View {
     let book: LibraryBookItem
     let server: BookDockServer?
     private let previewContext: InstanceReviewContext?
+    private let hideWhenEmpty: Bool
+    private let composeRequestID: Int
+    private let onMenuStateChange: ((BookReviewMenuState) -> Void)?
 
     @State private var deviceReview: DeviceBookReview?
     @State private var serverContext: InstanceReviewContext?
+    @State private var accessDenied = false
     @State private var loading = false
     @State private var editorMode: EditorTarget?
     @State private var deletingDeviceReview = false
@@ -16,18 +25,34 @@ struct BookReviewSectionView: View {
     init(
         book: LibraryBookItem,
         server: BookDockServer?,
-        previewContext: InstanceReviewContext? = nil
+        previewContext: InstanceReviewContext? = nil,
+        hideWhenEmpty: Bool = false,
+        composeRequestID: Int = 0,
+        onMenuStateChange: ((BookReviewMenuState) -> Void)? = nil
     ) {
         self.book = book
         self.server = server
         self.previewContext = previewContext
-        if let previewContext {
-            _serverContext = State(initialValue: previewContext)
-        } else if let serverBook = book.serverBook, let server {
-            _serverContext = State(initialValue: server.cachedReviewContext(bookVersionID: serverBook.id))
-        } else {
-            _serverContext = State(initialValue: nil)
+        self.hideWhenEmpty = hideWhenEmpty
+        self.composeRequestID = composeRequestID
+        self.onMenuStateChange = onMenuStateChange
+    }
+
+    private var resolvedServerContext: InstanceReviewContext? {
+        if let previewContext { return previewContext }
+        guard !accessDenied, let server, server.account != nil, let serverBook = book.serverBook else { return nil }
+        return serverContext ?? server.cachedReviewContext(bookVersionID: serverBook.id)
+    }
+
+    private var menuState: BookReviewMenuState {
+        if book.deviceBook != nil {
+            return BookReviewMenuState(canCompose: true, hasOwnReview: deviceReview != nil)
         }
+        let context = resolvedServerContext
+        let canCompose = server?.account != nil
+            && context?.composer.eligible == true
+            && context?.composer.bookVersionId != nil
+        return BookReviewMenuState(canCompose: canCompose, hasOwnReview: context?.own != nil)
     }
 
     private enum EditorTarget: Identifiable {
@@ -66,6 +91,13 @@ struct BookReviewSectionView: View {
         .task(id: book.id) {
             guard previewContext == nil else { return }
             await reload()
+        }
+        .onChange(of: menuState, initial: true) { _, state in
+            onMenuStateChange?(state)
+        }
+        .onChange(of: composeRequestID) { _, newValue in
+            guard newValue > 0 else { return }
+            openComposeEditor()
         }
         .sheet(item: $editorMode) { target in
             switch target {
@@ -113,24 +145,14 @@ struct BookReviewSectionView: View {
 
     @ViewBuilder
     private func deviceSectionContent(_ deviceBook: DeviceBook) -> some View {
-        HStack {
-            Text(bookDockText("书评"))
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            Spacer()
-
-            if deviceReview == nil {
-                Button(bookDockText("写书评")) {
-                    editorMode = .device(deviceBook.content, nil)
-                }
-                .font(.caption.weight(.medium))
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-        }
-
         if let review = deviceReview {
+            HStack {
+                Text(bookDockText("书评"))
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.primary)
+                Spacer()
+            }
+
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     if let rating = review.rating {
@@ -176,18 +198,25 @@ struct BookReviewSectionView: View {
                     }
                 }
             }
-            .padding(14)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        } else {
-            Text(bookDockText("还没有书评"))
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            .padding(16)
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        } else if !hideWhenEmpty {
+            HStack {
+                Text(bookDockText("书评"))
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.primary)
+                Spacer()
+            }
+            emptyReviewCard(
+                actionTitle: bookDockText("写书评"),
+                action: { editorMode = .device(deviceBook.content, nil) }
+            )
         }
     }
 
     @ViewBuilder
     private var serverSectionContent: some View {
-        let context = previewContext ?? serverContext ?? book.serverBook.flatMap { server?.cachedReviewContext(bookVersionID: $0.id) }
+        let context = resolvedServerContext
         let summary = context?.summary
         let own = context?.own
         let allVisible: [InstanceReview] = {
@@ -200,73 +229,104 @@ struct BookReviewSectionView: View {
         }()
         let featured = pickFeaturedReview(from: allVisible, own: own)
 
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text(bookDockText("书评"))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
+        let canWriteOwn = context != nil
+            && server != nil
+            && server?.account != nil
+            && (context?.composer.eligible ?? false)
+            && context?.composer.bookVersionId != nil
+            && own == nil
 
-                if allVisible.count > 1 {
-                    Text("\(allVisible.count)")
-                        .font(.caption2.weight(.medium).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color(.tertiarySystemFill), in: Capsule())
-                }
-
-                Spacer()
-
-                if let context,
-                   let server,
-                   server.account != nil,
-                   context.composer.eligible,
-                   let versionID = context.composer.bookVersionId,
-                   own == nil {
-                    Button(bookDockText("写书评")) {
-                        editorMode = .server(versionID, context.composer, nil, server)
-                    }
-                    .font(.caption.weight(.medium))
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-
-                if allVisible.count > 1, let context {
-                    NavigationLink {
-                        AllReviewsView(book: book, server: server, initialContext: context) {
-                            await reload(force: true)
+        let hasReviews = featured != nil || (summary?.count ?? 0) > 0
+        if hasReviews || (!hideWhenEmpty && !(context == nil && loading)) || (!hideWhenEmpty && context == nil && loading) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    if allVisible.count > 1, let context {
+                        NavigationLink {
+                            AllReviewsView(book: book, server: server, initialContext: context) {
+                                await reload(force: true)
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(bookDockText("书评"))
+                                    .font(.title3.weight(.bold))
+                                    .foregroundStyle(.primary)
+                                Text("\(allVisible.count)")
+                                    .font(.caption.weight(.medium).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
                         }
-                    } label: {
-                        HStack(spacing: 2) {
-                            Text(bookDockText("查看全部"))
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                        }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
+                    } else {
+                        Text(bookDockText("书评"))
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(.primary)
                     }
-                    .buttonStyle(.plain)
-                }
-            }
 
-            if context == nil && loading {
-                DelayedLoadingView(active: true) {
-                    reviewCardPlaceholder
-                }
-            } else {
-                if let summary, summary.count > 0 {
-                    RatingDistributionView(summary: summary)
+                    Spacer()
+
+                    if featured != nil && canWriteOwn,
+                       let context, let server, let versionID = context.composer.bookVersionId {
+                        Button(bookDockText("写书评")) {
+                            editorMode = .server(versionID, context.composer, nil, server)
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(Color(.secondarySystemFill), in: Capsule())
+                        .buttonStyle(.plain)
+                    }
                 }
 
-                if let featured, let context {
-                    serverReviewCard(featured, composer: context.composer)
-                } else if !loading && errorMessage == nil {
-                    Text(bookDockText("还没有书评"))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                if context == nil && loading {
+                    DelayedLoadingView(active: true) {
+                        reviewCardPlaceholder
+                    }
+                } else {
+                    if let summary, summary.count > 0 {
+                        RatingDistributionView(summary: summary)
+                    }
+
+                    if let featured, let context {
+                        serverReviewCard(featured, composer: context.composer)
+                    } else if !loading && errorMessage == nil && !hideWhenEmpty {
+                        emptyReviewCard(
+                            actionTitle: canWriteOwn ? bookDockText("写书评") : nil,
+                            action: {
+                                guard let context, let server, let versionID = context.composer.bookVersionId else { return }
+                                editorMode = .server(versionID, context.composer, nil, server)
+                            }
+                        )
+                    }
                 }
             }
         }
+    }
+
+    private func emptyReviewCard(actionTitle: String?, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 12) {
+            Text(bookDockText("还没有书评"))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+
+            Spacer(minLength: 8)
+
+            if let actionTitle {
+                Button(actionTitle, action: action)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(Color(.tertiarySystemFill), in: Capsule())
+                    .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 16)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func pickFeaturedReview(from reviews: [InstanceReview], own: InstanceReview?) -> InstanceReview? {
@@ -304,7 +364,7 @@ struct BookReviewSectionView: View {
                 .lineLimit(2)
         }
         .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .skeletonPlaceholder()
     }
 
@@ -443,7 +503,17 @@ struct BookReviewSectionView: View {
             }
         }
         .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func openComposeEditor() {
+        if let deviceBook = book.deviceBook {
+            editorMode = .device(deviceBook.content, deviceReview)
+            return
+        }
+        guard let context = resolvedServerContext, let server, server.account != nil,
+              context.composer.eligible, let versionID = context.composer.bookVersionId else { return }
+        editorMode = .server(versionID, context.composer, context.own, server)
     }
 
     private func reload(force: Bool = false) async {
@@ -452,20 +522,22 @@ struct BookReviewSectionView: View {
             deviceReview = try? DeviceReadingRecords(content: deviceBook.content).review()
             return
         }
-        guard let serverBook = book.serverBook, let server, server.account != nil else {
+        guard let serverBook = book.serverBook, let server, let account = server.account else {
             serverContext = nil
             return
         }
-        loading = serverContext == nil
+        loading = resolvedServerContext == nil
         defer { loading = false }
         do {
             let loaded = try await server.cachedReviewContext(bookVersionID: serverBook.id, force: force)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, server.account == account else { return }
             serverContext = loaded
+            accessDenied = false
         } catch {
-            guard !Task.isCancelled, !BookDockServer.isCancellation(error) else { return }
+            guard !Task.isCancelled, server.account == account, !BookDockServer.isCancellation(error) else { return }
             if let error = error as? ServerError, error.deniesAccess || error.httpStatus == 404 {
                 serverContext = nil
+                accessDenied = true
             }
             errorMessage = BookDockServer.userFacingMessage(for: error)
         }

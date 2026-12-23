@@ -52,7 +52,10 @@ struct BookDetailView: View {
         }
     }
     @State private var descriptionExpanded = false
+    @State private var descriptionTruncated = false
     @State private var moreInfoExpanded = false
+    @State private var coverAccentUIColor: UIColor?
+    @State private var coverAccentKey: String?
     @State private var showEditSheet = false
     @State private var showCreateShelfAlert = false
     @State private var newShelfName = ""
@@ -68,6 +71,29 @@ struct BookDetailView: View {
     @State private var migrating = false
     @State private var showTocRebuildSheet = false
     @State private var shareContext: BookShareContext?
+    @State private var scopedReviewMenuState: (scope: ReviewScope, state: BookReviewMenuState)?
+    @State private var reviewComposeRequestID = 0
+
+    private struct ReviewScope: Hashable {
+        let bookID: String
+        let connectionID: ObjectIdentifier?
+        let instance: URL?
+        let userID: String?
+    }
+
+    private var reviewScope: ReviewScope {
+        let server = book.isDevice ? nil : model.server
+        let account = server?.account
+        return ReviewScope(bookID: book.id, connectionID: server.map(ObjectIdentifier.init),
+                           instance: account?.instance, userID: account?.id)
+    }
+
+    private var reviewMenuState: BookReviewMenuState {
+        guard let scopedReviewMenuState, scopedReviewMenuState.scope == reviewScope else {
+            return BookReviewMenuState()
+        }
+        return scopedReviewMenuState.state
+    }
 
     private enum SharedAction {
         case deleteWork
@@ -172,9 +198,25 @@ struct BookDetailView: View {
         isEditable || book.serverBook != nil || book.isDevice
     }
 
+    private var coverAccentCacheKey: String {
+        let bookID = book.coverBookID ?? book.id
+        let coverKey = book.serverBook?.coverKey ?? ""
+        return "\(bookID)|\(coverKey)"
+    }
+
     private var ambientTint: Color {
-        MorandiPalette.palette(for: book.paletteSeed, customID: book.customPaletteId)
+        if let coverAccentUIColor, coverAccentKey == coverAccentCacheKey {
+            return CoverDominantColorExtractor.ambientColor(from: coverAccentUIColor, colorScheme: colorScheme)
+        }
+        return MorandiPalette.palette(for: book.paletteSeed, customID: book.customPaletteId)
             .background(for: colorScheme)
+    }
+
+    private var primaryButtonColors: (background: Color, foreground: Color) {
+        if let coverAccentUIColor, coverAccentKey == coverAccentCacheKey {
+            return CoverDominantColorExtractor.buttonAccent(from: coverAccentUIColor, colorScheme: colorScheme)
+        }
+        return (Color.primary, Color(.systemBackground))
     }
 
     private var effectiveAuthors: [String] {
@@ -236,7 +278,7 @@ struct BookDetailView: View {
         switch status {
         case .wishlist: return "bookmark"
         case .idle: return "clock"
-        case .reading: return "book"
+        case .reading: return "circle.lefthalf.filled"
         case .finished: return "checkmark.circle"
         case .abandoned: return "xmark.circle"
         }
@@ -245,7 +287,26 @@ struct BookDetailView: View {
     private struct MetricItem: Identifiable {
         let id: String
         let label: String
-        let value: String
+        let primary: String
+        let secondary: String?
+        let systemImage: String?
+        let action: (() -> Void)?
+
+        init(
+            id: String,
+            label: String,
+            primary: String,
+            secondary: String? = nil,
+            systemImage: String? = nil,
+            action: (() -> Void)? = nil
+        ) {
+            self.id = id
+            self.label = label
+            self.primary = primary
+            self.secondary = secondary
+            self.systemImage = systemImage
+            self.action = action
+        }
     }
 
     private struct InfoRow: Identifiable {
@@ -259,53 +320,69 @@ struct BookDetailView: View {
         var items: [MetricItem] = []
         let meta = effectiveMetadata
 
-        items.append(MetricItem(
-            id: "format",
-            label: bookDockText("格式"),
-            value: book.format.uppercased()
-        ))
-
-        if let size = formattedSize {
+        if let path = membership.categoryPath, let leaf = path.last, !leaf.isEmpty {
+            let parent = path.count > 1 ? path.dropLast().joined(separator: " / ") : nil
             items.append(MetricItem(
-                id: "size",
-                label: bookDockText("大小"),
-                value: size
+                id: "category",
+                label: bookDockText("分类"),
+                primary: leaf,
+                secondary: parent,
+                action: { filterLibraryByCategory(path) }
             ))
         }
 
         let wordCount = isSharedBook ? book.serverBook?.sharedWordCount : resolvedServerDetail?.wordCount
         if let words = wordCount ?? previewWordCount, words > 0 {
-            let formatted = words >= 10_000
-                ? "\(formatWordCountInTenThousands(words))万字"
-                : "\(words)\(bookDockText("字"))"
+            if words >= 10_000 {
+                items.append(MetricItem(
+                    id: "words",
+                    label: bookDockText("字数"),
+                    primary: formatWordCountInTenThousands(words),
+                    secondary: "万字"
+                ))
+            } else {
+                items.append(MetricItem(
+                    id: "words",
+                    label: bookDockText("字数"),
+                    primary: "\(words)",
+                    secondary: bookDockText("字")
+                ))
+            }
+        }
+
+        if let size = formattedSize {
+            let parts = size.split(separator: " ", maxSplits: 1).map(String.init)
             items.append(MetricItem(
-                id: "words",
-                label: bookDockText("字数"),
-                value: formatted
+                id: "size",
+                label: bookDockText("大小"),
+                primary: parts.first ?? size,
+                secondary: parts.count > 1 ? parts[1] : nil
             ))
         }
 
+        items.append(MetricItem(
+            id: "format",
+            label: bookDockText("格式"),
+            primary: book.format.uppercased()
+        ))
+
         if let published = meta.published, !published.isEmpty {
+            let split = splitDateMetric(formatPublishedDate(published))
             items.append(MetricItem(
                 id: "published",
                 label: bookDockText("出版日期"),
-                value: formatPublishedDate(published)
+                primary: split.primary,
+                secondary: split.secondary
             ))
         }
 
-        if let publisher = meta.publisher, !publisher.isEmpty {
-            items.append(MetricItem(
-                id: "publisher",
-                label: bookDockText("出版社"),
-                value: publisher
-            ))
-        }
-
-        if items.count < 3, let createdAt = book.createdAt {
+        if let createdAt = book.createdAt {
+            let split = splitDateMetric(formatISODate(createdAt))
             items.append(MetricItem(
                 id: "createdAt",
                 label: bookDockText("添加时间"),
-                value: formatISODate(createdAt)
+                primary: split.primary,
+                secondary: split.secondary
             ))
         }
 
@@ -313,23 +390,16 @@ struct BookDetailView: View {
     }
 
     private var secondaryInfoRows: [InfoRow] {
-        let metricIDs = Set(highlightMetrics.map(\.id))
         var rows: [InfoRow] = []
         let meta = effectiveMetadata
-        if !metricIDs.contains("publisher"), let publisher = meta.publisher, !publisher.isEmpty {
+        if let publisher = meta.publisher, !publisher.isEmpty {
             rows.append(InfoRow(id: "publisher", label: bookDockText("出版社"), value: publisher, copyable: false))
-        }
-        if !metricIDs.contains("published"), let published = meta.published, !published.isEmpty {
-            rows.append(InfoRow(id: "published", label: bookDockText("出版日期"), value: formatPublishedDate(published), copyable: false))
         }
         if let language = meta.language, !language.isEmpty {
             rows.append(InfoRow(id: "language", label: bookDockText("语言"), value: formatLanguage(language), copyable: false))
         }
         if let isbn = meta.isbn, !isbn.isEmpty {
             rows.append(InfoRow(id: "isbn", label: "ISBN", value: isbn, copyable: true))
-        }
-        if !metricIDs.contains("createdAt"), let createdAt = book.createdAt {
-            rows.append(InfoRow(id: "createdAt", label: bookDockText("添加时间"), value: formatISODate(createdAt), copyable: false))
         }
         if let fileName = book.deviceBook?.fileName, !fileName.isEmpty {
             rows.append(InfoRow(id: "fileName", label: bookDockText("原始文件"), value: fileName, copyable: true))
@@ -346,8 +416,8 @@ struct BookDetailView: View {
         !secondaryInfoRows.isEmpty || (effectiveMetadata.subjects?.isEmpty == false)
     }
 
-    private var hasTaxonomyChips: Bool {
-        membership.categoryPath != nil || !membership.tags.isEmpty
+    private var hasTagChips: Bool {
+        !membership.tags.isEmpty
     }
 
     var body: some View {
@@ -380,8 +450,8 @@ struct BookDetailView: View {
                         .padding(.top, 12)
                 }
 
-                VStack(alignment: .leading, spacing: 22) {
-                    if trimmedDescription != nil || hasTaxonomyChips {
+                VStack(alignment: .leading, spacing: 26) {
+                    if trimmedDescription != nil || hasTagChips {
                         contentOverviewSection
                     } else if isInitialDetailLoading {
                         DelayedLoadingView(active: true) {
@@ -390,28 +460,32 @@ struct BookDetailView: View {
                     }
 
                     if !highlightMetrics.isEmpty {
-                        Divider()
                         metricsStripSection
                     } else if isInitialDetailLoading {
                         DelayedLoadingView(active: true) {
-                            VStack(spacing: 22) {
-                                Divider()
-                                detailMetricsPlaceholder
-                            }
+                            detailMetricsPlaceholder
                         }
                     }
 
                     if hasMoreInfo {
-                        Divider()
                         moreInfoSection
                     }
 
-                    Divider()
-                    BookReviewSectionView(book: book, server: model.server)
+                    let scope = reviewScope
+                    BookReviewSectionView(
+                        book: book,
+                        server: model.server,
+                        hideWhenEmpty: true,
+                        composeRequestID: reviewComposeRequestID,
+                        onMenuStateChange: { state in
+                            scopedReviewMenuState = (scope, state)
+                        }
+                    )
+                    .id(scope)
                 }
                 .padding(.horizontal, 20)
-                .padding(.top, 20)
-                .padding(.bottom, 36)
+                .padding(.top, 24)
+                .padding(.bottom, 40)
             }
         }
         .background {
@@ -419,17 +493,19 @@ struct BookDetailView: View {
                 Color(.systemBackground)
                 LinearGradient(
                     stops: [
-                        .init(color: ambientTint.opacity(colorScheme == .dark ? 0.55 : 0.5), location: 0),
-                        .init(color: ambientTint.opacity(colorScheme == .dark ? 0.2 : 0.18), location: 0.58),
+                        .init(color: ambientTint.opacity(colorScheme == .dark ? 0.62 : 0.72), location: 0),
+                        .init(color: ambientTint.opacity(colorScheme == .dark ? 0.24 : 0.26), location: 0.48),
                         .init(color: Color(.systemBackground).opacity(0), location: 1)
                     ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: 360)
+                .frame(height: 460)
+                .animation(.easeOut(duration: 0.3), value: coverAccentKey)
             }
             .ignoresSafeArea()
         }
+        .toolbar(.hidden, for: .tabBar)
         .toolbarBackground(showNavTitle ? .automatic : .hidden, for: .navigationBar)
         .coordinateSpace(name: "bookDetailScroll")
         .onPreferenceChange(HeroTitleMinYKey.self) { minY in
@@ -457,11 +533,15 @@ struct BookDetailView: View {
                 selectedVersionID = nil
                 collectedVersionIDs = []
             }
-            await loadServerDetailIfNeeded()
+            await loadServerDetailIfNeeded(force: !isSharedBook)
         }
         .onChange(of: selectedVersion?.id) { _, _ in
             descriptionExpanded = false
+            descriptionTruncated = false
             moreInfoExpanded = false
+        }
+        .onChange(of: trimmedDescription) { _, _ in
+            descriptionTruncated = false
         }
         .task(id: [book.id, book.serverBook?.revisionId], priority: .utility) {
             if let server = model.server, let store = model.remoteStore, let serverBook = book.serverBook {
@@ -586,16 +666,29 @@ struct BookDetailView: View {
 
     private var toolbarMenu: some View {
         Menu {
-            toolbarEditItems
-            toolbarArchiveAndTransferItems
             if canShareBook {
                 Button {
                     shareContext = shareContextForBook()
                 } label: {
-                    Label(bookDockText("分享"), systemImage: "link")
+                    Label(bookDockText("分享"), systemImage: "square.and.arrow.up")
                 }
                 .disabled(loadingDetail)
             }
+            if reviewMenuState.canCompose {
+                Button {
+                    reviewComposeRequestID += 1
+                } label: {
+                    Label(
+                        bookDockText(reviewMenuState.hasOwnReview ? "编辑书评" : "写书评"),
+                        systemImage: reviewMenuState.hasOwnReview ? "star.fill" : "star"
+                    )
+                }
+            }
+            if canShareBook || reviewMenuState.canCompose {
+                Divider()
+            }
+            toolbarEditItems
+            toolbarTransferItems
             if isSharedBook {
                 sharedManagementItems
             } else {
@@ -773,40 +866,29 @@ struct BookDetailView: View {
     }
 
     @ViewBuilder
-    private var toolbarArchiveAndTransferItems: some View {
-        if !isSharedBook || alreadyCollected {
-            if isEditable {
-                Divider()
-            }
-
-            Button {
-                showArchive = true
-            } label: {
-                Label(bookDockText("阅读档案"), systemImage: "clock.arrow.circlepath")
-            }
-        }
-
-        let hasTransferActions = (book.isDevice || (book.serverBook?.readable == true && model.isConnected))
+    private var toolbarTransferItems: some View {
+        let hasOfflineToggle = book.serverBook != nil && canReadSelectedVersion
+        let hasTransferActions = hasOfflineToggle
             || (book.isDevice && model.isConnected && model.allowsServerUpload)
-            || (book.serverBook != nil)
+            || book.isDevice
+            || (book.serverBook?.readable == true && model.isConnected && canReadSelectedVersion)
 
-        if hasTransferActions && (isEditable || !isSharedBook || alreadyCollected) {
+        if hasTransferActions && isEditable {
             Divider()
         }
 
         if let serverBook = book.serverBook, canReadSelectedVersion {
-            if book.isDownloaded {
-                Button {
+            Button {
+                if book.isDownloaded {
                     model.removeDownload(serverBook)
-                } label: {
-                    Label(bookDockText("移除离线缓存"), systemImage: "icloud.slash")
-                }
-            } else {
-                Button {
+                } else {
                     model.downloadBook(serverBook)
-                } label: {
-                    Label(bookDockText("离线缓存"), systemImage: "arrow.down.circle")
                 }
+            } label: {
+                Label(
+                    bookDockText(book.isDownloaded ? "移除离线缓存" : "离线缓存"),
+                    systemImage: book.isDownloaded ? "icloud.slash" : "icloud.and.arrow.down"
+                )
             }
         }
 
@@ -845,96 +927,117 @@ struct BookDetailView: View {
     }
 
     private var heroSection: some View {
-        VStack(spacing: 0) {
+        let shadowTint = (coverAccentUIColor != nil && coverAccentKey == coverAccentCacheKey)
+            ? ambientTint
+            : .black
+        return VStack(spacing: 0) {
             BookCoverView(
                 book: book,
                 server: model.server,
-                displayMode: .fullBottom
-            )
-                .frame(width: 144)
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.45 : 0.14), radius: 18, y: 10)
-                .shadow(color: .black.opacity(0.05), radius: 3, y: 2)
-                .readerTransitionSource(id: "detail-\(book.id)", in: readerTransitionNamespace)
-                .padding(.top, 12)
-
-                VStack(spacing: 4) {
-                    if let seriesBadge, let series = effectiveMetadata.series, !series.isEmpty {
-                        Button {
-                            filterLibraryBySeries(series)
-                        } label: {
-                            HStack(spacing: 3) {
-                                Text(seriesBadge)
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .font(.caption.weight(.medium))
-                            .tracking(0.4)
-                            .foregroundStyle(.secondary)
-                            .padding(.bottom, 3)
+                displayMode: .fullBottom,
+                onResolvedImage: { image in
+                    let key = coverAccentCacheKey
+                    guard let image else {
+                        if coverAccentKey == key {
+                            coverAccentUIColor = nil
                         }
-                        .buttonStyle(.plain)
+                        return
                     }
-
-                    Text(book.title)
-                        .font(.system(size: 24, weight: .bold))
-                        .foregroundStyle(.primary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .background(
-                            GeometryReader { proxy in
-                                Color.clear.preference(
-                                    key: HeroTitleMinYKey.self,
-                                    value: proxy.frame(in: .named("bookDetailScroll")).minY
-                                )
-                            }
-                        )
-
-                    if !effectiveAuthors.isEmpty {
-                        Button {
-                            filterLibraryByAuthor(effectiveAuthors[0])
-                        } label: {
-                            HStack(spacing: 3) {
-                                Text(effectiveAuthors.joined(separator: "、"))
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.top, 2)
+                    if let cached = CoverDominantColorExtractor.shared.cachedColor(for: key) {
+                        coverAccentUIColor = cached
+                        coverAccentKey = key
+                        return
+                    }
+                    Task {
+                        let extracted = await CoverDominantColorExtractor.shared.extract(from: image, cacheKey: key)
+                        guard !Task.isCancelled, coverAccentCacheKey == key else { return }
+                        coverAccentUIColor = extracted
+                        coverAccentKey = key
                     }
                 }
-                .padding(.top, 20)
-                .padding(.horizontal, 12)
+            )
+            .frame(width: 184)
+            .shadow(color: shadowTint.opacity(colorScheme == .dark ? 0.50 : 0.28), radius: 28, y: 16)
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.10), radius: 6, y: 3)
+            .readerTransitionSource(id: "detail-\(book.id)", in: readerTransitionNamespace)
+            .padding(.top, 8)
 
-                heroActionRow
-                .padding(.top, 18)
+            VStack(spacing: 5) {
+                if let seriesBadge, let series = effectiveMetadata.series, !series.isEmpty {
+                    Button {
+                        filterLibraryBySeries(series)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(seriesBadge)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .font(.caption.weight(.medium))
+                        .tracking(0.3)
+                        .foregroundStyle(.secondary)
+                        .padding(.bottom, 2)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Text(book.title)
+                    .font(.system(size: 25, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background(
+                        GeometryReader { proxy in
+                            Color.clear.preference(
+                                key: HeroTitleMinYKey.self,
+                                value: proxy.frame(in: .named("bookDetailScroll")).minY
+                            )
+                        }
+                    )
+
+                if !effectiveAuthors.isEmpty {
+                    Button {
+                        filterLibraryByAuthor(effectiveAuthors[0])
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(effectiveAuthors.joined(separator: "、"))
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 1)
+                }
+            }
+            .padding(.top, 20)
+            .padding(.horizontal, 28)
+
+            heroActionRow
+                .padding(.top, 20)
                 .padding(.horizontal, 20)
-                .padding(.bottom, 18)
-            }
-            .frame(maxWidth: .infinity)
-            .overlay(alignment: .bottom) {
-                Divider()
-                    .padding(.horizontal, 20)
-            }
+                .padding(.bottom, 6)
+        }
+        .frame(maxWidth: .infinity)
     }
 
     private var heroActionRow: some View {
-        HStack(spacing: 10) {
+        let btnColors = primaryButtonColors
+        let showsArchiveButton = !isSharedBook || alreadyCollected
+        return VStack(spacing: 10) {
             Button {
                 model.openBook(book, transitionSourceID: "detail-\(book.id)")
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "book.fill")
-                        .font(.footnote.weight(.semibold))
+                        .font(.subheadline.weight(.semibold))
                     if let percent = book.progressPercent {
                         Text(bookDockText("继续阅读"))
-                        Rectangle()
-                            .fill(Color(.systemBackground).opacity(0.3))
-                            .frame(width: 1, height: 12)
+                        Text("·")
+                            .opacity(0.55)
                         Text("\(percent)%")
                             .monospacedDigit()
                     } else {
@@ -942,44 +1045,76 @@ struct BookDetailView: View {
                     }
                 }
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color(.systemBackground))
+                .foregroundStyle(btnColors.foreground)
                 .frame(maxWidth: .infinity)
-                .frame(height: 46)
-                .background(Color.primary, in: Capsule())
+                .frame(height: 50)
+                .background(btnColors.background, in: Capsule())
                 .contentShape(Capsule())
             }
             .buttonStyle(DetailPressButtonStyle())
             .disabled(!canReadSelectedVersion)
 
-            if isEditable && !isSharedBook {
-                readStatusMenu
-            } else if isSharedBook, let serverBook = book.serverBook {
-                Button {
-                    collectBook(serverBook)
-                } label: {
-                    HStack(spacing: 6) {
-                        if collecting {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Image(systemName: alreadyCollected ? "checkmark" : "plus")
-                                .font(.caption.weight(.semibold))
+            HStack(spacing: 10) {
+                if isEditable && !isSharedBook {
+                    readStatusMenu
+                        .frame(maxWidth: .infinity)
+                } else if isSharedBook, let serverBook = book.serverBook {
+                    Button {
+                        collectBook(serverBook)
+                    } label: {
+                        HStack(spacing: 6) {
+                            if collecting {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: alreadyCollected ? "checkmark" : "plus")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            Text(alreadyCollected ? bookDockText("已加入") : bookDockText("加入书库"))
+                                .font(.subheadline.weight(.semibold))
                         }
-                        Text(alreadyCollected ? bookDockText("已加入") : bookDockText("加入书库"))
-                            .font(.subheadline.weight(.medium))
+                        .foregroundStyle(alreadyCollected ? .secondary : .primary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(
+                            Capsule()
+                                .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color(.systemBackground).opacity(0.68))
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(Color.primary.opacity(alreadyCollected ? 0.10 : 0.18), lineWidth: 1)
+                        )
+                        .contentShape(Capsule())
                     }
-                    .foregroundStyle(alreadyCollected ? .secondary : .primary)
-                    .padding(.horizontal, 16)
-                    .frame(height: 46)
-                    .background(Color(.systemBackground).opacity(0.85), in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(Color.primary.opacity(alreadyCollected ? 0.1 : 0.16), lineWidth: 1)
-                    )
-                    .contentShape(Capsule())
+                    .buttonStyle(DetailPressButtonStyle())
+                    .disabled(alreadyCollected || collecting || serverBook.sharedVersionLinkId == nil || !canReadSelectedVersion)
                 }
-                .buttonStyle(DetailPressButtonStyle())
-                .disabled(alreadyCollected || collecting || serverBook.sharedVersionLinkId == nil || !canReadSelectedVersion)
+
+                if showsArchiveButton {
+                    Button {
+                        showArchive = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "book.pages")
+                                .font(.subheadline.weight(.medium))
+                            Text(bookDockText("阅读档案"))
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(
+                            Capsule()
+                                .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color(.systemBackground).opacity(0.68))
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
+                        )
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(DetailPressButtonStyle())
+                }
             }
         }
     }
@@ -995,25 +1130,25 @@ struct BookDetailView: View {
             }
         } label: {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(statusTint)
-                    .frame(width: 6.5, height: 6.5)
-                Text(book.readStatus?.label ?? ReaderReadStatus.idle.label)
+                Image(systemName: statusIcon(for: book.readStatus ?? .idle))
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
+                Text(book.readStatus?.label ?? ReaderReadStatus.idle.label)
+                    .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                Image(systemName: "chevron.up.chevron.down")
+                Image(systemName: "chevron.down")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 16)
-            .frame(height: 46)
-            .background(Color(.systemBackground).opacity(0.85), in: Capsule())
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 44)
+            .background(
+                Capsule()
+                    .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color(.systemBackground).opacity(0.68))
+            )
             .overlay(
                 Capsule()
-                    .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1)
+                    .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
             )
             .contentShape(Capsule())
         }
@@ -1021,65 +1156,22 @@ struct BookDetailView: View {
     }
 
     private var contentOverviewSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             if let text = trimmedDescription {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(bookDockText("简介"))
-                            .font(.headline)
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        if text.count > 90 || text.contains("\n") {
-                            Button(descriptionExpanded ? bookDockText("收起") : bookDockText("展开")) {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    descriptionExpanded.toggle()
-                                }
-                            }
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    Text(text)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineSpacing(5)
-                        .lineLimit(descriptionExpanded ? nil : 4)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                ExpandableDescriptionBlock(
+                    text: text,
+                    expanded: $descriptionExpanded,
+                    isTruncated: $descriptionTruncated
+                )
             }
 
-            if hasTaxonomyChips {
+            if hasTagChips {
                 DetailFlowLayout(spacing: 8, alignment: .leading) {
-                    if let path = membership.categoryPath {
-                        Button {
-                            filterLibraryByCategory(path)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "folder")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                Text(path.joined(separator: " / "))
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.primary.opacity(0.82))
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Color(.secondarySystemBackground), in: Capsule())
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5)
-                            )
-                            .contentShape(Capsule())
-                        }
-                        .buttonStyle(DetailPressButtonStyle())
-                    }
-
                     ForEach(membership.tags, id: \.self) { tag in
                         Button {
                             filterLibraryByTag(tag)
                         } label: {
-                            HStack(spacing: 3) {
+                            HStack(spacing: 2) {
                                 Text("#")
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(.tertiary)
@@ -1089,11 +1181,7 @@ struct BookDetailView: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(Color(.secondarySystemBackground), in: Capsule())
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                            )
+                            .background(Color(.secondarySystemFill).opacity(0.8), in: Capsule())
                             .contentShape(Capsule())
                         }
                         .buttonStyle(DetailPressButtonStyle())
@@ -1105,49 +1193,76 @@ struct BookDetailView: View {
 
     @ViewBuilder
     private var metricsStripSection: some View {
-        if highlightMetrics.count <= 3 {
-            HStack(alignment: .center, spacing: 0) {
-                ForEach(Array(highlightMetrics.enumerated()), id: \.element.id) { index, item in
-                    if index > 0 {
-                        Rectangle()
-                            .fill(Color(.separator).opacity(0.6))
-                            .frame(width: 0.5, height: 34)
-                    }
-                    metricColumn(item)
-                        .frame(maxWidth: .infinity)
-                }
-            }
-            .padding(.vertical, 2)
-        } else {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .center, spacing: 0) {
-                    ForEach(Array(highlightMetrics.enumerated()), id: \.element.id) { index, item in
-                        if index > 0 {
-                            Rectangle()
-                                .fill(Color(.separator).opacity(0.6))
-                                .frame(width: 0.5, height: 34)
+        VStack(spacing: 0) {
+            Divider()
+            Group {
+                if highlightMetrics.count <= 3 {
+                    HStack(alignment: .center, spacing: 0) {
+                        ForEach(Array(highlightMetrics.enumerated()), id: \.element.id) { index, item in
+                            if index > 0 {
+                                Rectangle()
+                                    .fill(Color(.separator).opacity(0.45))
+                                    .frame(width: 0.5, height: 42)
+                            }
+                            metricColumn(item)
+                                .frame(maxWidth: .infinity)
                         }
-                        metricColumn(item)
-                            .frame(minWidth: 92)
-                            .padding(.horizontal, 14)
                     }
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .center, spacing: 0) {
+                            ForEach(Array(highlightMetrics.enumerated()), id: \.element.id) { index, item in
+                                if index > 0 {
+                                    Rectangle()
+                                        .fill(Color(.separator).opacity(0.45))
+                                        .frame(width: 0.5, height: 42)
+                                }
+                                metricColumn(item)
+                                    .frame(minWidth: 86)
+                                    .padding(.horizontal, 8)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, -20)
+                    .contentMargins(.horizontal, 16, for: .scrollContent)
                 }
-                .padding(.vertical, 2)
             }
-            .padding(.horizontal, -20)
-            .contentMargins(.horizontal, 12, for: .scrollContent)
+            .padding(.vertical, 16)
+            Divider()
         }
     }
 
+    @ViewBuilder
     private func metricColumn(_ item: MetricItem) -> some View {
-        VStack(spacing: 5) {
+        let content = VStack(spacing: 4) {
             Text(item.label)
-                .font(.caption2)
+                .font(.caption2.weight(.medium))
                 .foregroundStyle(.secondary)
-            Text(item.value)
-                .font(.subheadline.weight(.semibold))
+            Text(item.primary)
+                .font(.system(size: item.id == "category" ? 17 : 19, weight: .bold, design: item.id == "category" ? .default : .rounded))
                 .foregroundStyle(.primary)
+                .monospacedDigit()
                 .lineLimit(1)
+                .frame(minHeight: 24)
+            if let secondary = item.secondary {
+                Text(secondary)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else {
+                Text(" ")
+                    .font(.caption2)
+                    .hidden()
+            }
+        }
+        if let action = item.action {
+            Button(action: action) {
+                content
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } else {
+            content
         }
     }
 
@@ -1457,14 +1572,17 @@ struct BookDetailView: View {
                 guard model.server === connection, connection.account == account else { return }
                 registerSharedUndo(response.undo, connection: connection, account: account, libraryID: libraryID)
                 if versionID == nil || response.data.trashed == true || response.data.workDeleted == true {
+                    connection.invalidateSharedWorkCache(libraryID: libraryID, workID: work.id, discard: true)
                     dismiss()
                 } else if let remaining = try? await connection.sharedWork(libraryID: libraryID, workID: work.id),
                           model.server === connection, connection.account == account, !remaining.readableVersions.isEmpty {
                     sharedWork = remaining
+                    connection.storeSharedWorkCache(remaining, libraryID: libraryID)
                     if let id = selectedVersionID, !remaining.readableVersions.contains(where: { $0.id == id }) {
                         selectedVersionID = nil
                     }
                 } else {
+                    connection.invalidateSharedWorkCache(libraryID: libraryID, workID: work.id, discard: true)
                     dismiss()
                 }
                 await model.refreshSharedLibraryBooks(libraryID, using: connection)
@@ -1543,6 +1661,22 @@ struct BookDetailView: View {
                 model.showError(error)
             }
         }
+    }
+
+    private func splitDateMetric(_ value: String) -> (primary: String, secondary: String?) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 2, parts[0].count == 4 else {
+            return (trimmed, nil)
+        }
+        let year = "\(parts[0])年"
+        if parts.count >= 3, let month = Int(parts[1]), let day = Int(parts[2]) {
+            return (year, "\(month)月\(day)日")
+        }
+        if let month = Int(parts[1]) {
+            return (year, "\(month)月")
+        }
+        return (year, nil)
     }
 
     private func formatISODate(_ ms: Int) -> String {
@@ -2006,10 +2140,151 @@ private struct DetailPressButtonStyle: ButtonStyle {
     }
 }
 
+private struct MinimalBackButtonRepresentable: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller {
+        Controller()
+    }
+
+    func updateUIViewController(_ uiViewController: Controller, context: Context) {
+        uiViewController.apply()
+    }
+
+    final class Controller: UIViewController {
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            apply()
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            apply()
+        }
+
+        func apply() {
+            var current: UIViewController? = self
+            while let vc = current {
+                if let nav = vc.navigationController, vc.parent === nav {
+                    vc.navigationItem.backButtonDisplayMode = .minimal
+                    vc.navigationItem.backButtonTitle = ""
+                    return
+                }
+                current = vc.parent
+            }
+        }
+    }
+}
+
+extension View {
+    /// Sets `backButtonDisplayMode = .minimal` on the owning navigation item before any push
+    /// transition starts, avoiding the back-button position jump caused by `.toolbarRole(.editor)`.
+    func minimalBackButton() -> some View {
+        background(MinimalBackButtonRepresentable().frame(width: 0, height: 0).accessibilityHidden(true))
+    }
+}
+
 private struct HeroTitleMinYKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = nextValue()
+    }
+}
+
+private struct DescriptionClampedHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
+private struct DescriptionFullHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
+private struct ExpandableDescriptionBlock: View {
+    let text: String
+    @Binding var expanded: Bool
+    @Binding var isTruncated: Bool
+
+    @State private var clampedHeight: CGFloat = 0
+    @State private var fullHeight: CGFloat = 0
+
+    private let lineLimit = 4
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(bookDockText("简介"))
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                if expanded || isTruncated {
+                    Button(expanded ? bookDockText("收起") : bookDockText("展开")) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            expanded.toggle()
+                        }
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                }
+            }
+
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineSpacing(5)
+                .lineLimit(expanded ? nil : lineLimit)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    GeometryReader { proxy in
+                        ZStack(alignment: .topLeading) {
+                            Text(text)
+                                .font(.subheadline)
+                                .lineSpacing(5)
+                                .lineLimit(lineLimit)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(width: proxy.size.width, alignment: .leading)
+                                .background(
+                                    GeometryReader { clampedProxy in
+                                        Color.clear.preference(key: DescriptionClampedHeightKey.self, value: clampedProxy.size.height)
+                                    }
+                                )
+                            Text(text)
+                                .font(.subheadline)
+                                .lineSpacing(5)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(width: proxy.size.width, alignment: .leading)
+                                .background(
+                                    GeometryReader { fullProxy in
+                                        Color.clear.preference(key: DescriptionFullHeightKey.self, value: fullProxy.size.height)
+                                    }
+                                )
+                        }
+                        .hidden()
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
+                )
+                .onPreferenceChange(DescriptionClampedHeightKey.self) { next in
+                    clampedHeight = next
+                    updateTruncation()
+                }
+                .onPreferenceChange(DescriptionFullHeightKey.self) { next in
+                    fullHeight = next
+                    updateTruncation()
+                }
+        }
+    }
+
+    private func updateTruncation() {
+        guard fullHeight > 0, clampedHeight > 0 else { return }
+        let overflows = fullHeight > clampedHeight + 1
+        if overflows != isTruncated {
+            isTruncated = overflows
+        }
     }
 }
 

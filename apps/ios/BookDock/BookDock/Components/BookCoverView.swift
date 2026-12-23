@@ -210,6 +210,119 @@ final class CoverImageCache {
     }
 }
 
+/// Extracts a representative, non-neutral accent color from a cover thumbnail off the main actor.
+/// Results are cached by cover key so detail views render consistent tints without repeated sampling.
+final class CoverDominantColorExtractor: @unchecked Sendable {
+    static let shared = CoverDominantColorExtractor()
+    private let cache = NSCache<NSString, UIColor>()
+
+    private init() {
+        cache.countLimit = 128
+    }
+
+    func cachedColor(for key: String) -> UIColor? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func extract(from image: UIImage, cacheKey: String) async -> UIColor? {
+        if let cached = cache.object(forKey: cacheKey as NSString) {
+            return cached
+        }
+        let color = await Task.detached(priority: .utility) {
+            Self.dominantColor(in: image)
+        }.value
+        if let color {
+            cache.setObject(color, forKey: cacheKey as NSString)
+        }
+        return color
+    }
+
+    nonisolated static func dominantColor(in image: UIImage) -> UIColor? {
+        guard let cgImage = image.cgImage else { return nil }
+        let sampleSize = 24
+        let bytesPerPixel = 4
+        let bytesPerRow = sampleSize * bytesPerPixel
+        var raw = [UInt8](repeating: 0, count: sampleSize * bytesPerRow)
+        let drewSample = raw.withUnsafeMutableBytes { pixels in
+            guard let context = CGContext(
+                data: pixels.baseAddress,
+                width: sampleSize,
+                height: sampleSize,
+                bitsPerComponent: 8,
+                bytesPerRow: bytesPerRow,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else {
+                return false
+            }
+            context.interpolationQuality = .low
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: sampleSize, height: sampleSize))
+            return true
+        }
+        guard drewSample else { return nil }
+
+        // Group saturated pixels into 12 hue buckets so the expressive cover tone wins over white/dark margins.
+        let bucketCount = 12
+        var weights = [CGFloat](repeating: 0, count: bucketCount)
+        var rSums = [CGFloat](repeating: 0, count: bucketCount)
+        var gSums = [CGFloat](repeating: 0, count: bucketCount)
+        var bSums = [CGFloat](repeating: 0, count: bucketCount)
+
+        for index in stride(from: 0, to: raw.count, by: 4) {
+            let alpha = CGFloat(raw[index + 3]) / 255.0
+            guard alpha > 0.6 else { continue }
+            let r = CGFloat(raw[index]) / 255.0
+            let g = CGFloat(raw[index + 1]) / 255.0
+            let b = CGFloat(raw[index + 2]) / 255.0
+
+            var hue: CGFloat = 0
+            var sat: CGFloat = 0
+            var bri: CGFloat = 0
+            UIColor(red: r, green: g, blue: b, alpha: 1).getHue(&hue, saturation: &sat, brightness: &bri, alpha: nil)
+
+            guard sat >= 0.16, bri >= 0.10, bri <= 0.94 else { continue }
+            let midLightness = 1.0 - abs(bri - 0.48) * 1.15
+            let weight = sat * max(0.25, midLightness)
+            let bucket = min(bucketCount - 1, Int(hue * CGFloat(bucketCount)))
+            weights[bucket] += weight
+            rSums[bucket] += r * weight
+            gSums[bucket] += g * weight
+            bSums[bucket] += b * weight
+        }
+
+        guard let bestIndex = weights.indices.max(by: { weights[$0] < weights[$1] }),
+              weights[bestIndex] > 0.8 else {
+            return nil
+        }
+
+        let w = weights[bestIndex]
+        return UIColor(red: rSums[bestIndex] / w, green: gSums[bestIndex] / w, blue: bSums[bestIndex] / w, alpha: 1)
+    }
+
+    static func ambientColor(from base: UIColor, colorScheme: ColorScheme) -> Color {
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        base.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        if colorScheme == .dark {
+            return Color(hue: h, saturation: min(s * 0.62, 0.46), brightness: min(max(b * 0.42, 0.22), 0.36))
+        }
+        return Color(hue: h, saturation: min(s * 0.40, 0.28), brightness: 0.96)
+    }
+
+    static func buttonAccent(from base: UIColor, colorScheme: ColorScheme) -> (background: Color, foreground: Color) {
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        base.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        if colorScheme == .dark {
+            let tunedSat = min(max(s * 0.68, 0.25), 0.52)
+            let tunedBri = min(max(b, 0.74), 0.88)
+            return (Color(hue: h, saturation: tunedSat, brightness: tunedBri), Color.black.opacity(0.92))
+        }
+        // Keep warm reds/oranges vibrant enough to read as crimson/terracotta instead of muddy brown.
+        let tunedSat = min(max(s * 0.90, 0.32), 0.72)
+        let tunedBri = min(max(b * 0.88, 0.36), 0.56)
+        return (Color(hue: h, saturation: tunedSat, brightness: tunedBri), .white)
+    }
+}
+
 struct BookCoverView: View {
     let book: LibraryBookItem
     let server: BookDockServer?
@@ -221,6 +334,7 @@ struct BookCoverView: View {
     var archiveCover = false
     var importedCoverURL: URL? = nil
     var cornerRadius: CGFloat? = nil
+    var onResolvedImage: ((UIImage?) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var archiveDeviceCover: (id: UUID, image: UIImage)?
@@ -277,7 +391,7 @@ struct BookCoverView: View {
 
     var body: some View {
         let shape = bookShape(cornerOverride: cornerRadius)
-        let ratio: CGFloat = compact ? (2.0 / 3.0) : displayMode.aspectRatio
+        let ratio: CGFloat = displayMode.aspectRatio
         Color.clear
             .aspectRatio(ratio, contentMode: .fit)
             .overlay(alignment: .bottom) {
@@ -328,9 +442,15 @@ struct BookCoverView: View {
                 }.value
                 guard !Task.isCancelled, let image else { return }
                 archiveDeviceCover = (id, image)
+                onResolvedImage?(image)
             }
             .task(id: coverCacheKey.map { CoverImageCache.shared.memoryKey(for: $0, maxPixelSize: targetPixelSize) }) {
                 await loadCoverIfNeeded()
+            }
+            .onChange(of: coverCacheKey) { _, _ in
+                if let displayedImage {
+                    onResolvedImage?(displayedImage)
+                }
             }
     }
 
@@ -398,14 +518,26 @@ struct BookCoverView: View {
     }
 
     private func loadCoverIfNeeded() async {
-        guard let bookID = book.coverBookID, let coverCacheKey, let server, let account = server.account else { return }
+        guard let bookID = book.coverBookID, let coverCacheKey, let server, let account = server.account else {
+            onResolvedImage?(nil)
+            return
+        }
         let maxPixels = targetPixelSize
         let sizedKey = CoverImageCache.shared.memoryKey(for: coverCacheKey, maxPixelSize: maxPixels)
+        if let cached = CoverImageCache.shared.image(for: coverCacheKey, maxPixelSize: maxPixels) {
+            loadedCover = (sizedKey, cached)
+            onResolvedImage?(cached)
+            return
+        }
         guard let image = await CoverImageCache.shared.load(
             cacheKey: coverCacheKey, bookID: bookID, server: server, account: account, archive: archiveCover, maxPixelSize: maxPixels
         ),
-              !Task.isCancelled, server.account == account else { return }
+              !Task.isCancelled, server.account == account else {
+            onResolvedImage?(nil)
+            return
+        }
         loadedCover = (sizedKey, image)
+        onResolvedImage?(image)
     }
 }
 

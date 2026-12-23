@@ -409,6 +409,8 @@ extension AppModel {
         if let index = downloadedBooks.firstIndex(where: { $0.id == updated.id }) {
             downloadedBooks[index] = updated
         }
+        // Keep the cached detail for frame-0 SWR display, but mark it stale so the next open revalidates.
+        server?.invalidateBookDetailCache(for: updated.id, discard: false)
     }
 
     func refreshServerTaxonomySilently() async {
