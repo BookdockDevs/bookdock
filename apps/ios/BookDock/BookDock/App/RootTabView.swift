@@ -34,10 +34,12 @@ extension View {
 struct RootTabView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var readerTransitionNamespace
     @State private var model: AppModel
     @State private var showConnectSheet = false
-    @State private var showOpeningIndicator = false
+    @State private var readerChromeVisible = false
+    @State private var showReaderOpeningIndicator = false
     @State private var preparingDeviceLibrary = true
     private let isPreview: Bool
 
@@ -133,43 +135,59 @@ struct RootTabView: View {
             ), onDismiss: {
                 model.closeReader()
                 model.readerTransitionSourceID = nil
+                readerChromeVisible = false
+                showReaderOpeningIndicator = false
             }) {
-                Group {
+                ZStack {
                     if let book = model.publication {
                         ReadingScreen(publication: book, server: model.server, remoteStore: model.remoteStore,
                                       shareAuthor: model.shareAuthorIdentity, systemColorScheme: effectiveColorScheme,
                                       automaticTimingEnabled: model.appPreferences.automaticReadingTimer,
-                                      initiallyShowingLoadingIndicator: showOpeningIndicator,
+                                      chromeVisible: $readerChromeVisible,
+                                      showOpeningIndicator: showReaderOpeningIndicator,
                                       onAutomaticTimingChanged: { enabled in
                                           model.appPreferences.automaticReadingTimer = enabled
                                       }) {
                             model.dismissReader()
                         }
                         .id(book.id)
-                    } else if let book = model.openingBook, let server = model.server, let account = server.account {
-                        let bookKey = ReadingContent.serverBookKey(instance: account.instance, accountID: account.id, bookVersionID: book.id)
-                        let theme = (server.cachedReaderTheme(account: account) ?? ReaderTheme()).withDeviceAppearance(bookKey: bookKey)
+                    } else if let book = model.openingBook {
+                        let theme = model.server.flatMap { server -> ReaderTheme? in
+                            guard let account = server.account else { return nil }
+                            let bookKey = ReadingContent.serverBookKey(instance: account.instance, accountID: account.id, bookVersionID: book.id)
+                            return (server.cachedReaderTheme(account: account) ?? ReaderTheme()).withDeviceAppearance(bookKey: bookKey)
+                        } ?? ReaderTheme()
                         ZStack {
-                            theme.openingBackground(systemDark: effectiveColorScheme == .dark).ignoresSafeArea()
-                            if showOpeningIndicator {
-                                ReaderOpeningOverlay(title: book.title, status: bookDockText("正在打开…")) {
-                                    model.dismissReader()
-                                }
-                                .transition(.opacity)
+                            theme.openingBackground(systemDark: effectiveColorScheme == .dark)
+                                .ignoresSafeArea()
+                                .contentShape(Rectangle())
+                                .onTapGesture { readerChromeVisible.toggle() }
+                            if showReaderOpeningIndicator {
+                                ReaderLoadingIndicator(status: bookDockText("正在打开…"))
+                                    .transition(.opacity)
                             }
                         }
-                        .task(id: book.id) {
-                            showOpeningIndicator = false
-                            try? await Task.sleep(nanoseconds: 650_000_000)
-                            if !Task.isCancelled && model.publication == nil && model.openingBook?.id == book.id {
-                                withAnimation(.easeIn(duration: 0.15)) {
-                                    showOpeningIndicator = true
-                                }
+                        .overlay(alignment: .topLeading) {
+                            if readerChromeVisible {
+                                ReaderCloseButton(action: model.dismissReader)
+                                    .padding(.leading, 16)
+                                    .padding(.top, 6)
                             }
                         }
+                        .accessibilityAction(.escape, model.dismissReader)
                     }
                 }
                 .readerZoomTransition(sourceID: model.readerTransitionSourceID, in: readerTransitionNamespace)
+                .task {
+                    // Keep the delay across the handoff from the server to the reader.
+                    do {
+                        try await Task.sleep(for: .milliseconds(300))
+                        try Task.checkCancellation()
+                        withAnimation(reduceMotion ? nil : .easeIn(duration: 0.15)) {
+                            showReaderOpeningIndicator = true
+                        }
+                    } catch {}
+                }
             }
             .alert(
                 bookDockText("已有对应的 TXT"),

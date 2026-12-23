@@ -88,7 +88,8 @@ struct ReadingScreen: View {
     var shareAuthor: ShareAuthorIdentity = .fallback
     var systemColorScheme: ColorScheme? = nil
     var automaticTimingEnabled = true
-    var initiallyShowingLoadingIndicator = false
+    @Binding var chromeVisible: Bool
+    let showOpeningIndicator: Bool
     var onAutomaticTimingChanged: (Bool) -> Void = { _ in }
     let onClose: () -> Void
 
@@ -104,7 +105,6 @@ struct ReadingScreen: View {
     @State var navigationFailed = false
     @State var showNavigationRetry = false
     @State var panel: Panel?
-    @State var chromeVisible = false
     @State var records = ReaderDeviceRecords()
     @State var progress: ReaderProgress?
     @State var pendingPosition: String?
@@ -416,8 +416,16 @@ struct ReadingScreen: View {
     var readingContent: some View {
         let background = (controls.ready ? controls.layout?.background : nil)
             ?? (trialTheme ?? theme ?? openingTheme).openingBackground(systemDark: effectiveSystemDark)
+        let showProgress = controls.ready
+            ? showLoadingIndicator && (controls.sectionLoading || controls.jumping)
+            : showOpeningIndicator
+        let loadingStatus: String.LocalizationValue = controls.ready ? "正在加载章节…" : "正在打开…"
         ZStack {
-            background.ignoresSafeArea()
+            background
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { chromeVisible.toggle() }
+                .allowsHitTesting(!controls.ready && failure == nil)
 
             if initialized && failure == nil {
                 PublicationReader(
@@ -499,6 +507,15 @@ struct ReadingScreen: View {
                     .allowsHitTesting(false)
             }
 
+            ZStack {
+                if showProgress && failure == nil {
+                    ReaderLoadingIndicator(status: bookDockText(controls.coverLoading ? "正在加载封面…" : loadingStatus))
+                        .transition(.opacity)
+                }
+            }
+            .allowsHitTesting(false)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: controls.ready)
+
             if let failure {
                 ContentUnavailableView {
                     Label(bookDockText("无法打开书籍"), systemImage: "exclamationmark.triangle")
@@ -515,24 +532,7 @@ struct ReadingScreen: View {
                 .padding()
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .padding()
-            } else if showLoadingIndicator && (!controls.ready || controls.sectionLoading || controls.jumping) {
-                if !controls.ready {
-                    ReaderOpeningOverlay(
-                        title: publication.title,
-                        status: controls.coverLoading ? bookDockText("正在加载封面…") : bookDockText("正在打开…"),
-                        onCancel: close
-                    )
-                    .transition(.opacity)
-                } else {
-                    ProgressView()
-                        .controlSize(.regular)
-                        .frame(width: 48, height: 48)
-                        .readerGlass(in: Circle())
-                        .accessibilityLabel(bookDockText(controls.coverLoading ? "正在加载封面…" : "正在加载章节…"))
-                        .transition(.opacity)
-                        .allowsHitTesting(false)
-                }
-            } else if showNavigationRetry && !navigationFailed && failure == nil {
+            } else if controls.ready && !showProgress && showNavigationRetry && !navigationFailed {
                 VStack {
                     Spacer()
                     Button {
@@ -834,6 +834,7 @@ struct ReadingScreen: View {
         .animation(.easeInOut(duration: 0.2), value: chromeVisible)
         .animation(.snappy(duration: 0.2), value: controls.selection != nil)
         .statusBarHidden(!chromeVisible && controls.ready)
+        .persistentSystemOverlays(controls.ready && !chromeVisible && failure == nil ? .hidden : .automatic)
         .task { await load() }
         .task(id: nearBookEnd) { await loadCompletionContext() }
         .task(id: records.sessions.count) { await loadReadingWordsPerMinute() }
@@ -950,28 +951,15 @@ struct ReadingScreen: View {
             theme = current
         }
         .task(id: "\(controls.ready)-\(controls.sectionLoading)-\(controls.jumping)") {
-            let loading = !controls.ready || controls.sectionLoading || controls.jumping
-            if !loading {
+            guard controls.ready && (controls.sectionLoading || controls.jumping) else {
                 withAnimation(.easeOut(duration: 0.15)) {
                     showLoadingIndicator = false
                 }
                 return
             }
-            if !controls.ready && initiallyShowingLoadingIndicator {
-                showLoadingIndicator = true
-                return
-            }
             showLoadingIndicator = false
-            let delay: UInt64
-            if !controls.ready {
-                delay = 650_000_000
-            } else if controls.jumping {
-                delay = 120_000_000
-            } else {
-                delay = 250_000_000
-            }
-            try? await Task.sleep(nanoseconds: delay)
-            if !Task.isCancelled && (!controls.ready || controls.sectionLoading || controls.jumping) {
+            try? await Task.sleep(for: .milliseconds(controls.jumping ? 120 : 250))
+            if !Task.isCancelled && controls.ready && (controls.sectionLoading || controls.jumping) {
                 withAnimation(.easeIn(duration: 0.15)) {
                     showLoadingIndicator = true
                 }

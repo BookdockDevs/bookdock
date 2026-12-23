@@ -60,6 +60,22 @@ struct ReaderMarginalOverlay: View {
     }
 }
 
+struct ReaderCloseButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.body.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .foregroundStyle(.primary)
+        .readerGlass(in: Circle())
+        .accessibilityLabel(bookDockText("关闭"))
+    }
+}
+
 struct ReaderTopBar: View {
     let busy: Bool
     let timerRunning: Bool
@@ -120,15 +136,8 @@ struct ReaderTopBar: View {
         let overflowActions = Array(ordered.dropFirst())
 
         HStack {
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.body.weight(.semibold))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
-            }
-            .disabled(busy || timerLocked)
-            .readerGlass(in: Circle())
-            .accessibilityLabel(bookDockText("关闭"))
+            ReaderCloseButton(action: onClose)
+                .disabled(busy || timerLocked)
 
             Spacer()
 

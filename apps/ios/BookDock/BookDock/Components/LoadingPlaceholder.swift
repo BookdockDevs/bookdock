@@ -108,28 +108,16 @@ struct SkeletonBlock: View {
     }
 }
 
-/// Unified opening card shared between pre-mount authorization (`RootTabView`)
-/// and initial reader rendering (`ReadingScreen`) so book opening never morphs
-/// between two different spinner designs.
-struct ReaderOpeningOverlay: View {
-    let title: String
+struct ReaderLoadingIndicator: View {
     let status: String
-    var onCancel: (() -> Void)? = nil
 
     var body: some View {
-        VStack(spacing: 14) {
-            Text(title)
-                .font(.headline)
-                .lineLimit(1)
-            ProgressView(status)
-            if let onCancel {
-                Button(bookDockText("取消"), action: onCancel)
-                    .font(.subheadline)
-            }
-        }
-        .padding(20)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .padding()
+        ProgressView()
+            .controlSize(.regular)
+            .frame(width: 48, height: 48)
+            .readerGlass(in: Circle())
+            .accessibilityLabel(status)
+            .allowsHitTesting(false)
     }
 }
 
