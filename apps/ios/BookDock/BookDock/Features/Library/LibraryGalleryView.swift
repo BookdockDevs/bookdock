@@ -42,6 +42,7 @@ struct LibraryGalleryView: View {
     @State private var drawerDragAxis: DrawerDragAxis = .none
     @State private var drawerExpanded = false
     @State private var drawerDragOffset: CGFloat = 0
+    @State private var drawerHeight: CGFloat = 0
     @State private var isScrubbing = false
     @State private var scrubBookID: String?
 
@@ -52,6 +53,10 @@ struct LibraryGalleryView: View {
 
     @State private var haptics = GalleryHapticsController()
     @State private var motion = GalleryMotionController()
+
+    private var drawerVisible: Bool {
+        drawerExpanded || drawerDragOffset < 0
+    }
 
     private var shouldTrackMotion: Bool {
         scenePhase == .active
@@ -122,8 +127,8 @@ struct LibraryGalleryView: View {
 
                     if let book = activeBook {
                         deckStage(availableSize: layoutSize, activeBook: book)
-                            .scaleEffect(drawerExpanded ? 0.84 : 1.0, anchor: .top)
-                            .offset(y: drawerExpanded ? -18 : min(0, drawerDragOffset * 0.14))
+                            .scaleEffect(drawerExpanded ? 0.90 : 1.0, anchor: .top)
+                            .offset(y: drawerExpanded ? -12 : min(0, drawerDragOffset * 0.14))
                             .opacity(drawerExpanded ? 0.92 : 1.0)
                             .allowsHitTesting(!drawerExpanded)
                     }
@@ -182,6 +187,7 @@ struct LibraryGalleryView: View {
             scrubBookID = nil
             if newIDs.isEmpty {
                 drawerExpanded = false
+                drawerDragOffset = 0
             }
         }
         .onChange(of: scrolledBookID) { oldID, newID in
@@ -420,6 +426,7 @@ struct LibraryGalleryView: View {
                 }
             )
             .padding(.bottom, 18)
+            .accessibilityHidden(drawerExpanded)
         }
         .contentShape(Rectangle())
         .simultaneousGesture(
@@ -464,9 +471,7 @@ struct LibraryGalleryView: View {
                         if value.translation.height < -68 || predicted < -150 {
                             expandDrawer()
                         } else {
-                            withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.88)) {
-                                drawerDragOffset = 0
-                            }
+                            collapseDrawer()
                         }
                     case .none:
                         break
@@ -491,116 +496,134 @@ struct LibraryGalleryView: View {
 
     // MARK: - Expanded Book Drawer
 
-    @ViewBuilder
     private func drawerOverlay(availableSize: CGSize, bottomPadding: CGFloat, book: LibraryBookItem) -> some View {
-        let dragProgress = max(0, min(1, -drawerDragOffset / 240))
-        let isVisible = drawerExpanded || dragProgress > 0.01
+        let cacheKey = model.archiveBookCacheKey(for: book)
+        let request = drawerExpanded
+            ? DrawerRequest(cacheKey: cacheKey, archiveRevision: model.archiveRevision)
+            : nil
+        return ZStack(alignment: .bottom) {
+            // Dimming tap target over the visible cover area to dismiss cleanly.
+            Color.black.opacity(drawerExpanded ? (colorScheme == .dark ? 0.24 : 0.08) : 0)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    collapseDrawer()
+                }
 
-        if isVisible {
-            let cacheKey = model.archiveBookCacheKey(for: book)
-            let request = drawerExpanded
-                ? DrawerRequest(cacheKey: cacheKey, archiveRevision: model.archiveRevision)
-                : nil
-            ZStack(alignment: .bottom) {
-                // Dimming tap target over the visible cover area to dismiss cleanly.
-                Color.black.opacity(drawerExpanded ? (colorScheme == .dark ? 0.24 : 0.08) : 0)
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        collapseDrawer()
-                    }
-                    .allowsHitTesting(drawerExpanded)
+            let offsetY: CGFloat = drawerExpanded
+                ? max(0, drawerDragOffset)
+                : max(0, drawerHeight + drawerDragOffset)
 
-                let offsetY: CGFloat = drawerExpanded
-                    ? max(0, drawerDragOffset)
-                    : max(0, 320 + drawerDragOffset)
-
-                GalleryBookDrawer(
-                    book: book,
-                    model: model,
-                    detail: model.archiveBookDetailCache.cachedValue(for: cacheKey),
-                    accentColor: primaryButtonColors(for: book).background,
-                    ambientColor: accentColor(for: book),
-                    onOpenArchive: {
-                        drawerArchiveEntry = model.archiveEntryOrPlaceholder(for: book)
-                    },
-                    onShowDetail: { onShowDetail?(book) },
-                    onMoveToShelf: onMoveToShelf,
-                    onUploadToServer: onUploadToServer,
-                    onDelete: onDelete,
-                    onPurgeFromTrash: onPurgeFromTrash,
-                    onDragChanged: { dx, dy in
-                        if drawerDragAxis == .none {
-                            guard abs(dx) > 8 || abs(dy) > 8 else { return }
-                            if abs(dx) >= abs(dy) {
-                                drawerDragAxis = .horizontal
-                            } else if dy > 0 {
-                                drawerDragAxis = .verticalDown
-                            }
-                        }
-                        switch drawerDragAxis {
-                        case .horizontal:
-                            applyHorizontalDragChanged(dx: dx)
-                        case .verticalDown:
-                            drawerDragOffset = max(0, dy)
-                        case .none:
-                            break
-                        }
-                    },
-                    onDragEnded: { dx, predictedX, dy, predictedY in
-                        let finishedAxis = drawerDragAxis
-                        drawerDragAxis = .none
-                        switch finishedAxis {
-                        case .horizontal:
-                            finishHorizontalDrag(
-                                dx: dx,
-                                predicted: predictedX,
-                                availableWidth: availableSize.width
-                            )
-                        case .verticalDown:
-                            if dy > 72 || predictedY > 160 {
-                                collapseDrawer()
-                            } else {
-                                withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.88)) {
-                                    drawerDragOffset = 0
-                                }
-                            }
-                        case .none:
-                            break
+            GalleryBookDrawer(
+                book: book,
+                model: model,
+                detail: model.archiveBookDetailCache.cachedValue(for: cacheKey),
+                accentColor: primaryButtonColors(for: book).background,
+                ambientColor: accentColor(for: book),
+                onOpenArchive: {
+                    drawerArchiveEntry = model.archiveEntryOrPlaceholder(for: book)
+                },
+                onShowDetail: { onShowDetail?(book) },
+                onMoveToShelf: onMoveToShelf,
+                onUploadToServer: onUploadToServer,
+                onDelete: onDelete,
+                onPurgeFromTrash: onPurgeFromTrash,
+                onDragChanged: { dx, dy in
+                    if drawerDragAxis == .none {
+                        guard abs(dx) > 8 || abs(dy) > 8 else { return }
+                        if abs(dx) >= abs(dy) {
+                            drawerDragAxis = .horizontal
+                        } else if dy > 0 {
+                            drawerDragAxis = .verticalDown
                         }
                     }
-                )
-                .frame(maxWidth: min(availableSize.width - 28, 480))
-                .padding(.horizontal, 14)
-                .padding(.bottom, bottomPadding + 12)
-                .offset(y: offsetY)
-                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-                .accessibilityAction(.escape, collapseDrawer)
-            }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 12, coordinateSpace: .local)
-                    .onChanged { value in
-                        guard drawerExpanded, drawerDragAxis == .none else { return }
-                        let dx = value.translation.width
-                        let dy = value.translation.height
-                        guard abs(dx) > abs(dy) * 1.15 else { return }
-                        drawerDragAxis = .horizontal
+                    switch drawerDragAxis {
+                    case .horizontal:
                         applyHorizontalDragChanged(dx: dx)
+                    case .verticalDown:
+                        drawerDragOffset = max(0, dy)
+                    case .none:
+                        break
                     }
-                    .onEnded { value in
-                        guard drawerDragAxis == .horizontal else { return }
-                        drawerDragAxis = .none
+                },
+                onDragEnded: { dx, predictedX, dy, predictedY in
+                    let finishedAxis = drawerDragAxis
+                    drawerDragAxis = .none
+                    switch finishedAxis {
+                    case .horizontal:
                         finishHorizontalDrag(
-                            dx: value.translation.width,
-                            predicted: value.predictedEndTranslation.width,
+                            dx: dx,
+                            predicted: predictedX,
                             availableWidth: availableSize.width
                         )
+                    case .verticalDown:
+                        if dy > 72 || predictedY > 160 {
+                            collapseDrawer()
+                        } else {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.88)) {
+                                drawerDragOffset = 0
+                            }
+                        }
+                    case .none:
+                        break
                     }
+                }
             )
-            .task(id: request) {
-                guard let request else { return }
-                await loadDrawerData(for: book, request: request)
+            .frame(maxWidth: min(availableSize.width - 28, 480))
+            .padding(.horizontal, 14)
+            .padding(.bottom, bottomPadding + 12)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.height
+            } action: { height in
+                drawerHeight = height
             }
+            // Keep the UIKit-backed Menu button locked with sibling Buttons while sliding.
+            .geometryGroup()
+            .compositingGroup()
+            .offset(y: offsetY)
+            .opacity(drawerVisible ? 1 : 0)
+            .accessibilityAction(.escape, collapseDrawer)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            // Softly fade the moving drawer before the tab bar icons without hard-clipping the open shadow.
+            .mask(alignment: .bottom) {
+                VStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(
+                        colors: [.black, .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: min(16, max(0, bottomPadding)))
+                    Color.clear
+                        .frame(height: max(0, bottomPadding - 8))
+                }
+            }
+        }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 12, coordinateSpace: .local)
+                .onChanged { value in
+                    guard drawerExpanded, drawerDragAxis == .none else { return }
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    guard abs(dx) > abs(dy) * 1.15 else { return }
+                    drawerDragAxis = .horizontal
+                    applyHorizontalDragChanged(dx: dx)
+                }
+                .onEnded { value in
+                    guard drawerDragAxis == .horizontal else { return }
+                    drawerDragAxis = .none
+                    finishHorizontalDrag(
+                        dx: value.translation.width,
+                        predicted: value.predictedEndTranslation.width,
+                        availableWidth: availableSize.width
+                    )
+                }
+        )
+        .allowsHitTesting(drawerExpanded)
+        .accessibilityHidden(!drawerExpanded)
+        .task(id: request) {
+            guard let request else { return }
+            await loadDrawerData(for: book, request: request)
         }
     }
 
@@ -655,7 +678,9 @@ struct LibraryGalleryView: View {
     }
 
     private func collapseDrawer() {
-        haptics.drawerSnap()
+        if drawerExpanded {
+            haptics.drawerSnap()
+        }
         withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88)) {
             drawerExpanded = false
             drawerDragOffset = 0
@@ -1374,7 +1399,8 @@ private struct GalleryBookDrawer: View {
         )
         .contentShape(Rectangle())
         .gesture(
-            DragGesture(minimumDistance: 8)
+            // Use .global so translating the drawer with .offset(y:) never feeds back into dy.
+            DragGesture(minimumDistance: 8, coordinateSpace: .global)
                 .onChanged { value in
                     onDragChanged(value.translation.width, value.translation.height)
                 }
