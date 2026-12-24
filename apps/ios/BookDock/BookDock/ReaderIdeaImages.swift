@@ -91,7 +91,7 @@ extension BookDockServer {
     func cancelContentDraft(_ id: String) async throws { try await interactionDelete(["content-files", "drafts", id]) }
 
     func contentImageData(_ image: ReaderContentImage) async throws -> Data {
-        guard let account else { throw ServerError.status(401) }
+        guard account != nil else { throw ServerError.status(401) }
         guard image.kind == "image", image.url == "/api/v1/content-files/\(image.id)" else { throw ReaderServiceError.invalidInput }
         return try await contentImageData(id: image.id)
     }

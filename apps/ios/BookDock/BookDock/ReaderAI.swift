@@ -230,8 +230,8 @@ extension ReadingContent {
 }
 
 final class ReaderAI {
-    static let localToolNames = ["get_book_toc", "get_chapter_content", "search_book"]
-    static let serverToolNames = localToolNames + ["list_annotations", "search_annotations"]
+    nonisolated static let localToolNames = ["get_book_toc", "get_chapter_content", "search_book"]
+    nonisolated static let serverToolNames = localToolNames + ["list_annotations", "search_annotations"]
 
     private static func accountScope(_ account: ServerAccount) -> String {
         ReadingContent.hash([account.instance.absoluteString, account.id])

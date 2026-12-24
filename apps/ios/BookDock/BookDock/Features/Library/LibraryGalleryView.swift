@@ -1,3 +1,4 @@
+import CoreMotion
 import SwiftUI
 import UIKit
 
@@ -16,6 +17,7 @@ struct LibraryGalleryView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.readerTransitionNamespace) private var readerTransitionNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     private enum StageDragAxis {
         case none
@@ -32,7 +34,6 @@ struct LibraryGalleryView: View {
     private struct DrawerRequest: Equatable {
         let cacheKey: String
         let archiveRevision: Int
-        let retry: Int
     }
 
     @State private var scrolledBookID: String?
@@ -45,13 +46,28 @@ struct LibraryGalleryView: View {
     @State private var scrubBookID: String?
 
     @State private var accentColors: [String: UIColor] = [:]
-    @State private var drawerLoadResult: (request: DrawerRequest, errorMessage: String?)?
-    @State private var drawerRetry = 0
     @State private var drawerArchiveEntry: ArchiveBookEntry?
     @State private var stableStageSize: CGSize = .zero
     @State private var stableBottomInset: CGFloat = 0
 
     @State private var haptics = GalleryHapticsController()
+    @State private var motion = GalleryMotionController()
+
+    private var shouldTrackMotion: Bool {
+        scenePhase == .active
+            && !reduceMotion
+            && model.appPreferences.galleryMotionEnabled
+            && !drawerExpanded
+            && !isScrubbing
+            && stageDragAxis == .none
+            && horizontalDragOffset == 0
+            && drawerDragOffset == 0
+            && activeBook != nil
+    }
+
+    private var activeMotionTilt: CGSize {
+        shouldTrackMotion ? motion.tilt : .zero
+    }
 
     private var activeBookID: String? {
         let candidate = scrubBookID ?? scrolledBookID
@@ -150,6 +166,13 @@ struct LibraryGalleryView: View {
                 scrolledBookID = books.first?.id
             }
             haptics.prepare()
+            updateMotionTracking()
+        }
+        .onDisappear {
+            motion.stop()
+        }
+        .onChange(of: shouldTrackMotion) { _, _ in
+            updateMotionTracking()
         }
         .onChange(of: books.map(\.id)) { _, newIDs in
             if let current = scrolledBookID, newIDs.contains(current) {
@@ -286,11 +309,14 @@ struct LibraryGalleryView: View {
                         ? 1 - min(1, abs(dragProgress))
                         : min(1, max(0, -CGFloat(position) * dragProgress))
 
+                    let cardMotionTilt = isFocused ? activeMotionTilt : .zero
+
                     GalleryCoverCard(
                         book: book,
                         model: model,
                         cardWidth: cardWidth,
                         coverHeight: coverHeight,
+                        motionTilt: cardMotionTilt,
                         onResolvedImage: { extractAccentIfNeeded(for: book, image: $0) },
                         onTap: {
                             guard isFocused, stageDragAxis == .none, horizontalDragOffset == 0, drawerDragOffset == 0 else { return }
@@ -301,6 +327,16 @@ struct LibraryGalleryView: View {
                         onUploadToServer: onUploadToServer,
                         onDelete: onDelete,
                         onPurgeFromTrash: onPurgeFromTrash
+                    )
+                    .rotation3DEffect(
+                        .degrees(Double(cardMotionTilt.width) * GalleryMotionTuning.maxTiltDegrees),
+                        axis: (x: 0, y: 1, z: 0),
+                        perspective: GalleryMotionTuning.perspective
+                    )
+                    .rotation3DEffect(
+                        .degrees(Double(-cardMotionTilt.height) * GalleryMotionTuning.maxTiltDegrees),
+                        axis: (x: 1, y: 0, z: 0),
+                        perspective: GalleryMotionTuning.perspective
                     )
                     .offset(x: CGFloat(position) * pageStride + dragOffset)
                     .scaleEffect(0.91 + 0.09 * proximity)
@@ -340,6 +376,16 @@ struct LibraryGalleryView: View {
                 count: books.count,
                 currentIndex: activeIndex,
                 accent: primaryButtonColors(for: activeBook).background,
+                onScrubStart: {
+                    if !isScrubbing {
+                        isScrubbing = true
+                        stageDragAxis = .none
+                        horizontalDragOffset = 0
+                        drawerDragOffset = 0
+                        haptics.prepare()
+                    }
+                    haptics.scrubberTick()
+                },
                 onScrubIndex: { index, isEdge in
                     guard books.indices.contains(index) else { return }
                     let targetID = books[index].id
@@ -453,9 +499,8 @@ struct LibraryGalleryView: View {
         if isVisible {
             let cacheKey = model.archiveBookCacheKey(for: book)
             let request = drawerExpanded
-                ? DrawerRequest(cacheKey: cacheKey, archiveRevision: model.archiveRevision, retry: drawerRetry)
+                ? DrawerRequest(cacheKey: cacheKey, archiveRevision: model.archiveRevision)
                 : nil
-            let result = drawerLoadResult.flatMap { $0.request == request ? $0 : nil }
             ZStack(alignment: .bottom) {
                 // Dimming tap target over the visible cover area to dismiss cleanly.
                 Color.black.opacity(drawerExpanded ? (colorScheme == .dark ? 0.24 : 0.08) : 0)
@@ -474,17 +519,12 @@ struct LibraryGalleryView: View {
                     book: book,
                     model: model,
                     detail: model.archiveBookDetailCache.cachedValue(for: cacheKey),
-                    isLoading: request != nil && result == nil,
-                    errorMessage: result?.errorMessage,
                     accentColor: primaryButtonColors(for: book).background,
                     ambientColor: accentColor(for: book),
                     onOpenArchive: {
                         drawerArchiveEntry = model.archiveEntryOrPlaceholder(for: book)
                     },
                     onShowDetail: { onShowDetail?(book) },
-                    onRetry: {
-                        drawerRetry += 1
-                    },
                     onMoveToShelf: onMoveToShelf,
                     onUploadToServer: onUploadToServer,
                     onDelete: onDelete,
@@ -590,7 +630,16 @@ struct LibraryGalleryView: View {
 
     // MARK: - Actions & Data Loading
 
+    private func updateMotionTracking() {
+        if shouldTrackMotion {
+            motion.start()
+        } else {
+            motion.stop()
+        }
+    }
+
     private func openBook(_ book: LibraryBookItem) {
+        motion.reset()
         if !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             model.recordSearch(model.searchText)
         }
@@ -599,7 +648,6 @@ struct LibraryGalleryView: View {
 
     private func expandDrawer() {
         haptics.drawerSnap()
-        drawerLoadResult = nil
         withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.86)) {
             drawerExpanded = true
             drawerDragOffset = 0
@@ -630,20 +678,14 @@ struct LibraryGalleryView: View {
 
     private func loadDrawerData(for book: LibraryBookItem, request: DrawerRequest) async {
         guard !Task.isCancelled else { return }
-        drawerLoadResult = nil
-        var errorMessage: String?
         do {
             try await Task.sleep(for: .milliseconds(220))
             guard model.archiveBookCacheKey(for: book) == request.cacheKey else { return }
             let entry = model.archiveEntryOrPlaceholder(for: book)
             _ = try await model.loadArchiveDetail(for: entry, force: true)
         } catch {
-            if !BookDockServer.isCancellation(error) {
-                errorMessage = BookDockServer.userFacingMessage(for: error)
-            }
+            // Silent SWR refresh: keep frame-0 progress and relative time; full error/retry lives in 阅读档案.
         }
-        guard !Task.isCancelled, model.archiveBookCacheKey(for: book) == request.cacheKey else { return }
-        drawerLoadResult = (request, errorMessage)
     }
 }
 
@@ -654,6 +696,7 @@ private struct GalleryCoverCard: View {
     let model: AppModel
     let cardWidth: CGFloat
     let coverHeight: CGFloat
+    var motionTilt: CGSize = .zero
     let onResolvedImage: (UIImage?) -> Void
     let onTap: () -> Void
     var onShowDetail: ((LibraryBookItem) -> Void)? = nil
@@ -678,6 +721,7 @@ private struct GalleryCoverCard: View {
             cornerRadius: cornerRadius,
             coverOpacity: hidden ? 0.65 : 1,
             fittedImageSize: model.appPreferences.coverDisplayMode.cropsToFill ? nil : resolvedImageSize,
+            motionTilt: motionTilt,
             menuItems: {
                 BookContextMenuContent(
                     book: book,
@@ -707,6 +751,48 @@ private struct GalleryCoverCard: View {
             )
             .environment(\.colorScheme, colorScheme)
             .opacity(hidden ? 0.65 : 1)
+            .overlay {
+                let magnitude = min(1, hypot(Double(motionTilt.width), Double(motionTilt.height)))
+                if magnitude > 0.005 {
+                    let peak = colorScheme == .dark
+                        ? GalleryMotionTuning.sheenDarkOpacity
+                        : GalleryMotionTuning.sheenLightOpacity
+                    let shiftX = Double(motionTilt.width)
+                    let shiftY = Double(motionTilt.height)
+                    ZStack {
+                        // Soft diagonal satin light band that sweeps across the cover surface.
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.0),
+                                .init(color: Color.white.opacity(peak * magnitude * 0.45), location: 0.36),
+                                .init(color: Color.white.opacity(peak * magnitude), location: 0.50),
+                                .init(color: Color.white.opacity(peak * magnitude * 0.35), location: 0.64),
+                                .init(color: .clear, location: 1.0),
+                            ],
+                            startPoint: UnitPoint(x: 0.15 - shiftX * 0.65, y: 0.05 - shiftY * 0.65),
+                            endPoint: UnitPoint(x: 0.85 - shiftX * 0.65, y: 0.95 - shiftY * 0.65)
+                        )
+                        .blendMode(.screen)
+
+                        // Delicate edge highlight along the tilted rim so even dark covers catch the light.
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(GalleryMotionTuning.rimOpacity * magnitude),
+                                        Color.clear,
+                                        Color.white.opacity(GalleryMotionTuning.rimOpacity * magnitude * 0.25),
+                                    ],
+                                    startPoint: UnitPoint(x: 0.5 - shiftX * 0.5, y: 0.5 - shiftY * 0.5),
+                                    endPoint: UnitPoint(x: 0.5 + shiftX * 0.5, y: 0.5 + shiftY * 0.5)
+                                ),
+                                lineWidth: 1
+                            )
+                    }
+                    .allowsHitTesting(false)
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                }
+            }
             .overlay {
                 if let upload = model.activeUpload(for: book), upload.isVisible {
                     UploadCoverOverlay(progress: upload.progress)
@@ -747,6 +833,7 @@ private struct GalleryCoverMenuHost<Content: View>: UIViewControllerRepresentabl
     let cornerRadius: CGFloat
     let coverOpacity: Float
     let fittedImageSize: CGSize?
+    var motionTilt: CGSize = .zero
     let menuItems: () -> [LibraryBookMenuItem]
     @ViewBuilder let content: Content
 
@@ -773,6 +860,7 @@ private struct GalleryCoverMenuHost<Content: View>: UIViewControllerRepresentabl
         private let cornerRadius: CGFloat
         private var coverOpacity: Float
         private var fittedImageSize: CGSize?
+        private var motionTilt: CGSize
         private var menuItems: () -> [LibraryBookMenuItem]
 
         init(host: GalleryCoverMenuHost) {
@@ -781,6 +869,7 @@ private struct GalleryCoverMenuHost<Content: View>: UIViewControllerRepresentabl
             cornerRadius = host.cornerRadius
             coverOpacity = host.coverOpacity
             fittedImageSize = host.fittedImageSize
+            motionTilt = host.motionTilt
             menuItems = host.menuItems
             super.init(nibName: nil, bundle: nil)
         }
@@ -836,11 +925,26 @@ private struct GalleryCoverMenuHost<Content: View>: UIViewControllerRepresentabl
                 viewIfLoaded?.invalidateIntrinsicContentSize()
                 viewIfLoaded?.setNeedsLayout()
             }
+            if motionTilt != host.motionTilt {
+                motionTilt = host.motionTilt
+                updateShadowOffsets()
+            }
             guard coverOpacity != host.coverOpacity else { return }
             coverOpacity = host.coverOpacity
             for shadow in shadows {
                 shadow.layer.shadowOpacity = shadow.opacity * coverOpacity
             }
+        }
+
+        private func updateShadowOffsets() {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let dx = -motionTilt.width * GalleryMotionTuning.shadowOffset
+            let dy = -motionTilt.height * GalleryMotionTuning.shadowOffset
+            for shadow in shadows {
+                shadow.layer.shadowOffset = CGSize(width: dx, height: shadow.y + dy)
+            }
+            CATransaction.commit()
         }
 
         func contextMenuInteraction(
@@ -950,17 +1054,22 @@ private struct GalleryScrubberTrack: View {
     let count: Int
     let currentIndex: Int
     let accent: Color
+    var onScrubStart: (() -> Void)? = nil
     let onScrubIndex: (_ index: Int, _ isEdge: Bool) -> Void
     let onScrubEnd: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDragging = false
+    @State private var dragStartFraction: CGFloat?
 
-    private let trackWidth: CGFloat = 220
+    private let restingWidth: CGFloat = 140
+    private let activeWidth: CGFloat = 240
+    private let activationDuration: Double = 0.16
 
     private var maxVisibleTicks: Int {
-        min(max(count, 1), 29)
+        let cap = isDragging ? 25 : 15
+        return min(max(count, 1), cap)
     }
 
     private var fraction: CGFloat {
@@ -973,41 +1082,64 @@ private struct GalleryScrubberTrack: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let width = max(geo.size.width, 1)
-            let knobSize: CGFloat = isDragging ? 14 : 9
-            let usableWidth = max(width - knobSize, 1)
-            let thumbX = count > 1 ? knobSize / 2 + usableWidth * fraction : width * 0.5
-            let clearance = knobSize / 2 + 5
-            let bubbleHalfWidth: CGFloat = 44
-            let bubbleX = min(max(bubbleHalfWidth, thumbX), width - bubbleHalfWidth)
+        let trackWidth = isDragging ? activeWidth : restingWidth
+        let knobWidth: CGFloat = isDragging ? 3.5 : 2.5
+        let knobHeight: CGFloat = isDragging ? 19 : 12
+        let usableWidth = max(trackWidth - knobWidth - 16, 1)
+        let leadingInset = (trackWidth - usableWidth) / 2
+        let activeUsableWidth = max(activeWidth - 20, 1)
+        let thumbX = count > 1 ? leadingInset + usableWidth * fraction : trackWidth * 0.5
+        let bubbleHalfWidth: CGFloat = 44
+        let bubbleX = min(max(bubbleHalfWidth, thumbX), trackWidth - bubbleHalfWidth)
+        let waveSigma: CGFloat = isDragging ? 24 : 18
+        let centerY: CGFloat = 18
 
+        ZStack(alignment: .center) {
             ZStack(alignment: .leading) {
-                // Hairline dial ticks with soft outer fade and clean clearance around the knob
-                ForEach(0..<maxVisibleTicks, id: \.self) { idx in
-                    let tickFraction = maxVisibleTicks > 1 ? CGFloat(idx) / CGFloat(maxVisibleTicks - 1) : 0.5
-                    let tickX = knobSize / 2 + usableWidth * tickFraction
-                    let distance = abs(tickX - thumbX)
-                    if distance >= clearance {
-                        let edgeFade = max(0.35, 1.0 - abs(tickFraction - 0.5) * 1.1)
-                        let baseOpacity: Double = isDragging
-                            ? (colorScheme == .dark ? 0.28 : 0.20)
-                            : (colorScheme == .dark ? 0.16 : 0.12)
-                        Capsule()
-                            .fill(Color.primary.opacity(baseOpacity * edgeFade))
-                            .frame(width: 1.5, height: distance < clearance + 14 ? 9 : 5.5)
-                            .position(x: tickX, y: geo.size.height / 2)
-                    }
+                // Soft frosted pill backing appears only while actively scrubbing.
+                if isDragging {
+                    Capsule()
+                        .fill(.ultraThinMaterial)
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08), lineWidth: 0.5)
+                        }
+                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.24 : 0.08), radius: 10, y: 3)
+                        .frame(width: trackWidth + 16, height: 36)
+                        .position(x: trackWidth / 2, y: centerY)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.92).combined(with: .opacity))
                 }
 
-                // Active indicator knob (quiet at rest, vibrant accent while scrubbing)
-                Capsule()
-                    .fill(isDragging ? accent : Color.primary.opacity(colorScheme == .dark ? 0.36 : 0.28))
-                    .frame(width: isDragging ? 4 : 7, height: isDragging ? 18 : 7)
-                    .shadow(color: .black.opacity(isDragging ? 0.20 : 0.0), radius: isDragging ? 5 : 0, y: isDragging ? 1 : 0)
-                    .position(x: thumbX, y: geo.size.height / 2)
+                // Hairline dial ticks with continuous height & opacity falloff (no hard gaps or step cliffs).
+                ForEach(0..<maxVisibleTicks, id: \.self) { idx in
+                    let tickFraction = maxVisibleTicks > 1 ? CGFloat(idx) / CGFloat(maxVisibleTicks - 1) : 0.5
+                    let tickX = leadingInset + usableWidth * tickFraction
+                    let distance = abs(tickX - thumbX)
+                    let normalized = distance / waveSigma
+                    let wave = CGFloat(exp(-Double(normalized * normalized)))
+                    let overlapFade = Double(min(1, max(0, (distance - knobWidth * 0.6) / 6)))
+                    let edgeFade = max(0.35, 1.0 - Double(abs(tickFraction - 0.5)) * 1.05)
+                    let baseHeight: CGFloat = isDragging ? 6 : 5
+                    let peakLift: CGFloat = isDragging ? 6.5 : 3.5
+                    let baseOpacity: Double = isDragging
+                        ? (colorScheme == .dark ? 0.26 : 0.20)
+                        : (colorScheme == .dark ? 0.18 : 0.14)
+                    let waveOpacity: Double = isDragging ? 0.22 : 0.14
 
-                // Floating X / N badge shown only while actively scrubbing
+                    Capsule()
+                        .fill(Color.primary.opacity((baseOpacity + waveOpacity * Double(wave)) * edgeFade * overlapFade))
+                        .frame(width: 1.5, height: baseHeight + peakLift * wave)
+                        .position(x: tickX, y: centerY)
+                }
+
+                // Unified vertical bar indicator (quiet at rest, taller accent bar while scrubbing).
+                Capsule()
+                    .fill(isDragging ? accent : Color.primary.opacity(colorScheme == .dark ? 0.48 : 0.38))
+                    .frame(width: knobWidth, height: knobHeight)
+                    .shadow(color: .black.opacity(isDragging ? 0.18 : 0.0), radius: isDragging ? 4 : 0, y: isDragging ? 1 : 0)
+                    .position(x: thumbX, y: centerY)
+
+                // Floating X / N badge kept high enough so the thumb never covers it.
                 if isDragging {
                     Text(counterText)
                         .font(.subheadline.weight(.semibold).monospacedDigit())
@@ -1025,37 +1157,53 @@ private struct GalleryScrubberTrack: View {
                         .allowsHitTesting(false)
                 }
             }
-            .frame(height: geo.size.height)
-            .contentShape(Rectangle().inset(by: -10))
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
+            .frame(width: trackWidth, height: 36)
+        }
+        // Keep the gesture host at active width so expanding the visual track never shifts coordinates mid-drag.
+        .frame(width: activeWidth + 16, height: 36)
+        .contentShape(Rectangle().inset(by: -10))
+        .gesture(
+            LongPressGesture(minimumDuration: activationDuration)
+                .sequenced(before: DragGesture(minimumDistance: 0))
+                .onChanged { value in
+                    switch value {
+                    case .first(true):
+                        // Wait for brief hold before activating so casual taps never jump books.
+                        break
+                    case .second(true, let drag):
                         if !isDragging {
+                            dragStartFraction = fraction
                             withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.82)) {
                                 isDragging = true
                             }
+                            onScrubStart?()
                         }
+                        guard let drag else { return }
                         guard count > 1 else {
                             onScrubIndex(0, true)
                             return
                         }
-                        let clamped = min(max(0, value.location.x - knobSize / 2), usableWidth)
-                        let ratio = clamped / usableWidth
-                        let rawIndex = Int((ratio * CGFloat(count - 1)).rounded())
+                        let startFraction = dragStartFraction ?? fraction
+                        let nextFraction = startFraction + drag.translation.width / activeUsableWidth
+                        let clampedFraction = min(max(0, nextFraction), 1)
+                        let rawIndex = Int((clampedFraction * CGFloat(count - 1)).rounded())
                         let targetIndex = min(max(0, rawIndex), count - 1)
-                        let isEdge = (value.location.x <= knobSize / 2 && currentIndex == 0)
-                            || (value.location.x >= width - knobSize / 2 && currentIndex == count - 1)
+                        let isEdge = (nextFraction < 0 && currentIndex == 0)
+                            || (nextFraction > 1 && currentIndex == count - 1)
                         onScrubIndex(targetIndex, isEdge)
+                    default:
+                        break
                     }
-                    .onEnded { _ in
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
-                            isDragging = false
-                        }
-                        onScrubEnd()
+                }
+                .onEnded { _ in
+                    guard isDragging else { return }
+                    dragStartFraction = nil
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+                        isDragging = false
                     }
-            )
-        }
-        .frame(width: trackWidth, height: 28)
+                    onScrubEnd()
+                }
+        )
         .accessibilityElement()
         .accessibilityLabel(bookDockText("快速跳转书籍"))
         .accessibilityValue(counterText)
@@ -1080,13 +1228,10 @@ private struct GalleryBookDrawer: View {
     let book: LibraryBookItem
     let model: AppModel
     let detail: ArchiveBookDetailData?
-    let isLoading: Bool
-    let errorMessage: String?
     let accentColor: Color
     let ambientColor: Color
     let onOpenArchive: () -> Void
     let onShowDetail: () -> Void
-    let onRetry: () -> Void
     var onMoveToShelf: ((LibraryBookItem) -> Void)? = nil
     var onUploadToServer: ((LibraryBookItem) -> Void)? = nil
     var onDelete: ((LibraryBookItem) -> Void)? = nil
@@ -1096,19 +1241,13 @@ private struct GalleryBookDrawer: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
-    private var isFinished: Bool {
-        book.readStatus == .finished
-    }
-
     private var progressFraction: Double {
-        if isFinished { return 1.0 }
         guard let progress = book.progress, progress.isFinite else { return 0 }
         return min(1, max(0, progress / 100))
     }
 
     private var progressLabel: String {
-        if isFinished { return "100%" }
-        return "\(book.progressPercent ?? 0)%"
+        "\(book.progressPercent ?? 0)%"
     }
 
     private var relativeLastRead: String? {
@@ -1116,27 +1255,15 @@ private struct GalleryBookDrawer: View {
         return RelativeTimeFormatting.relativeString(fromMs: lastReadAt)
     }
 
-    private var ownRating: Double? {
+    private var durationLabel: String? {
         guard let detail else { return nil }
-        if let rating = detail.deviceReview?.rating, rating > 0 { return rating }
-        if let rating = detail.instanceReviews.first(where: { $0.own })?.rating, rating > 0 { return rating }
-        return nil
-    }
-
-    /// Optional extra facts from the single SWR archive request (unified across all book states).
-    private var archiveMetaLine: String? {
-        guard let detail else { return nil }
-        var parts: [String] = []
+        if let remaining = detail.remainingSeconds, remaining > 0 {
+            return "\(bookDockText("预计剩余")) \(ReadingHistorySessionRow.formatDuration(remaining))"
+        }
         if detail.totalSeconds > 0 {
-            parts.append("\(bookDockText("已读")) \(ReadingHistorySessionRow.formatDuration(detail.totalSeconds))")
+            return "\(bookDockText("已读")) \(ReadingHistorySessionRow.formatDuration(detail.totalSeconds))"
         }
-        if !isFinished, let remaining = detail.remainingSeconds, remaining > 0 {
-            parts.append("\(bookDockText("预计剩余")) \(ReadingHistorySessionRow.formatDuration(remaining))")
-        }
-        if isFinished, let finishDate = detail.completions.sorted(by: { $0.completedAt > $1.completedAt }).first?.completedAt {
-            parts.append("\(formatDateMillis(finishDate))\(bookDockText("读完"))")
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        return nil
     }
 
     var body: some View {
@@ -1151,19 +1278,28 @@ private struct GalleryBookDrawer: View {
             }
             .padding(.top, 2)
 
-            // 1. Progress header aligned with Web: percent left, relative time right, full-width bar below.
+            // 1. Two-row compact layout: left = progress (+ remaining or read duration), right = last-read time.
             VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .firstTextBaseline) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(progressLabel)
                         .font(.subheadline.weight(.medium).monospacedDigit())
                         .foregroundStyle(.primary.opacity(0.85))
+                    if let durationLabel {
+                        Text("· \(durationLabel)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .transition(.opacity)
+                    }
                     Spacer(minLength: 8)
                     if let relativeLastRead {
                         Text(relativeLastRead)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                 }
+                .animation(.easeInOut(duration: 0.2), value: durationLabel)
 
                 GeometryReader { geo in
                     let width = max(geo.size.width, 1)
@@ -1180,43 +1316,7 @@ private struct GalleryBookDrawer: View {
                 .frame(height: 5)
             }
 
-            // 2. Fixed-height optional fact row so swiping between books never causes vertical height jitter.
-            ZStack(alignment: .leading) {
-                if archiveMetaLine != nil || ownRating != nil {
-                    HStack(spacing: 10) {
-                        if let archiveMetaLine {
-                            Text(archiveMetaLine)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 4)
-                        if let ownRating {
-                            StarRatingView(rating: ownRating, starSize: 11)
-                        }
-                    }
-                    .transition(.opacity)
-                } else if isLoading && detail == nil && book.lastReadAt != nil {
-                    SkeletonBlock(height: 11, cornerRadius: 4)
-                        .frame(width: 140)
-                        .transition(.opacity)
-                } else if let errorMessage, detail == nil && book.lastReadAt != nil {
-                    HStack(spacing: 8) {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Button(bookDockText("重试"), action: onRetry)
-                            .font(.caption.weight(.medium))
-                    }
-                    .transition(.opacity)
-                }
-            }
-            .frame(height: 18, alignment: .leading)
-            .animation(.easeInOut(duration: 0.2), value: detail != nil)
-
-            // 3. Three non-duplicate compact actions
+            // 2. Three non-duplicate compact actions
             HStack(spacing: 10) {
                 Button(action: onShowDetail) {
                     Label(bookDockText("书籍详情"), systemImage: "info.circle")
@@ -1294,6 +1394,121 @@ private struct GalleryBookDrawer: View {
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.dateFormat = "yyyy年M月d日"
         return formatter.string(from: Date(timeIntervalSince1970: Double(millis) / 1000))
+    }
+}
+
+// MARK: - Device Motion Tilt
+
+private enum GalleryMotionTuning {
+    /// Maximum cover rotation around X/Y axes in degrees.
+    static let maxTiltDegrees: Double = 5.5
+    /// Perspective depth so the book card clearly turns in 3D space without distortion.
+    static let perspective: CGFloat = 0.42
+    /// Relative wrist tilt (radians) that reaches full tilt (~14°).
+    static let fullTiltAngle: Double = 0.24
+    /// Exponential smoothing factor per sensor sample (higher = snappier).
+    static let smoothing: Double = 0.20
+    /// Rate at which the neutral holding posture drifts toward the current grip.
+    static let baselineDrift: Double = 0.008
+    /// Cast shadow shift opposite to the tilt (points).
+    static let shadowOffset: CGFloat = 8
+    /// Peak opacity of the satin light band sweeping across the cover.
+    static let sheenLightOpacity: Double = 0.22
+    static let sheenDarkOpacity: Double = 0.18
+    /// Subtle rim highlight opacity along the tilted card edge.
+    static let rimOpacity: Double = 0.36
+    /// Sensor polling interval (seconds).
+    static let updateInterval: TimeInterval = 1.0 / 60.0
+    /// Threshold below which micro-jitter is suppressed.
+    static let deadzone: Double = 0.003
+}
+
+@Observable
+@MainActor
+private final class GalleryMotionController {
+    /// Normalized tilt offset in `-1...1` relative to the user's holding posture.
+    private(set) var tilt: CGSize = .zero
+
+    @ObservationIgnored private let motionManager = CMMotionManager()
+    @ObservationIgnored private var isRunning = false
+    @ObservationIgnored private var baselinePitch: Double?
+    @ObservationIgnored private var baselineRoll: Double?
+
+    func start() {
+        guard !isRunning, motionManager.isDeviceMotionAvailable else { return }
+        isRunning = true
+        baselinePitch = nil
+        baselineRoll = nil
+        motionManager.deviceMotionUpdateInterval = GalleryMotionTuning.updateInterval
+        motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+            guard let self, let motion else { return }
+            MainActor.assumeIsolated {
+                self.consume(attitude: motion.attitude)
+            }
+        }
+    }
+
+    func stop() {
+        if isRunning {
+            motionManager.stopDeviceMotionUpdates()
+            isRunning = false
+        }
+        baselinePitch = nil
+        baselineRoll = nil
+        if tilt != .zero {
+            tilt = .zero
+        }
+    }
+
+    func reset() {
+        baselinePitch = nil
+        baselineRoll = nil
+        if tilt != .zero {
+            tilt = .zero
+        }
+    }
+
+    private func consume(attitude: CMAttitude) {
+        let pitch = attitude.pitch
+        let roll = attitude.roll
+
+        guard let basePitch = baselinePitch, let baseRoll = baselineRoll else {
+            baselinePitch = pitch
+            baselineRoll = roll
+            return
+        }
+
+        let deltaPitch = Self.wrappedDelta(pitch - basePitch)
+        let deltaRoll = Self.wrappedDelta(roll - baseRoll)
+
+        // Drift the baseline slowly so changing reading posture naturally re-centers the book.
+        baselinePitch = basePitch + deltaPitch * GalleryMotionTuning.baselineDrift
+        baselineRoll = baseRoll + deltaRoll * GalleryMotionTuning.baselineDrift
+
+        let targetX = max(-1, min(1, deltaRoll / GalleryMotionTuning.fullTiltAngle))
+        let targetY = max(-1, min(1, deltaPitch / GalleryMotionTuning.fullTiltAngle))
+
+        let alpha = GalleryMotionTuning.smoothing
+        var nextX = Double(tilt.width) + (targetX - Double(tilt.width)) * alpha
+        var nextY = Double(tilt.height) + (targetY - Double(tilt.height)) * alpha
+
+        if abs(nextX) < GalleryMotionTuning.deadzone { nextX = 0 }
+        if abs(nextY) < GalleryMotionTuning.deadzone { nextY = 0 }
+
+        guard abs(nextX - Double(tilt.width)) > GalleryMotionTuning.deadzone
+            || abs(nextY - Double(tilt.height)) > GalleryMotionTuning.deadzone
+            || (nextX == 0 && tilt.width != 0)
+            || (nextY == 0 && tilt.height != 0) else {
+            return
+        }
+        tilt = CGSize(width: nextX, height: nextY)
+    }
+
+    private static func wrappedDelta(_ angle: Double) -> Double {
+        var delta = angle
+        while delta > .pi { delta -= 2 * .pi }
+        while delta < -.pi { delta += 2 * .pi }
+        return delta
     }
 }
 

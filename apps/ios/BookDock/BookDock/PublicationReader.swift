@@ -373,7 +373,7 @@ final class ReaderControls: ObservableObject {
         let chapter = chapters[index]
         let next = chapters.dropFirst(index + 1).first { !$0.href.isEmpty }
         let raw = try await view.callAsyncJavaScript("return await window.bookdockReader.aiAttachment(href, nextHref)",
-            arguments: ["href": chapter.href, "nextHref": next?.href ?? ""], in: nil, in: .page)
+            arguments: ["href": chapter.href, "nextHref": next?.href ?? ""], in: nil, contentWorld: .page)
         try Task.checkCancellation()
         guard self.view === view, let text = raw as? String, !text.isEmpty else { throw ReaderServiceError.invalidResponse }
         return .init(chapterIndex: index, chapterTitle: String(chapter.title.prefix(240)), text: text, chapterHref: chapter.href)
@@ -387,14 +387,14 @@ final class ReaderControls: ObservableObject {
             let request: [String: Any] = ["id": id, "name": name, "arguments": arguments, "readingScope": readingScope]
             let raw = try await view.callAsyncJavaScript(
                 "return JSON.stringify(await window.bookdockReader.aiBookTool(request))",
-                arguments: ["request": request], in: nil, in: .page)
+                arguments: ["request": request], in: nil, contentWorld: .page)
             try Task.checkCancellation()
             guard self.view === view, let result = raw as? String else { throw ReaderServiceError.invalidResponse }
             return result
         } onCancel: {
             Task { @MainActor [weak view] in
-                _ = try? await view?.callAsyncJavaScript("window.bookdockReader.cancelAiRead(id)",
-                                                         arguments: ["id": id], in: nil, in: .page)
+                view?.callAsyncJavaScript("window.bookdockReader.cancelAiRead(id)",
+                                          arguments: ["id": id], in: nil, in: .page, completionHandler: nil)
             }
         }
     }

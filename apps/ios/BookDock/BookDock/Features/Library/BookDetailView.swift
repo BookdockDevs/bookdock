@@ -350,21 +350,15 @@ struct BookDetailView: View {
             }
         }
 
-        if let size = formattedSize {
-            let parts = size.split(separator: " ", maxSplits: 1).map(String.init)
+        if let language = meta.language, !language.isEmpty {
+            let code = languageMetricCode(language)
             items.append(MetricItem(
-                id: "size",
-                label: bookDockText("大小"),
-                primary: parts.first ?? size,
-                secondary: parts.count > 1 ? parts[1] : nil
+                id: "language",
+                label: bookDockText("语言"),
+                primary: code,
+                secondary: formatLanguage(language)
             ))
         }
-
-        items.append(MetricItem(
-            id: "format",
-            label: bookDockText("格式"),
-            primary: book.format.uppercased()
-        ))
 
         if let published = meta.published, !published.isEmpty {
             let split = splitDateMetric(formatPublishedDate(published))
@@ -376,13 +370,19 @@ struct BookDetailView: View {
             ))
         }
 
-        if let createdAt = book.createdAt {
-            let split = splitDateMetric(formatISODate(createdAt))
+        items.append(MetricItem(
+            id: "format",
+            label: bookDockText("格式"),
+            primary: book.format.uppercased()
+        ))
+
+        if let size = formattedSize {
+            let parts = size.split(separator: " ", maxSplits: 1).map(String.init)
             items.append(MetricItem(
-                id: "createdAt",
-                label: bookDockText("添加时间"),
-                primary: split.primary,
-                secondary: split.secondary
+                id: "size",
+                label: bookDockText("大小"),
+                primary: parts.first ?? size,
+                secondary: parts.count > 1 ? parts[1] : nil
             ))
         }
 
@@ -395,11 +395,11 @@ struct BookDetailView: View {
         if let publisher = meta.publisher, !publisher.isEmpty {
             rows.append(InfoRow(id: "publisher", label: bookDockText("出版社"), value: publisher, copyable: false))
         }
-        if let language = meta.language, !language.isEmpty {
-            rows.append(InfoRow(id: "language", label: bookDockText("语言"), value: formatLanguage(language), copyable: false))
-        }
         if let isbn = meta.isbn, !isbn.isEmpty {
             rows.append(InfoRow(id: "isbn", label: "ISBN", value: isbn, copyable: true))
+        }
+        if let createdAt = book.createdAt {
+            rows.append(InfoRow(id: "createdAt", label: bookDockText("添加时间"), value: formatISODate(createdAt), copyable: false))
         }
         if let fileName = book.deviceBook?.fileName, !fileName.isEmpty {
             rows.append(InfoRow(id: "fileName", label: bookDockText("原始文件"), value: fileName, copyable: true))
@@ -1711,6 +1711,12 @@ struct BookDetailView: View {
             return String(trimmed[range])
         }
         return trimmed
+    }
+
+    private func languageMetricCode(_ lang: String) -> String {
+        let normalized = lang.replacingOccurrences(of: "_", with: "-").trimmingCharacters(in: .whitespacesAndNewlines)
+        let primary = normalized.split(separator: "-").first.map(String.init) ?? normalized
+        return primary.uppercased()
     }
 
     private func formatLanguage(_ lang: String) -> String {

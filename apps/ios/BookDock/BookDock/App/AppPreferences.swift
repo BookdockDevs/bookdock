@@ -179,6 +179,7 @@ struct AppPreferences: Codable {
     var automaticReadingTimer = true
     var coverDisplayMode: CoverDisplayMode = .fullBottom
     var libraryListDensity: LibraryListDensity = .compact
+    var galleryMotionEnabled = true
 
     init() {}
 
@@ -207,6 +208,7 @@ struct AppPreferences: Codable {
         automaticReadingTimer = try container.decodeIfPresent(Bool.self, forKey: .automaticReadingTimer) ?? true
         coverDisplayMode = try container.decodeIfPresent(CoverDisplayMode.self, forKey: .coverDisplayMode) ?? .fullBottom
         libraryListDensity = try container.decodeIfPresent(LibraryListDensity.self, forKey: .libraryListDensity) ?? .compact
+        galleryMotionEnabled = try container.decodeIfPresent(Bool.self, forKey: .galleryMotionEnabled) ?? true
     }
 
     var visibleArchiveModules: [ArchiveModule] {

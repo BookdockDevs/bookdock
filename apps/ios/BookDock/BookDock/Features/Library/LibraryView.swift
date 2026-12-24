@@ -1027,6 +1027,11 @@ struct LibraryView: View {
                             Text(mode.label).tag(mode)
                         }
                     }
+
+                    if !reduceMotion {
+                        Divider()
+                        Toggle(bookDockText("动态光感"), isOn: $model.appPreferences.galleryMotionEnabled)
+                    }
                 } label: {
                     Label(bookDockText("显示选项"), systemImage: "slider.horizontal.3")
                 }

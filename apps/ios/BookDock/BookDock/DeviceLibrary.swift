@@ -209,7 +209,7 @@ enum DeviceLibrary {
         }
     }
 
-    static func storageBytes(in directory: URL) throws -> Int64 {
+    nonisolated static func storageBytes(in directory: URL) throws -> Int64 {
         guard FileManager.default.fileExists(atPath: directory.path) else { return 0 }
         var scanError: (any Error)?
         let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
