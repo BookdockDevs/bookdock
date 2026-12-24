@@ -115,6 +115,7 @@ struct ReaderAutoReadingSheet: View {
     let onStop: () -> Void
     let onConfigure: (ReaderControls.AutoReadingMode, Int) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
     private var status: ReaderControls.AutoReadingState.Status {
@@ -152,6 +153,8 @@ struct ReaderAutoReadingSheet: View {
         if state?.errorMessage != nil { height += 36 }
         return height
     }
+
+    private var panelBackground: Color { readerPanelBackground(for: colorScheme) }
 
     var body: some View {
         NavigationStack {
@@ -227,6 +230,8 @@ struct ReaderAutoReadingSheet: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(panelBackground)
             .scrollBounceBehavior(.basedOnSize)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 transportBar
@@ -241,6 +246,7 @@ struct ReaderAutoReadingSheet: View {
                 }
             }
         }
+        .presentationBackground(panelBackground)
         .presentationDetents([.height(fittedDetentHeight), .large])
         .presentationDragIndicator(.visible)
         .presentationBackgroundInteraction(.enabled(upThrough: .height(fittedDetentHeight)))
@@ -277,7 +283,7 @@ struct ReaderAutoReadingSheet: View {
         .padding(.horizontal, 16)
         .padding(.top, 10)
         .padding(.bottom, 12)
-        .background(Color(.systemGroupedBackground))
+        .background(panelBackground)
     }
 
     private func setSpeed(_ next: Int) {

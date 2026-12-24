@@ -191,8 +191,11 @@ extension AppModel {
         self.clearAllUploadStates()
         if let account = self.server?.account {
             ArchiveSnapshotCache.shared.clear(for: account)
+            CatalogSync.shared.discardVisibility(for: account)
         } else if let baseURL = self.server?.baseURL, let id = self.activeAccount?.id {
-            ArchiveSnapshotCache.shared.clear(for: ServerAccount(instance: baseURL, id: id))
+            let account = ServerAccount(instance: baseURL, id: id)
+            ArchiveSnapshotCache.shared.clear(for: account)
+            CatalogSync.shared.discardVisibility(for: account)
         }
         self.server?.clearSessionReads()
         self.remoteStore?.stop()
@@ -217,6 +220,8 @@ extension AppModel {
         self.privateLibrary = nil
         self.sharedLibraries = []
         self.shelves = []
+        self.catalogShelvesLoaded = false
+        self.cachedCatalogVisibility = nil
         self.categories = []
         self.tags = []
         self.visiblePrivateCategories = []
@@ -887,6 +892,7 @@ extension AppModel {
         catalogRequest = nil
         serverBookListing = .none
         loadedDirectoryID = nil
+        cachedCatalogVisibility = nil
         catalogLoadError = nil
         catalogAccessDenied = false
         trashLoadError = nil
@@ -927,10 +933,14 @@ extension AppModel {
            let cached = try? JSONDecoder().decode(CachedLibraries.self, from: data) {
             privateLibrary = cached.privateLibrary
             sharedLibraries = cached.sharedLibraries
-            if activeLibrary == nil, let privateID = cached.privateLibrary?.id,
-               let entries = try? CatalogSync.shared.entries(for: privateID, account: account) {
-                serverBooks = projectCatalogMirror(entries, libraryID: privateID, isPersonal: true)
-                serverBookListing = .mirror
+            if activeLibrary == nil, let privateID = cached.privateLibrary?.id {
+                if let rules = CatalogSync.shared.visibility(for: privateID, account: account) {
+                    cachedCatalogVisibility = (privateID, rules)
+                }
+                if let entries = try? CatalogSync.shared.entries(for: privateID, account: account) {
+                    serverBooks = projectCatalogMirror(entries, libraryID: privateID, isPersonal: true)
+                    serverBookListing = .mirror
+                }
             }
         }
         restoreArchiveSnapshot(for: account)
@@ -1385,9 +1395,17 @@ extension AppModel {
             guard let server else { throw ServerError.status(401) }
             let updated = try await server.updateShelfVisibility(shelf.id, pinned: pinned, hidden: hidden)
             guard self.server === server else { return }
+            if let index = shelves.firstIndex(where: { $0.id == shelf.id }) {
+                if let pinned { shelves[index].pinned = pinned }
+                if let hidden { shelves[index].hidden = hidden }
+                cacheCatalogVisibility()
+                try reloadDeviceCatalog()
+            }
             let reloaded = try await server.shelves(showHidden: true)
             guard self.server === server else { return }
             shelves = reloaded
+            catalogShelvesLoaded = true
+            cacheCatalogVisibility()
             if selectedShelf?.id == shelf.id { selectedShelf = updated }
         }
         if !showsHiddenBooks && hidden == true && selectedShelf?.id == shelf.id { selectedShelf = nil }

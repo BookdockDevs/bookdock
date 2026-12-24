@@ -98,6 +98,7 @@ struct ReaderSpeechSheet: View {
     let onStop: () -> Void
     var onConfigure: () -> Void = {}
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @State private var services: [InstanceSpeechService]? = nil
     @State private var deviceServices: [DeviceTTSService] = DeviceTTSStore.shared.standaloneServices()
@@ -236,6 +237,8 @@ struct ReaderSpeechSheet: View {
         if hasRecoveryActions { height += 64 }
         return height
     }
+
+    private var panelBackground: Color { readerPanelBackground(for: colorScheme) }
 
     var body: some View {
         NavigationStack {
@@ -377,6 +380,8 @@ struct ReaderSpeechSheet: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(panelBackground)
             .scrollBounceBehavior(.basedOnSize)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 transportBar
@@ -415,6 +420,7 @@ struct ReaderSpeechSheet: View {
                 .tint(.primary)
             }
         }
+        .presentationBackground(panelBackground)
         .presentationDetents([.height(fittedDetentHeight), .large])
         .presentationDragIndicator(.visible)
         .presentationBackgroundInteraction(.enabled(upThrough: .height(fittedDetentHeight)))
@@ -462,7 +468,7 @@ struct ReaderSpeechSheet: View {
         .padding(.horizontal, 16)
         .padding(.top, 10)
         .padding(.bottom, 12)
-        .background(Color(.systemGroupedBackground))
+        .background(panelBackground)
     }
 
     @ViewBuilder

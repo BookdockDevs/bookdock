@@ -62,6 +62,7 @@ struct CatalogSyncEntry: Codable, Identifiable {
             readStatus: isPersonal ? (readStatus ?? previous?.readStatus) : nil,
             author: author,
             coverKey: coverVersion,
+            coverVersion: coverVersion,
             coverPaletteId: coverPaletteId ?? previous?.coverPaletteId,
             coverPaletteKey: coverPaletteKey ?? previous?.coverPaletteKey,
             progress: isPersonal ? (progress ?? previous?.progress) : nil,
@@ -100,6 +101,12 @@ struct CatalogSyncPage: Decodable {
     let hasMore: Bool?
 }
 
+nonisolated struct CatalogVisibility: Codable, Equatable {
+    let shelfIDs: Set<String>
+    let categoryPaths: [[Data]]
+    let tagNames: Set<Data>
+}
+
 actor CatalogSync {
     private struct Snapshot: Codable {
         let cursor: String
@@ -119,6 +126,32 @@ actor CatalogSync {
     }
 
     private nonisolated func file(_ key: String) -> URL { directory.appending(component: key + ".json") }
+
+    private nonisolated func visibilityDirectory(for account: ServerAccount) -> URL {
+        directory.appending(component: ReadingContent.hash([account.instance.absoluteString, account.id]))
+    }
+
+    private nonisolated func visibilityFile(for libraryID: String, account: ServerAccount) -> URL {
+        visibilityDirectory(for: account).appending(component: key(account, libraryID) + ".visibility.json")
+    }
+
+    nonisolated func visibility(for libraryID: String, account: ServerAccount) -> CatalogVisibility? {
+        guard let data = try? Data(contentsOf: visibilityFile(for: libraryID, account: account)) else { return nil }
+        return try? JSONDecoder().decode(CatalogVisibility.self, from: data)
+    }
+
+    nonisolated func saveVisibility(_ visibility: CatalogVisibility, for libraryID: String, account: ServerAccount) throws {
+        try FileManager.default.createDirectory(at: visibilityDirectory(for: account), withIntermediateDirectories: true)
+        try JSONEncoder().encode(visibility).write(to: visibilityFile(for: libraryID, account: account), options: .atomic)
+    }
+
+    nonisolated func discardVisibility(for account: ServerAccount) {
+        try? FileManager.default.removeItem(at: visibilityDirectory(for: account))
+    }
+
+    nonisolated func discardVisibility(for account: ServerAccount, libraryID: String) {
+        try? FileManager.default.removeItem(at: visibilityFile(for: libraryID, account: account))
+    }
 
     private nonisolated func withMemoryCache<T>(_ body: (inout [String: [CatalogSyncEntry]]) -> T) -> T {
         Self.cacheLock.lock()
@@ -141,6 +174,7 @@ actor CatalogSync {
         let cacheKey = key(account, libraryID)
         withMemoryCache { $0[cacheKey] = nil }
         try? FileManager.default.removeItem(at: file(cacheKey))
+        discardVisibility(for: account, libraryID: libraryID)
     }
 
     func refresh(libraryID: String, server: BookDockServer) async throws -> [CatalogSyncEntry] {

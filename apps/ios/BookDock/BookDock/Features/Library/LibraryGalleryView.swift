@@ -737,14 +737,9 @@ private struct GalleryCoverCard: View {
 
     private let cornerRadius: CGFloat = 8
 
-    private var hidden: Bool {
-        book.isHidden || (book.serverBook.map(model.isServerBookHidden) ?? false)
-    }
-
     var body: some View {
         GalleryCoverMenuHost(
             cornerRadius: cornerRadius,
-            coverOpacity: hidden ? 0.65 : 1,
             fittedImageSize: model.appPreferences.coverDisplayMode.cropsToFill ? nil : resolvedImageSize,
             motionTilt: motionTilt,
             menuItems: {
@@ -759,6 +754,7 @@ private struct GalleryCoverCard: View {
                 ).items(undoManager: undoManager)
             }
         ) {
+            // Keep gallery artwork clear of status badges.
             BookCoverView(
                 book: book,
                 server: model.server,
@@ -775,7 +771,6 @@ private struct GalleryCoverCard: View {
                 }
             )
             .environment(\.colorScheme, colorScheme)
-            .opacity(hidden ? 0.65 : 1)
             .overlay {
                 let magnitude = min(1, hypot(Double(motionTilt.width), Double(motionTilt.height)))
                 if magnitude > 0.005 {
@@ -832,23 +827,13 @@ private struct GalleryCoverCard: View {
                         .transition(.opacity)
                 }
             }
-            .overlay(alignment: .topTrailing) {
-                if book.isPinned {
-                    Image(systemName: "pin.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.white)
-                        .padding(6)
-                        .background(.black.opacity(0.38), in: Circle())
-                        .padding(10)
-                        .accessibilityLabel(bookDockText("置顶"))
-                }
-            }
         }
         .readerTransitionSource(id: "gallery-\(book.id)", in: readerTransitionNamespace)
         // Use onTapGesture instead of Button so drags starting on the cover cleanly yield to stage swipes.
         .onTapGesture(perform: onTap)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel(book.title)
+        .accessibilityValue(Text(verbatim: book.isPinned ? bookDockText("已置顶") : ""))
         .accessibilityAction(named: bookDockText("开始阅读"), onTap)
         .frame(width: cardWidth, height: coverHeight, alignment: .center)
     }
@@ -856,7 +841,6 @@ private struct GalleryCoverCard: View {
 
 private struct GalleryCoverMenuHost<Content: View>: UIViewControllerRepresentable {
     let cornerRadius: CGFloat
-    let coverOpacity: Float
     let fittedImageSize: CGSize?
     var motionTilt: CGSize = .zero
     let menuItems: () -> [LibraryBookMenuItem]
@@ -883,7 +867,6 @@ private struct GalleryCoverMenuHost<Content: View>: UIViewControllerRepresentabl
             (CALayer(), 0.20, 22, 12),
         ]
         private let cornerRadius: CGFloat
-        private var coverOpacity: Float
         private var fittedImageSize: CGSize?
         private var motionTilt: CGSize
         private var menuItems: () -> [LibraryBookMenuItem]
@@ -892,7 +875,6 @@ private struct GalleryCoverMenuHost<Content: View>: UIViewControllerRepresentabl
             cover = UIHostingController(rootView: host.content)
             cover.safeAreaRegions = []
             cornerRadius = host.cornerRadius
-            coverOpacity = host.coverOpacity
             fittedImageSize = host.fittedImageSize
             motionTilt = host.motionTilt
             menuItems = host.menuItems
@@ -916,7 +898,7 @@ private struct GalleryCoverMenuHost<Content: View>: UIViewControllerRepresentabl
                 shadow.layer.shadowColor = UIColor.black.cgColor
                 shadow.layer.shadowRadius = shadow.radius
                 shadow.layer.shadowOffset = CGSize(width: 0, height: shadow.y)
-                shadow.layer.shadowOpacity = shadow.opacity * coverOpacity
+                shadow.layer.shadowOpacity = shadow.opacity
                 shadowView.layer.addSublayer(shadow.layer)
             }
 
@@ -953,11 +935,6 @@ private struct GalleryCoverMenuHost<Content: View>: UIViewControllerRepresentabl
             if motionTilt != host.motionTilt {
                 motionTilt = host.motionTilt
                 updateShadowOffsets()
-            }
-            guard coverOpacity != host.coverOpacity else { return }
-            coverOpacity = host.coverOpacity
-            for shadow in shadows {
-                shadow.layer.shadowOpacity = shadow.opacity * coverOpacity
             }
         }
 
@@ -1597,9 +1574,14 @@ private final class GalleryHapticsController {
     }
 }
 
-#Preview("画廊视图（单本书）") {
+#Preview("画廊视图（置顶和隐藏书籍）") {
     let model = AppModel.preview()
-    let single = Array(model.visibleBooks.prefix(1))
+    let single = model.serverBooks.prefix(1).map { sample in
+        var book = sample
+        book.hidden = true
+        book.pinnedAt = 1
+        return LibraryBookItem.server(book, downloaded: false)
+    }
     NavigationStack {
         LibraryGalleryView(
             model: model,

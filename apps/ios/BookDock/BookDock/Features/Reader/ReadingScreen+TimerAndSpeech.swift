@@ -304,6 +304,7 @@ extension ReadingScreen {
     }
 
     func refreshReplacementRules() async throws {
+        replacementRefreshID = UUID()
         let rules = await ReadingRules.replacements(for: publication.content, server: server)
         guard readerVisible, !Task.isCancelled else { throw CancellationError() }
         applyReplacementRules(rules)

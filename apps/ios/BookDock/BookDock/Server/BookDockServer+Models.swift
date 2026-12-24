@@ -18,6 +18,7 @@ nonisolated struct ServerBook: Codable, Identifiable, Hashable, Sendable {
     var readStatus: ReaderReadStatus? = nil
     var author: String? = nil
     var coverKey: String? = nil
+    var coverVersion: String? = nil
     var coverPaletteId: String? = nil
     var coverPaletteKey: String? = nil
     var progress: Double? = nil

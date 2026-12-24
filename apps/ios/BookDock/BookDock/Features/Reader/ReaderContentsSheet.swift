@@ -228,6 +228,7 @@ struct ReaderContentsSheet: View {
     var body: some View {
         let metrics = tab == .contents ? tocMetrics : nil
         let currentIndex = tab == .contents ? currentChapterIndex : nil
+        let background = readerPanelBackground(for: colorScheme, grouped: false)
         VStack(spacing: 0) {
             if tab == .contents {
                 pinnedCoverHeader
@@ -252,7 +253,7 @@ struct ReaderContentsSheet: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .scrollDismissesKeyboard(.interactively)
         }
-        .background(Color(.systemBackground))
+        .background(background)
         .overlay(alignment: .bottom) {
             if let metrics {
                 tocBottomBar(parents: metrics.parentIndices, currentIndex: currentIndex)
@@ -295,6 +296,7 @@ struct ReaderContentsSheet: View {
             }
         }
         .sensoryFeedback(.selection, trigger: locateHapticTrigger)
+        .presentationBackground(background)
         .presentationDetents([.large])
         .presentationDragIndicator(.hidden)
     }

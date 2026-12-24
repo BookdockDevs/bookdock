@@ -30,7 +30,8 @@ struct BookGridCard: View {
     }
 
     var body: some View {
-        let hidden = book.isHidden || (book.serverBook.map(model.isServerBookHidden) ?? false)
+        let hidden = !model.viewingRecentlyDeleted && (book.isHidden || (book.serverBook.map(model.isServerBookHidden) ?? false))
+        let pinned = !model.viewingRecentlyDeleted && book.isPinned
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 onTap?()
@@ -39,9 +40,10 @@ struct BookGridCard: View {
                     book: book,
                     server: model.server,
                     dense: dense,
-                    displayMode: model.appPreferences.coverDisplayMode
+                    displayMode: model.appPreferences.coverDisplayMode,
+                    showsPinnedBadge: pinned && !isSelecting,
+                    showsHiddenBadge: hidden
                 )
-                    .opacity(hidden ? 0.65 : 1)
                     .shadow(color: .black.opacity(0.05), radius: 2, y: 1)
                     .shadow(color: .black.opacity(0.12), radius: 12, y: 6)
                     .readerTransitionSource(id: "grid-\(book.id)", in: readerTransitionNamespace)
@@ -75,23 +77,27 @@ struct BookGridCard: View {
                     }
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isHighlighted)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: activeUpload?.id)
+                    .overlayPreferenceValue(BookCoverArtworkBoundsKey.self) { bounds in
+                        if isSelecting, let bounds {
+                            GeometryReader { proxy in
+                                let artwork = proxy[bounds]
+                                selectionBadge
+                                    .frame(width: artwork.width, height: artwork.height, alignment: .topTrailing)
+                                    .position(x: artwork.midX, y: artwork.midY)
+                            }
+                            .allowsHitTesting(false)
+                        }
+                    }
                     .overlay(alignment: .topTrailing) {
-                        if isSelecting {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                .font(.title3)
-                                .symbolRenderingMode(.palette)
-                                .foregroundStyle(
-                                    isSelected ? Color(.systemBackground) : Color.white.opacity(0.9),
-                                    isSelected ? Color.primary : Color.black.opacity(0.35)
-                                )
-                                .padding(6)
-                        } else if model.viewingRecentlyDeleted {
+                        if !isSelecting && model.viewingRecentlyDeleted {
                             TrashBookInfo(book: book, model: model, style: .pill)
                                 .padding(6)
                         }
                     }
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(isSelecting && isSelected ? .isSelected : [])
+            .accessibilityValue(bookStatusAccessibilityValue(pinned: pinned, hidden: hidden))
             .contentShape(
                 .contextMenuPreview,
                 UnevenRoundedRectangle(
@@ -156,20 +162,6 @@ struct BookGridCard: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    if book.isPinned {
-                        Image(systemName: "pin.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.orange)
-                            .accessibilityLabel(bookDockText("置顶"))
-                    }
-
-                    if hidden {
-                        Image(systemName: "eye.slash")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel(bookDockText("隐藏"))
-                    }
-
                     Spacer(minLength: 4)
 
                     if !isSelecting {
@@ -198,6 +190,19 @@ struct BookGridCard: View {
         }
         .contentShape(Rectangle())
     }
+
+    private var selectionBadge: some View {
+        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+            .font(.system(size: BookCoverView.badgeSize))
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(
+                isSelected ? Color(.systemBackground) : Color.white.opacity(0.9),
+                isSelected ? Color.primary : Color.black.opacity(0.35)
+            )
+            .frame(width: BookCoverView.badgeSize, height: BookCoverView.badgeSize)
+            .padding(BookCoverView.badgeInset)
+            .accessibilityHidden(true)
+    }
 }
 
 struct BookListRow: View {
@@ -214,6 +219,11 @@ struct BookListRow: View {
     @Environment(\.readerTransitionNamespace) private var readerTransitionNamespace
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private let menuSize: CGFloat = 28
+    private let metadataMenuWidth: CGFloat = 36
+    private let statusIconWidth: CGFloat = 16
+    private let statusIconSpacing: CGFloat = 4
 
     private var isHighlighted: Bool {
         model.highlightedBookID == book.id
@@ -302,7 +312,8 @@ struct BookListRow: View {
     }
 
     var body: some View {
-        let hidden = book.isHidden || (book.serverBook.map(model.isServerBookHidden) ?? false)
+        let hidden = !model.viewingRecentlyDeleted && (book.isHidden || (book.serverBook.map(model.isServerBookHidden) ?? false))
+        let pinned = !model.viewingRecentlyDeleted && book.isPinned
         let rowContent = HStack(alignment: .center, spacing: 12) {
             HStack(alignment: .center, spacing: 14) {
                 if isSelecting {
@@ -322,7 +333,6 @@ struct BookListRow: View {
                     contentAlignment: .center
                 )
                 .frame(width: density.coverWidth)
-                .opacity(hidden ? 0.65 : 1)
                 .shadow(color: .black.opacity(0.08), radius: 1.5, y: 1)
                 .shadow(color: .black.opacity(isEditorialCard ? 0.14 : 0.10), radius: isEditorialCard ? 8 : 5, y: isEditorialCard ? 4 : 2.5)
                 .readerTransitionSource(id: "list-\(book.id)", in: readerTransitionNamespace)
@@ -337,6 +347,7 @@ struct BookListRow: View {
                         .accessibilityRepresentation {
                             Button(book.title, action: handleCardTap)
                                 .accessibilityAddTraits(isSelecting && isSelected ? .isSelected : [])
+                                .accessibilityValue(bookStatusAccessibilityValue(pinned: pinned, hidden: hidden))
                         }
 
                     if model.viewingRecentlyDeleted {
@@ -411,11 +422,11 @@ struct BookListRow: View {
                             }
                         }
 
-                        if density != .compact {
+                        if density == .editorial {
                             Spacer(minLength: 2)
                         }
 
-                        progressRow(hidden: hidden)
+                        progressRow
                             .allowsHitTesting(false)
 
                         if density.showsMetadata {
@@ -426,10 +437,16 @@ struct BookListRow: View {
                                         .foregroundStyle(.tertiary)
                                         .lineLimit(1)
                                 }
-                                Spacer(minLength: 0)
+                                Spacer(minLength: 2 * statusIconWidth + statusIconSpacing)
                                 if hasActionButton {
                                     moreMenuButton
-                                        .frame(width: 36, height: 28, alignment: .trailing)
+                                        .frame(width: metadataMenuWidth, height: menuSize, alignment: .trailing)
+                                }
+                            }
+                            .overlay(alignment: .trailing) {
+                                if hasActionButton && (pinned || hidden) {
+                                    statusIndicators(pinned: pinned, hidden: hidden)
+                                        .padding(.trailing, metadataMenuWidth)
                                 }
                             }
                         }
@@ -455,6 +472,12 @@ struct BookListRow: View {
                 .onTapGesture {
                     handleCardTap()
                 }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if !hasActionButton && (pinned || hidden) {
+                statusIndicators(pinned: pinned, hidden: hidden)
+                    .padding(.trailing, (menuSize - statusIconWidth) / 2)
+            }
         }
 
         Group {
@@ -484,9 +507,11 @@ struct BookListRow: View {
                     )
                     .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12, style: .continuous))
             } else {
+                let bottomPadding = density == .comfortable && !model.viewingRecentlyDeleted ? 3 : rowVerticalPadding
                 rowContent
                     .padding(.horizontal, 12)
-                    .padding(.vertical, rowVerticalPadding)
+                    .padding(.top, rowVerticalPadding)
+                    .padding(.bottom, bottomPadding)
                     .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
@@ -526,13 +551,13 @@ struct BookListRow: View {
             Image(systemName: "ellipsis")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .frame(width: 28, height: 28, alignment: .center)
+                .frame(width: menuSize, height: menuSize, alignment: .center)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(bookDockText("更多操作"))
     }
 
-    private func progressRow(hidden: Bool) -> some View {
+    private var progressRow: some View {
         HStack(spacing: 8) {
             if let value = progressValue, let progressText {
                 if density.showsProgressBar {
@@ -557,32 +582,58 @@ struct BookListRow: View {
                     .foregroundStyle(.secondary)
             }
 
-            if book.isPinned || hidden {
-                statusBadges(hidden: hidden)
-            }
-
             Spacer(minLength: 4)
         }
         .padding(.top, 1)
     }
 
-    private func statusBadges(hidden: Bool) -> some View {
-        HStack(spacing: 6) {
-            if book.isPinned {
-                Image(systemName: "pin.fill")
-                    .font(.caption2)
-                    .foregroundStyle(.orange)
-                    .accessibilityLabel(bookDockText("置顶"))
+    private func statusIndicators(pinned: Bool, hidden: Bool) -> some View {
+        HStack(spacing: statusIconSpacing) {
+            if pinned {
+                Image(systemName: "pin")
+                    .frame(width: statusIconWidth)
             }
             if hidden {
                 Image(systemName: "eye.slash")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel(bookDockText("隐藏"))
+                    .frame(width: statusIconWidth)
             }
         }
+        .font(.system(size: 11))
+        .foregroundStyle(.secondary)
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
     }
 }
+
+private func bookStatusAccessibilityValue(pinned: Bool, hidden: Bool) -> Text {
+    let status = [pinned ? bookDockText("已置顶") : nil, hidden ? bookDockText("隐藏") : nil]
+        .compactMap { $0 }
+        .joined(separator: ", ")
+    return Text(verbatim: status)
+}
+
+#if DEBUG
+#Preview("书库 - 置顶和隐藏标记") {
+    let model = AppModel.preview()
+    let books = model.serverBooks.prefix(2).enumerated().map { index, sample in
+        var book = sample
+        book.hidden = index == 0
+        book.pinnedAt = index == 0 ? 1 : nil
+        return LibraryBookItem.server(book, downloaded: false)
+    }
+    ScrollView {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+            ForEach(books) { book in
+                BookGridCard(book: book, model: model)
+            }
+        }
+        ForEach(books) { book in
+            BookListRow(book: book, model: model)
+        }
+    }
+    .padding(.horizontal)
+}
+#endif
 
 indirect enum LibraryBookMenuItem: View {
     case action(_ title: String, _ icon: String, destructive: Bool = false, handler: () -> Void)

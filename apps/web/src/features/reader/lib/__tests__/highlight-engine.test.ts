@@ -67,12 +67,14 @@ describe('highlight engine', () => {
     ])).resolves.toEqual([[{ start: 1, end: 2, textColor: '#ff0000' }]])
   })
 
-  it('waits for slow worker boot beyond per-rule timeout before matching regexes', async () => {
+  it('reuses a prewarmed worker and keeps boot time outside the per-rule budget', async () => {
     vi.useFakeTimers()
+    const boot = vi.fn()
     class SlowBootWorker {
       onmessage: ((event: { data: unknown }) => void) | null = null
       terminate = vi.fn()
       constructor() {
+        boot()
         setTimeout(() => this.onmessage?.({ data: { type: 'ready' } }), HIGHLIGHT_RULE_TIMEOUT_MS + 100)
       }
       postMessage({ paragraphs, rule, order }: { paragraphs: string[]; rule: HighlightRuleDef; order: number }) {
@@ -81,9 +83,13 @@ describe('highlight engine', () => {
     }
     vi.stubGlobal('Worker', SlowBootWorker)
     const engine = new HighlightEngine()
+    engine.prewarm()
+    expect(boot).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(50)
     const result = engine.run(['abc'], [{ ...base, id: 'first', name: 'First', pattern: 'a' }])
-    await vi.advanceTimersByTimeAsync(HIGHLIGHT_RULE_TIMEOUT_MS + 100)
+    await vi.advanceTimersByTimeAsync(HIGHLIGHT_RULE_TIMEOUT_MS + 50)
     await expect(result).resolves.toEqual([[{ start: 0, end: 1, textColor: '#ff0000' }]])
+    expect(boot).toHaveBeenCalledOnce()
     engine.dispose()
   })
 })

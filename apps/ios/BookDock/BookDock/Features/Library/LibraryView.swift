@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct LibraryView: View {
     @Bindable var model: AppModel
+    var preparingDeviceLibrary = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.undoManager) private var undoManager
 
@@ -81,6 +82,10 @@ struct LibraryView: View {
     }
 
     private var loadingCatalog: Bool {
+        if preparingDeviceLibrary && model.activeLibrary == nil
+            && (model.sourceFilter == .all || model.sourceFilter == .device) {
+            return true
+        }
         if model.viewingRecentlyDeleted { return model.trashRequest != nil }
         return model.isRestoringSession || (model.libraryIncludesServer && (model.refreshing || model.catalogHomeRequest != nil))
     }
@@ -373,6 +378,7 @@ struct LibraryView: View {
                     DelayedLoadingView(active: true) {
                         libraryLoadingPlaceholder
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let error = model.libraryLoadError {
                     ContentUnavailableView {
                         Label(bookDockText("加载失败"), systemImage: "exclamationmark.triangle")
@@ -406,6 +412,7 @@ struct LibraryView: View {
                 listContent
             }
         }
+        .background(Color("LaunchBackground").ignoresSafeArea())
         .navigationTitle(effectiveViewMode == .gallery ? "" : model.activeLibraryTitle)
         .navigationBarTitleDisplayMode(effectiveViewMode == .gallery ? .inline : .large)
         .modifier(LibrarySearchModifier(enabled: !model.viewingRecentlyDeleted && effectiveViewMode != .gallery, model: model, onSearchChange: scheduleServerSearch) {
@@ -1613,6 +1620,10 @@ private struct BookDocumentPicker: UIViewControllerRepresentable {
 
 #Preview("书架 - 空状态") {
     LibraryView(model: .preview(empty: true))
+}
+
+#Preview("书库 - 启动加载") {
+    LibraryView(model: .preview(empty: true), preparingDeviceLibrary: true)
 }
 
 #Preview("Library load failed") {

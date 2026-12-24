@@ -36,7 +36,7 @@ extension ReadingScreen {
                 _ = await refreshRules
                 return
             }
-            async let refreshedReplacements = ReadingRules.replacements(for: publication.content, server: server)
+            async let refreshReplacements: Void = refreshOpeningReplacements(from: server)
             if !publication.usingDownload {
                 do {
                     try await remoteStore?.refreshRecords(publication.content, from: server)
@@ -49,7 +49,26 @@ extension ReadingScreen {
                refreshed.chineseConversion == controls.chineseConversion {
                 theme = refreshed
             }
-            _ = await refreshedReplacements
+            await refreshReplacements
+        }
+    }
+
+    private func refreshOpeningReplacements(from server: BookDockServer) async {
+        guard let account = server.account else { return }
+        let refreshID = replacementRefreshID
+        let content = publication.content
+        do {
+            let rules = try await server.replacementRules(for: content)
+            guard !Task.isCancelled, readerVisible, failure == nil, remoteStore?.isActive != false,
+                  server.account == account, replacementRefreshID == refreshID else { return }
+            ReadingRules.cacheReplacements(rules, for: content, account: account)
+            // Once presented, keep the current text and interaction state until the next open.
+            if !hasPresentedPublication && !controls.ready {
+                applyReplacementRules(rules)
+            }
+        } catch where BookDockServer.isTransportFailure(error) || BookDockServer.isCancellation(error) {
+        } catch {
+            readerLog.debug("Background replacement refresh skipped: \(error.localizedDescription, privacy: .public)")
         }
     }
 

@@ -33,6 +33,10 @@ export class HighlightEngine {
   private reportedTimeout = false
   private reportedBudgetTruncated = false
 
+  prewarm(): void {
+    void this.ensureWorker()
+  }
+
   run(paragraphs: string[], rules: HighlightRuleDef[]): Promise<HighlightSegment[][]> {
     const generation = this.generation
     const result = this.queue.then(() => this.runSection(paragraphs, rules, generation))

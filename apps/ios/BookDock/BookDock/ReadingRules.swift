@@ -233,18 +233,22 @@ enum ReadingRules {
         return (try? JSONDecoder().decode([ReaderReplacementRule].self, from: Data(contentsOf: cache))) ?? []
     }
 
+    static func cacheReplacements(_ rules: [ReaderReplacementRule], for content: ReadingContent, account: ServerAccount) {
+        let cache = replacementCache(for: content, account: account)
+        try? FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? JSONEncoder().encode(rules).write(to: cache, options: .atomic)
+    }
+
     static func replacements(for content: ReadingContent, server: BookDockServer?) async -> [ReaderReplacementRule] {
         let account = server?.account
         let accountRules: [ReaderReplacementRule]
         if case .device = content, let server {
             accountRules = (try? await server.globalReplacementRules()) ?? []
         } else if let server, let account {
-            let cache = replacementCache(for: content, account: account)
             do {
                 let fetched = try await server.replacementRules(for: content)
                 guard server.account == account else { return [] }
-                try? FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? JSONEncoder().encode(fetched).write(to: cache, options: .atomic)
+                cacheReplacements(fetched, for: content, account: account)
                 accountRules = fetched
             } catch where BookDockServer.isTransportFailure(error) {
                 return cachedReplacements(for: content, server: server)

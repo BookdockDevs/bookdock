@@ -114,13 +114,7 @@ struct RootTabView: View {
     }
 
     var body: some View {
-        Group {
-            if preparingDeviceLibrary && !isPreview {
-                ProgressView()
-            } else {
-                tabContent
-            }
-        }
+        tabContent
             .environment(\.locale, model.appPreferences.language.locale)
             .environment(\.colorScheme, effectiveColorScheme)
             .overlay(alignment: .top) {
@@ -245,11 +239,12 @@ struct RootTabView: View {
                         .accessibilityAction(.escape, model.dismissReader)
                     }
                 }
+                .preferredColorScheme(model.appPreferences.appearance.colorScheme)
                 .readerZoomTransition(sourceID: model.readerTransitionSourceID, in: readerTransitionNamespace)
                 .task {
                     // Keep the delay across the handoff from the server to the reader.
                     do {
-                        try await Task.sleep(for: .milliseconds(300))
+                        try await Task.sleep(for: .milliseconds(350))
                         try Task.checkCancellation()
                         withAnimation(reduceMotion ? nil : .easeIn(duration: 0.15)) {
                             showReaderOpeningIndicator = true
@@ -306,7 +301,7 @@ struct RootTabView: View {
 
     private var tabContent: some View {
         TabView(selection: $selectedTab) {
-            LibraryView(model: model)
+            LibraryView(model: model, preparingDeviceLibrary: preparingDeviceLibrary && !isPreview)
                 .tabItem {
                     Label(bookDockText("书库"), systemImage: "books.vertical")
                 }

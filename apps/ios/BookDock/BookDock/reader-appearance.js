@@ -16,7 +16,9 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
   const layers = new WeakMap()
   let workerURL
   let generation = 0
+  let highlightGeneration = 0
   let rules = []
+  let highlightInputKey
   let manualMarks = []
   let currentStyles
   let currentFlow
@@ -118,11 +120,11 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     return [id, await entry.promise]
   }
 
-  async function paint() {
-    const stamp = generation
+  async function paint(sectionIndex) {
+    const stamp = highlightGeneration
     const work = rules
     for (const { doc, index, overlayer } of reader.renderer?.getContents() ?? []) {
-      if (!doc?.body || stamp !== generation) continue
+      if ((sectionIndex != null && sectionIndex !== index) || !doc?.body || stamp !== highlightGeneration) continue
       let state = layers.get(doc)
       if (!state || state.stamp !== stamp) {
         if (!work.length && !state) continue
@@ -136,7 +138,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       const marks = manualMarks
       state.marks = marks
       const segments = await state.pending
-      if (stamp !== generation || state.marks !== marks || state.overlayer !== overlayer ||
+      if (stamp !== highlightGeneration || state.marks !== marks || state.overlayer !== overlayer ||
           !reader.renderer.getContents().some(item => item.doc === doc)) continue
       const annotations = marks.flatMap(({ value, style }) => {
         const target = reader.resolveNavigation(value.split('|', 1)[0])
@@ -160,7 +162,6 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
   async function apply(options, liveUpdate = true) {
     lastOptions = options
     const stamp = ++generation
-    highlights.dispose()
     if (Object.prototype.hasOwnProperty.call(options, 'source')) source = options.source
     const { theme, layout, pageBackground: background, ...preferences } = resolveNativeReadingTheme(source, options.systemDark)
     const { bg, fg, primary } = theme.colors
@@ -175,7 +176,8 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     const fonts = [...new Set([primaryFontId, ...collectThemeFontRefs(css)])]
       .filter(id => allowedFonts.has(id) && !hiddenFonts.has(id))
     const nextRules = theme.highlightRules ?? []
-    const worker = nextRules.some(rule => rule.isRegex) && !workerURL
+    const hasRegexRules = nextRules.some(rule => rule.enabled && rule.isRegex)
+    const worker = hasRegexRules && !workerURL
       ? fetch('reader-highlight-worker.js').then(response => response.blob()).then(blob => {
         workerURL = URL.createObjectURL(new Blob([blob], { type: 'text/javascript' }))
       }).catch(() => {})
@@ -186,7 +188,15 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       worker,
     ])
     if (stamp !== generation) return
-    rules = nextRules
+    // Theme CSS and media queries can change which text is visible to the matcher.
+    const nextHighlightInputKey = JSON.stringify([nextRules, css, background, window.innerWidth, window.innerHeight])
+    if (nextHighlightInputKey !== highlightInputKey) {
+      highlights.dispose()
+      highlightGeneration++
+      highlightInputKey = nextHighlightInputKey
+      rules = nextRules
+    }
+    if (!liveUpdate && hasRegexRules && workerURL) highlights.prewarm()
 
     const imageURLs = new Map(imageResources)
     const fontStacks = new Map()
@@ -467,11 +477,13 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       `)
     },
     setManualMarks(marks) {
+      if (!manualMarks.length && !marks.length) return
       manualMarks = marks
       return paint()
     },
     dispose() {
       generation++
+      highlightGeneration++
       wallpaperLayer.remove()
       chapterMetricsRequest?.abort()
       clearTimeout(clock)

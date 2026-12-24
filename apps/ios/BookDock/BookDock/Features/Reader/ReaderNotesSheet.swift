@@ -16,6 +16,7 @@ struct ReaderNotesSheet: View {
     let onDeleteMark: (ReaderMark) -> Void
     var onShareMark: ((ReaderMark) -> Void)? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @State private var noteFilter: ArchiveRecordKind?
     @State private var colors: Set<ReaderHighlightColor> = []
@@ -58,6 +59,7 @@ struct ReaderNotesSheet: View {
     }
 
     var body: some View {
+        let background = readerPanelBackground(for: colorScheme)
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -159,7 +161,7 @@ struct ReaderNotesSheet: View {
                 .padding(.top, 12)
                 .padding(.bottom, 24)
             }
-            .background(Color(.systemGroupedBackground))
+            .background(background)
             .disabled(busy)
             .navigationTitle(bookDockText("笔记"))
             .navigationBarTitleDisplayMode(.inline)
@@ -285,6 +287,7 @@ struct ReaderNotesSheet: View {
             }
             .animation(.easeInOut(duration: 0.2), value: toastMessage)
         }
+        .presentationBackground(background)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }

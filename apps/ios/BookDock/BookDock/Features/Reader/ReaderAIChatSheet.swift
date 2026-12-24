@@ -49,6 +49,7 @@ struct ReaderAIChatSheet: View {
         case delete(ReaderAIConversation)
     }
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @FocusState private var composerFocused: Bool
     @FocusState private var editFieldFocused: Bool
@@ -299,6 +300,7 @@ struct ReaderAIChatSheet: View {
     }
 
     var body: some View {
+        let background = readerPanelBackground(for: colorScheme)
         NavigationStack {
             VStack(spacing: 0) {
                 if !loadingCapabilities && options.isEmpty && activeConversation == nil {
@@ -323,7 +325,7 @@ struct ReaderAIChatSheet: View {
                     messagesArea
                 }
             }
-            .background(Color(.systemGroupedBackground))
+            .background(background)
             .overlay(alignment: .top) {
                 if let toastMessage {
                     Text(toastMessage)
@@ -366,6 +368,7 @@ struct ReaderAIChatSheet: View {
             }
         }
         .tint(.primary)
+        .presentationBackground(background)
         .presentationDetents([.medium, .large], selection: $store.selectedDetent)
         .presentationDragIndicator(.visible)
         .onChange(of: composerFocused) { _, focused in

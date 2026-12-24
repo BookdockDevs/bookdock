@@ -1755,7 +1755,8 @@ async function loadPublication() {
     if (searchHighlightsVisible && activeSearchMark) void reader.addAnnotation(activeSearchMark).catch(() => {})
     for (const mark of paintedMarks) void reader.addAnnotation(mark).catch(() => {})
     if (focusedIdeaMark) void reader.addAnnotation(focusedIdeaMark).catch(() => {})
-    void appearance.refresh()
+    // At startup the primary overlay attaches before the reading position is restored.
+    void appearance.refresh(loaded ? undefined : index).catch(() => {})
   })
   reader.addEventListener('external-link', event => event.preventDefault())
   let footnoteOverlay
@@ -2387,7 +2388,10 @@ async function loadPublication() {
   }
   const readyLastIdx = lastReadableSectionIndex()
   const readyCurrentIdx = reader.lastLocation?.section?.current
-  await send('ready', { chapters: chapters(book.toc), layout, atBookEnd: reader.renderer?.atEnd === true, inLastSection: readyLastIdx >= 0 && readyCurrentIdx === readyLastIdx })
+  const readyMessage = send('ready', { chapters: chapters(book.toc), layout, atBookEnd: reader.renderer?.atEnd === true, inLastSection: readyLastIdx >= 0 && readyCurrentIdx === readyLastIdx })
+  // Paint the opening section while the native opening cover fades.
+  if (Number.isInteger(readyCurrentIdx)) void appearance.refresh(readyCurrentIdx).catch(() => {})
+  await readyMessage
   publicationReady = true
   void send('auto-reading-state', autoReading.getSnapshot()).catch(() => {})
   void appearance.refresh()

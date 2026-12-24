@@ -2,7 +2,17 @@ import AVKit
 import Combine
 import OSLog
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
+
+func readerPanelBackground(for colorScheme: ColorScheme, grouped: Bool = true) -> Color {
+    let systemColor = grouped ? UIColor.systemGroupedBackground : UIColor.systemBackground
+    let traits = UITraitCollection {
+        $0.userInterfaceStyle = colorScheme == .dark ? .dark : .light
+        $0.userInterfaceLevel = .elevated
+    }
+    return Color(uiColor: systemColor.resolvedColor(with: traits))
+}
 
 @Observable
 final class ReaderToastState {
@@ -150,6 +160,8 @@ struct ReadingScreen: View {
     @State var timerUptime: TimeInterval?
     @State var manualStartAnchor: ReaderAnchor?
     @State var replacementRules: [ReaderReplacementRule]?
+    @State var replacementRefreshID = UUID()
+    @State var hasPresentedPublication = false
     @State var replacementVersion = 0
     @State var replacementCounts: [String: Int] = [:]
     @State var replacementCountsKey: String?
@@ -917,6 +929,7 @@ struct ReadingScreen: View {
         readerActivityLifecycle
         .onChange(of: controls.ready) { _, ready in
             guard ready else { return }
+            hasPresentedPublication = true
             reconcileRemotePosition()
             controls.command("setPrefetchActive", scenePhase == .active)
             controls.command("setWordsPerMinute", readingWordsPerMinute)
@@ -1077,6 +1090,7 @@ struct ReadingScreen: View {
             panelDidDismiss()
         }) { presented in
             panelView(presented)
+                .preferredColorScheme(systemColorScheme)
         }
         .sheet(item: $draft, onDismiss: {
             if let queued = queuedIdeaHit {

@@ -12,6 +12,7 @@ struct ReaderDataSheet: View {
     var onOverviewUpdated: ((BookDockServer.ReadingBookOverview) -> Void)? = nil
     var onDataMutated: (() async -> Void)? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @State private var deviceWordCount: Int?
     @State private var overview: BookDockServer.ReadingBookOverview?
@@ -190,6 +191,7 @@ struct ReaderDataSheet: View {
     }
 
     var body: some View {
+        let background = readerPanelBackground(for: colorScheme)
         NavigationStack {
             let isWaitingForFirstRemoteOverview = isRemote && overview == nil && effectiveLedger == nil && loadingInitial
             let isEmpty = !isWaitingForFirstRemoteOverview && effectiveTotalSeconds == 0 && effectiveSessions.isEmpty && effectiveCompletions.isEmpty && effectiveReadingDays == 0
@@ -214,7 +216,6 @@ struct ReaderDataSheet: View {
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(.systemGroupedBackground))
                 } else if isEmpty {
                     ContentUnavailableView {
                         Label(bookDockText("还没有阅读数据"), systemImage: "chart.bar")
@@ -229,7 +230,6 @@ struct ReaderDataSheet: View {
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(.systemGroupedBackground))
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 18) {
@@ -256,9 +256,9 @@ struct ReaderDataSheet: View {
                         .padding(.top, 12)
                         .padding(.bottom, 24)
                     }
-                    .background(Color(.systemGroupedBackground))
                 }
             }
+            .background(background)
             .disabled(busy || mutating)
             .navigationTitle(bookDockText("阅读数据"))
             .navigationBarTitleDisplayMode(.inline)
@@ -349,6 +349,7 @@ struct ReaderDataSheet: View {
                 }
             }
         }
+        .presentationBackground(background)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }

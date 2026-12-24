@@ -24,7 +24,7 @@ enum ReaderThemeMode: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .system: return bookDockText("跟随系统")
+        case .system: return bookDockText("自动")
         case .light: return bookDockText("日间")
         case .dark: return bookDockText("夜间")
         }
@@ -560,6 +560,7 @@ struct ReaderAppearanceSheet: View {
     }
 
     var body: some View {
+        let background = readerPanelBackground(for: colorScheme)
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(spacing: 14) {
@@ -577,7 +578,7 @@ struct ReaderAppearanceSheet: View {
                 .padding(.top, 8)
                 .padding(.bottom, 20)
             }
-            .background(Color(.systemGroupedBackground))
+            .background(background)
             // Intentional iOS adaptation: uses "排版与主题" (and "排版" in bottom bar)
             // instead of Web's "阅读设置" to avoid colliding with the app-level "设置" tab.
             .navigationTitle(bookDockText("排版与主题"))
@@ -768,6 +769,7 @@ struct ReaderAppearanceSheet: View {
             }
         }
         .tint(.primary)
+        .presentationBackground(background)
         .presentationDetents([Self.halfHeight, .fraction(0.82), .large], selection: $selectedDetent)
         .presentationDragIndicator(.visible)
         .presentationBackgroundInteraction(.enabled(upThrough: Self.halfHeight))

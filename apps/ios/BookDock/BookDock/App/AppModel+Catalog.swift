@@ -469,11 +469,13 @@ extension AppModel {
         guard self.server === server, server.account == account, privateLibrary?.id == privateLibraryID else { return }
         if let newShelves {
             shelves = newShelves
+            catalogShelvesLoaded = true
             try? reloadDeviceCatalog()
         }
         if activeLibrary == nil {
             if let newTags { (tags, visiblePrivateTags) = newTags }
             if let newCategories { (categories, visiblePrivateCategories) = newCategories }
         }
+        cacheCatalogVisibility()
     }
 }
