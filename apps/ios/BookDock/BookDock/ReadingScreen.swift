@@ -845,6 +845,7 @@ struct ReadingScreen: View {
         .task(id: endOfBookStateKey) { syncEndOfBookState() }
         .onAppear {
             readerVisible = true
+            ReaderOrientationLock.setPortraitLocked(chromePrefs.portraitLock)
             controls.command("setPrefetchActive", scenePhase == .active)
             ReaderAI.shared.setLocalBookToolExecutor(for: publication.content) { [weak controls] name, arguments, readingScope in
                 guard let controls else { throw ReaderServiceError.unavailable }
@@ -864,6 +865,7 @@ struct ReadingScreen: View {
             pauseAutomatic()
             releaseTimerClaim()
             ReadingTimerFocus.release(timerFocusID)
+            ReaderOrientationLock.setPortraitLocked(false)
         }
         .task(id: automaticTimingEnabled || isRemote) {
             guard automaticTimingEnabled || isRemote else { return }
@@ -1035,10 +1037,18 @@ struct ReadingScreen: View {
 
     var readerForegroundLifecycle: some View {
         readerLifecycle
+        .onChange(of: chromePrefs.portraitLock) { _, locked in
+            if readerVisible {
+                ReaderOrientationLock.setPortraitLocked(locked)
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             controls.command("setPrefetchActive", phase == .active)
             if phase == .active {
                 appearance.systemDark = effectiveSystemDark
+                if readerVisible {
+                    ReaderOrientationLock.setPortraitLocked(chromePrefs.portraitLock)
+                }
             }
             if phase != .active { pendingReadingJump = nil }
             if phase == .background, let server, isRemote {

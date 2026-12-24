@@ -1915,3 +1915,7 @@
 "正在上传 %lld 本书…" = "Uploading %lld books…";
 "取消上传" = "Cancel upload";
 "正在导入…" = "Importing…";
+"单手模式" = "One-handed mode";
+"点击左侧也可翻到下一页，仍可滑动返回上一页。" = "Tapping the left side also turns to the next page. You can still swipe to the previous page.";
+"竖屏锁定" = "Portrait lock";
+"仅在阅读器内锁定竖屏，退出后恢复系统旋转。" = "Lock to portrait inside the reader only. Restores system rotation on exit.";

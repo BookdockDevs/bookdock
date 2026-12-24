@@ -129,7 +129,7 @@ extension ReadingScreen {
         }
         switch zone {
         case .left:
-            controls.navigate("previous")
+            controls.navigate(chromePrefs.singleHandMode ? "next" : "previous")
         case .right:
             controls.navigate("next")
         case .center:

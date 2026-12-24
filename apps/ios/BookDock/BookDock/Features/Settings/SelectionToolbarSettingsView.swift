@@ -28,7 +28,11 @@ struct ReaderToolbarSettingsView: View {
     }
 
     private var isAllDefault: Bool {
-        chromePrefs.isDefault && selectionPrefs.isDefault
+        let normalized = chromePrefs.normalized()
+        let isToolbarDefault = normalized.topRightOrder == ReaderTopRightAction.defaultOrder
+            && normalized.hiddenBottomTabs.isEmpty
+            && normalized.showTimerPill
+        return isToolbarDefault && selectionPrefs.isDefault
     }
 
     var body: some View {
@@ -130,7 +134,11 @@ struct ReaderToolbarSettingsView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(bookDockText("重置")) {
-                    updateChromePreferences(ReaderChromePreferences())
+                    var reset = chromePrefs
+                    reset.topRightOrder = ReaderTopRightAction.defaultOrder
+                    reset.hiddenBottomTabs = []
+                    reset.showTimerPill = true
+                    updateChromePreferences(reset)
                     updateSelectionPreferences(ReaderSelectionToolbarPreferences())
                 }
                 .disabled(isAllDefault)
@@ -216,14 +224,27 @@ struct ReaderToolbarSettingsView: View {
 
 struct ReaderMoreSettingsView: View {
     @State private var automaticTimingEnabled: Bool
+    @State private var chromePrefs: ReaderChromePreferences
+    private let persists: Bool
     private let onAutomaticTimingChanged: (Bool) -> Void
+    private let onChromePreferencesChanged: (ReaderChromePreferences) -> Void
 
     init(
         automaticTimingEnabled: Bool,
-        onAutomaticTimingChanged: @escaping (Bool) -> Void = { _ in }
+        initialChromePreferences: ReaderChromePreferences? = nil,
+        onAutomaticTimingChanged: @escaping (Bool) -> Void = { _ in },
+        onChromePreferencesChanged: @escaping (ReaderChromePreferences) -> Void = { _ in }
     ) {
         _automaticTimingEnabled = State(initialValue: automaticTimingEnabled)
+        if let initialChromePreferences {
+            _chromePrefs = State(initialValue: initialChromePreferences.normalized())
+            persists = false
+        } else {
+            _chromePrefs = State(initialValue: ReaderPreferencesStore.loadChromePreferences())
+            persists = true
+        }
         self.onAutomaticTimingChanged = onAutomaticTimingChanged
+        self.onChromePreferencesChanged = onChromePreferencesChanged
     }
 
     var body: some View {
@@ -237,15 +258,65 @@ struct ReaderMoreSettingsView: View {
                     }
                 ))
             }
+
+            Section {
+                Toggle(bookDockText("单手模式"), isOn: Binding(
+                    get: { chromePrefs.singleHandMode },
+                    set: { enabled in
+                        var next = chromePrefs
+                        next.singleHandMode = enabled
+                        updateChromePreferences(next)
+                    }
+                ))
+            } footer: {
+                Text(bookDockText("点击左侧也可翻到下一页，仍可滑动返回上一页。"))
+            }
+
+            Section {
+                Toggle(bookDockText("竖屏锁定"), isOn: Binding(
+                    get: { chromePrefs.portraitLock },
+                    set: { enabled in
+                        var next = chromePrefs
+                        next.portraitLock = enabled
+                        updateChromePreferences(next)
+                    }
+                ))
+            } footer: {
+                Text(bookDockText("仅在阅读器内锁定竖屏，退出后恢复系统旋转。"))
+            }
         }
         .listStyle(.insetGrouped)
         .navigationTitle(bookDockText("更多设置"))
         .navigationBarTitleDisplayMode(.inline)
     }
+
+    private func updateChromePreferences(_ next: ReaderChromePreferences) {
+        let normalized = next.normalized()
+        chromePrefs = normalized
+        if persists {
+            ReaderPreferencesStore.saveChromePreferences(normalized)
+        }
+        onChromePreferencesChanged(normalized)
+    }
 }
 
 #Preview("Reader More Settings") {
     NavigationStack {
-        ReaderMoreSettingsView(automaticTimingEnabled: true)
+        ReaderMoreSettingsView(
+            automaticTimingEnabled: true,
+            initialChromePreferences: ReaderChromePreferences()
+        )
+    }
+}
+
+#Preview("Reader More Settings – Enabled") {
+    NavigationStack {
+        ReaderMoreSettingsView(
+            automaticTimingEnabled: true,
+            initialChromePreferences: ReaderChromePreferences(
+                singleHandMode: true,
+                portraitLock: true
+            )
+        )
     }
 }

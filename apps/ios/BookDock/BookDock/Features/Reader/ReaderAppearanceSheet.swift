@@ -761,7 +761,8 @@ struct ReaderAppearanceSheet: View {
                 case .moreSettings:
                     ReaderMoreSettingsView(
                         automaticTimingEnabled: automaticTimingEnabled,
-                        onAutomaticTimingChanged: onAutomaticTimingChanged
+                        onAutomaticTimingChanged: onAutomaticTimingChanged,
+                        onChromePreferencesChanged: onChromePreferencesChanged
                     )
                 }
             }

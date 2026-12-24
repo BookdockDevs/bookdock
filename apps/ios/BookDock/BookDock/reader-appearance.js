@@ -254,7 +254,9 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     const scrolledTopPad = scrolling
       ? `calc(var(--bd-safe-area-top, 0px) + ${hasHeader ? 26 : 0}px + clamp(0px, ${vertical}px, 25vh))`
       : '0px'
-    const scrolledBottomPad = scrolling ? `clamp(0px, ${vertical}px, 25vh)` : '0px'
+    const scrolledBottomPad = scrolling
+      ? `calc(var(--bd-safe-area-bottom, 0px) + ${hasFooter ? 24 : 0}px + clamp(0px, ${vertical}px, 25vh))`
+      : '0px'
     const nextGeometry = JSON.stringify([inset, pageMargin, cap, hasHeader, hasFooter, nextMarginals, layout.pageAnimation, options.reduceMotion, background, Boolean(wallpaper)])
     let currentThemeState = { bg, fg, fontSize, lineHeight, fontWeight: layout.fontWeight, fontFamily, forceFont, letterSpacing: layout.letterSpacing, fontFacesCss: fontFaces.join('\n') }
     lastFootnoteAppearance = currentThemeState

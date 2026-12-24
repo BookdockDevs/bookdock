@@ -235,12 +235,39 @@ struct ReaderChromePreferences: Codable, Equatable {
     var topRightOrder: [ReaderTopRightAction] = ReaderTopRightAction.defaultOrder
     var hiddenBottomTabs: Set<ReaderOptionalBottomTab> = []
     var showTimerPill: Bool = true
+    var singleHandMode: Bool = false
+    var portraitLock: Bool = false
+
+    init(
+        topRightOrder: [ReaderTopRightAction] = ReaderTopRightAction.defaultOrder,
+        hiddenBottomTabs: Set<ReaderOptionalBottomTab> = [],
+        showTimerPill: Bool = true,
+        singleHandMode: Bool = false,
+        portraitLock: Bool = false
+    ) {
+        self.topRightOrder = topRightOrder
+        self.hiddenBottomTabs = hiddenBottomTabs
+        self.showTimerPill = showTimerPill
+        self.singleHandMode = singleHandMode
+        self.portraitLock = portraitLock
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        topRightOrder = try container.decodeIfPresent([ReaderTopRightAction].self, forKey: .topRightOrder) ?? ReaderTopRightAction.defaultOrder
+        hiddenBottomTabs = try container.decodeIfPresent(Set<ReaderOptionalBottomTab>.self, forKey: .hiddenBottomTabs) ?? []
+        showTimerPill = try container.decodeIfPresent(Bool.self, forKey: .showTimerPill) ?? true
+        singleHandMode = try container.decodeIfPresent(Bool.self, forKey: .singleHandMode) ?? false
+        portraitLock = try container.decodeIfPresent(Bool.self, forKey: .portraitLock) ?? false
+    }
 
     var isDefault: Bool {
         let normalized = normalized()
         return normalized.topRightOrder == ReaderTopRightAction.defaultOrder
             && normalized.hiddenBottomTabs.isEmpty
             && normalized.showTimerPill
+            && !normalized.singleHandMode
+            && !normalized.portraitLock
     }
 
     func normalized() -> Self {
@@ -249,7 +276,9 @@ struct ReaderChromePreferences: Codable, Equatable {
         return Self(
             topRightOrder: resolvedOrder,
             hiddenBottomTabs: hiddenBottomTabs,
-            showTimerPill: showTimerPill
+            showTimerPill: showTimerPill,
+            singleHandMode: singleHandMode,
+            portraitLock: portraitLock
         )
     }
 }

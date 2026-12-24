@@ -1103,7 +1103,7 @@ class View {
             await decode()
         }
     }
-    scrolled({ width, height, marginTop, marginRight, marginBottom, marginLeft, safeAreaTop = 0, gap, columnWidth }) {
+    scrolled({ width, height, marginTop, marginRight, marginBottom, marginLeft, safeAreaTop = 0, safeAreaBottom = 0, gap, columnWidth }) {
         const vertical = this.#vertical
         const doc = this.document
         setStylesImportant(doc.documentElement, {
@@ -1130,6 +1130,7 @@ class View {
             && doc.body.offsetWidth < width - sidePaddingLeft - sidePaddingRight - 1
         setStyles(doc.documentElement, {
             '--bd-safe-area-top': `${safeAreaTop}px`,
+            '--bd-safe-area-bottom': `${safeAreaBottom}px`,
             'padding': vertical
                 ? `${marginTop * 1.5}px ${nativeLayout ? sidePaddingRight : 0}px ${marginBottom * 1.5}px ${nativeLayout ? sidePaddingLeft : 0}px`
                 : `0px ${sidePaddingRight}px 0px ${sidePaddingLeft}px`,
@@ -1972,6 +1973,30 @@ export class Paginator extends HTMLElement {
         }
         :host([flow="scrolled"]) #header { top: var(--_safe-top); }
         :host([flow="scrolled"]) #footer { bottom: 0; }
+        :host([page-surfaces][flow="scrolled"]) #top[data-header-active] #header {
+            top: 0;
+            left: 0;
+            right: 0;
+            padding: calc(var(--_safe-top) + 2px) max(12px, var(--_safe-right)) 16px max(12px, var(--_safe-left));
+            background: linear-gradient(
+                to bottom,
+                var(--_scrolled-page-bg, var(--_background-color, Canvas)) calc(100% - 16px),
+                color-mix(in srgb, var(--_scrolled-page-bg, var(--_background-color, Canvas)) 70%, transparent) calc(100% - 7px),
+                transparent
+            );
+        }
+        :host([page-surfaces][flow="scrolled"]) #top[data-footer-active] #footer {
+            bottom: 0;
+            left: 0;
+            right: 0;
+            padding: 16px max(12px, var(--_safe-right)) max(2px, calc(var(--_safe-bottom) - 4px)) max(12px, var(--_safe-left));
+            background: linear-gradient(
+                to top,
+                var(--_scrolled-page-bg, var(--_background-color, Canvas)) calc(100% - 16px),
+                color-mix(in srgb, var(--_scrolled-page-bg, var(--_background-color, Canvas)) 70%, transparent) calc(100% - 7px),
+                transparent
+            );
+        }
         :host([flow="scrolled"]) :is(#header, #footer) > * {
             pointer-events: none;
             padding: 0;
@@ -2833,6 +2858,7 @@ export class Paginator extends HTMLElement {
                 marginBottom: contentMarginBottom,
                 marginLeft,
                 safeAreaTop: this.nativePageSurfaces || !showHeader ? safeTop : 0,
+                safeAreaBottom: this.nativePageSurfaces ? safeBottom : 0,
                 gap,
                 columnWidth,
                 columnCount: 1,
