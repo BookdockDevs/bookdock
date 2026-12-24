@@ -109,7 +109,7 @@ export default function BookCardShell({
         book={rowCover(row)}
         coverSrc={row.coverSrc}
         artworkClassName={cn(
-          'transition-all duration-200 ease-out',
+          'border-none transition-all duration-200 ease-out',
           !selectionActive && cn(
             'group-hover:-translate-y-1.5 group-hover:shadow-xl group-hover:shadow-stone-900/15 dark:group-hover:shadow-black/50',
             menuOpen && '-translate-y-1.5 shadow-xl shadow-stone-900/15 dark:shadow-black/50',

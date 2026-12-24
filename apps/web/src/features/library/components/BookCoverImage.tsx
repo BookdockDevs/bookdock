@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { ClientBookRef, CoverPaletteId } from '@bookdock/shared'
 
-import { useUiStore } from '@/stores/ui.store'
+import { selectCoverDisplayMode, useUiStore } from '@/stores/ui.store'
 import { cn } from '@/lib/utils'
 
 import { getCoverPalette } from './cover-palettes'
@@ -57,7 +57,7 @@ export interface BookCoverProps {
    * artwork, not a post-effect over someone else's.
    */
   spine?: boolean
-  /** Override the global coverFit store preference (e.g. 'full' on detail hero). */
+  /** Override whether artwork is cropped (e.g. 'full' on detail hero). */
   coverFit?: 'cover' | 'full'
   /** When true and cover artwork is loaded in 'full' mode, omit the fixed aspect box so border/shadow hug the image. */
   frameless?: boolean
@@ -85,9 +85,8 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
   const isCached = Boolean(source && loadedCoverCache.has(source))
   const [error, setError] = useState(false)
   const [loaded, setLoaded] = useState(isCached)
-  const storeCoverFit = useUiStore((s) => s.coverFit)
-  const coverFit = coverFitOverride ?? storeCoverFit
-  const coverRatio = useUiStore((s) => s.coverRatio)
+  const coverDisplayMode = useUiStore(selectCoverDisplayMode)
+  const coverFit = coverFitOverride ?? (coverDisplayMode === 'full' ? 'full' : 'cover')
   // Hash by stable content identity, not a library work/card id or title:
   // moving a version between libraries and renaming it must not repaint it.
   const palette = getCoverPalette(book.coverPaletteKey ?? book.id, coverPaletteId ?? book.coverPaletteId)
@@ -120,7 +119,7 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
             ? 'h-16 w-12 shrink-0'
             : isCard
               ? 'h-20 w-14 shrink-0'
-              : coverRatio === '3:4'
+              : coverDisplayMode === '3:4'
                 ? 'aspect-[3/4] w-full'
                 : 'aspect-[2/3] w-full',
           className,
@@ -184,7 +183,7 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
             ? 'flex h-16 w-12 shrink-0 items-center justify-center'
             : isCard
               ? 'flex h-20 w-14 shrink-0 select-none flex-col'
-              : coverRatio === '3:4'
+              : coverDisplayMode === '3:4'
                 ? 'flex aspect-[3/4] w-full select-none flex-col'
                 : 'flex aspect-[2/3] w-full select-none flex-col',
         !isFramelessArtwork && palette.className,

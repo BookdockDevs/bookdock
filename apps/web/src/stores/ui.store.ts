@@ -55,6 +55,11 @@ import { findThemeCombination, INITIAL_THEME_LIBRARY, materializeTheme, mergeIns
 export type CoverFit = 'crop' | 'full'
 /** Cover aspect ratio in grid cards. */
 export type CoverRatio = '2:3' | '3:4'
+export type CoverDisplayMode = 'full' | CoverRatio
+
+export function selectCoverDisplayMode({ coverFit, coverRatio }: { coverFit: CoverFit; coverRatio: CoverRatio }): CoverDisplayMode {
+  return coverFit === 'full' ? 'full' : coverRatio
+}
 
 /** Optional info items on the right side of a list-view row */
 export type ListInfoItem = 'progress' | 'size' | 'lastRead' | 'shelf' | 'tags' | 'createdAt'
@@ -280,8 +285,7 @@ interface UiState {
   view: 'grid' | 'list'
   libraryPageSize: number
   setLibraryPageSize: (v: number) => void
-  setCoverFit: (v: CoverFit) => void
-  setCoverRatio: (v: CoverRatio) => void
+  setCoverDisplayMode: (mode: CoverDisplayMode) => void
   setGridColumns: (v: string) => void
   /** Unified shelf: where the add-book main button sends files. Device preference. */
   defaultAddDestination: 'server' | 'local'
@@ -791,13 +795,12 @@ export const useUiStore = create<UiState>((set, get) => ({
   sidebarRememberedOpen: getInitialBoolean('bd-reader-sidebar-open', false),
   navTabRemembered: getInitialNavTab(),
 
-  setCoverFit: (coverFit) => {
+  setCoverDisplayMode: (mode) => {
+    const coverFit = mode === 'full' ? 'full' : 'crop'
+    const coverRatio = mode === 'full' ? '2:3' : mode
     setStorage('bd-cover-fit', coverFit)
-    set({ coverFit })
-  },
-  setCoverRatio: (coverRatio) => {
     setStorage('bd-cover-ratio', coverRatio)
-    set({ coverRatio })
+    set({ coverFit, coverRatio })
   },
   setGridColumns: (gridColumns) => {
     setStorage('bd-grid-columns', gridColumns)

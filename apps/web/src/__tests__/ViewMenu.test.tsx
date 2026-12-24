@@ -43,7 +43,7 @@ function renderMenu(props: Partial<Parameters<typeof ViewMenu>[0]> = {}) {
 beforeEach(async () => {
   localStorage.clear()
   libraryPrefs = { gridCardFields: ['title', 'author', 'progress'] }
-  useUiStore.setState({ libraryPageSize: 24, coverFit: 'crop', sortBy: 'createdAt', sortOrder: 'desc', listInfoItems: ['progress'] })
+  useUiStore.setState({ libraryPageSize: 24, coverFit: 'crop', coverRatio: '2:3', sortBy: 'createdAt', sortOrder: 'desc', listInfoItems: ['progress'] })
   await i18n.changeLanguage('zh-CN')
 })
 
@@ -67,6 +67,27 @@ describe('ViewMenu sort chips', () => {
 })
 
 describe('ViewMenu cover and card field prefs', () => {
+
+  it('maps legacy full-fit settings and saves each display mode through the synced fields', () => {
+    useUiStore.setState({ coverFit: 'full', coverRatio: '3:4' })
+    renderMenu({ defaultTab: 'viewLayout' })
+
+    const full = screen.getByRole('button', { name: '完整显示', pressed: true })
+    const crop23 = screen.getByRole('button', { name: '2:3 裁剪', pressed: false })
+    const crop34 = screen.getByRole('button', { name: '3:4 裁剪', pressed: false })
+
+    fireEvent.click(crop34)
+    expect(crop34).toHaveAttribute('aria-pressed', 'true')
+    expect(useUiStore.getState()).toMatchObject({ coverFit: 'crop', coverRatio: '3:4' })
+
+    fireEvent.click(crop23)
+    expect(crop23).toHaveAttribute('aria-pressed', 'true')
+    expect(useUiStore.getState()).toMatchObject({ coverFit: 'crop', coverRatio: '2:3' })
+
+    fireEvent.click(full)
+    expect(full).toHaveAttribute('aria-pressed', 'true')
+    expect(useUiStore.getState()).toMatchObject({ coverFit: 'full', coverRatio: '2:3' })
+  })
 
   it('sends the card field set to the server so it follows the user', () => {
     renderMenu({ defaultTab: 'viewLayout' })

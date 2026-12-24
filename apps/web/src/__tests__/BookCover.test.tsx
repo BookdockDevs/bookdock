@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import BookCover from '../features/library/components/BookCover'
 import BookCardShell from '../features/library/components/BookCardShell'
+import { useUiStore } from '../stores/ui.store'
 
 const baseBook = {
   id: 'book-1',
@@ -30,6 +31,22 @@ describe('BookCover', () => {
     render(<BookCover book={{ ...baseBook, coverKey: 'covers/book-1.jpg' }} />)
     const img = screen.getByRole('img')
     expect(img).toHaveAttribute('src', '/api/v1/books/book-1/cover?v=covers%2Fbook-1.jpg')
+  })
+
+  it('uses a 2:3 slot and bottom alignment for a full cover saved with a 3:4 ratio', () => {
+    const { coverFit, coverRatio } = useUiStore.getState()
+    useUiStore.setState({ coverFit: 'full', coverRatio: '3:4' })
+    const { container, unmount } = render(<BookCover book={baseBook} coverSrc="blob:full-cover" />)
+
+    try {
+      expect(container.firstElementChild).toHaveClass('aspect-[2/3]')
+      fireEvent.load(screen.getByRole('img'))
+      expect(container.firstElementChild).toHaveClass('aspect-[2/3]')
+      expect(container.firstElementChild?.firstElementChild).toHaveClass('items-end')
+    } finally {
+      unmount()
+      useUiStore.setState({ coverFit, coverRatio })
+    }
   })
 
   it('requests an EPUB cover when the stored cover key is missing', () => {

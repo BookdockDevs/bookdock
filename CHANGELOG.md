@@ -2,6 +2,13 @@
 
 All notable changes to Bookdock are documented here.
 
+## [Unreleased]
+
+### Changed
+
+- The Web bookshelf combines cover ratio and fit into one Cover Display setting with Fit Full Cover, 2:3 Crop, and 3:4 Crop. Fit Full Cover shows the entire image at its original proportions, aligned to the bottom of a 2:3 slot.
+- Web bookshelf grid covers use an inset outline and shadow without the light outer border.
+
 ## [0.8.18] - 2026-12-24
 
 ### Highlights
@@ -1719,6 +1726,13 @@ All notable changes to Bookdock are documented here.
 - This release does not include an in-app backup center or online restore.
 
 ## 中文
+
+### [未发布]
+
+#### 优化
+
+- Web 书架将封面比例和展示方式合并为「封面显示」，提供「完整显示」「2:3 裁剪」和「3:4 裁剪」。「完整显示」保留原图比例，在 2:3 格子内贴底显示整张封面。
+- Web 书架网格移除了封面的浅色外描边，保留内描边和阴影。
 
 ### [0.8.18] - 2026-12-24
 

@@ -21,8 +21,7 @@ describe('ui.store current preferences', () => {
 describe('ui.store resetUserScopedPrefs', () => {
   it('returns server-owned preferences to their defaults', async () => {
     const store = await freshStore()
-    store.getState().setCoverFit('full')
-    store.getState().setCoverRatio('3:4')
+    store.getState().setCoverDisplayMode('full')
     store.getState().setTtsVoiceId('voice-7')
     store.getState().setReadingTimerMode('off')
     store.getState().setFontSize(26)
