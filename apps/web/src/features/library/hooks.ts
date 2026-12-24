@@ -300,11 +300,16 @@ export function useUnifiedBooks(params: UseBooksParams, options?: { enabled?: bo
   const queryClient = useQueryClient()
   const user = useAuthStore((state) => state.user)
   const { queryKey } = booksQueryParts(params)
+  const refreshReadingOrder = Boolean(user && params.source !== 'local' && !params.trash && params.sortBy === 'lastReadAt')
   const mergedQuery = useQuery<ClientLibraryListView>({
     networkMode: 'always',
     queryKey: [...queryKey, 'unified'],
     queryFn: ({ signal }) => fetchUnifiedList(params, Boolean(user), signal, { queryClient }),
     enabled: options?.enabled ?? true,
+    staleTime: refreshReadingOrder ? 1_000 : Infinity,
+    refetchOnMount: refreshReadingOrder ? 'always' : true,
+    refetchOnWindowFocus: refreshReadingOrder ? 'always' : false,
+    refetchOnReconnect: refreshReadingOrder ? 'always' : true,
     placeholderData: (prev, prevQuery) => {
       const prevParams = prevQuery?.queryKey[1] as UseBooksParams | undefined
       return prevParams && prevParams.source === params.source && prevParams.trash === params.trash && prevParams.showHidden === params.showHidden ? prev : undefined

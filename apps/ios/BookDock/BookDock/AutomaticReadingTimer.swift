@@ -40,7 +40,7 @@ struct AutomaticReadingDraft: Codable {
 
 struct AutomaticReadingTimer {
     enum Activity: String {
-        case initial, continuous, jump, passive
+        case initial, continuous, jump, passive, sync
     }
 
     static let idle = 120.0
@@ -56,7 +56,7 @@ struct AutomaticReadingTimer {
 
     mutating func observe(_ anchor: ReaderAnchor, activity: Activity, revision: String, now: Int, uptime: TimeInterval) {
         guard let fraction = anchor.fraction else { return }
-        if activity == .passive {
+        if activity == .passive || activity == .sync {
             if coverageAnchor != fraction { coverageAnchor = nil }
             return
         }

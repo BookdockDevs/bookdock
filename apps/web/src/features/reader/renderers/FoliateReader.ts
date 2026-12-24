@@ -1730,6 +1730,7 @@ export class FoliateReader implements BookReader {
   private currentSectionIndex = 0
   private mediaOverlaySections = new Map<number, MediaOverlaySection>()
   private ttsNavigation = false
+  private syncNavigation = false
   private autoReadingActive = false
   private autoReadingSnapTurn: boolean | null = null
   private resizeObserver: ResizeObserver | null = null
@@ -2876,7 +2877,7 @@ export class FoliateReader implements BookReader {
       total: chapterTotal,
       pageInChapter,
       movedScreens,
-      source: this.ttsNavigation ? 'tts' : 'reader',
+      source: this.syncNavigation ? 'sync' : this.ttsNavigation ? 'tts' : 'reader',
       atEnd: this.isAtEnd(),
     }
     this.lastTocLabel = tocItem?.label ?? ''
@@ -2938,6 +2939,30 @@ export class FoliateReader implements BookReader {
     // event because the visible phase never started.
     this.emit('navigatePending', { pending: true, started: true, ...(target ? { target } : {}) })
     return this.navigationPending.begin()
+  }
+
+  async restoreSyncedPosition(cfi: string, fraction?: number): Promise<boolean> {
+    if (!this.view || this.hasRevisionChanged || this.syncNavigation) return false
+    const intent = ++this.navigationIntent
+    const generation = this.beginPendingNavigation()
+    this.syncNavigation = true
+    try {
+      if (cfi && await this.navigateTo(cfi, { internal: true }) !== false) {
+        return !this.destroyed && intent === this.navigationIntent
+      }
+      if (fraction === undefined || this.destroyed || intent !== this.navigationIntent) return false
+      await this.view?.goToFraction(Math.max(0, Math.min(1, fraction)))
+      return !this.destroyed && intent === this.navigationIntent
+    } catch (error) {
+      if ((error as Error & { code?: string }).code === 'READER_REVISION_CHANGED') {
+        this.emitRevisionNavigation()
+      }
+      return false
+    } finally {
+      this.syncNavigation = false
+      this.navigationPending.end(generation)
+      if (intent === this.navigationIntent) this.emit('navigatePending', { pending: false })
+    }
   }
 
   async display(target?: string, opts?: { internal?: boolean; showPending?: boolean; bookLink?: boolean }) {

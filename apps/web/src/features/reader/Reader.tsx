@@ -154,13 +154,14 @@ export default function Reader() {
   const localTimerScopeRef = useRef(cacheId)
   localTimerScopeRef.current = cacheId
   const authUser = useAuthStore((s) => s.user)
+  const authRevision = getAuthSessionRevision()
   const isGuest = !authUser && !local
   const queryClient = useQueryClient()
   const deepLinkParams = new URLSearchParams(window.location.search)
   const deepLinkAnnotation = deepLinkParams.get('annotation')
   const deepLinkCfi = deepLinkParams.get('cfi')
   const localOpeningUserId = !local && !deepLinkAnnotation && !deepLinkCfi ? authUser?.id : undefined
-  const remote = useMemo(() => remoteReaderSession(id, isGuest, queryClient, localOpeningUserId), [id, isGuest, queryClient, localOpeningUserId])
+  const remote = useMemo(() => remoteReaderSession(id, isGuest, queryClient, localOpeningUserId, authRevision), [id, isGuest, queryClient, localOpeningUserId, authRevision])
   const dataSource = local ?? remote
   const cacheScope = remoteCacheScopeKey(authUser?.id)
   const cachedBook = useCachedRemoteBook(id, authUser?.id, !local)
@@ -190,6 +191,7 @@ export default function Reader() {
   const mediaErrorCooldownRef = useRef(false)
   // Chapter-switch loading indicator (slow cross-chapter navigation)
   const [navPending, setNavPending] = useState(false)
+  const [navigationActive, setNavigationActive] = useState(false)
   const [navError, setNavError] = useState<{ target?: string; chapter?: string } | null>(null)
   // Changing the initial CFI ref alone cannot trigger the renderer effect.
   // This state records the explicit choice to bypass a failed restore.
@@ -898,31 +900,81 @@ export default function Reader() {
     refetchOnWindowFocus: false,
     refetchOnReconnect: !local,
   })
+  const liveProgressKey = ['reader-live-progress', authUser?.id, id, authRevision]
+  const liveProgress = useQuery({
+    queryKey: liveProgressKey,
+    queryFn: ({ signal }) => remote.readLatestProgress(signal),
+    enabled: Boolean(id && authUser && !local && !isGuest),
+    staleTime: 1_000,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: 'always',
+    retry: false,
+  })
+  const refreshLiveProgress = liveProgress.refetch
+  const liveProgressUpdatedAt = useRef(0)
+  liveProgressUpdatedAt.current = liveProgress.dataUpdatedAt
+  const lastReadingActivity = useRef(0)
+  const markReadingActivity = useCallback(() => {
+    lastReadingActivity.current = performance.now()
+  }, [])
+  useEffect(() => {
+    if (!authUser || local || isGuest) return
+    markReadingActivity()
+    const onFocus = () => {
+      if (document.visibilityState !== 'visible') return
+      markReadingActivity()
+      if (Date.now() - liveProgressUpdatedAt.current >= 1_000) {
+        void refreshLiveProgress({ cancelRefetch: false })
+      }
+    }
+    const onMovement = (event: Event) => {
+      const now = performance.now()
+      const idle = now - lastReadingActivity.current >= 30_000
+      lastReadingActivity.current = now
+      const pointer = event.type === 'reader-pointermove'
+        ? (event as CustomEvent<{ buttons: number; pointerType: string; hasSelection: boolean }>).detail
+        : (event as PointerEvent)
+      if (idle && document.visibilityState === 'visible' && !pointer.buttons && pointer.pointerType !== 'touch'
+        && !('hasSelection' in pointer && pointer.hasSelection)) {
+        void refreshLiveProgress({ cancelRefetch: false })
+      }
+    }
+    window.addEventListener('pointermove', onMovement)
+    window.addEventListener('reader-pointermove', onMovement)
+    window.addEventListener('focus', onFocus)
+    return () => {
+      window.removeEventListener('pointermove', onMovement)
+      window.removeEventListener('reader-pointermove', onMovement)
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [authUser, local, isGuest, markReadingActivity, refreshLiveProgress])
 
 
   const progressMutation = useMutation({
     networkMode: local || cachedRevisionId !== undefined ? 'always' : 'online',
-    mutationFn: async (body: ReadingProgressUpdateReq) => {
+    mutationFn: async ({ body, generation }: { body: ReadingProgressUpdateReq; generation: number }) => {
       if (!local && !isGuest && useAuthStore.getState().user?.id !== authUser?.id) {
         throw new DOMException('Progress account changed', 'AbortError')
       }
       try {
-        return await dataSource.saveProgress(body)
+        return await (local ? local.saveProgress(body) : remote.saveProgress(body, generation))
       } catch (error) {
-        if (!local && error instanceof ApiError && error.code === 'READING_PROGRESS_CONFLICT') {
-          pendingProgress.current = null
-        } else if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        if ((local || generation === remote.progressWriteGeneration())
+          && !(error instanceof ApiError && error.code === 'READING_PROGRESS_CONFLICT')
+          && !(error instanceof DOMException && error.name === 'AbortError')) {
           pendingProgress.current ??= body
         }
         throw error
       }
     },
-    onMutate: async (body) => {
+    onMutate: async ({ body, generation }) => {
       if (!authUser || local) return undefined
       const sessionRevision = getAuthSessionRevision()
       const userId = authUser.id
       await queryClient.cancelQueries({ queryKey: ['books'] })
-      if (sessionRevision !== getAuthSessionRevision() || userId !== (useAuthStore.getState().user?.id ?? null)) {
+      if (sessionRevision !== getAuthSessionRevision() || userId !== (useAuthStore.getState().user?.id ?? null)
+        || generation !== remote.progressWriteGeneration()) {
         return undefined
       }
       const book = bookQuery.data?.data
@@ -963,7 +1015,7 @@ export default function Reader() {
       )
       void queryClient.invalidateQueries({ queryKey: ['progress', cacheId, isGuest ? 'guest' : 'user'], refetchType: 'none' })
     },
-    onError: (error, _body, context) => {
+    onError: (error, _write, context) => {
       if (
         context
         && context.sessionRevision === getAuthSessionRevision()
@@ -993,15 +1045,15 @@ export default function Reader() {
       }
       if (local) setLocalSaveError(error instanceof Error ? error.message : '本地保存失败')
       if (!local && error instanceof ApiError && error.code === 'READING_PROGRESS_CONFLICT') {
-        void queryClient.invalidateQueries({ queryKey: ['progress', cacheId, 'user'] })
+        void queryClient.invalidateQueries({ queryKey: liveProgressKey, exact: true })
       }
     },
   })
 
   const pendingProgress = useRef<ReadingProgressUpdateReq | null>(null)
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const mutateProgressRef = useRef(progressMutation.mutate)
-  mutateProgressRef.current = progressMutation.mutate
+  const mutateProgressRef = useRef<(body: ReadingProgressUpdateReq) => void>(() => {})
+  mutateProgressRef.current = (body) => progressMutation.mutate({ body, generation: remote.progressWriteGeneration() })
   const restoreGateRef = useRef<RestoreGate | null>(null)
   if (restoreGateRef.current === null) restoreGateRef.current = createRestoreGate()
 
@@ -1108,9 +1160,11 @@ export default function Reader() {
   // StatsPanel mounting) must not remount the renderer
   const initialCfiRef = useRef<string | undefined>(undefined)
   const initialFractionRef = useRef<number | undefined>(undefined)
-  const initialCfiBookRef = useRef(id)
-  if (initialCfiBookRef.current !== id) {
-    initialCfiBookRef.current = id
+  const initialCfiScope = `${cacheId}:${authRevision}`
+  const initialCfiScopeRef = useRef(initialCfiScope)
+  const attemptedLiveProgress = useRef<{ session: typeof remote; checkedAt: number } | null>(null)
+  if (initialCfiScopeRef.current !== initialCfiScope) {
+    initialCfiScopeRef.current = initialCfiScope
     initialCfiRef.current = undefined
     initialFractionRef.current = undefined
     // The previous book's unsaved position must never flush into this one,
@@ -1160,16 +1214,9 @@ export default function Reader() {
       if (updated) return queryClient.invalidateQueries({ queryKey: ['book', cacheId], exact: true })
     }).catch(() => {})
   }, [cacheId, local, needsLocalWordCount, queryClient, readerReady])
-  const localOpeningCheck = useQuery({
-    queryKey: ['reader-local-opening-check', authUser?.id, id],
-    queryFn: ({ signal }) => remote.revalidateLocalOpening(signal),
-    enabled: !!localOpeningUserId && readerReady,
-    staleTime: 0,
-    retry: false,
-  })
-  const localOpeningError = localOpeningCheck.error
-  const localAccessDenied = localOpeningError instanceof ApiError
-    && (localOpeningError.status === 401 || localOpeningError.status === 403 || localOpeningError.code === 'BOOK_NOT_FOUND')
+  const localOpeningError = liveProgress.error
+  const localAccessDenied = Boolean(authUser && !local && localOpeningError instanceof ApiError
+    && (localOpeningError.status === 401 || localOpeningError.status === 403 || localOpeningError.code === 'BOOK_NOT_FOUND'))
   const warmUtilities = readerReady && Boolean(authUser)
   useTranslationConfig({ enabled: warmUtilities })
   useAiConfig({ enabled: warmUtilities })
@@ -1551,7 +1598,7 @@ export default function Reader() {
       navInFlightRef.current = false
       setPendingNavChapter(null)
       setNavError(null)
-      if (e.source !== 'tts' && !keepChromePinnedRef.current) {
+      if (e.source === 'reader' && !keepChromePinnedRef.current) {
         setChromePinned(false)
         setCornerDwell(false)
       }
@@ -1587,10 +1634,9 @@ export default function Reader() {
       if (e.chapterIndex !== undefined) {
         setCurrentChapterIndex(e.chapterIndex)
       }
+      if (e.source === 'sync' || e.source === 'tts') return
       historyAutoHideRef.current?.trackRelocate(e.movedScreens, e.chapterIndex)
-      // TTS maintains its own position and must not overwrite the user's
-      // reading progress while it moves the renderer internally.
-      if (e.source === 'tts') return
+      if (!local && !isGuest && restoreGateRef.current?.isPending()) return
       const eventRevisionId = local ? bookQuery.data?.data?.revisionId : e.revisionId
       const expectedRevisionId = revisionSwitchRef.current?.revisionId || displayedRevisionIdRef.current
       if (revisionQuarantinedRef.current || !expectedRevisionId || eventRevisionId !== expectedRevisionId) return
@@ -1667,6 +1713,8 @@ export default function Reader() {
       }
     },
     onNavigatePending: (e) => {
+      if (e.started) setNavigationActive(true)
+      else if (!e.pending) setNavigationActive(false)
       // The start event carries the destination hint immediately, but the
       // spinner itself is delayed by NavigationPending to avoid fast-jump
       // flashes. A fast relocate may settle before that delayed event exists.
@@ -1722,6 +1770,7 @@ export default function Reader() {
     },
     onChromeToggle: toggleChrome,
     onUserJump: () => {
+      markReadingActivity()
       // An explicit jump supersedes the in-flight restore: wherever the
       // user lands is their intent and may be saved
       openRestoreGate()
@@ -1762,6 +1811,40 @@ export default function Reader() {
       setEndOfBookMount(el)
     },
   })
+
+  useEffect(() => renderer?.on('userInteraction', markReadingActivity), [renderer, markReadingActivity])
+
+  useEffect(() => {
+    const progress = liveProgress.data
+    if (!progress || !renderer || !readerReady || navigationActive || document.visibilityState !== 'visible'
+      || revisionQuarantinedRef.current || revisionSwitchingRef.current
+      || !displayedRevisionId || (progress.locationAvailable !== false && progress.progressRevisionId !== displayedRevisionId)
+      || !remote.isNewerProgress(progress)) return
+    if (attemptedLiveProgress.current?.session === remote
+      && attemptedLiveProgress.current.checkedAt === liveProgress.dataUpdatedAt) return
+    const target = getProgressRestoreTarget(progress, displayedRevisionId)
+    const cfi = target.contentCfi || target.cfi
+    const fraction = progress.locationAvailable === false ? undefined : target.fraction ?? progress.fraction ?? progress.percent / 100
+    if (!cfi && fraction === undefined && progress.locationAvailable !== false) return
+    attemptedLiveProgress.current = { session: remote, checkedAt: liveProgress.dataUpdatedAt }
+    const accept = () => {
+      if (authRevision !== getAuthSessionRevision() || renderer !== rendererRef.current
+        || displayedRevisionId !== displayedRevisionIdRef.current || !remote.acceptRemoteProgress(progress)) return
+      if (saveTimer.current) clearTimeout(saveTimer.current)
+      saveTimer.current = null
+      pendingProgress.current = null
+      queryClient.setQueryData(['progress', cacheId, 'user'], { data: progress })
+      void queryClient.invalidateQueries({ queryKey: ['books'], predicate: (query) => isRecentlyReadQueryKey(query.queryKey) })
+    }
+    if ((!cfi && fraction === undefined) || (cfi && currentCfiRef.current === cfi)) {
+      accept()
+      return
+    }
+    closeSegment(segmentTrackerRef.current)
+    void renderer.restoreSyncedPosition(cfi, fraction).then((restored) => {
+      if (restored) accept()
+    })
+  }, [authRevision, cacheId, displayedRevisionId, liveProgress.data, liveProgress.dataUpdatedAt, navigationActive, queryClient, readerReady, remote, renderer])
 
   // Renderer replacement briefly clears `renderer`; keep the last confirmed
   // format capability so the open settings panel does not remove and recreate
@@ -1934,13 +2017,13 @@ export default function Reader() {
   useEffect(() => () => historyAutoHideRef.current?.dispose(), [])
 
   useEffect(() => {
-    if (progressQuery.data?.data?.chapter) {
+    if (!readerReady && progressQuery.data?.data?.chapter) {
       setCurrentChapter(progressQuery.data.data.chapter)
     }
-  }, [progressQuery.data, setCurrentChapter])
+  }, [progressQuery.data, readerReady, setCurrentChapter])
 
   useEffect(() => {
-    if (!chaptersQuery.data?.data?.length) return
+    if (readerReady || !chaptersQuery.data?.data?.length) return
     const cfi = progressQuery.data?.data?.cfi
     if (!cfi?.startsWith('txt:')) return
     const offset = Number(cfi.split(':')[1])
@@ -1951,7 +2034,7 @@ export default function Reader() {
       setCurrentChapterIndex(idx)
       setCurrentChapter(chapters[idx].title)
     }
-  }, [chaptersQuery.data, progressQuery.data, setCurrentChapter, setCurrentChapterIndex])
+  }, [chaptersQuery.data, progressQuery.data, readerReady, setCurrentChapter, setCurrentChapterIndex])
 
   // content-click relayed from the renderer when the reading area is clicked
   useEffect(() => {

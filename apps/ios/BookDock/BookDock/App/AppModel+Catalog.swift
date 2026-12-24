@@ -15,19 +15,61 @@ extension AppModel {
         instanceVersion = result.3?.version
     }
 
-    func refreshReadingHome() async throws {
+    func refreshReadingHome(includeRecentReading: Bool = true) async throws {
         if let connection = server {
-            async let recent = connection.books(filter: BookQueryFilter(sortBy: .lastReadAt, sortOrder: .desc, readStatus: .reading), limit: 24)
+            let account = connection.account
             async let summary = connection.readingSummary(today: Self.today)
-            let books = try await recent
-            guard server === connection else { return }
-            serverRecentBooks = books
+            if includeRecentReading {
+                try await refreshRecentReading(using: connection)
+            }
             let stats = try await summary
-            guard server === connection else { return }
+            guard !Task.isCancelled, server === connection, connection.account == account else { return }
             serverReadingSummary = stats
             persistArchiveSnapshot(for: connection.account)
         }
         try refreshReadingSummary()
+    }
+
+    func refreshRecentReading(using connection: BookDockServer) async throws {
+        guard server === connection, let account = connection.account else { return }
+        let request = UUID()
+        recentReadingRequest = request
+        let books = try await connection.books(
+            filter: BookQueryFilter(sortBy: .lastReadAt, sortOrder: .desc, readStatus: .reading), limit: 24
+        )
+        guard !Task.isCancelled, server === connection, connection.account == account, recentReadingRequest == request else { return }
+        serverRecentBooks = books
+        recentReadingRefresh = (account, .now)
+    }
+
+    func applyRecentReading(from books: [ServerBook]) {
+        let hidden = makeHiddenServerLookup()
+        recentReadingRequest = nil
+        serverRecentBooks = Array(books
+            .filter { $0.readStatus == .reading && $0.lastReadAt != nil && $0.effectiveHidden != true && !hidden.isHidden($0) }
+            .sorted { ($0.lastReadAt ?? 0, $0.id) > ($1.lastReadAt ?? 0, $1.id) }
+            .prefix(24))
+        if let account = server?.account { recentReadingRefresh = (account, .now) }
+    }
+
+    var hasFreshRecentReading: Bool {
+        guard let recentReadingRefresh, recentReadingRefresh.account == server?.account else { return false }
+        return recentReadingRefresh.time.duration(to: .now) < .seconds(5)
+    }
+
+    func refreshVisibleLibrary(allowRecentRefresh: Bool = false) async {
+        guard publication == nil, let connection = server, let account = connection.account, libraryIncludesServer else { return }
+        if viewingRecentlyDeleted {
+            try? await refreshRecentlyDeleted()
+            return
+        }
+        if allowRecentRefresh, let catalogRefresh, catalogRefresh.account == account,
+           catalogRefresh.libraryID == (activeLibrary?.id ?? privateLibrary?.id),
+           catalogRefresh.filter == currentQueryFilter, catalogRefresh.readingChanges == catalogReadingChanges,
+           catalogRefresh.time.duration(to: .now) < .seconds(5) {
+            return
+        }
+        try? await reloadActiveContext(using: connection, includeDirectory: false)
     }
 
     func storageUsage() throws -> (deviceBytes: Int64, downloadedBytes: Int64, downloads: [ServerBook]) {

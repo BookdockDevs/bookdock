@@ -494,6 +494,8 @@ final class AppModel {
     var instance: BookDockServer.Instance?
     var instanceVersion: String?
     var serverRecentBooks: [ServerBook] = []
+    @ObservationIgnored var recentReadingRequest: UUID?
+    @ObservationIgnored var recentReadingRefresh: (account: ServerAccount, time: ContinuousClock.Instant)?
     var readingSummary: BookDockServer.ReadingSummary?
     var serverReadingSummary: BookDockServer.ReadingSummary?
     var serverArchiveBooks: [BookDockServer.ServerArchiveBook] = []
@@ -520,6 +522,11 @@ final class AppModel {
     var downloadedBooks: [ServerBook] = []
     var cachedServerBooks: [RemoteReadingStore.CachedBook] = []
     var catalogReadingProgress: [String: RemoteReadingStore.CatalogProgress] = [:]
+    @ObservationIgnored var catalogReadingChanges: UInt64 = 0
+    @ObservationIgnored var catalogRefresh: (
+        account: ServerAccount?, libraryID: String?, filter: BookQueryFilter,
+        readingChanges: UInt64, time: ContinuousClock.Instant
+    )?
     var privateLibrary: ServerLibrary?
     var sharedLibraries: [ServerLibrary] = []
     var shelves: [ServerShelf] = []
@@ -1342,6 +1349,7 @@ final class AppModel {
             visiblePrivateTags = home.visibleTags
             loadedDirectoryID = privateLibrary?.id
             serverRecentBooks = home.recent.filter(\.readable)
+            if let account = server.account { recentReadingRefresh = (account, .now) }
             scheduleTopRecentPrefetch(using: server)
             cacheLibraries(for: server.account)
             try reloadDeviceCatalog()
@@ -1417,7 +1425,7 @@ final class AppModel {
         guard self.server === server, !Task.isCancelled else { return }
         try refreshDownloads()
         try? await refreshSettingsData()
-        try? await refreshReadingHome()
+        try? await refreshReadingHome(includeRecentReading: false)
     }
 
     func reloadActiveContext(using connection: BookDockServer? = nil, includeDirectory: Bool = true,
@@ -1432,6 +1440,7 @@ final class AppModel {
         let activeLib = activeLibrary
         let account = server.account
         let targetLibraryID = activeLib?.id ?? privateLibrary?.id
+        let readingChanges = catalogReadingChanges
         let loadDirectory = includeDirectory || loadedDirectoryID != targetLibraryID
         func isCurrent() -> Bool {
             !Task.isCancelled && self.server === server && server.account == account && catalogRequest == request
@@ -1440,13 +1449,14 @@ final class AppModel {
         }
 
         let needsServerSearch = !currentQueryFilter.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        async let mirrorTask: [CatalogSyncEntry]? = {
+        async let mirrorTask: (entries: [CatalogSyncEntry], fresh: Bool)? = {
             guard !needsServerSearch, let targetLibraryID else { return nil }
             do {
-                return try await CatalogSync.shared.refresh(libraryID: targetLibraryID, server: server)
+                return (try await CatalogSync.shared.refresh(libraryID: targetLibraryID, server: server), true)
             } catch {
-                if case ReaderServiceError.busy = error, let account {
-                    return try? CatalogSync.shared.entries(for: targetLibraryID, account: account)
+                if case ReaderServiceError.busy = error, let account,
+                   let cached = try? CatalogSync.shared.entries(for: targetLibraryID, account: account) {
+                    return (cached, false)
                 }
                 if await BookDockServer.isTransportFailure(error) { throw error }
                 // Older instances and catalogs over the sync limit use pagination.
@@ -1518,13 +1528,21 @@ final class AppModel {
                     }
                 }
             }
-            let entries = try await mirrorTask
+            let mirror = try await mirrorTask
             guard isCurrent() else { return }
-            if let entries, let targetLibraryID,
+            var fresh = true
+            if let entries = mirror?.entries, let targetLibraryID,
+               (activeLib != nil || entries.allSatisfy { $0.readStatus != nil && $0.progress != nil }),
                (activeLib != nil || loadedDirectoryID == targetLibraryID),
                currentQueryFilter.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 serverBooks = projectCatalogMirror(entries, libraryID: targetLibraryID, isPersonal: activeLib == nil)
                 serverBookListing = .mirror
+                fresh = mirror?.fresh == true
+                if activeLib == nil, fresh {
+                    let recent = entries.filter { $0.readStatus == .reading && $0.lastReadAt != nil }
+                    applyRecentReading(from: projectCatalogMirror(recent, libraryID: targetLibraryID, isPersonal: true,
+                                                                  includeAllVersions: true))
+                }
             } else {
                 while isCurrent() {
                     let filter = currentQueryFilter
@@ -1538,12 +1556,19 @@ final class AppModel {
                     guard currentQueryFilter == filter else { continue }
                     serverBooks = books
                     serverBookListing = .paginated(filter)
+                    let unfiltered = BookQueryFilter(sortBy: filter.sortBy, sortOrder: filter.sortOrder, showHidden: filter.showHidden)
+                    if activeLib == nil, filter == unfiltered {
+                        applyRecentReading(from: books)
+                    }
                     break
                 }
             }
             if isCurrent() {
                 catalogLoadError = nil
                 catalogAccessDenied = false
+                if fresh {
+                    catalogRefresh = (account, targetLibraryID, currentQueryFilter, readingChanges, .now)
+                }
             }
         } catch {
             if isCurrent() {

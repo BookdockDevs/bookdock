@@ -93,6 +93,35 @@ describe('Foliate request memo cancellation', () => {
     expect(onJumpConfirmed).toHaveBeenCalledExactlyOnceWith({ cfi: 'chapter:3:0.42' })
   })
 
+  it('uses chapter navigation for synced progress without recording a user jump', async () => {
+    const reader = new FoliateReader('')
+    const state = reader as any
+    const cfi = 'epubcfi(/6/4!/4/2)'
+    state.view = {
+      goTo: vi.fn(async () => {
+        state.handleRelocate({ cfi, section: { current: 1, total: 2 }, fraction: 0.6 })
+        return { index: 1 }
+      }),
+    }
+    state.lastCfi = 'epubcfi(/6/2!/4/2)'
+    const relocated = vi.fn()
+    const pending = vi.fn()
+    const userJump = vi.fn()
+    const jumpConfirmed = vi.fn()
+    reader.on('relocated', relocated)
+    reader.on('navigatePending', pending)
+    reader.on('userJump', userJump)
+    reader.on('jumpConfirmed', jumpConfirmed)
+
+    await expect(reader.restoreSyncedPosition(cfi)).resolves.toBe(true)
+    expect(state.view.goTo).toHaveBeenCalledExactlyOnceWith(cfi)
+    expect(relocated).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cfi, source: 'sync' }))
+    expect(pending).toHaveBeenNthCalledWith(1, { pending: true, started: true })
+    expect(pending).toHaveBeenLastCalledWith({ pending: false })
+    expect(userJump).not.toHaveBeenCalled()
+    expect(jumpConfirmed).not.toHaveBeenCalled()
+  })
+
   it('records a book link jump only when its fragment exists and the reader moves', async () => {
     const reader = new FoliateReader('')
     const doc = document.implementation.createHTMLDocument()

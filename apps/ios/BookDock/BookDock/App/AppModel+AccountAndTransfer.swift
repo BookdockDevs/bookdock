@@ -233,6 +233,9 @@ extension AppModel {
         self.instanceVersion = nil
         self.serverPreferences = nil
         self.serverRecentBooks = []
+        self.recentReadingRequest = nil
+        self.recentReadingRefresh = nil
+        self.catalogRefresh = nil
         self.serverReadingSummary = nil
         self.serverArchiveBooks = []
         self.archiveRefreshID = nil
@@ -660,15 +663,13 @@ extension AppModel {
         uploadFileToServer(upload.file, allowCorresponding: true)
     }
 
-    func flushPendingSync(retryOrdersNow: Bool = false) async {
-        guard let server else { return }
+    func flushPendingSync(retryOrdersNow: Bool = false) async -> Bool {
+        guard let server else { return false }
         ReadingOrderSync.shared.resume(on: server, immediately: retryOrdersNow)
-        guard let remoteStore else { return }
+        guard let remoteStore else { return false }
         let prior = remoteStore.automaticReceiptCount
         try? await remoteStore.flush(using: server)
-        if self.server === server, remoteStore.automaticReceiptCount != prior {
-            await refreshArchive()
-        }
+        return self.server === server && self.remoteStore === remoteStore && remoteStore.automaticReceiptCount != prior
     }
 
     func synchronize() async throws -> RemoteReadingStore.SyncStatus {
@@ -695,7 +696,6 @@ extension AppModel {
             try? refreshDownloads()
             Task {
                 try? await refreshCachedServerBooks()
-                try? await refreshReadingHome()
             }
         }
     }
@@ -897,6 +897,7 @@ extension AppModel {
             guard let self, let readingStore, self.remoteStore === readingStore else { return }
             if self.catalogReadingProgress[bookID] != progress {
                 self.catalogReadingProgress[bookID] = progress
+                self.catalogReadingChanges &+= 1
             }
         }
         readingStore.onUserNotesRejected = { [weak self] count in
@@ -1705,16 +1706,18 @@ extension AppModel {
     func projectCatalogMirror(
         _ entries: [CatalogSyncEntry],
         libraryID: String,
-        isPersonal: Bool
+        isPersonal: Bool,
+        includeAllVersions: Bool = false
     ) -> [ServerBook] {
         let previous = (serverBooks + serverRecentBooks).reduce(into: [String: ServerBook]()) { books, book in
             if books[book.id] == nil { books[book.id] = book }
         }
-        let groups = Dictionary(grouping: entries, by: \.libraryBookId)
-        return groups.values.compactMap { versions in
-            let readable = versions.filter { ["epub", "txt"].contains($0.sourceFormat) }
-            guard let entry = readable.first(where: { $0.id == $0.defaultVersionLinkId }) ?? readable.first else { return nil }
-            return entry.serverBook(libraryID: libraryID, isPersonal: isPersonal, previous: previous[entry.bookVersionId])
+        let readable = entries.filter { ["epub", "txt"].contains($0.sourceFormat) }
+        let selected = includeAllVersions ? readable : Dictionary(grouping: readable, by: \.libraryBookId).values.compactMap { versions in
+            versions.first(where: { $0.id == $0.defaultVersionLinkId }) ?? versions.first
+        }
+        return selected.map {
+            $0.serverBook(libraryID: libraryID, isPersonal: isPersonal, previous: previous[$0.bookVersionId])
         }
     }
 }

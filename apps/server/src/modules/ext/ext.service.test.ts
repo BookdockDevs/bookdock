@@ -174,6 +174,24 @@ describe('external API projection', () => {
     })
   })
 
+  it('includes reading progress and recent activity in a progress-only personal catalog delta', async () => {
+    const book = seedVersion(privateLibraryId, ownerId, { title: 'Book', revisionAt: 1000 })
+    const query = { libraryId: privateLibraryId, pageSize: 50 }
+    const start = await getExternalBookChanges(ownerId, query)
+    if (start.mode === 'reset') throw new Error('Expected snapshot')
+
+    db.insert(schema.bookStates).values({
+      userId: ownerId, bookVersionId: book.versionId, readStatus: 'reading', percent: 35, lastReadAt: 2000, updatedAt: 2000,
+    }).run()
+
+    expect(await getExternalBookChanges(ownerId, { ...query, cursor: start.cursor })).toMatchObject({
+      mode: 'delta',
+      changes: [{ type: 'upsert', book: {
+        libraryVersionLinkId: book.linkId, readStatus: 'reading', progress: 35, lastReadAt: 2000,
+      } }],
+    })
+  })
+
   it('removes a collected private listing when its source is no longer readable', async () => {
     const source = seedVersion(sharedLibraryId, ownerId, { title: 'Shared', revisionAt: 1000 })
     const personalLibraryId = createId('lib')

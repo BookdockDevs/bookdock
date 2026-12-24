@@ -8,6 +8,8 @@ All notable changes to Bookdock are documented here.
 
 - The Web bookshelf combines cover ratio and fit into one Cover Display setting with Fit Full Cover, 2:3 Crop, and 3:4 Crop. Fit Full Cover shows the entire image at its original proportions, aligned to the bottom of a 2:3 slot.
 - Web bookshelf grid covers use an inset outline and shadow without the light outer border.
+- The Web reader keeps cached text visible while checking for a newer position saved by another device, then resumes there automatically. An open reader checks again when you return to its tab, reconnect, or move the pointer after a period of inactivity.
+- Recently Read and library views sorted by last read refresh when you return to the Web library or switch back to its tab, reflecting reading activity on other devices.
 
 ## [0.8.18] - 2026-12-24
 
@@ -1733,6 +1735,8 @@ All notable changes to Bookdock are documented here.
 
 - Web 书架将封面比例和展示方式合并为「封面显示」，提供「完整显示」「2:3 裁剪」和「3:4 裁剪」。「完整显示」保留原图比例，在 2:3 格子内贴底显示整张封面。
 - Web 书架网格移除了封面的浅色外描边，保留内描边和阴影。
+- Web 阅读器在显示缓存正文的同时检查其他设备保存的最新进度，发现更新后自动续读。切回已打开的阅读标签页、恢复网络连接，或闲置后首次移动鼠标时，会再次检查。
+- 返回 Web 书库或切回书库标签页时，「最近阅读」区域和按最近阅读排序的书籍列表会刷新，反映其他设备上的最新阅读时间和进度。
 
 ### [0.8.18] - 2026-12-24
 

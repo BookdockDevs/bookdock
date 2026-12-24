@@ -15,15 +15,26 @@ nonisolated struct ReaderProgress: Codable, Sendable {
         let cfi: String?
     }
 
+    struct PositionFallback: Codable {
+        let revisionId: String
+        let cfi: String
+    }
+
     let locationAvailable: Bool?
     let progressRevisionId: String?
     let cfi: String?
     let contentCfi: String?
     let positionAnchor: PositionAnchor?
+    let positionFallback: PositionFallback?
     let percent: Double?
     let fraction: Double?
     let updatedAt: Int?
     let contentUpdateUnseen: Bool?
+
+    func fallbackCFI(for revisionID: String) -> String? {
+        guard locationAvailable == false, let positionFallback, positionFallback.revisionId == revisionID else { return nil }
+        return positionFallback.cfi
+    }
 }
 
 enum ReaderMarkType: String, Codable {

@@ -1423,7 +1423,7 @@ async function loadPublication() {
         && !activeInlineMedia?.webkitDisplayingFullscreen
         && activeInlineMedia?.ownerDocument.fullscreenElement !== activeInlineMedia) activeInlineMedia?.pause()
     lastRelocatePos = { chapterIndex, start, page }
-    if (loaded && navigationKind !== 'jump') historyAutoHide?.trackRelocate(movedScreens, chapterIndex)
+    if (loaded && navigationKind !== 'jump' && navigationKind !== 'sync') historyAutoHide?.trackRelocate(movedScreens, chapterIndex)
     const interactive = performance.now() - gestureAt < 1800
       && ['scroll', 'container-scroll', 'snap', 'page'].includes(detail.reason)
     const jump = detail.reason === 'navigation' || (interactive && Math.abs(detail.fraction - position?.fraction) > jumpThreshold)
@@ -1890,7 +1890,7 @@ async function loadPublication() {
       }
     }
   })
-  const progress = getProgressRestoreTarget(window.publicationInput.progress)
+  const progress = getProgressRestoreTarget(window.publicationInput.progress, window.publicationInput.revisionId)
   const lastLocation = progress.contentCfi || (progress.fraction === undefined ? window.publicationInput.position : '')
   if (!lastLocation && progress.fraction !== undefined) await reader.goToFraction(progress.fraction)
   if (lastLocation || !reader.lastLocation?.cfi) await reader.init({ lastLocation, showTextStart: true })
@@ -1913,7 +1913,7 @@ async function loadPublication() {
     try {
       return await operation()
     } catch (error) {
-      if (error?.name !== 'AbortError' && kind !== 'passive') {
+      if (error?.name !== 'AbortError' && kind !== 'passive' && kind !== 'sync') {
         failedNavigation = { kind, operation }
         void send('navigation-failed').catch(() => {})
       }
@@ -1992,6 +1992,14 @@ async function loadPublication() {
       if (pending) return navigate(pending.kind, pending.operation)
     },
     searchMatch: (href, recordHistory = true) => jumpToBookLink(href, true, recordHistory),
+    restoreSyncedPosition: async (cfi, fraction) => {
+      return await navigate('sync', async () => {
+        if (cfi && await reader.goTo(cfi)) return true
+        if (!Number.isFinite(fraction)) return false
+        await reader.goToFraction(Math.max(0, Math.min(1, fraction)))
+        return true
+      }) ?? false
+    },
     fraction: value => navigate('jump', () => reader.goToFraction(value)),
     goBack: async () => {
       const target = jumpHistory.back(reader.lastLocation?.cfi ?? '')

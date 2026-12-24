@@ -25,8 +25,8 @@ export interface ReaderLocation {
   pageInChapter?: number
   /** Viewport screens moved since the previous relocate (1 for a cross-chapter move), for jump-history auto-hide */
   movedScreens?: number
-  /** Internal relocation caused by TTS chapter navigation. */
-  source?: 'reader' | 'tts'
+  /** Source of the relocation, including programmatic navigation. */
+  source?: 'reader' | 'tts' | 'sync'
   /** Viewport is positioned at the very end of the book */
   atEnd?: boolean
 }
@@ -236,6 +236,7 @@ export interface BookReader {
   getCurrentPosition?(): { cfi: string | null; fraction: number | null }
   mount(container: HTMLElement, initialTarget?: string, initialFraction?: number): Promise<void>
   display(target?: string, opts?: { internal?: boolean; showPending?: boolean; bookLink?: boolean }): Promise<void>
+  restoreSyncedPosition(cfi: string, fraction?: number): Promise<boolean>
   next(): Promise<void>
   prev(): Promise<void>
   applyReadingMode(mode: ReadingMode): void

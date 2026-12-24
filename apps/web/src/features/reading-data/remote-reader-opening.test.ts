@@ -1,9 +1,9 @@
 import { QueryClient } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { BookDetailRes, ReaderManifest } from '@bookdock/shared'
+import type { BookDetailRes, ReaderManifest, ReadingProgressRes } from '@bookdock/shared'
 
-import { ApiError, apiGet } from '@/api/client'
+import { ApiError, apiGet, apiPut } from '@/api/client'
 import { idbChapterTextStore } from '@/features/reader/lib/idb-chapter-store'
 import { fetchReaderManifest, ReaderContentSession } from '@/features/reader/lib/reader-content-client'
 import { remoteBookCache } from '@/features/remote-cache/remote-book-cache'
@@ -11,7 +11,7 @@ import { notify } from '@/lib/notifications'
 import { getSessionEpoch, resetSessionScope } from '@/lib/session-scope'
 import { useAuthStore } from '@/stores/auth.store'
 
-import { fetchRemoteReaderOpening, personalOpeningQueryKey, readPersonalOpening } from './remote-reader-opening'
+import { fetchRemoteReaderOpening, invalidateReaderOpeningAfterEdit, personalOpeningQueryKey, readPersonalOpening } from './remote-reader-opening'
 import { remoteReaderSession } from './remote-reader-session'
 
 const idbStore = new Map<string, string>()
@@ -19,6 +19,7 @@ const idbStore = new Map<string, string>()
 vi.mock('@/api/client', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/api/client')>(),
   apiGet: vi.fn(),
+  apiPut: vi.fn(),
 }))
 
 vi.mock('@/features/reader/lib/idb-chapter-store', async (importOriginal) => ({
@@ -79,7 +80,10 @@ function makeManifest(revisionId = 'rev-1'): ReaderManifest {
   }
 }
 
-function seedPersonalSnapshot(userId = 'reader', revisionId = 'rev-1', progress = {
+function seedPersonalSnapshot(userId = 'reader', revisionId = 'rev-1', progress: (
+  Pick<ReadingProgressRes, 'cfi' | 'percent' | 'updatedAt' | 'progressRevisionId'>
+  & Partial<Pick<ReadingProgressRes, 'locationAvailable' | 'positionFallback'>>
+) | null = {
   cfi: 'epubcfi(/6/2)', percent: 0.2, updatedAt: 1000, progressRevisionId: revisionId,
 }) {
   const scope = `u:${userId}`
@@ -107,6 +111,7 @@ beforeEach(() => {
 afterEach(() => {
   useAuthStore.getState().clearAuth()
   vi.mocked(apiGet).mockReset()
+  vi.mocked(apiPut).mockReset()
   vi.mocked(notify.info).mockReset()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -176,13 +181,42 @@ describe('remote reader opening', () => {
     vi.stubGlobal('fetch', network)
     const revalidation = new AbortController()
     vi.mocked(apiGet).mockImplementationOnce(() => new Promise(() => {}))
-    const checking = session.revalidateLocalOpening(revalidation.signal)
+    const checking = session.readLatestProgress(revalidation.signal)
     await vi.waitFor(() => expect(apiGet).toHaveBeenCalledTimes(1))
     expect(await loader.loadText('OEBPS/ch1.xhtml')).toContain('Cached chapter')
     expect(network).not.toHaveBeenCalled()
     revalidation.abort()
     await expect(checking).rejects.toMatchObject({ name: 'AbortError' })
     loader.destroy()
+  })
+
+  it('uses the edited revision’s cached chapter when only a nearby position survives', async () => {
+    useAuthStore.getState().setAuth(reader)
+    const positionFallback = { cfi: 'epubcfi(/6/2!/4/6)', revisionId: 'rev-2', spineHref: 'OEBPS/ch1.xhtml' }
+    const progress = { cfi: null, percent: 0, updatedAt: 2000, progressRevisionId: 'rev-1', locationAvailable: false }
+    seedPersonalSnapshot('reader', 'rev-2', { ...progress, positionFallback })
+
+    await expect(readPersonalOpening('book', 'reader')).resolves.toMatchObject({
+      progress: { cfi: null, positionFallback },
+      entry: { path: positionFallback.spineHref },
+    })
+
+    seedPersonalSnapshot('reader', 'rev-2', { ...progress, positionFallback: { ...positionFallback, revisionId: 'rev-3' } })
+    await expect(readPersonalOpening('book', 'reader')).resolves.toBeNull()
+  })
+
+  it('clears live progress for the edited book and preserves other books’ progress', async () => {
+    useAuthStore.getState().setAuth(reader)
+    const client = new QueryClient()
+    const edited = ['reader-live-progress', 'reader', 'book']
+    const other = ['reader-live-progress', 'reader', 'other-book']
+    client.setQueryData(edited, { cfi: 'epubcfi(/6/2)' })
+    client.setQueryData(other, { cfi: 'epubcfi(/6/4)' })
+
+    await invalidateReaderOpeningAfterEdit(client, 'book', 'reader', getSessionEpoch())
+
+    expect(client.getQueryData(edited)).toBeUndefined()
+    expect(client.getQueryData(other)).toEqual({ cfi: 'epubcfi(/6/4)' })
   })
 
   it('uses the server detail for later refreshes after a local start', async () => {
@@ -256,7 +290,7 @@ describe('remote reader opening', () => {
     await session.getBook()
 
     vi.mocked(apiGet).mockRejectedValueOnce(new ApiError('FORBIDDEN', 'Denied', undefined, 403))
-    await expect(session.revalidateLocalOpening(new AbortController().signal)).rejects.toMatchObject({ status: 403 })
+    await expect(session.readLatestProgress(new AbortController().signal)).rejects.toMatchObject({ status: 403 })
 
     vi.mocked(apiGet).mockResolvedValueOnce({
       data: { book: detail, details: detail, progress: null, fonts: [], replacements: [], publication: { mode: 'file' } },
@@ -274,14 +308,14 @@ describe('remote reader opening', () => {
     await session.getBook()
 
     vi.mocked(apiGet).mockRejectedValueOnce(new TypeError('Failed to fetch'))
-    await expect(session.revalidateLocalOpening(new AbortController().signal)).rejects.toThrow('Failed to fetch')
+    await expect(session.readLatestProgress(new AbortController().signal)).rejects.toThrow('Failed to fetch')
 
     const secondSession = remoteReaderSession('book', false, new QueryClient(), 'reader')
     await secondSession.getBook()
     expect(apiGet).toHaveBeenCalledTimes(1)
   })
 
-  it('notifies on revision update and avoids jumping current page when later progress arrives', async () => {
+  it('exposes a revision update and its revision-bound position without changing the open position', async () => {
     useAuthStore.getState().setAuth(reader)
     seedPersonalSnapshot('reader', 'rev-1')
     const session = remoteReaderSession('book', false, new QueryClient(), 'reader')
@@ -298,13 +332,50 @@ describe('remote reader opening', () => {
         publication: { mode: 'manifest', manifest: makeManifest('rev-2') },
       },
     })
-    const rev = await session.revalidateLocalOpening(new AbortController().signal)
-    expect(rev).toBe('rev-2')
+    const latest = await session.readLatestProgress(new AbortController().signal)
+    expect(latest?.progressRevisionId).toBe('rev-2')
     expect(notify.info).toHaveBeenCalledWith(
       { key: 'reader.contentUpdated' },
       { dedupeKey: 'reader-revision:book:rev-2' },
     )
     expect(initialProgress.data?.cfi).toBe('epubcfi(/6/2)')
+  })
+
+  it('holds the write baseline until a newer server position is applied', async () => {
+    useAuthStore.getState().setAuth(reader)
+    seedPersonalSnapshot()
+    const session = remoteReaderSession('book', false, new QueryClient(), 'reader')
+    await session.getProgress()
+    const latest: ReadingProgressRes = {
+      id: 'prog-book',
+      bookId: 'book',
+      progressRevisionId: 'rev-1',
+      cfi: 'epubcfi(/6/2!/4/6)',
+      chapter: 'Chapter',
+      percent: 40,
+      readFraction: 0,
+      updatedAt: 2000,
+    }
+    vi.mocked(apiGet).mockResolvedValueOnce({ data: {
+      book: detail, details: detail, progress: latest, fonts: [], replacements: [], publication: { mode: 'cached' },
+    } })
+    expect(await session.readLatestProgress(new AbortController().signal)).toEqual(latest)
+    expect(session.isNewerProgress(latest)).toBe(true)
+
+    vi.mocked(apiPut).mockRejectedValueOnce(new ApiError('READING_PROGRESS_CONFLICT', 'Position changed', undefined, 409))
+    vi.mocked(apiGet).mockResolvedValueOnce({ data: latest })
+    const position = { revisionId: 'rev-1', percent: 25, cfi: 'epubcfi(/6/2!/4/2)' }
+    await expect(session.saveProgress(position)).rejects.toMatchObject({ code: 'READING_PROGRESS_CONFLICT' })
+    expect(apiPut).toHaveBeenLastCalledWith('/progress/book', expect.objectContaining({ expectedUpdatedAt: 1000 }))
+
+    const previousGeneration = session.progressWriteGeneration()
+    expect(session.acceptRemoteProgress(latest)).toBe(true)
+    expect(session.isNewerProgress(latest)).toBe(false)
+    await expect(session.saveProgress(position, previousGeneration)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(apiPut).toHaveBeenCalledTimes(1)
+    vi.mocked(apiPut).mockResolvedValueOnce({ data: { ...latest, ...position, updatedAt: 2001 } })
+    await session.saveProgress(position)
+    expect(apiPut).toHaveBeenLastCalledWith('/progress/book', expect.objectContaining({ expectedUpdatedAt: 2000 }))
   })
 
   it('isolates personal snapshots across accounts and ignores corrupted or shared snapshots', async () => {

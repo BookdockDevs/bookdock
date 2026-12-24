@@ -128,8 +128,6 @@ nonisolated struct ReadingPublication: Identifiable {
     var coverKey: String? = nil
     var manifest: ServerPublicationManifest? = nil
     var cacheGeneration: UUID? = nil
-    var refreshOpeningProgress = false
-    var revalidateOpeningAccess = false
     var tocRule: DeviceTocSelection? = nil
     var replacements: [ReaderReplacementRule] = []
     var startAnchor: String? = nil

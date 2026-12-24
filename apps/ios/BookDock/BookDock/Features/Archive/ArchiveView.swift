@@ -138,10 +138,6 @@ struct ArchiveView: View {
                 guard !isPreview else { return }
                 await model.refreshArchive()
             }
-            .task {
-                guard !isPreview else { return }
-                await model.refreshArchive()
-            }
             .sheet(isPresented: $showModuleSettings) {
                 ArchiveModuleSettingsSheet(model: model)
             }

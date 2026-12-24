@@ -177,6 +177,7 @@ final class ReaderControls: ObservableObject {
     fileprivate(set) var conversionPosition: String?
     private(set) var searchGeneration = 0
     weak var view: WKWebView?
+    @Published fileprivate(set) var navigationActive = false
 
     func navigate(_ action: String, chapter: Chapter? = nil) {
         command(action, chapter?.href ?? "")
@@ -519,6 +520,24 @@ final class ReaderControls: ObservableObject {
             arguments: ["cfi": match.cfi, "recordHistory": recordHistory], in: nil, contentWorld: .page
         )
         return generation == searchGeneration && (result as? Bool == true)
+    }
+
+    func restoreSyncedPosition(_ progress: ReaderProgress, revisionID: String) async -> Bool {
+        guard ready, let view else { return false }
+        let cfi = progress.positionAnchor?.revisionId == progress.progressRevisionId ? progress.positionAnchor?.cfi : nil
+        let candidates = [cfi, progress.cfi, progress.contentCfi]
+        let target = progress.locationAvailable == false
+            ? progress.fallbackCFI(for: revisionID) ?? ""
+            : candidates.compactMap { $0 }.first { $0.hasPrefix("epubcfi(") } ?? ""
+        let fraction = progress.locationAvailable == false ? nil : (progress.fraction ?? progress.percent.map { $0 / 100 })
+        let result: Any? = try? await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Any, Error>) in
+            view.callAsyncJavaScript(
+                "return await window.bookdockReader.restoreSyncedPosition(cfi, fraction)",
+                arguments: ["cfi": target, "fraction": fraction as Any? ?? NSNull()],
+                in: nil, in: .page, completionHandler: { continuation.resume(with: $0) }
+            )
+        }
+        return self.view === view && result as? Bool == true
     }
 
     func clearSearch(cancelWork: Bool = true) {
@@ -1408,7 +1427,8 @@ struct PublicationReader: UIViewRepresentable {
                     if importDirectory == nil {
                         let active = body["active"] as? Bool == true
                         let kind = body["kind"] as? String
-                        reader.controls.jumping = active && kind == "jump"
+                        reader.controls.navigationActive = active
+                        reader.controls.jumping = active && (kind == "jump" || kind == "sync")
                     }
                 case "position":
                     guard ready, reader.controls.ready, let position = body["position"] as? String, position.count <= 16_384,

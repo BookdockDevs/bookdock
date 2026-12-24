@@ -1,3 +1,4 @@
+import Network
 import SwiftUI
 
 struct ReaderTransitionNamespaceKey: EnvironmentKey {
@@ -32,6 +33,16 @@ extension View {
 }
 
 struct RootTabView: View {
+    private enum Tab: Hashable {
+        case library, archive, settings
+    }
+
+    private struct ReadingTabRefresh: Equatable {
+        let tab: Tab
+        let connectionGeneration: Int
+        let archiveAccount: ServerAccount?
+    }
+
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -41,6 +52,8 @@ struct RootTabView: View {
     @State private var readerChromeVisible = false
     @State private var showReaderOpeningIndicator = false
     @State private var preparingDeviceLibrary = true
+    @State private var readingConnectionGeneration = 0
+    @State private var selectedTab: Tab = .library
     private let isPreview: Bool
 
     init(model: AppModel? = nil, isPreview: Bool = false) {
@@ -50,6 +63,54 @@ struct RootTabView: View {
 
     private var effectiveColorScheme: ColorScheme {
         model.appPreferences.appearance.colorScheme ?? systemColorScheme
+    }
+
+    private var readingTabRefresh: ReadingTabRefresh? {
+        guard scenePhase == .active else { return nil }
+        return ReadingTabRefresh(tab: selectedTab, connectionGeneration: readingConnectionGeneration,
+                                 archiveAccount: selectedTab == .archive ? model.server?.account : nil)
+    }
+
+    private func refreshVisibleReadingTab(returningFromReader: Bool = false) async {
+        guard !isPreview, scenePhase == .active, !Task.isCancelled,
+              model.publication == nil, model.openingBook == nil else { return }
+        switch selectedTab {
+        case .library:
+            await model.refreshVisibleLibrary(allowRecentRefresh: returningFromReader)
+        case .archive:
+            await model.refreshArchive(includeRecentReading: !model.hasFreshRecentReading)
+        case .settings:
+            break
+        }
+    }
+
+    private func refreshReadingSummaryAfterWrite() async {
+        guard !Task.isCancelled else { return }
+        if selectedTab == .archive, scenePhase == .active, model.publication == nil, !model.archiveRefreshing {
+            await model.refreshArchive(includeRecentReading: false)
+        } else {
+            try? model.refreshReadingSummary()
+        }
+    }
+
+    private func flushReadingWrites(retryOrdersNow: Bool = false) async {
+        if await model.flushPendingSync(retryOrdersNow: retryOrdersNow) {
+            await refreshReadingSummaryAfterWrite()
+        }
+    }
+
+    private func watchReadingConnectivity() async {
+        guard !isPreview else { return }
+        let monitor = NWPathMonitor()
+        let (updates, continuation) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        monitor.pathUpdateHandler = { path in continuation.yield(path.status == .satisfied) }
+        monitor.start(queue: DispatchQueue(label: "BookDock.ReadingConnectivity"))
+        defer { monitor.cancel() }
+        var previous: Bool?
+        for await connected in updates {
+            if previous == false, connected { readingConnectionGeneration += 1 }
+            previous = connected
+        }
     }
 
     var body: some View {
@@ -101,7 +162,7 @@ struct RootTabView: View {
             .task(id: model.deviceTimerExpiry) {
                 guard !isPreview, let expiry = model.deviceTimerExpiry else { return }
                 do { try await Task.sleep(for: .milliseconds(max(0, expiry - AutomaticReadingTimer.now))) } catch { return }
-                await model.refreshArchive()
+                await refreshReadingSummaryAfterWrite()
             }
             .task(id: model.server?.account.map { ReadingContent.hash([$0.instance.absoluteString, $0.id]) }) {
                 guard model.server != nil else { return }
@@ -111,7 +172,7 @@ struct RootTabView: View {
                 await model.refreshUnreadNotifications()
                 while !Task.isCancelled {
                     if scenePhase == .active {
-                        await model.flushPendingSync()
+                        await flushReadingWrites()
                     }
                     try? await Task.sleep(for: .seconds(8))
                 }
@@ -120,11 +181,16 @@ struct RootTabView: View {
                 if phase == .active {
                     try? model.reloadIncomingBooks()
                     Task {
-                        await model.flushPendingSync(retryOrdersNow: true)
                         await model.refreshUnreadNotifications()
                     }
                 }
             }
+            .task(id: scenePhase == .active ? readingConnectionGeneration : nil) {
+                guard !isPreview, scenePhase == .active else { return }
+                await flushReadingWrites(retryOrdersNow: true)
+            }
+            .task(id: readingTabRefresh) { await refreshVisibleReadingTab() }
+            .task { await watchReadingConnectivity() }
             .sheet(isPresented: $showConnectSheet) {
                 ServerConnectSheet(model: model)
             }
@@ -137,10 +203,12 @@ struct RootTabView: View {
                 model.readerTransitionSourceID = nil
                 readerChromeVisible = false
                 showReaderOpeningIndicator = false
+                Task { await refreshVisibleReadingTab(returningFromReader: true) }
             }) {
                 ZStack {
                     if let book = model.publication {
                         ReadingScreen(publication: book, server: model.server, remoteStore: model.remoteStore,
+                                      readingConnectionGeneration: readingConnectionGeneration,
                                       shareAuthor: model.shareAuthorIdentity, systemColorScheme: effectiveColorScheme,
                                       automaticTimingEnabled: model.appPreferences.automaticReadingTimer,
                                       chromeVisible: $readerChromeVisible,
@@ -237,16 +305,18 @@ struct RootTabView: View {
     }
 
     private var tabContent: some View {
-        TabView {
+        TabView(selection: $selectedTab) {
             LibraryView(model: model)
                 .tabItem {
                     Label(bookDockText("书库"), systemImage: "books.vertical")
                 }
+                .tag(Tab.library)
 
             ArchiveView(model: model, isPreview: isPreview)
                 .tabItem {
                     Label(bookDockText("档案"), systemImage: "book.pages")
                 }
+                .tag(Tab.archive)
 
             SettingsView(model: model, showConnectSheet: $showConnectSheet)
                 .tint(nil as Color?)
@@ -254,6 +324,7 @@ struct RootTabView: View {
                     Label(bookDockText("设置"), systemImage: "gearshape")
                 }
                 .badge(model.unreadNotificationCount)
+                .tag(Tab.settings)
         }
         .tint(.primary)
     }

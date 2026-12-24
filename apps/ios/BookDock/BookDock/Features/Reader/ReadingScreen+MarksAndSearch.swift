@@ -24,22 +24,6 @@ extension ReadingScreen {
         syncChineseConversionFromTheme(theme)
         initialized = true
         if let server {
-            if publication.refreshOpeningProgress {
-                do {
-                    try await remoteStore?.revalidateOpening(publication, from: server)
-                } catch let error as ServerError where [401, 403, 404].contains(error.httpStatus ?? 0) {
-                    controls.ready = false
-                    failure = error.localizedDescription
-                    return
-                } catch PublicationError.revision {
-                    showToast(bookDockText("书籍已有新版本，下次打开时将使用新版本。"), style: .info)
-                    return
-                } catch where BookDockServer.isTransportFailure(error) || error is CancellationError {
-                    return
-                } catch {
-                    readerLog.debug("Background opening revalidation skipped: \(error.localizedDescription, privacy: .public)")
-                }
-            }
             let initialTheme = theme
             async let refreshTheme = server.readerTheme(for: publication.content)
             if !isRemote {
@@ -77,15 +61,89 @@ extension ReadingScreen {
     func loadRemoteSnapshot() throws {
         guard let remoteStore else { return }
         let (snapshot, pending) = try remoteStore.snapshot(publication.content)
+        let revisionID = publication.content.revisionID
         if !initialized {
-            progress = snapshot.progress
+            progress = if let latest = snapshot.progress, let revision = latest.progressRevisionId,
+                          revision != revisionID, latest.fallbackCFI(for: revisionID) == nil {
+                nil
+            } else {
+                snapshot.progress
+            }
             pendingPosition = pending?.cfi
+            displayedProgressVersion = snapshot.progress?.updatedAt
+        } else if let latest = snapshot.progress, let version = latest.updatedAt,
+                  version > (displayedProgressVersion ?? 0),
+                  try ((latest.locationAvailable == false && latest.fallbackCFI(for: revisionID) == nil)
+                       || remoteStore.isOwnProgress(latest, for: publication.content)) {
+            displayedProgressVersion = version
         }
         if records.marks != snapshot.records.marks {
             records = snapshot.records
             showMarks()
         } else {
             records = snapshot.records
+        }
+        reconcileRemotePosition()
+    }
+
+    func refreshRemotePosition() async {
+        guard isRemote, let server, let remoteStore, failure == nil else { return }
+        attemptedProgressVersion = nil
+        do {
+            try await remoteStore.revalidateOpening(publication, from: server)
+            try Task.checkCancellation()
+            try loadRemoteSnapshot()
+        } catch let error as ServerError where [401, 403, 404].contains(error.httpStatus ?? 0) {
+            guard !Task.isCancelled, remoteStore.isActive else { return }
+            controls.ready = false
+            failure = error.localizedDescription
+        } catch PublicationError.revision {
+            guard !Task.isCancelled, remoteStore.isActive else { return }
+            showToast(bookDockText("书籍已有新版本，下次打开时将使用新版本。"), style: .info)
+        } catch where BookDockServer.isTransportFailure(error) || BookDockServer.isCancellation(error) {
+        } catch {
+            readerLog.debug("Background opening revalidation skipped: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    func reconcileRemotePosition() {
+        guard initialized, controls.ready, !controls.navigationActive, failure == nil, scenePhase == .active,
+              syncedPositionTask == nil, let remoteStore, remoteStore.isActive,
+              let (snapshot, _) = try? remoteStore.snapshot(publication.content), let latest = snapshot.progress,
+              let version = latest.updatedAt, version > (displayedProgressVersion ?? 0),
+              version != attemptedProgressVersion else { return }
+        let revisionID = publication.content.revisionID
+        let fallback = latest.fallbackCFI(for: revisionID)
+        guard fallback != nil || (latest.locationAvailable != false && latest.progressRevisionId == revisionID) else { return }
+        if let position = controls.position?.cfi,
+           fallback.map({ position == $0 }) ?? (position == latest.cfi || position == latest.contentCfi) {
+            displayedProgressVersion = version
+            return
+        }
+        attemptedProgressVersion = version
+        syncedPositionTask = Task {
+            let restored = await controls.restoreSyncedPosition(latest, revisionID: revisionID)
+            syncedPositionTask = nil
+            guard !Task.isCancelled, remoteStore.isActive else { return }
+            if restored && version > (displayedProgressVersion ?? 0) { displayedProgressVersion = version }
+            reconcileRemotePosition()
+        }
+    }
+
+    func checkpointPosition(_ anchor: ReaderAnchor, activity: AutomaticReadingTimer.Activity) {
+        guard anchor.fraction != nil else { return }
+        defer { lastRecordedAnchor = anchor }
+        guard let lastRecordedAnchor, lastRecordedAnchor.cfi != anchor.cfi,
+              controls.ready, activity != .initial, activity != .sync else { return }
+        do {
+            if isRemote, let server, let remoteStore {
+                try remoteStore.enqueue(.progress(anchor, expectedUpdatedAt: displayedProgressVersion), for: publication.content)
+                remoteStore.scheduleProgressFlush(using: server)
+            } else if !isRemote {
+                records = try deviceRecords.apply(.position(anchor.fraction))
+            }
+        } catch {
+            readerLog.debug("Position checkpoint skipped: \(error.localizedDescription, privacy: .public)")
         }
     }
 

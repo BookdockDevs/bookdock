@@ -285,7 +285,7 @@ extension AppModel {
         return nil
     }
 
-    func refreshArchive() async {
+    func refreshArchive(includeRecentReading: Bool = true) async {
         let requestID = UUID()
         archiveRefreshID = requestID
         archiveRefreshing = true
@@ -318,7 +318,7 @@ extension AppModel {
             !Task.isCancelled && archiveRefreshID == requestID && server === connection && connection.account == account
         }
 
-        async let home: Void? = try? refreshReadingHome()
+        async let home: Void? = try? refreshReadingHome(includeRecentReading: includeRecentReading)
         async let books = connection.archiveBooks()
         async let daily = connection.readingDaily(from: weekRange.from, to: weekRange.to)
         var offline = false

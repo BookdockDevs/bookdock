@@ -59,6 +59,7 @@ export async function invalidateReaderOpeningAfterEdit(client: QueryClient, book
   const filters = {
     predicate: ({ queryKey }: { queryKey: readonly unknown[] }) => {
       if (queryKey[0] === localKey[0]) return queryKey[1] === epoch && queryKey[2] === userId && queryKey[3] === bookId
+      if (queryKey[0] === 'reader-live-progress') return queryKey[1] === userId && queryKey[2] === bookId
       if (queryKey[0] !== 'reader-opening' || queryKey[1] !== epoch || typeof queryKey[2] !== 'string') return false
       const [pathname, search] = queryKey[2].split('?')
       return pathname === path && new URLSearchParams(search).get('expectedUserId') === userId
@@ -85,7 +86,11 @@ export async function readPersonalOpening(bookId: string, userId: string) {
   if (!snapshot || !isPersonal(snapshot.details) || snapshot.details.id !== bookId
     || snapshot.details.revisionId !== manifest.revisionId || !Array.isArray(snapshot.fonts)
     || !Array.isArray(snapshot.replacements) || (snapshot.details.effectiveHidden && !withReveal('/').includes('showHidden=1'))) return null
-  if (snapshot.progress !== null && (typeof snapshot.progress?.updatedAt !== 'number' || typeof snapshot.progress.cfi !== 'string')) return null
+  if (snapshot.progress !== null) {
+    const progress = snapshot.progress
+    const fallbackMatches = progress?.locationAvailable === false && progress.positionFallback?.revisionId === manifest.revisionId
+    if (typeof progress?.updatedAt !== 'number' || (typeof progress.cfi !== 'string' && !fallbackMatches)) return null
+  }
   const projected = pending?.body.expectedUpdatedAt === (snapshot.progress?.updatedAt ?? null)
     && pending.revisionId === manifest.revisionId ? mergePendingProgress(snapshot.progress, pending) : snapshot.progress
   for (const progress of new Set([projected, snapshot.progress])) {
@@ -125,7 +130,8 @@ export async function savePersonalOpeningProgress(userId: string, bookId: string
   if (!record || epoch !== getSessionEpoch() || denied.get(key) === epoch) return
   try {
     const snapshot: PersonalOpening | null = JSON.parse(record.text)
-    if (snapshot && snapshot.details.revisionId === progress.progressRevisionId
+    const revisionId = progress.locationAvailable === false ? progress.positionFallback?.revisionId : progress.progressRevisionId
+    if (snapshot && snapshot.details.revisionId === revisionId
       && (snapshot.progress?.updatedAt ?? 0) <= progress.updatedAt) persistOpening(key, { ...snapshot, progress }, epoch)
   } catch {}
 }
@@ -136,6 +142,7 @@ export function fetchRemoteReaderOpening(
   userId: string,
   consumerSignal?: AbortSignal,
   priority: RequestPriority = 'foreground',
+  fresh = false,
 ): Promise<ReaderOpenRes | null> {
   if (consumerSignal?.aborted) return Promise.reject(consumerSignal.reason)
   const epoch = getSessionEpoch()
@@ -152,7 +159,7 @@ export function fetchRemoteReaderOpening(
   const queryKey = ['reader-opening', epoch, path]
   const request = client.fetchQuery({
     queryKey,
-    staleTime: 10_000,
+    staleTime: fresh ? 0 : 10_000,
     gcTime: 30_000,
     retry: false,
     queryFn: async ({ signal }) => {

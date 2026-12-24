@@ -85,6 +85,7 @@ struct ReadingScreen: View {
     let publication: ReadingPublication
     let server: BookDockServer?
     let remoteStore: RemoteReadingStore?
+    var readingConnectionGeneration = 0
     var shareAuthor: ShareAuthorIdentity = .fallback
     var systemColorScheme: ColorScheme? = nil
     var automaticTimingEnabled = true
@@ -109,6 +110,9 @@ struct ReadingScreen: View {
     @State var progress: ReaderProgress?
     @State var pendingPosition: String?
     @State var lastRecordedAnchor: ReaderAnchor?
+    @State var displayedProgressVersion: Int?
+    @State var attemptedProgressVersion: Int?
+    @State var syncedPositionTask: Task<Void, Never>?
     @State var appearance = ReaderAppearance()
     @State var showHeaderFooter = ReaderPreferencesStore.loadShowHeaderFooter()
     @State var theme: ReaderTheme?
@@ -851,6 +855,8 @@ struct ReadingScreen: View {
             }
         }
         .onDisappear {
+            syncedPositionTask?.cancel()
+            if let server, isRemote { remoteStore?.scheduleProgressFlush(using: server, immediately: true) }
             readerVisible = false
             ReaderAI.shared.setLocalBookToolExecutor(for: publication.content, nil)
             controls.speech.stop()
@@ -885,6 +891,12 @@ struct ReadingScreen: View {
             if let error, panel != .autoReading { showToast(error, style: .warning) }
         }
         .onReceive(controls.readingActivity) { anchor, activity in
+            checkpointPosition(anchor, activity: activity)
+            if activity == .sync {
+                manualStartAnchor = nil
+                observeAutomatic(anchor, activity: .passive)
+                return
+            }
             if automaticTimingEnabled && scenePhase == .active && panel != nil && activity == .jump {
                 pendingReadingJump = anchor
             }
@@ -903,6 +915,7 @@ struct ReadingScreen: View {
         readerActivityLifecycle
         .onChange(of: controls.ready) { _, ready in
             guard ready else { return }
+            reconcileRemotePosition()
             controls.command("setPrefetchActive", scenePhase == .active)
             controls.command("setWordsPerMinute", readingWordsPerMinute)
             controls.applyAppearance(appearance, theme: theme)
@@ -920,17 +933,8 @@ struct ReadingScreen: View {
         .onChange(of: readingWordsPerMinute) { _, value in
             controls.command("setWordsPerMinute", value)
         }
-        .onChange(of: controls.position) { _, value in
-            guard let value, value.fraction != nil else { return }
-            defer { lastRecordedAnchor = value }
-            guard let previous = lastRecordedAnchor, previous.cfi != value.cfi, controls.ready else { return }
-            do {
-                if isRemote {
-                    try remoteStore?.enqueue(.progress(value, expectedUpdatedAt: nil), for: publication.content)
-                } else {
-                    records = try deviceRecords.apply(.position(value.fraction))
-                }
-            } catch { readerLog.debug("Position checkpoint skipped: \(error.localizedDescription, privacy: .public)") }
+        .onChange(of: controls.navigationActive) { _, active in
+            if !active { reconcileRemotePosition() }
         }
         .onReceive(remoteStore?.$changeCount.dropFirst().eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { _ in
             if initialized && isRemote { try? loadRemoteSnapshot() }
@@ -1027,18 +1031,28 @@ struct ReadingScreen: View {
             guard scenePhase == .active else { return }
             appearance.systemDark = (newScheme ?? colorScheme) == .dark
         }
+    }
+
+    var readerForegroundLifecycle: some View {
+        readerLifecycle
         .onChange(of: scenePhase) { _, phase in
             controls.command("setPrefetchActive", phase == .active)
             if phase == .active {
                 appearance.systemDark = effectiveSystemDark
             }
             if phase != .active { pendingReadingJump = nil }
+            if phase == .background, let server, isRemote {
+                remoteStore?.scheduleProgressFlush(using: server, immediately: true)
+            }
             if phase != .active, timerStart != nil { stopTimer() }
+        }
+        .task(id: initialized && scenePhase == .active ? readingConnectionGeneration : nil) {
+            if initialized && scenePhase == .active { await refreshRemotePosition() }
         }
     }
 
     var readerPrimarySheets: some View {
-        readerLifecycle
+        readerForegroundLifecycle
         .fullScreenCover(item: $mediaPlayback) { playback in
             ReaderVideoPlayer(player: playback.player)
         }

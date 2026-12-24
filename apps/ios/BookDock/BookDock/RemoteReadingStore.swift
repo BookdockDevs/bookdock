@@ -139,6 +139,8 @@ final class RemoteReadingStore: ObservableObject {
     var onUserNotesRejected: ((Int) -> Void)?
     var onCatalogProgressChanged: ((String, CatalogProgress?) -> Void)?
     private var flushing = false
+    private var progressFlush: Task<Void, Never>?
+    private var ownProgressVersions: [String: Int] = [:]
     private var active = true
     private var writeVersion: UInt64 = 0
     private var dirtyBookIDs: Set<String>?
@@ -163,7 +165,30 @@ final class RemoteReadingStore: ObservableObject {
             .appendingPathComponent(cacheScope, isDirectory: true)
     }
 
-    func stop() { active = false }
+    func stop() {
+        active = false
+        progressFlush?.cancel()
+    }
+
+    func scheduleProgressFlush(using server: BookDockServer, immediately: Bool = false) {
+        progressFlush?.cancel()
+        progressFlush = Task { [weak self] in
+            if !immediately { try? await Task.sleep(for: .milliseconds(700)) }
+            guard !Task.isCancelled, let self else { return }
+            self.progressFlush = nil
+            try? await self.flush(using: server)
+        }
+    }
+
+    func isOwnProgress(_ progress: ReaderProgress, for content: ReadingContent) throws -> Bool {
+        let bookID = try bookID(for: content)
+        if let version = progress.updatedAt, ownProgressVersions[bookID] == version { return true }
+        return try state(bookID).operations.contains { operation in
+            guard operation.revision == content.revisionID, operation.submitted, operation.rejection == nil,
+                  case let .progress(anchor, _) = operation.change else { return false }
+            return anchor.cfi == progress.cfi
+        }
+    }
 
     func catalogState() throws -> (downloads: [ServerBook], progress: [String: CatalogProgress]) {
         let books = try states()
@@ -322,8 +347,6 @@ final class RemoteReadingStore: ObservableObject {
            download.book.revisionId == book.revisionId,
            local.observedRevision == nil || local.observedRevision == download.book.revisionId,
            var publication = downloadedPublication(download, offline: false) {
-            publication.refreshOpeningProgress = true
-            publication.revalidateOpeningAccess = true
             publication.replacements = ReadingRules.cachedReplacements(for: publication.content, server: server)
             return publication
         }
@@ -334,8 +357,8 @@ final class RemoteReadingStore: ObservableObject {
            let content = try? server.readingContent(for: saved, accountID: account.id),
            let manifest = server.cachedPublicationManifest(cached.manifest, content: content) {
             return ReadingPublication(title: saved.title, author: saved.displayAuthor, content: content, readStatus: saved.readStatus, format: saved.format,
-                coverKey: saved.coverKey, manifest: manifest, cacheGeneration: generation, refreshOpeningProgress: true,
-                revalidateOpeningAccess: true, replacements: ReadingRules.cachedReplacements(for: content, server: server),
+                coverKey: saved.coverKey, manifest: manifest, cacheGeneration: generation,
+                replacements: ReadingRules.cachedReplacements(for: content, server: server),
                 ideaLibraryID: saved.ideaLibraryID ?? book.ideaLibraryID, ideaListingID: saved.ideaListingID ?? book.ideaListingID)
         }
         do {
@@ -355,14 +378,13 @@ final class RemoteReadingStore: ObservableObject {
             }
             if let download, download.book.revisionId == detail.revisionId,
                var publication = downloadedPublication(download, offline: false) {
-                publication.refreshOpeningProgress = opening == nil
                 publication.replacements = ReadingRules.cachedReplacements(for: content, server: server)
                 return publication
             }
             if download == nil, cached?.revision == content.revisionID, let cached,
                let manifest = server.cachedPublicationManifest(cached.manifest, content: content) {
                 return ReadingPublication(title: detail.title, author: detail.displayAuthor, content: content, readStatus: detail.readStatus, format: detail.format,
-                    coverKey: detail.coverKey, manifest: manifest, cacheGeneration: generation, refreshOpeningProgress: opening == nil,
+                    coverKey: detail.coverKey, manifest: manifest, cacheGeneration: generation,
                     replacements: ReadingRules.cachedReplacements(for: content, server: server),
                     ideaLibraryID: detail.ideaLibraryID ?? book.ideaLibraryID, ideaListingID: detail.ideaListingID ?? book.ideaListingID)
             }
@@ -445,35 +467,29 @@ final class RemoteReadingStore: ObservableObject {
         try require(server)
         let bookID = try bookID(for: publication.content)
         var status = publication.readStatus ?? .reading
-        if publication.revalidateOpeningAccess {
-            do {
-                let previousVersion = try state(bookID).snapshot?.progress?.updatedAt
-                let opening = try await server.readerOpening(bookID, metadataOnly: true)
-                let latest: ServerBook
-                if let opening { latest = opening.book }
-                else { latest = try await server.detail(for: bookID) }
-                try require(server)
-                guard latest.revisionId == publication.content.revisionID else {
-                    var local = try state(bookID)
-                    local.observedRevision = latest.revisionId
-                    try save(local)
-                    throw PublicationError.revision
-                }
-                status = latest.readStatus ?? status
-                if let opening {
-                    try recordOpeningProgress(opening.progress, content: publication.content, status: status, previousVersion: previousVersion)
-                    return
-                }
-            } catch let error as ServerError where [401, 403, 404].contains(error.httpStatus ?? 0) {
-                server.clearSharedOpeningGrant(bookID: bookID)
-                try? await removeDownload(bookID)
-                server.discardPublicationEntries()
-                throw error
-            }
-        }
         do {
-            try await refreshProgress(publication.content, from: server, status: status)
+            let previousVersion = try state(bookID).snapshot?.progress?.updatedAt
+            let opening = try await server.readerOpening(bookID, metadataOnly: true)
+            let latest: ServerBook
+            if let opening { latest = opening.book }
+            else { latest = try await server.detail(for: bookID) }
+            try require(server)
+            try Task.checkCancellation()
+            guard latest.revisionId == publication.content.revisionID else {
+                var local = try state(bookID)
+                local.observedRevision = latest.revisionId
+                try save(local)
+                throw PublicationError.revision
+            }
+            status = latest.readStatus ?? status
+            let progress: ReaderProgress?
+            if let opening { progress = opening.progress }
+            else { progress = try await server.readingProgress(publication.content) }
+            try require(server)
+            try Task.checkCancellation()
+            try recordOpeningProgress(progress, content: publication.content, status: status, previousVersion: previousVersion)
         } catch let error as ServerError where [401, 403, 404].contains(error.httpStatus ?? 0) {
+            server.clearSharedOpeningGrant(bookID: bookID)
             try? await removeDownload(bookID)
             server.discardPublicationEntries()
             throw error
@@ -528,11 +544,11 @@ final class RemoteReadingStore: ObservableObject {
     func snapshot(_ content: ReadingContent) throws -> (Snapshot, ReaderAnchor?) {
         let book = try state(bookID(for: content))
         var base = book.snapshot ?? Snapshot(progress: nil, records: ReaderDeviceRecords())
-        if let revision = base.progress?.progressRevisionId, revision != content.revisionID { base.progress = nil }
         var pending: ReaderAnchor?
         for op in book.operations where op.revision == content.revisionID && op.rejection == nil {
             switch op.change {
-            case let .progress(anchor, _): pending = anchor
+            case let .progress(anchor, version):
+                if version == base.progress?.updatedAt { pending = anchor }
             case let .create(mark): base.records.putMark(mark)
             case .edit(var mark):
                 mark.images = op.imageSelection ?? base.records.marks.first(where: { $0.id == mark.id })?.images
@@ -569,20 +585,18 @@ final class RemoteReadingStore: ObservableObject {
 
     func enqueue(_ change: Change, for content: ReadingContent) throws {
         var book = try state(bookID(for: content))
-        if case let .progress(anchor, _) = change {
+        if case let .progress(anchor, base) = change {
             let recordedAt = Int(Date().timeIntervalSince1970 * 1_000)
             book.lastReadAt = recordedAt
             if let index = book.operations.lastIndex(where: {
-                guard case .progress = $0.change else { return false }
-                return $0.revision == content.revisionID && !$0.submitted && $0.rejection == nil
+                guard case let .progress(_, version) = $0.change else { return false }
+                return version == base && $0.revision == content.revisionID && !$0.submitted && $0.rejection == nil
             }) {
-                guard case let .progress(_, base) = book.operations[index].change else { return }
                 book.operations[index].change = .progress(anchor, expectedUpdatedAt: base)
                 book.operations[index].recordedAt = recordedAt
                 try save(book)
                 return
             }
-            let base = book.snapshot?.progress?.updatedAt
             book.operations.append(Operation(revision: content.revisionID,
                 change: .progress(anchor, expectedUpdatedAt: base), recordedAt: recordedAt))
         } else {
@@ -823,7 +837,9 @@ final class RemoteReadingStore: ObservableObject {
                         if reason == .revisionChanged {
                             if rejected.operations[other].change.isUserAuthoredNote { newlyRejectedUserNotes += 1 }
                             rejected.operations[other].rejection = reason
-                        } else if reason == .progressConflict, case .progress = rejected.operations[other].change {
+                        } else if reason == .progressConflict,
+                                  case let .progress(_, rejectedBase) = operation.change,
+                                  case let .progress(_, pendingBase) = rejected.operations[other].change, pendingBase == rejectedBase {
                             rejected.operations[other].rejection = reason
                         } else if case let .create(mark) = operation.change {
                             switch rejected.operations[other].change {
@@ -841,7 +857,9 @@ final class RemoteReadingStore: ObservableObject {
                         try require(server)
                         var current = try state(bookID)
                         var snapshot = current.snapshot ?? Snapshot(progress: nil, records: ReaderDeviceRecords())
-                        snapshot.progress = latest
+                        if let latest, (latest.updatedAt ?? 0) >= (snapshot.progress?.updatedAt ?? 0) {
+                            snapshot.progress = latest
+                        }
                         current.snapshot = snapshot
                         try save(current)
                     }
@@ -903,6 +921,7 @@ final class RemoteReadingStore: ObservableObject {
             if (progress.updatedAt ?? 0) >= (confirmed.progress?.updatedAt ?? 0) {
                 confirmed.progress = progress
             }
+            ownProgressVersions[id] = progress.updatedAt
             if case let .progress(_, base) = op.change {
                 for i in book.operations.indices where book.operations[i].id != op.id && book.operations[i].revision == op.revision &&
                     !book.operations[i].submitted && book.operations[i].rejection == nil {

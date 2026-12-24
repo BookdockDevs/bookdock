@@ -233,7 +233,7 @@ export class RemoteBookCacheRepository {
       const current = await request<ProgressOutboxEntry | undefined>(outbox.get(key))
       const latest = current && 'submitted' in current ? current.next ?? current.submitted : current
       if (mode === 'afterPending' && !latest) return null
-      const pending = mode === 'afterPending'
+      const pending = mode === 'afterPending' && entry.body.expectedUpdatedAt === undefined
         ? { ...entry, body: { ...entry.body, expectedUpdatedAt: latest?.body.expectedUpdatedAt } }
         : entry
       if (current && 'submitted' in current) {

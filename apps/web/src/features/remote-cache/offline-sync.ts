@@ -136,6 +136,7 @@ export function flushRemotePendingProgress(
           const latest = await readProgress().catch(() => null)
           if (latest?.data) await repository.finishPendingProgress(pending, latest.data)
           if (latest) await projectProgress(latest.data)
+          void queryClient.invalidateQueries({ queryKey: ['reader-live-progress', accountId, bookId] })
         }
       }
     }
