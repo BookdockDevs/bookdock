@@ -4,7 +4,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { useDeleteAvatar, useUpdateUsername } from '@/features/auth/hooks'
 import ProfileSettingsDialog from '@/features/profile/components/ProfileSettingsDialog'
 import i18n from '../i18n/i18n'
-import AccountSection from '../features/settings/components/AccountSection'
+import ProfileAccountSection from '../features/profile/components/ProfileAccountSection'
 import { useAuthStore } from '../stores/auth.store'
 
 vi.mock('@/features/auth/hooks', () => ({
@@ -21,14 +21,14 @@ vi.mock('@/features/library/hooks', () => ({
   useUpdateProfileSettings: () => ({ mutate: vi.fn() }),
 }))
 
-describe('AccountSection', () => {
+describe('ProfileAccountSection', () => {
   beforeEach(async () => {
     await i18n.changeLanguage('zh-CN')
     useAuthStore.setState({ user: { id: 'u1', username: 'tester', role: 'owner', avatarKey: null } })
   })
 
   it('renders the username with a first-char placeholder when no avatar is set', () => {
-    render(<AccountSection />)
+    render(<ProfileAccountSection />)
 
     expect(screen.getByText('tester')).toBeInTheDocument()
     expect(screen.getByText('t')).toBeInTheDocument()
@@ -39,7 +39,7 @@ describe('AccountSection', () => {
     useAuthStore.setState({
       user: { id: 'u1', username: 'tester', role: 'owner', avatarKey: 'ab/abc123.png' },
     })
-    render(<AccountSection />)
+    render(<ProfileAccountSection />)
 
     const img = screen.getByRole('img')
     expect(img).toHaveAttribute('src', '/api/v1/avatars/ab/abc123.png')
@@ -47,7 +47,7 @@ describe('AccountSection', () => {
   })
 
   it('accepts only whitelisted image types in the file picker', () => {
-    render(<AccountSection />)
+    render(<ProfileAccountSection />)
 
     const input = document.querySelector('input[type="file"]') as HTMLInputElement
     expect(input).toBeTruthy()
@@ -58,7 +58,7 @@ describe('AccountSection', () => {
   })
 
   it('keeps profile settings in the page header instead of the account card', () => {
-    render(<AccountSection />)
+    render(<ProfileAccountSection />)
 
     expect(screen.queryByRole('button', { name: '个人设置' })).not.toBeInTheDocument()
   })
@@ -88,7 +88,7 @@ describe('AccountSection', () => {
     })
     const deleteAvatar = { mutate: vi.fn(), isPending: false }
     vi.mocked(useDeleteAvatar).mockReturnValue(deleteAvatar as unknown as ReturnType<typeof useDeleteAvatar>)
-    render(<AccountSection />)
+    render(<ProfileAccountSection />)
 
     fireEvent.click(screen.getByText('移除头像'))
     expect(screen.getByText('确定要移除头像吗？')).toBeInTheDocument()

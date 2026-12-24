@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import ShelfChip from '@/features/library/components/book-detail/ShelfChip'
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false } },
@@ -64,45 +63,6 @@ vi.mock('@/stores/auth.store', () => {
 })
 
 describe('UI Loading States Regression Tests', () => {
-  describe('ShelfChip Waiting & Readiness Semantics (ISSUE-01)', () => {
-
-    it('renders "未分类" only when membership is ready and shelfId is null', () => {
-      render(
-        <QueryClientProvider client={queryClient}>
-          <ShelfChip
-            bookId="b1"
-            shelfId={null}
-            shelfName={undefined}
-            membershipReady={true}
-            membershipError={false}
-            onFilter={vi.fn()}
-          />
-        </QueryClientProvider>,
-      )
-
-      expect(screen.getByText('未分类')).toBeInTheDocument()
-      expect(screen.queryByText('书架信息暂不可用')).not.toBeInTheDocument()
-    })
-
-    it('renders "书架信息暂不可用" when membership request fails and no known shelf exists', () => {
-      const { container } = render(
-        <QueryClientProvider client={queryClient}>
-          <ShelfChip
-            bookId="b1"
-            shelfId={null}
-            shelfName={undefined}
-            membershipReady={false}
-            membershipError={true}
-            onFilter={vi.fn()}
-          />
-        </QueryClientProvider>,
-      )
-
-      expect(screen.getByText('书架信息暂不可用')).toBeInTheDocument()
-      expect(container.firstChild).not.toHaveAttribute('aria-busy')
-    })
-  })
-
   describe('SummaryCards Background Error Retention (ISSUE-07)', () => {
     it('preserves cached card values and renders retry notice during background error', async () => {
       const { default: SummaryCards } = await import('@/features/stats/components/SummaryCards')

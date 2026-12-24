@@ -24,7 +24,6 @@ import { invalidateDeviceMembershipQueries, useCatalogBookDetail, useBook, useBo
 import { useVaultCapable } from '@/features/reading-data/vault-availability'
 import { warmEditorEntry } from '@/features/content-editor/lib/editor-entry-prefetch'
 
-import AppendContentModal from './AppendContentModal'
 import BookClassificationEditor from './book-detail/BookClassificationEditor'
 import BookCoverEditor from './book-detail/BookCoverEditor'
 import BookDetailView from './book-detail/BookDetailView'
@@ -122,14 +121,12 @@ export default function BookDetailDialog({ book, work: workContext = null, readO
   const [tagSel, setTagSel] = useState<Set<string>>(new Set())
 
   const [tocRuleOpen, setTocRuleOpen] = useState(false)
-  const [appendContentOpen, setAppendContentOpen] = useState(false)
 
   // A work's visible version is owned here, not inside its body, because the
   // header overflow menu offers the content-maintenance actions for whichever
   // version is on screen - the same two the private book offers for itself.
   const [workVersionId, setWorkVersionId] = useState<string | null>(null)
   const [workTocOpen, setWorkTocOpen] = useState(false)
-  const [workAppendOpen, setWorkAppendOpen] = useState(false)
   const pendingWorkVersionRef = useRef<string[]>([])
   const workVersion =
     work?.work.versions.find((v) => v.id === workVersionId) ?? work?.work.versions[0]
@@ -264,7 +261,6 @@ export default function BookDetailDialog({ book, work: workContext = null, readO
 
   const closeDialog = useCallback(() => {
     discardEdit()
-    setAppendContentOpen(false)
     setReviewSubView('detail')
     setActiveReviewId(null)
     setDialogReviewEditorOpen(false)
@@ -290,7 +286,6 @@ export default function BookDetailDialog({ book, work: workContext = null, readO
     setPendingCoverFile(null)
     setCoverRemovalPending(false)
     setTocRuleOpen(false)
-    setAppendContentOpen(false)
     setReviewSubView('detail')
     setActiveReviewId(null)
     setDialogReviewEditorOpen(false)
@@ -516,12 +511,6 @@ export default function BookDetailDialog({ book, work: workContext = null, readO
             </>
           )}
 
-          {workAppendOpen && workVersion && workCanEditContent && (
-            <AppendContentModal
-              target={{ libraryId: work.library.id, libraryBookId: work.work.id, versionLinkId: workVersion.id }}
-              onClose={() => setWorkAppendOpen(false)}
-            />
-          )}
           {workTocOpen && workVersion && workCanEditContent && (
             workTocState.isError
               ? <QueryErrorState isRetrying={workTocState.isFetching} onRetry={() => void workTocState.refetch()} />
@@ -812,8 +801,6 @@ export default function BookDetailDialog({ book, work: workContext = null, readO
           }}
         />
       )}
-
-      {!readOnly && !isLibraryOwned && displayBook.format === 'txt' && appendContentOpen && <AppendContentModal target={{ bookId: book.id }} onClose={() => setAppendContentOpen(false)} />}
     </>
   )
 }

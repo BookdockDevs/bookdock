@@ -187,6 +187,9 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
                 ? 'flex aspect-[3/4] w-full select-none flex-col'
                 : 'flex aspect-[2/3] w-full select-none flex-col',
         !isFramelessArtwork && palette.className,
+        // Keep the palette fill out from under the translucent border; otherwise
+        // real artwork leaves a tinted 1px frame around its edges.
+        !isFramelessArtwork && 'bg-clip-padding',
         artworkClassName,
         className,
       )}

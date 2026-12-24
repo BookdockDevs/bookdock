@@ -350,7 +350,6 @@ export default function ContentAppendModal({
     if (fileInputRef.current) fileInputRef.current.value = ''
   }
 
-  // Calculate stats matching AppendContentModal.tsx
   const appendStats = useMemo(() => {
     if (candidateUnits.length === 0) return null
     const originalChapterCount = existingUnits.length
@@ -483,11 +482,23 @@ export default function ContentAppendModal({
         <div className={source === 'file' ? 'flex flex-col' : 'hidden'}>
           <div
             className={cn(
-              'flex flex-col items-center justify-center rounded-2xl text-center transition-colors',
+              'group flex flex-col items-center justify-center rounded-2xl text-center transition-colors',
               file
                 ? 'border border-stone-200 bg-stone-50 p-2.5 hover:border-stone-300 dark:border-stone-700 dark:bg-stone-800/50 dark:hover:border-stone-600'
-                : 'h-[15rem] border border-dashed border-stone-300 bg-stone-50 p-4 hover:border-stone-500 dark:border-stone-700 dark:bg-stone-800/50 dark:hover:border-stone-500',
+                : 'h-[15rem] cursor-pointer border border-dashed border-stone-300 bg-stone-50 p-4 hover:border-stone-500 dark:border-stone-700 dark:bg-stone-800/50 dark:hover:border-stone-500',
             )}
+            role={file ? undefined : 'button'}
+            tabIndex={file ? undefined : 0}
+            onClick={() => {
+              if (!file) fileInputRef.current?.click()
+            }}
+            onKeyDown={(event) => {
+              if (file) return
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                fileInputRef.current?.click()
+              }
+            }}
             onDragOver={(event) => event.preventDefault()}
             onDrop={(event) => {
               event.preventDefault()
@@ -516,11 +527,7 @@ export default function ContentAppendModal({
                 </button>
               </div>
             ) : (
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="flex flex-col items-center justify-center gap-2 text-sm text-stone-500 transition-colors hover:text-stone-700 dark:text-stone-400 dark:hover:text-stone-200"
-              >
+              <div className="pointer-events-none flex flex-col items-center justify-center gap-2 text-sm text-stone-500 transition-colors group-hover:text-stone-700 dark:text-stone-400 dark:group-hover:text-stone-200">
                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-stone-200/70 text-stone-500 dark:bg-stone-700 dark:text-stone-300">
                   <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -536,7 +543,7 @@ export default function ContentAppendModal({
                     {_('library.appendDropHint') || '支持 UTF-8 及 GB18030 编码文本，或将文件拖曳至此处'}
                   </span>
                 </div>
-              </button>
+              </div>
             )}
             <input
               ref={fileInputRef}
@@ -552,7 +559,7 @@ export default function ContentAppendModal({
           </div>
         </div>
 
-        {/* Text Paste Tab - 100% matching AppendContentModal */}
+        {/* Text Paste Tab */}
         <div className={source === 'text' ? 'flex flex-col gap-1.5' : 'hidden'}>
           <textarea
             value={text}

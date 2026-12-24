@@ -54,7 +54,6 @@ vi.mock('@/features/stats/components/StatsSettingsButton', () => ({ default: () 
 
 // The overview embeds the full stats suite; its data components are out of
 // scope for the exit flow (the type cards above them stay real).
-vi.mock('@/features/stats/components/BookTimeList', () => ({ default: () => null }))
 vi.mock('@/features/stats/components/HourDistribution', () => ({ default: () => null }))
 vi.mock('@/features/stats/components/PeriodBarChart', () => ({ default: () => null }))
 vi.mock('@/features/stats/components/SummaryCards', () => ({ default: () => null, DeltaDisplay: () => null }))
