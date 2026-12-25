@@ -1,0 +1,49 @@
+name: iOS Release Archive
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/ios-archive.yml
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.23.4
+          cache: pnpm
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Archive BookDock without signing
+        run: |
+          xcodebuild \
+            -project apps/ios/BookDock/BookDock.xcodeproj \
+            -scheme BookDock \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/BookDock.xcarchive" \
+            -resultBundlePath "$RUNNER_TEMP/BookDock.xcresult" \
+            CODE_SIGNING_ALLOWED=NO archive
+          test -x "$RUNNER_TEMP/BookDock.xcarchive/Products/Applications/BookDock.app/BookDock"
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: BookDock-archive-result
+          path: ${{ runner.temp }}/BookDock.xcresult
+          retention-days: 7
