@@ -4,7 +4,7 @@ import { bookShareRequestSchema } from './book-shares'
 import type { BookFormat, CoverPaletteId, ReadStatus } from './constants'
 import type { BookMetadata, ReadingRecordCategoryItem, ReadingRecordDailyItem, ReadingRecordHourlyItem, ReadingRecordSummaryRes, ReadingRecordTagItem } from './contract'
 import { categoryPathSchema } from './classification'
-import { catalogBookUpdateSchema, type LibraryVersionKind } from './library'
+import { catalogBookUpdateSchema, searchScopeSchema, type LibraryVersionKind } from './library'
 import { archiveBooksQuerySchema, type ArchiveBookDetail, type ArchiveBookItem, type ArchiveOverview } from './reader-profile'
 import { isOrderedReadingRange, readingRangeShape } from './reading-range'
 import type { ReadingBookOverviewRes } from './reading-ledger'
@@ -13,6 +13,7 @@ export const externalLibraryIdSchema = z.string().min(1).max(128)
 export const externalBookListQuerySchema = z.object({
   libraryId: externalLibraryIdSchema.optional(),
   q: z.string().trim().min(1).max(200).optional(),
+  searchScope: searchScopeSchema.optional(),
   format: z.enum(['epub', 'txt']).optional(),
   author: z.string().trim().min(1).max(500).optional(),
   categoryPath: z.string().max(4096).transform((raw, ctx): unknown => {

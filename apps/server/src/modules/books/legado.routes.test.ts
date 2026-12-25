@@ -567,7 +567,8 @@ describe('Legado book-source adapter', () => {
     expect(listLibraryVersionEntries).toHaveBeenCalledWith('user-1', 'lib-private', expect.objectContaining({
       page: 1,
       search: 'Book One',
-    }))
+      searchScope: 'full',
+    }), { includeBadgeFields: true })
     await expect(response.json()).resolves.toEqual({
       data: {
         items: [{

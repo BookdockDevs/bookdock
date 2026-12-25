@@ -172,6 +172,7 @@ export function toExternalBook(entry: LibraryVersionEntry, libraryId: string, li
 function queryFor(params: ExternalListParams): Partial<LibraryListQuery> {
   return {
     search: params.q,
+    searchScope: params.searchScope,
     format: params.format,
     author: params.author,
     category: params.categoryPath,

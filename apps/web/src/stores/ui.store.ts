@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { FontPreferences, HighlightRuleDef, InstanceThemeLibraryRes, TtsEngine, SelectionToolbarActionKey } from '@bookdock/shared'
+import type { FontPreferences, HighlightRuleDef, InstanceThemeLibraryRes, SearchScope, TtsEngine, SelectionToolbarActionKey } from '@bookdock/shared'
 import { DEFAULT_SELECTION_TOOLBAR_ORDER, SELECTION_TOOLBAR_ACTION_KEYS } from '@bookdock/shared'
 import type { AutoReadingMode, FontFamily, ReadingMode, IdeaDisplayMode, ChineseConversion, ContinuousScroll, ClickAreaMode, MarginalField, NavTab, ParagraphStyle } from '../features/reader/types'
 import {
@@ -283,6 +283,8 @@ interface UiState {
   sortBy: string
   sortOrder: 'asc' | 'desc'
   view: 'grid' | 'list'
+  librarySearchScope: SearchScope
+  setLibrarySearchScope: (v: SearchScope) => void
   libraryPageSize: number
   setLibraryPageSize: (v: number) => void
   setCoverDisplayMode: (mode: CoverDisplayMode) => void
@@ -785,6 +787,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   sortBy: getInitial<string>('bd-sort-by', 'createdAt'),
   sortOrder: getInitial<string>('bd-sort-order', 'desc') === 'asc' ? ('asc' as const) : ('desc' as const),
   view: getInitial<string>('bd-library-view', 'grid') === 'list' ? ('list' as const) : ('grid' as const),
+  librarySearchScope: getInitial<string>('bd-library-search-scope', 'basic') === 'full' ? ('full' as const) : ('basic' as const),
   toolbarLocked: getInitialBoolean('bd-reader-toolbar-locked', true),
   pinnedSidebarWidth: getInitialNumber('bd-sidebar-width-pinned', getInitialNumber('bd-sidebar-width', 260, 200, 640), 200, 640),
   floatingSidebarWidth: getInitialNumber('bd-sidebar-width-floating', getInitialNumber('bd-sidebar-width', 240, 200, 640), 200, 640),
@@ -829,6 +832,10 @@ export const useUiStore = create<UiState>((set, get) => ({
   setView: (view) => {
     setStorage('bd-library-view', view)
     set({ view })
+  },
+  setLibrarySearchScope: (librarySearchScope) => {
+    setStorage('bd-library-search-scope', librarySearchScope)
+    set({ librarySearchScope })
   },
   setToolbarLocked: (toolbarLocked) => {
     setStorage('bd-reader-toolbar-locked', String(toolbarLocked))

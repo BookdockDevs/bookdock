@@ -1948,6 +1948,7 @@
 "按完读记录统计，重读或移除书籍不影响计数。" = "Counted from completion records. Rereading or removing books does not affect the count.";
 "%@目标，已完成 %@，目标 %@，%@" = "%@ goal: %@ of %@, %@";
 "搜索书名、作者或系列" = "Search title, author, or series";
+"搜索全部书籍信息" = "Search all book info";
 "书名与作者" = "Title & Author";
 "全部信息" = "All Info";
 "未找到该书籍。" = "Book not found.";

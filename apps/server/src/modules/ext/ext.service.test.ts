@@ -567,6 +567,9 @@ describe('external API projection', () => {
     })
     await expect(listExternalBooks(ownerId, {
       libraryId: privateLibraryId, q: 'Written through API', page: 1, pageSize: 10,
+    })).resolves.toMatchObject({ total: 0 })
+    await expect(listExternalBooks(ownerId, {
+      libraryId: privateLibraryId, q: 'Written through API', searchScope: 'full', page: 1, pageSize: 10,
     })).resolves.toMatchObject({ total: 1 })
     await expect(getExternalBook(ownerId, versionId, sharedLibraryId)).resolves.toMatchObject({ description: 'Shared summary' })
 

@@ -94,13 +94,13 @@ describe('external API routes', () => {
 
   it('defaults the list to the first page and passes the filters through', async () => {
     const res = await createApp().request(
-      '/api/v1/ext/books?q=three&libraryId=lib1&format=epub&sortBy=title&sortOrder=asc&updatedSince=1700&page=2&pageSize=10'
+      '/api/v1/ext/books?q=three&searchScope=full&libraryId=lib1&format=epub&sortBy=title&sortOrder=asc&updatedSince=1700&page=2&pageSize=10'
       + '&author=Lin&categoryPath=%5B%22Fiction%22%5D&tag=Favorite&shelfId=s1&sortScope=global',
     )
 
     expect(res.status).toBe(200)
     expect(listExternalBooks).toHaveBeenCalledWith(USER.id, {
-      q: 'three', libraryId: 'lib1', format: 'epub', sortBy: 'title', sortOrder: 'asc', updatedSince: 1700, page: 2, pageSize: 10,
+      q: 'three', searchScope: 'full', libraryId: 'lib1', format: 'epub', sortBy: 'title', sortOrder: 'asc', updatedSince: 1700, page: 2, pageSize: 10,
       author: 'Lin', categoryPath: ['Fiction'], tag: 'Favorite', shelfId: 's1', sortScope: 'global',
     })
   })
@@ -129,6 +129,8 @@ describe('external API routes', () => {
     expect(hugePage.status).toBe(400)
     const invalidCategory = await app.request('/api/v1/ext/books?categoryPath=Fiction')
     expect(invalidCategory.status).toBe(400)
+    const invalidScope = await app.request('/api/v1/ext/books?searchScope=everything')
+    expect(invalidScope.status).toBe(400)
   })
 
   it('routes catalog sync before version detail and uses the list permission', async () => {

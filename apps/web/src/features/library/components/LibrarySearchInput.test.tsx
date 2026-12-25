@@ -11,6 +11,10 @@ vi.mock('@/hooks/useTranslation', () => ({
     'library.searchLocateError': '修改',
     'library.searchSubmit': '搜索',
     'library.searchClear': '退出搜索',
+    'library.searchScope': '搜索范围',
+    'library.searchScopeBasic': '书名与作者',
+    'library.searchScopeFull': '全部信息',
+    'library.searchScopeFullHint': '包含简介、出版社、ISBN、分类与标签',
   } as Record<string, string>)[key] ?? key,
 }))
 
@@ -264,5 +268,54 @@ describe('library search draft interaction', () => {
     fireEvent.change(input, { target: { value: 'word' } })
     await act(() => vi.advanceTimersByTimeAsync(300))
     expect(screen.getByRole('alert').textContent).toContain('Network unavailable')
+  })
+  it('shows search scope controls only when focused, preserves focus on toggle, and dismisses on Escape', () => {
+    const onScopeChange = vi.fn()
+    render(<LibrarySearchInput query="" searchScope="basic" onSearchScopeChange={onScopeChange} placeholder="搜索" onSubmit={vi.fn()} />)
+    const input = screen.getByRole('combobox')
+    expect(screen.queryByRole('group', { name: '搜索范围' })).toBeNull()
+    fireEvent.focus(input)
+    const basicButton = screen.getByRole('button', { name: '书名与作者' })
+    const fullButton = screen.getByRole('button', { name: '全部信息' })
+    expect(basicButton.getAttribute('aria-pressed')).toBe('true')
+    expect(fullButton.getAttribute('aria-pressed')).toBe('false')
+    const mouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    fireEvent(fullButton, mouseDown)
+    expect(mouseDown.defaultPrevented).toBe(true)
+    fireEvent.click(fullButton)
+    expect(onScopeChange).toHaveBeenCalledWith('full')
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(screen.queryByRole('group', { name: '搜索范围' })).toBeNull()
+    fireEvent.blur(input)
+    fireEvent.focus(input)
+    expect(screen.getByRole('group', { name: '搜索范围' })).toBeTruthy()
+  })
+
+  it('keeps the scope buttons available as keyboard focus moves through the search controls', () => {
+    const onScopeChange = vi.fn()
+    render(<>
+      <LibrarySearchInput query="" searchScope="basic" onSearchScopeChange={onScopeChange} placeholder="搜索" onSubmit={vi.fn()} />
+      <button type="button">下一项</button>
+    </>)
+
+    act(() => screen.getByRole('combobox').focus())
+    act(() => screen.getByRole('button', { name: '搜索', exact: true }).focus())
+    const basicButton = screen.getByRole('button', { name: '书名与作者' })
+    const fullButton = screen.getByRole('button', { name: '全部信息' })
+    act(() => basicButton.focus())
+    act(() => fullButton.focus())
+    expect(document.activeElement).toBe(fullButton)
+    fireEvent.click(fullButton)
+    expect(onScopeChange).toHaveBeenCalledWith('full')
+
+    fireEvent.keyDown(fullButton, { key: 'Escape' })
+    expect(document.activeElement).toBe(screen.getByRole('combobox'))
+    expect(screen.queryByRole('group', { name: '搜索范围' })).toBeNull()
+
+    act(() => screen.getByRole('button', { name: '下一项' }).focus())
+    act(() => screen.getByRole('combobox').focus())
+    expect(screen.getByRole('group', { name: '搜索范围' })).toBeTruthy()
+    act(() => screen.getByRole('button', { name: '下一项' }).focus())
+    expect(screen.queryByRole('group', { name: '搜索范围' })).toBeNull()
   })
 })

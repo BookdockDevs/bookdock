@@ -694,7 +694,7 @@ export async function listLibraryVersionEntries(
   actorId: string,
   libraryId: string,
   params: Partial<LibraryListQuery> = {},
-  options: { bookVersionId?: string; globalSort?: boolean; matchEdition?: boolean; snapshotLimit?: number } = {},
+  options: { bookVersionId?: string; globalSort?: boolean; matchEdition?: boolean; snapshotLimit?: number; includeBadgeFields?: boolean } = {},
 ): Promise<{ items: LibraryVersionEntry[]; total: number; page: number; pageSize: number }> {
   const db = getDb()
   await assertLibraryBrowsable(actorId, libraryId)
@@ -733,6 +733,17 @@ export async function listLibraryVersionEntries(
       )
       OR ${revMeta('$.bookmeta.series')} LIKE ${pattern} ESCAPE '!'
     )`
+    const badgeMatch = options.includeBadgeFields
+      ? sql`
+          OR ${bookVersions.format} LIKE ${pattern} ESCAPE '!'
+          OR ${libraryBookVersions.name} LIKE ${pattern} ESCAPE '!'
+          OR EXISTS (
+            SELECT 1 FROM ${shelves}
+            WHERE ${shelves.id} = ${libraryBooks.shelfId}
+              AND ${shelves.name} LIKE ${pattern} ESCAPE '!'
+          )
+        `
+      : sql``
     conditions.push(searchScope === 'full'
       ? sql`(
           ${basicMatch}
@@ -742,6 +753,7 @@ export async function listLibraryVersionEntries(
           OR ${revMeta('$.bookmeta.publisher')} LIKE ${pattern} ESCAPE '!'
           OR ${revMeta('$.bookmeta.isbn')} LIKE ${pattern} ESCAPE '!'
           OR ${taxonomyNameMatch(pattern, libraryId)}
+          ${badgeMatch}
         )`
       : basicMatch)
   }

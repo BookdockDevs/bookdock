@@ -115,6 +115,9 @@ export default function Library() {
   const queryClient = useQueryClient()
 
   const viewPref = useUiStore((s) => s.view)
+  const storedSearchScope = useUiStore((s) => s.librarySearchScope)
+  const setStoredSearchScope = useUiStore((s) => s.setLibrarySearchScope)
+  const searchScope = search.searchScope ?? storedSearchScope
   const defaultAddDestination = useUiStore((s) => s.defaultAddDestination)
   const libraryPageSize = useUiStore((s) => s.libraryPageSize)
   const pageSize = libraryPageSize || 24
@@ -258,7 +261,7 @@ export default function Library() {
         page: 1,
         pageSize,
         search: switching ? '' : query,
-        searchScope: switching ? undefined : search.searchScope,
+        searchScope: switching ? undefined : searchScope,
         sortBy: nextSortBy,
         sortOrder: nextSortOrder,
         shelfId: nextShelfId,
@@ -273,7 +276,7 @@ export default function Library() {
         showHidden: revealHidden,
       })
     },
-    [search.expression, search.searchScope, search.source, queryClient, query, trash, personalSort, catalogSort, sortBy, sortOrder, shelfId, categoryId, tagId, format, readStatus, pageSize, activeLibrary, author, series, revealHidden, categoryScope],
+    [search.expression, searchScope, search.source, queryClient, query, trash, personalSort, catalogSort, sortBy, sortOrder, shelfId, categoryId, tagId, format, readStatus, pageSize, activeLibrary, author, series, revealHidden, categoryScope],
   )
 
   const [uploadOpen, setUploadOpen] = useState(false)
@@ -617,7 +620,7 @@ export default function Library() {
     pageSize,
     expression: search.expression,
     search: query,
-    searchScope: search.searchScope,
+    searchScope,
     sortBy,
     sortOrder,
     shelfId,
@@ -654,7 +657,7 @@ export default function Library() {
     pageSize,
     expression: search.expression,
     q: query,
-    searchScope: search.searchScope,
+    searchScope,
     sortBy,
     sortOrder,
     categoryId: categoryId ?? undefined,
@@ -1000,11 +1003,11 @@ export default function Library() {
     const normalizedExpression = expression ? JSON.stringify(normalizeLibrarySearch(readLibrarySearchExpression(expression))) : undefined
     let loaded: boolean
     if (activeLibrary) {
-      const params = { page: 1, pageSize, expression, q: next.q, searchScope: next.searchScope, sortBy, sortOrder, categoryId: next.category ?? next.shelf, categoryScope, tagId: next.tag, author: next.author, series: next.series, format: next.format, trash }
+      const params = { page: 1, pageSize, expression, q: next.q, searchScope: next.searchScope ?? searchScope, sortBy, sortOrder, categoryId: next.category ?? next.shelf, categoryScope, tagId: next.tag, author: next.author, series: next.series, format: next.format, trash }
       const request = catalogQueryParts(activeLibrary.id, params)
       loaded = await loadSearchPage(queryClient, { path: request.path, queryKey: catalogQueryParts(activeLibrary.id, { ...params, expression: normalizedExpression }).queryKey }, signal)
     } else {
-      const params = { page: 1, pageSize, expression, search: next.q ?? '', searchScope: next.searchScope, sortBy, sortOrder, shelfId: next.shelf ?? null, categoryId: next.category ?? null, tagId: next.tag ?? null, author: next.author, series: next.series, format: next.format ?? null, readStatus: next.status ?? null, trash, showHidden: revealHidden }
+      const params = { page: 1, pageSize, expression, search: next.q ?? '', searchScope: next.searchScope ?? searchScope, sortBy, sortOrder, shelfId: next.shelf ?? null, categoryId: next.category ?? null, tagId: next.tag ?? null, author: next.author, series: next.series, format: next.format ?? null, readStatus: next.status ?? null, trash, showHidden: revealHidden }
       const request = booksQueryParts(params)
       loaded = unifiedShelf
         ? await loadUnifiedSearchPage(queryClient, { ...params, expression: normalizedExpression }, Boolean(user), signal)
@@ -1076,6 +1079,7 @@ export default function Library() {
       page: undefined,
       trash: undefined,
       q: undefined,
+      searchScope: undefined,
       status: undefined,
       format: undefined,
       source: undefined,
@@ -1091,6 +1095,7 @@ export default function Library() {
       shelf: undefined,
       category: undefined,
       q: undefined,
+      searchScope: undefined,
       author: undefined,
       series: undefined,
       format: undefined,
@@ -1201,7 +1206,7 @@ export default function Library() {
   useEffect(() => {
     clearSelection()
     setSelectionMode(false)
-  }, [revealHidden, activeLibrary?.id, trash, search.expression, search.q, search.searchScope, search.shelf, search.category, search.tag, search.author, search.series, search.format, search.status, categoryScope])
+  }, [revealHidden, activeLibrary?.id, trash, search.expression, search.q, searchScope, search.shelf, search.category, search.tag, search.author, search.series, search.format, search.status, categoryScope])
 
   useEffect(() => { lastSelectIndexRef.current = null }, [currentPage, sortBy, sortOrder])
 
@@ -1339,8 +1344,13 @@ export default function Library() {
           navSearch={navSearch}
           view={view}
           query={expressionDisplay(search.expression, query)}
-          searchScope={search.searchScope ?? 'basic'}
-          onSearchScopeChange={(nextScope) => navSearch({ searchScope: nextScope === 'full' ? 'full' : undefined })}
+          searchScope={searchScope}
+          onSearchScopeChange={(nextScope) => {
+            setStoredSearchScope(nextScope)
+            if (search.searchScope !== undefined || currentPage > 1) {
+              void navSearch({ searchScope: undefined, page: undefined }, { replace: true })
+            }
+          }}
           searchNames={{ shared: !!activeLibrary, tags, categories, shelves: shelvesData?.data ?? [], authors: searchAuthors.data?.data }}
           onSearchFocus={() => setAuthorSuggestionsRequested(true)}
           searchContext={JSON.stringify(search)}

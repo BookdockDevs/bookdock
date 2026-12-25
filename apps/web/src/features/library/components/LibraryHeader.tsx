@@ -108,7 +108,7 @@ export default function LibraryHeader({ navSearch, view, query, searchScope, onS
 
         {!hideBookControls && <div className="flex w-full min-w-0 flex-1 flex-wrap items-center justify-end gap-2 md:w-auto">
           {!trash && (
-            <LibrarySearchInput query={query} searchScope={searchScope} onSearchScopeChange={onSearchScopeChange} names={searchNames} context={searchContext} appliedError={searchError} onClear={onSearchClear} onFocus={onSearchFocus} placeholder={_('library.searchPlaceholder')} onSubmit={onSearchSubmit ?? (async (source) => { navSearch({ q: source || undefined }) })} />
+            <LibrarySearchInput query={query} searchScope={searchScope} onSearchScopeChange={onSearchScopeChange} names={searchNames} context={searchContext} appliedError={searchError} onClear={onSearchClear} onFocus={onSearchFocus} placeholder={searchScope === 'full' ? _('library.searchPlaceholderFull') : _('library.searchPlaceholder')} onSubmit={onSearchSubmit ?? (async (source) => { navSearch({ q: source || undefined }) })} />
           )}
 
           {onToggleSelectMode && (

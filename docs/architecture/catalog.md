@@ -237,10 +237,13 @@ libraries (including pre-debounce local filtering):
   are excluded from plain-text search in both scopes; shelves and formats are
   filtered explicitly via controls or structured expressions.
 
-Web stores non-default `searchScope=full` in the URL and exposes an explicit
-scope toggle alongside library search; native iOS uses the system search scope
-bar (`basic` / `full`) and applies the same field set to local/device filtering
-and server queries so pre-debounce and server results stay aligned.
+Both Web and native iOS persist the chosen `searchScope` locally (Web in
+browser `localStorage`, still honoring an explicit `searchScope=full` URL
+override when present; iOS in `UserDefaults`). Web exposes a scope selector
+alongside library search without pushing history entries; native iOS uses the
+system search scope bar (`basic` / `full`) and applies the same field set to
+local/device filtering and server queries so pre-debounce and server results
+stay aligned.
 
 ## Metadata presentation
 

@@ -25,6 +25,7 @@ export default function LibrarySearchInput({ query, searchScope = 'basic', onSea
   const [pending, setPending] = useState(false)
   const [focused, setFocused] = useState(false)
   const [completionDismissed, setCompletionDismissed] = useState(false)
+  const [showScope, setShowScope] = useState(false)
   const [cursor, setCursor] = useState(0)
   const [dirty, setDirty] = useState(false)
   const [composing, setComposing] = useState(false)
@@ -72,6 +73,8 @@ export default function LibrarySearchInput({ query, searchScope = 'basic', onSea
   const suggestions = choices.includes(prefix) ? [] : [...new Set(choices)].filter((value) => value.includes(prefix)).slice(0, 8)
   const suggestionKey = JSON.stringify(suggestions)
   const completionOpen = focused && !composing && !pending && !completionDismissed && suggestions.length > 0
+  const scopeOpen = Boolean(onSearchScopeChange) && showScope
+  const popoverOpen = scopeOpen || completionOpen
   useEffect(() => { setActiveSuggestion(-1) }, [suggestionKey])
   useEffect(() => {
     if (completionOpen && activeSuggestion >= 0) list.current?.children[activeSuggestion]?.scrollIntoView?.({ block: 'nearest' })
@@ -124,13 +127,15 @@ export default function LibrarySearchInput({ query, searchScope = 'basic', onSea
     timer.current = setTimeout(() => { void submit(false) }, 300)
     return () => clearTimeout(timer.current)
   }, [dirty, composing, submit, completionOpen, activeSuggestion])
-  return <div className="relative min-w-0 flex-1 sm:min-w-48 sm:max-w-72 md:max-w-80">
-    <div className="flex h-10 w-full items-center rounded-xl border border-stone-200 bg-white pr-1 focus-within:border-stone-400 dark:border-stone-800 dark:bg-stone-900">
+  return <div className="relative min-w-0 flex-1 sm:min-w-48 sm:max-w-72 md:max-w-80" onBlur={(event) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setShowScope(false)
+  }}>
+    <div className="flex h-10 w-full items-center rounded-xl border border-stone-200 bg-white pr-1 transition-colors focus-within:border-stone-400 dark:border-stone-800 dark:bg-stone-900 dark:focus-within:border-stone-600">
       <input ref={input} type="text" role="combobox" aria-autocomplete="list" aria-expanded={completionOpen} aria-controls={completionOpen ? listId : undefined} aria-activedescendant={completionOpen && activeSuggestion >= 0 ? `${listId}-${activeSuggestion}` : undefined} aria-label={placeholder} aria-invalid={!!error} aria-describedby={error ? 'library-search-error' : undefined} value={draft}
         onChange={(event) => { cancel(); setPending(false); setError(undefined); setDirty(true); setCompletionDismissed(false); setActiveSuggestion(-1); setDraft(event.target.value); setCursor(event.target.selectionStart ?? event.target.value.length) }}
         onCompositionStart={() => { cancel(); setPending(false); setComposing(true) }} onCompositionEnd={() => { setComposing(false); setDirty(true) }}
         onSelect={(event) => { const next = event.currentTarget.selectionStart ?? draft.length; if (next !== cursor) setActiveSuggestion(-1); setCursor(next) }}
-        onFocus={() => { setFocused(true); onFocus?.() }} onBlur={() => setFocused(false)}
+        onFocus={() => { setFocused(true); setShowScope(true); onFocus?.() }} onBlur={() => setFocused(false)}
         onKeyDown={(event) => {
           if (composing || event.nativeEvent.isComposing || event.keyCode === 229) return
           if (completionOpen && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
@@ -139,19 +144,59 @@ export default function LibrarySearchInput({ query, searchScope = 'basic', onSea
           } else if (completionOpen && (event.key === 'Tab' && !event.shiftKey || event.key === 'Enter' && activeSuggestion >= 0)) {
             event.preventDefault(); acceptSuggestion(suggestions[Math.max(0, activeSuggestion)])
           } else if (event.key === 'Enter') { event.preventDefault(); void submit() }
-          else if (event.key === 'Escape') { setCompletionDismissed(true); setActiveSuggestion(-1) }
+          else if (event.key === 'Escape') { setCompletionDismissed(true); setShowScope(false); setActiveSuggestion(-1) }
         }}
         placeholder={placeholder} className="h-full min-w-0 flex-1 bg-transparent pl-3 pr-1 text-sm text-stone-700 outline-none dark:text-stone-200" />
       {(draft || query) && <button type="button" aria-label={_('library.searchClear')} title={_('library.searchClear')} onClick={clear} className="flex h-8 w-7 shrink-0 items-center justify-center rounded-lg text-stone-400 hover:bg-stone-100 hover:text-stone-700 focus-visible:outline-2 focus-visible:outline-stone-400 dark:hover:bg-stone-800 dark:hover:text-stone-200"><svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>}
-      {onSearchScopeChange && <button type="button" aria-pressed={searchScope === 'full'} aria-label={_('library.searchScopeFull')} title={_('library.searchScopeFullHint')} onClick={() => onSearchScopeChange(searchScope === 'full' ? 'basic' : 'full')} className={`mr-0.5 inline-flex h-7 shrink-0 items-center rounded-lg px-2 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-stone-400 ${searchScope === 'full' ? 'bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-900' : 'text-stone-400 hover:bg-stone-100 hover:text-stone-700 dark:text-stone-500 dark:hover:bg-stone-800 dark:hover:text-stone-200'}`}>{_('library.searchScopeFullShort')}</button>}
       <button type="button" aria-label={_('library.searchSubmit')} title={_('library.searchSubmit')} disabled={pending} onClick={() => void submit()} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-stone-500 hover:bg-stone-100 hover:text-stone-700 focus-visible:outline-2 focus-visible:outline-stone-400 disabled:cursor-wait dark:text-stone-400 dark:hover:bg-stone-800 dark:hover:text-stone-200">
         {showPending ? <span className="h-4 w-4 animate-spin rounded-full border-2 border-stone-200 border-t-stone-500 motion-reduce:animate-none dark:border-stone-700 dark:border-t-stone-400" role="status" aria-label={_('library.searchValidating')} />
           : <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8" /><path d="m21 21-4.35-4.35" /></svg>}
       </button>
     </div>
     {error && <p id="library-search-error" role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">{error.message} · {_('library.searchNotApplied')}<button type="button" title={_('library.searchErrorPosition', { start: error.start + 1, end: Math.max(error.start + 1, error.end) })} onClick={() => { input.current?.focus(); input.current?.setSelectionRange(error.start, error.end) }} className="ml-2 underline">{_('library.searchLocateError')}</button></p>}
-    {completionOpen && <div ref={list} id={listId} role="listbox" className="absolute top-11 z-30 max-h-64 w-full overflow-auto rounded-xl border border-stone-200 bg-white p-1 shadow-lg dark:border-stone-700 dark:bg-stone-900" aria-label={_('library.searchCompletion')}>
-      {suggestions.map((value, index) => <button key={value} id={`${listId}-${index}`} type="button" role="option" aria-selected={activeSuggestion === index} tabIndex={-1} onMouseMove={() => setActiveSuggestion(index)} onMouseDown={(event) => event.preventDefault()} onClick={() => acceptSuggestion(value)} className={`block w-full truncate rounded-lg px-3 py-2 ${activeSuggestion === index ? 'bg-stone-100 dark:bg-stone-800' : ''} text-left text-sm text-stone-700 dark:text-stone-200`}>{value}</button>)}
+    {popoverOpen && <div className="absolute top-11 z-30 w-full rounded-xl border border-stone-200 bg-white p-1.5 shadow-lg dark:border-stone-700 dark:bg-stone-900">
+      {scopeOpen && onSearchScopeChange && (
+        <div role="group" aria-label={_('library.searchScope')} className={`flex rounded-lg bg-stone-100 p-0.5 dark:bg-stone-800 ${completionOpen ? 'mb-1.5' : ''}`}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape') return
+            input.current?.focus()
+            setCompletionDismissed(true)
+            setShowScope(false)
+            setActiveSuggestion(-1)
+          }}
+        >
+          <button
+            type="button"
+            aria-pressed={searchScope !== 'full'}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onSearchScopeChange('basic')}
+            className={`flex-1 rounded-md px-2 py-1 text-xs font-medium transition-all focus-visible:outline-2 focus-visible:outline-stone-400 ${
+              searchScope !== 'full'
+                ? 'bg-white text-stone-900 shadow-xs dark:bg-stone-700 dark:text-stone-100'
+                : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'
+            }`}
+          >
+            {_('library.searchScopeBasic')}
+          </button>
+          <button
+            type="button"
+            aria-pressed={searchScope === 'full'}
+            title={_('library.searchScopeFullHint')}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onSearchScopeChange('full')}
+            className={`flex-1 rounded-md px-2 py-1 text-xs font-medium transition-all focus-visible:outline-2 focus-visible:outline-stone-400 ${
+              searchScope === 'full'
+                ? 'bg-white text-stone-900 shadow-xs dark:bg-stone-700 dark:text-stone-100'
+                : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200'
+            }`}
+          >
+            {_('library.searchScopeFull')}
+          </button>
+        </div>
+      )}
+      {completionOpen && <div ref={list} id={listId} role="listbox" className="max-h-60 overflow-auto" aria-label={_('library.searchCompletion')}>
+        {suggestions.map((value, index) => <button key={value} id={`${listId}-${index}`} type="button" role="option" aria-selected={activeSuggestion === index} tabIndex={-1} onMouseMove={() => setActiveSuggestion(index)} onMouseDown={(event) => event.preventDefault()} onClick={() => acceptSuggestion(value)} className={`block w-full truncate rounded-lg px-3 py-2 ${activeSuggestion === index ? 'bg-stone-100 dark:bg-stone-800' : ''} text-left text-sm text-stone-700 dark:text-stone-200`}>{value}</button>)}
+      </div>}
     </div>}
   </div>
 }

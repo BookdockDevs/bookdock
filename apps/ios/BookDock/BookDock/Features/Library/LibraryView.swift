@@ -1684,7 +1684,7 @@ private struct LibrarySearchModifier<Suggestions: View>: ViewModifier {
                 .searchable(
                     text: $model.searchText,
                     placement: .navigationBarDrawer(displayMode: .automatic),
-                    prompt: bookDockText("搜索书名、作者或系列")
+                    prompt: bookDockText(model.searchScope == .full ? "搜索全部书籍信息" : "搜索书名、作者或系列")
                 )
                 .searchScopes($model.searchScope) {
                     Text(bookDockText("书名与作者")).tag(LibrarySearchScope.basic)

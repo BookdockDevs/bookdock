@@ -4,7 +4,7 @@ import { Hono } from 'hono'
 import { getCookie, setCookie } from 'hono/cookie'
 import type { Context } from 'hono'
 
-import { legadoAccessKeySchema, legadoExploreSchema, legadoSearchSchema, PAGINATION, type LegadoAccessKeyCreateRes, type LegadoAccessKeyInfo, type LegadoBookInfoRes, type LegadoBookSearchItem, type LegadoChapterContentRes, type LegadoChapterItem, type LegadoExploreConfigRes, type LegadoSearchRes, type LegadoTocRes } from '@bookdock/shared'
+import { legadoAccessKeySchema, legadoExploreSchema, legadoSearchSchema, PAGINATION, type LegadoAccessKeyCreateRes, type LegadoAccessKeyInfo, type LegadoBookInfoRes, type LegadoBookSearchItem, type LegadoChapterContentRes, type LegadoChapterItem, type LegadoExploreConfigRes, type LegadoSearchRes, type LegadoTocRes, type SearchScope } from '@bookdock/shared'
 
 import { getActiveBook, getBookCoverContent, getBookMembership } from './books.service'
 import { getOrCreateLegadoAccessKey, resolveLegadoAccessKey, rotateLegadoAccessKey } from './legado-access.service'
@@ -590,7 +590,8 @@ async function legadoSearchItems(
   c: Context,
   userId: string,
   libraryIds: string[],
-  params: { page: number; sortBy?: string; sortOrder?: string; shelfId?: string; category?: string[] | 'none'; tag?: string; search?: string },
+  params: { page: number; sortBy?: string; sortOrder?: string; shelfId?: string; category?: string[] | 'none'; tag?: string; search?: string; searchScope?: SearchScope },
+  options?: { includeBadgeFields?: boolean },
 ) {
   const items: LegadoBookSearchItem[] = []
   let page = params.page
@@ -598,7 +599,9 @@ async function legadoSearchItems(
   // Libraries are paged in turn and merged, so a joined library's books stay
   // reachable without any single library having to fill the page alone.
   for (const libraryId of libraryIds) {
-    const result = await listLibraryVersionEntries(userId, libraryId, { ...params, page })
+    const result = options
+      ? await listLibraryVersionEntries(userId, libraryId, { ...params, page }, options)
+      : await listLibraryVersionEntries(userId, libraryId, { ...params, page })
     const latest = legadoLatestChapterTitles(result.items.map((entry) => entry.bookVersionId))
     for (const entry of result.items) items.push(legadoItem(c, entry, latest.get(entry.bookVersionId) ?? null))
     total += result.total
@@ -716,7 +719,8 @@ legadoRoutes.get('/search', async (c) => {
     data: await legadoSearchItems(c, user.id, libraryIds, {
       page: parsed.data.page,
       search: parsed.data.keyword || undefined,
-    }),
+      searchScope: 'full',
+    }, { includeBadgeFields: true }),
   })
 })
 

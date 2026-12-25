@@ -1818,4 +1818,44 @@ describe('saveCatalogWork', () => {
       ],
     }, {})).rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
   })
+
+  it('matches badge fields in listLibraryVersionEntries only when full scope and includeBadgeFields are enabled', async () => {
+    const created = await uploadCatalogBook(libraryId, ownerId, txtFile('badge-book.txt', '第一章\n正文'), {
+      title: 'Badge Target',
+      categoryPath: ['科幻'],
+      tags: ['高分'],
+    })
+    await updateCatalogVersion(ownerId, libraryId, created.libraryBookId, created.versionLinkId!, { name: '精校版' })
+
+    const privateLibraryId = ensurePrivateLibrary(db, ownerId)
+    const shelfId = createId('shelf')
+    db.insert(schema.shelves).values({
+      id: shelfId, libraryId: privateLibraryId, userId: ownerId, name: '待读架', sortOrder: 0, pinned: false, hidden: false, createdAt: 1, updatedAt: 1,
+    }).run()
+    const privateBook = await uploadBook(ownerId, txtFile('private-badge.txt', '第一章\n内容'))
+    db.update(schema.libraryBooks).set({ shelfId }).where(eq(schema.libraryBooks.libraryId, privateLibraryId)).run()
+
+    // Default basic scope excludes format, versionName, category, tag, and shelf.
+    for (const term of ['txt', '精校版', '科幻', '高分']) {
+      expect((await listLibraryVersionEntries(ownerId, libraryId, { search: term })).total).toBe(0)
+    }
+    expect((await listLibraryVersionEntries(ownerId, privateLibraryId, { search: '待读架' })).total).toBe(0)
+
+    // Full scope without includeBadgeFields matches taxonomy but not format/version/shelf.
+    expect((await listLibraryVersionEntries(ownerId, libraryId, { search: '科幻', searchScope: 'full' })).total).toBe(1)
+    expect((await listLibraryVersionEntries(ownerId, libraryId, { search: '高分', searchScope: 'full' })).total).toBe(1)
+    expect((await listLibraryVersionEntries(ownerId, libraryId, { search: 'txt', searchScope: 'full' })).total).toBe(0)
+    expect((await listLibraryVersionEntries(ownerId, libraryId, { search: '精校版', searchScope: 'full' })).total).toBe(0)
+    expect((await listLibraryVersionEntries(ownerId, privateLibraryId, { search: '待读架', searchScope: 'full' })).total).toBe(0)
+
+    // Full scope with includeBadgeFields (Legado search) matches every badge value and updates total count.
+    for (const term of ['txt', '精校版', '科幻', '高分']) {
+      const result = await listLibraryVersionEntries(ownerId, libraryId, { search: term, searchScope: 'full' }, { includeBadgeFields: true })
+      expect(result.total).toBe(1)
+      expect(result.items[0]?.bookVersionId).toBe(created.bookVersionId)
+    }
+    const shelfResult = await listLibraryVersionEntries(ownerId, privateLibraryId, { search: '待读架', searchScope: 'full' }, { includeBadgeFields: true })
+    expect(shelfResult.total).toBe(1)
+    expect(shelfResult.items[0]?.bookVersionId).toBe(privateBook.book.id)
+  })
 })

@@ -466,6 +466,7 @@ final class AppModel {
     static let catalogSortOrderKey = "bookdock.library.catalogSortOrder"
     static let sourceFilterKey = "bookdock.library.sourceFilter"
     static let showsHiddenBooksKey = "bookdock.library.showsHiddenBooks"
+    static let searchScopeKey = "bookdock.library.searchScope"
     static let searchHistoryKey = "bookdock.library.searchHistory"
 
     var server: BookDockServer?
@@ -629,7 +630,9 @@ final class AppModel {
     }
 
     var searchText: String = ""
-    var searchScope: LibrarySearchScope = .basic
+    var searchScope: LibrarySearchScope {
+        didSet { UserDefaults.standard.set(searchScope.rawValue, forKey: Self.searchScopeKey) }
+    }
 
     var viewMode: LibraryViewMode {
         didSet { UserDefaults.standard.set(viewMode.rawValue, forKey: Self.viewModeKey) }
@@ -739,6 +742,7 @@ final class AppModel {
             self.catalogSortBy = .createdAt
             self.catalogSortOrder = .desc
         }
+        self.searchScope = LibrarySearchScope(rawValue: UserDefaults.standard.string(forKey: Self.searchScopeKey) ?? "") ?? .basic
         self.searchHistory = UserDefaults.standard.stringArray(forKey: Self.searchHistoryKey) ?? []
         if preloadSavedSession, let saved = savedSessionLoader() {
             self.isRestoringSession = true
