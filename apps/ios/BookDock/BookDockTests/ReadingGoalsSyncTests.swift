@@ -113,4 +113,39 @@ final class ReadingGoalsSyncTests: XCTestCase {
         XCTAssertNil(model.serverSupportsReadingGoals)
         XCTAssertEqual(model.readingGoals, updatedLocal)
     }
+
+    func testReadingGoalProgressAlignsWithDisplayedWholeMinutes() {
+        // 5m54s against a 5m target displays as 5m / 5m -> 100%, not 118%.
+        let at5m54s = ReadingGoalProgress.duration(currentSeconds: 354, targetSeconds: 300)
+        XCTAssertEqual(at5m54s.ratio, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(at5m54s.percent, 100)
+        XCTAssertTrue(at5m54s.isCompleted)
+        XCTAssertFalse(at5m54s.isOverflow)
+        XCTAssertEqual(at5m54s.remainingDisplaySeconds, 0)
+
+        // 6m00s against a 5m target displays as 6m / 5m -> 120% overflow.
+        let at6m = ReadingGoalProgress.duration(currentSeconds: 360, targetSeconds: 300)
+        XCTAssertEqual(at6m.ratio, 1.2, accuracy: 0.0001)
+        XCTAssertEqual(at6m.percent, 120)
+        XCTAssertTrue(at6m.isCompleted)
+        XCTAssertTrue(at6m.isOverflow)
+
+        // 4m59s against a 5m target -> 4m displayed, 1m remaining, 80%.
+        let at4m59s = ReadingGoalProgress.duration(currentSeconds: 299, targetSeconds: 300)
+        XCTAssertEqual(at4m59s.percent, 80)
+        XCTAssertFalse(at4m59s.isCompleted)
+        XCTAssertFalse(at4m59s.isOverflow)
+        XCTAssertEqual(at4m59s.remainingDisplaySeconds, 60)
+
+        // 299m30s against a 300m target must clamp to 99% while incomplete.
+        let nearLargeTarget = ReadingGoalProgress.duration(currentSeconds: 299 * 60 + 30, targetSeconds: 300 * 60)
+        XCTAssertEqual(nearLargeTarget.percent, 99)
+        XCTAssertFalse(nearLargeTarget.isCompleted)
+
+        // Sub-minute progress sets hasProgress without prematurely reporting percent.
+        let subMinute = ReadingGoalProgress.duration(currentSeconds: 45, targetSeconds: 300)
+        XCTAssertTrue(subMinute.hasProgress)
+        XCTAssertEqual(subMinute.percent, 0)
+        XCTAssertEqual(subMinute.remainingDisplaySeconds, 300)
+    }
 }

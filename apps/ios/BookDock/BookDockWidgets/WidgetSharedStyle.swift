@@ -133,16 +133,20 @@ struct WidgetArcGaugeShape: Shape {
 enum WidgetFormatters {
     static func durationShort(_ seconds: Int) -> String {
         let clamped = max(0, seconds)
+        guard clamped > 0 else { return String(format: widgetText("%lld分钟"), 0) }
         let totalMinutes = clamped / 60
+        if totalMinutes < 1 {
+            return widgetText("< 1分钟")
+        }
         let hours = totalMinutes / 60
         let minutes = totalMinutes % 60
-        if hours > 0 && minutes > 0 {
-            return String(format: widgetText("%lld小时%lld分"), hours, minutes)
-        } else if hours > 0 {
-            return String(format: widgetText("%lld小时"), hours)
-        } else {
-            return String(format: widgetText("%lld分钟"), totalMinutes)
+        if hours == 0 {
+            return String(format: widgetText("%lld分钟"), minutes)
         }
+        if minutes == 0 || hours >= 100 {
+            return String(format: widgetText("%lld小时"), hours)
+        }
+        return String(format: widgetText("%lld小时%lld分"), hours, minutes)
     }
 
     static func durationPair(_ seconds: Int) -> (hours: Int, minutes: Int) {
@@ -151,7 +155,11 @@ enum WidgetFormatters {
     }
 
     static func compactHero(_ seconds: Int) -> (value: String, unit: String) {
-        let totalMinutes = max(0, seconds) / 60
+        let clamped = max(0, seconds)
+        if clamped > 0 && clamped < 60 {
+            return ("<1", widgetText("分钟"))
+        }
+        let totalMinutes = clamped / 60
         if totalMinutes >= 60 {
             let hours = Double(totalMinutes) / 60.0
             let formatted = hours.truncatingRemainder(dividingBy: 1) < 0.05

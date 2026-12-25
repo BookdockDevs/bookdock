@@ -1,13 +1,14 @@
 type Translate = (key: string, options?: Record<string, string | number>) => string
 
-/** Human-readable reading duration: "Xd Yh" > "Xh Ym" > "Ym" > "Zs", localized via `_`. */
+/** Human-readable reading duration aligned across Web and iOS: "< 1m", "Xm", "Xh", or "Xh Ym". */
 export function formatDuration(seconds: number, _: Translate): string {
-  const total = Math.max(0, Math.floor(seconds))
-  const d = Math.floor(total / 86400)
-  const h = Math.floor((total % 86400) / 3600)
-  const m = Math.floor((total % 3600) / 60)
-  if (d > 0) return _('stats.durationDays', { d, h })
-  if (h > 0) return _('stats.durationHours', { h, m })
-  if (m > 0) return _('stats.durationMinutes', { m })
-  return _('stats.durationSeconds', { s: total })
+  const safe = Math.max(0, seconds)
+  if (safe === 0) return _('readingGoals.minutesOnly', { m: 0 })
+  const totalMinutes = Math.floor(safe / 60)
+  if (totalMinutes < 1) return _('readingGoals.lessThanMinute')
+  const hours = Math.floor(totalMinutes / 60)
+  const remMinutes = totalMinutes % 60
+  if (hours === 0) return _('readingGoals.minutesOnly', { m: remMinutes })
+  if (remMinutes === 0 || hours >= 100) return _('readingGoals.hoursOnly', { h: hours })
+  return _('readingGoals.hoursMinutes', { h: hours, m: remMinutes })
 }

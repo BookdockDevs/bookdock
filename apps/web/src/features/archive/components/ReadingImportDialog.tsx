@@ -22,7 +22,7 @@ import Spinner from '@/components/ui/Spinner'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getUserErrorMessage } from '@/lib/error-message'
 import { useToastStore } from '@/stores/toast.store'
-import { cn } from '@/lib/utils'
+import { cn, formatBytes } from '@/lib/utils'
 
 import { readSavedChoice, writeSavedChoice } from './archive-helpers'
 import SortMenu from './SortMenu'
@@ -80,12 +80,6 @@ const FILTERS: Array<{ value: BookFilter; labelKey: string; fallback: string }> 
   { value: 'imported', labelKey: 'readingImport.statusImported', fallback: '已导入' },
   { value: 'mounted', labelKey: 'readingImport.statusMounted', fallback: '已关联' },
 ]
-
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
 
 
 function LegadoIcon({ className = 'h-5 w-5' }: { className?: string }) {
@@ -794,7 +788,7 @@ export default function ReadingImportDialog({
                 </div>
                 <div className="min-w-0">
                   <p className="truncate text-xs font-semibold text-stone-800 dark:text-stone-200">{file.name}</p>
-                  <p className="mt-0.5 text-[11px] text-stone-400 dark:text-stone-500">{formatFileSize(file.size)}</p>
+                  <p className="mt-0.5 text-[11px] text-stone-400 dark:text-stone-500">{formatBytes(file.size)}</p>
                 </div>
               </div>
               <button

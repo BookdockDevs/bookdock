@@ -391,3 +391,71 @@ nonisolated enum BookDockDeepLink: Equatable, Sendable {
         }
     }
 }
+
+/// Shared goal progress calculation aligned with `@bookdock/shared/reading-goal-metrics`.
+/// Keeps arc ratio, completion percentage, and overflow state consistent with whole-minute display.
+nonisolated struct ReadingGoalProgress: Equatable, Sendable {
+    let ratio: Double
+    let clampedRatio: Double
+    let percent: Int
+    let hasProgress: Bool
+    let isCompleted: Bool
+    let isOverflow: Bool
+    let remainingDisplaySeconds: Int
+    let remainingCount: Int
+
+    private static func goalPercent(ratio: Double, isCompleted: Bool) -> Int {
+        let rounded = Int((ratio * 100).rounded())
+        if !isCompleted {
+            return min(99, max(0, rounded))
+        }
+        return min(999, max(100, rounded))
+    }
+
+    static func duration(currentSeconds: Int, targetSeconds: Int) -> ReadingGoalProgress {
+        let safeSeconds = max(0, currentSeconds)
+        let safeTargetSeconds = max(0, targetSeconds)
+        let targetMinutes = safeTargetSeconds / 60
+        let displayMinutes = safeSeconds / 60
+        let remainingSeconds = max(0, safeTargetSeconds - safeSeconds)
+        let remainingDisplaySeconds = remainingSeconds > 0
+            ? Int(ceil(Double(remainingSeconds) / 60.0)) * 60
+            : 0
+        let hasProgress = safeSeconds > 0
+        let isCompleted = safeTargetSeconds > 0 && safeSeconds >= safeTargetSeconds
+        let ratio = targetMinutes > 0 ? Double(displayMinutes) / Double(targetMinutes) : 0
+        let percent = goalPercent(ratio: ratio, isCompleted: isCompleted)
+
+        return ReadingGoalProgress(
+            ratio: ratio,
+            clampedRatio: min(1, max(0, ratio)),
+            percent: percent,
+            hasProgress: hasProgress,
+            isCompleted: isCompleted,
+            isOverflow: percent > 100,
+            remainingDisplaySeconds: remainingDisplaySeconds,
+            remainingCount: 0
+        )
+    }
+
+    static func books(currentBooks: Int, targetBooks: Int) -> ReadingGoalProgress {
+        let safeBooks = max(0, currentBooks)
+        let safeTargetBooks = max(0, targetBooks)
+        let remainingCount = max(0, safeTargetBooks - safeBooks)
+        let hasProgress = safeBooks > 0
+        let isCompleted = safeTargetBooks > 0 && safeBooks >= safeTargetBooks
+        let ratio = safeTargetBooks > 0 ? Double(safeBooks) / Double(safeTargetBooks) : 0
+        let percent = goalPercent(ratio: ratio, isCompleted: isCompleted)
+
+        return ReadingGoalProgress(
+            ratio: ratio,
+            clampedRatio: min(1, max(0, ratio)),
+            percent: percent,
+            hasProgress: hasProgress,
+            isCompleted: isCompleted,
+            isOverflow: percent > 100,
+            remainingDisplaySeconds: 0,
+            remainingCount: remainingCount
+        )
+    }
+}

@@ -16,6 +16,7 @@ All notable changes to Bookdock are documented here.
 - Recently Read and library views sorted by last read refresh when you return to the Web library or switch back to its tab, reflecting reading activity on other devices.
 - Web library search defaults to title, author, and series. Switch to All Info from the search scope popover to include descriptions, publishers, ISBNs, subjects, categories, and tags; your choice is remembered locally.
 - The Web reading archive and reading statistics follow the Show Hidden setting. Owners can still open a hidden book's archive directly.
+- Web reading statistics, archives, and reading goals now use one consistent minute-and-hour duration format (showing "< 1m" under a minute, whole hours without trailing zero minutes, and cumulative hours instead of days). Reading goal percentages and progress arcs align with displayed whole minutes and never round incomplete targets up to 100%.
 
 ### Fixed
 
@@ -1755,6 +1756,7 @@ All notable changes to Bookdock are documented here.
 - 返回 Web 书库或切回书库标签页时，「最近阅读」区域和按最近阅读排序的书籍列表会刷新，反映其他设备上的最新阅读时间和进度。
 - Web 书库默认按书名、作者和系列搜索。聚焦搜索框后可切换到「全部信息」，以包含简介、出版社、ISBN、主题、分类和标签，选择会在本地记住。
 - Web 阅读档案和阅读统计遵循「显示隐藏」设置。所有者仍可直接打开隐藏书籍的档案。
+- Web 阅读统计、阅读档案和阅读目标统一使用分钟与小时的时长格式（不足 1 分钟显示「< 1 分钟」，整小时与 100 小时以上省略分钟，累计超过 24 小时继续按小时展示）。阅读目标的百分比与进度弧与显示的整分钟保持一致，未达标时不再四舍五入显示为 100%。
 
 #### 修复
 

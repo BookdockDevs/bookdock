@@ -8,6 +8,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { getErrorKeyByCode } from '@/lib/error-message'
 import { formatDate } from '@/lib/format-date'
 import { notify } from '@/lib/notifications'
+import { formatBytes } from '@/lib/utils'
 
 export interface SystemUpdateDialogProps {
   isOpen: boolean
@@ -599,18 +600,6 @@ function formatElapsed(start?: number) {
   if (!start) return ''
   const seconds = Math.max(0, Math.floor((Date.now() - start) / 1000))
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
-}
-
-function formatBytes(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`
-  const units = ['KB', 'MB', 'GB']
-  let value = bytes / 1024
-  let unit = units[0]
-  for (let i = 1; value >= 1024 && i < units.length; i += 1) {
-    value /= 1024
-    unit = units[i]
-  }
-  return `${value.toFixed(1)} ${unit}`
 }
 
 function ProgressBar({ current, total }: { current?: number; total?: number }) {

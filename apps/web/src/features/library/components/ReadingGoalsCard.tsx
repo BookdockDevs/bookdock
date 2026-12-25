@@ -1,18 +1,18 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 
-import type { ReadingGoalsConfig, ReadingRecordDailyItem } from '@bookdock/shared'
+import { computeBookGoalProgress, computeDurationGoalProgress, type ReadingGoalsConfig, type ReadingRecordDailyItem } from '@bookdock/shared'
 
 import { localDateString, useReadingDaily, useReadingSummary } from '@/api/hooks/reading-records'
 import { Button } from '@/components/ui/Button'
 import { SlidersIcon } from '@/features/settings/components/row-icons'
 import { periodRange } from '@/features/stats/date-utils'
 import { useTranslation } from '@/hooks/useTranslation'
+import { formatDuration } from '@/lib/format-duration'
 import { getSessionEpoch, onSessionScopeChange } from '@/lib/session-scope'
 import { cn } from '@/lib/utils'
 
 import { useReadingGoals } from '../hooks'
 import ReadingGoalsDialog from './ReadingGoalsDialog'
-import { formatGoalDuration } from './reading-goal-format'
 
 interface ReadingGoalMetric {
   kind: 'daily' | 'weekly' | 'yearlyBooks'
@@ -23,8 +23,10 @@ interface ReadingGoalMetric {
   remainingText: string
   ratio: number
   clampedRatio: number
+  percent: number
   hasProgress: boolean
   isCompleted: boolean
+  isOverflow: boolean
   isPending: boolean
 }
 
@@ -41,22 +43,21 @@ function buildMetrics(
     const targetSeconds = goals.dailyMinutes * 60
     const pending = todaySeconds === undefined
     const current = todaySeconds ?? 0
-    const remaining = Math.max(0, targetSeconds - current)
-    const remainingDisplaySeconds = remaining > 0 ? Math.ceil(remaining / 60) * 60 : 0
-    const isCompleted = !pending && current >= targetSeconds
-    const ratio = pending ? 0 : current / targetSeconds
+    const progress = computeDurationGoalProgress(pending ? 0 : current, goals.dailyMinutes)
     items.push({
       kind: 'daily',
       heroTitle: _('readingGoals.dailyHero'),
-      currentText: formatGoalDuration(current, _),
-      targetText: formatGoalDuration(targetSeconds, _),
-      remainingText: isCompleted
+      currentText: formatDuration(current, _),
+      targetText: formatDuration(targetSeconds, _),
+      remainingText: progress.isCompleted
         ? _('readingGoals.met')
-        : _('readingGoals.remainingTime', { remaining: formatGoalDuration(remainingDisplaySeconds, _) }),
-      ratio,
-      clampedRatio: Math.min(1, Math.max(0, ratio)),
-      hasProgress: !pending && current > 0,
-      isCompleted,
+        : _('readingGoals.remainingTime', { remaining: formatDuration(progress.remainingDisplaySeconds, _) }),
+      ratio: progress.ratio,
+      clampedRatio: progress.clampedRatio,
+      percent: progress.percent,
+      hasProgress: !pending && progress.hasProgress,
+      isCompleted: !pending && progress.isCompleted,
+      isOverflow: !pending && progress.isOverflow,
       isPending: pending,
     })
   }
@@ -65,23 +66,22 @@ function buildMetrics(
     const targetSeconds = goals.weeklyMinutes * 60
     const pending = weekSeconds === undefined
     const current = weekSeconds ?? 0
-    const remaining = Math.max(0, targetSeconds - current)
-    const remainingDisplaySeconds = remaining > 0 ? Math.ceil(remaining / 60) * 60 : 0
-    const isCompleted = !pending && current >= targetSeconds
-    const ratio = pending ? 0 : current / targetSeconds
+    const progress = computeDurationGoalProgress(pending ? 0 : current, goals.weeklyMinutes)
     items.push({
       kind: 'weekly',
       label: _('readingGoals.weeklyLabel'),
       heroTitle: _('readingGoals.weeklyHero'),
-      currentText: formatGoalDuration(current, _),
-      targetText: formatGoalDuration(targetSeconds, _),
-      remainingText: isCompleted
+      currentText: formatDuration(current, _),
+      targetText: formatDuration(targetSeconds, _),
+      remainingText: progress.isCompleted
         ? _('readingGoals.met')
-        : _('readingGoals.remainingTime', { remaining: formatGoalDuration(remainingDisplaySeconds, _) }),
-      ratio,
-      clampedRatio: Math.min(1, Math.max(0, ratio)),
-      hasProgress: !pending && current > 0,
-      isCompleted,
+        : _('readingGoals.remainingTime', { remaining: formatDuration(progress.remainingDisplaySeconds, _) }),
+      ratio: progress.ratio,
+      clampedRatio: progress.clampedRatio,
+      percent: progress.percent,
+      hasProgress: !pending && progress.hasProgress,
+      isCompleted: !pending && progress.isCompleted,
+      isOverflow: !pending && progress.isOverflow,
       isPending: pending,
     })
   }
@@ -90,22 +90,22 @@ function buildMetrics(
     const targetBooks = goals.yearlyBooks
     const pending = yearlyFinishedBooks === undefined
     const current = yearlyFinishedBooks ?? 0
-    const remaining = Math.max(0, targetBooks - current)
-    const isCompleted = !pending && current >= targetBooks
-    const ratio = pending ? 0 : current / targetBooks
+    const progress = computeBookGoalProgress(pending ? 0 : current, targetBooks)
     items.push({
       kind: 'yearlyBooks',
       label: _('readingGoals.yearlyLabel'),
       heroTitle: _('readingGoals.yearlyHero'),
       currentText: _('readingGoals.booksTarget', { count: current }),
       targetText: _('readingGoals.booksTarget', { count: targetBooks }),
-      remainingText: isCompleted
+      remainingText: progress.isCompleted
         ? _('readingGoals.achieved')
-        : _('readingGoals.remainingBooks', { count: remaining }),
-      ratio,
-      clampedRatio: Math.min(1, Math.max(0, ratio)),
-      hasProgress: !pending && current > 0,
-      isCompleted,
+        : _('readingGoals.remainingBooks', { count: progress.remainingCount }),
+      ratio: progress.ratio,
+      clampedRatio: progress.clampedRatio,
+      percent: progress.percent,
+      hasProgress: !pending && progress.hasProgress,
+      isCompleted: !pending && progress.isCompleted,
+      isOverflow: !pending && progress.isOverflow,
       isPending: pending,
     })
   }
@@ -113,14 +113,26 @@ function buildMetrics(
   return items
 }
 
-function GoalArcSvg({ ratio, isPending, isCompleted }: { ratio: number; isPending: boolean; isCompleted: boolean }) {
+function GoalArcSvg({
+  ratio,
+  percent,
+  hasProgress,
+  isPending,
+  isCompleted,
+  isOverflow,
+}: {
+  ratio: number
+  percent: number
+  hasProgress: boolean
+  isPending: boolean
+  isCompleted: boolean
+  isOverflow: boolean
+}) {
   const radius = 40
   const cx = 52
   const cy = 49
   const arcLength = Math.PI * radius
-  const percent = Math.min(999, Math.round(ratio * 100))
-  const isOverflow = !isPending && percent > 100
-  const hasArc = !isPending && ratio > 0
+  const hasArc = !isPending && hasProgress
 
   // Normal (0..100%) arc geometry
   const visibleRatio = hasArc ? Math.max(0.03, Math.min(1, ratio)) : 0
@@ -208,9 +220,8 @@ function GoalArcSvg({ ratio, isPending, isCompleted }: { ratio: number; isPendin
 }
 
 function SecondaryGoalItem({ metric }: { metric: ReadingGoalMetric }) {
-  const percent = Math.round(metric.ratio * 100)
-  const isOverflow = !metric.isPending && percent > 100
-  const widthPct = metric.isPending ? 0 : metric.clampedRatio > 0 ? Math.max(4, metric.clampedRatio * 100) : 0
+  const isOverflow = metric.isOverflow
+  const widthPct = metric.isPending ? 0 : metric.hasProgress ? Math.max(4, metric.clampedRatio * 100) : 0
   const targetPct = isOverflow ? Math.max(14, Math.min(88, (1 / metric.ratio) * 100)) : 100
 
   return (
@@ -247,7 +258,7 @@ function SecondaryGoalItem({ metric }: { metric: ReadingGoalMetric }) {
             <div className="h-full w-[2px] shrink-0 bg-white dark:bg-stone-900" />
             <div className="h-full flex-1 bg-stone-900 dark:bg-stone-100" />
           </>
-        ) : !metric.isPending && metric.clampedRatio > 0 ? (
+        ) : !metric.isPending && metric.hasProgress ? (
           <div
             className={cn(
               'h-full rounded-full transition-[width] duration-500 ease-out',
@@ -333,7 +344,7 @@ function WeeklyRhythmStrip({
 
         {days.map((day) => {
           const heightPct = day.seconds > 0 ? Math.max(14, Math.min(100, (day.seconds / maxSeconds) * 100)) : 0
-          const tooltip = `${day.date} · ${formatGoalDuration(day.seconds, _)}`
+          const tooltip = `${day.date} · ${formatDuration(day.seconds, _)}`
           return (
             <div key={day.date} title={tooltip} className="flex flex-col items-center gap-1">
               <div className="flex h-[34px] w-4 items-end justify-center">
@@ -479,8 +490,11 @@ export default function ReadingGoalsCard() {
             <div className="flex shrink-0 flex-col items-center gap-2 text-center sm:flex-row sm:items-center sm:gap-4 sm:text-left">
               <GoalArcSvg
                 ratio={primary.ratio}
+                percent={primary.percent}
+                hasProgress={primary.hasProgress}
                 isPending={primary.isPending}
                 isCompleted={primary.isCompleted}
+                isOverflow={primary.isOverflow}
               />
 
               <div className="min-w-0 space-y-0.5">

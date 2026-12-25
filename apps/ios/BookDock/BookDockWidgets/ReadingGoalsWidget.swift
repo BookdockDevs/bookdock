@@ -90,19 +90,15 @@ private struct WidgetGoalMetric: Identifiable {
     let targetText: String
     let statusText: String
     let ratio: Double
+    let clampedRatio: Double
+    let percent: Int
     let hasProgress: Bool
     let isCompleted: Bool
+    let isOverflow: Bool
 
     var id: String { kind.rawValue }
-    var clampedRatio: Double { min(max(ratio, 0), 1) }
-    var percent: Int { min(999, Int((ratio * 100).rounded())) }
-    var isOverflow: Bool { percent > 100 }
     var overflowTargetFraction: CGFloat {
         isOverflow ? min(0.86, max(0.16, CGFloat(1.0 / ratio))) : 1
-    }
-
-    private static func roundedRemainingSeconds(_ remaining: Int) -> Int {
-        remaining > 0 ? Int(ceil(Double(remaining) / 60.0)) * 60 : 0
     }
 
     static func activeMetrics(from snapshot: WidgetGoalSnapshot) -> [WidgetGoalMetric] {
@@ -110,20 +106,16 @@ private struct WidgetGoalMetric: Identifiable {
 
         if let target = snapshot.goals.dailySeconds {
             let hero = WidgetFormatters.compactHero(snapshot.todaySeconds)
-            let remaining = roundedRemainingSeconds(max(0, target - snapshot.todaySeconds))
-            let ratio = Double(snapshot.todaySeconds) / Double(target)
-            let percent = min(999, Int((ratio * 100).rounded()))
-            let hasProgress = snapshot.todaySeconds > 0
-            let completed = snapshot.todaySeconds >= target
+            let progress = ReadingGoalProgress.duration(currentSeconds: snapshot.todaySeconds, targetSeconds: target)
             let targetText = WidgetFormatters.durationShort(target)
-            let statusText: String = if !hasProgress {
+            let statusText: String = if !progress.hasProgress {
                 String(format: widgetText("目标 %@"), targetText)
-            } else if percent > 100 {
-                "\(widgetText("已达标")) · \(percent)%"
-            } else if completed {
+            } else if progress.isOverflow {
+                "\(widgetText("已达标")) · \(progress.percent)%"
+            } else if progress.isCompleted {
                 widgetText("已达标")
             } else {
-                String(format: widgetText("还差 %@"), WidgetFormatters.durationShort(remaining))
+                String(format: widgetText("还差 %@"), WidgetFormatters.durationShort(progress.remainingDisplaySeconds))
             }
             result.append(WidgetGoalMetric(
                 kind: .daily,
@@ -133,28 +125,27 @@ private struct WidgetGoalMetric: Identifiable {
                 heroUnit: hero.unit,
                 targetText: targetText,
                 statusText: statusText,
-                ratio: ratio,
-                hasProgress: hasProgress,
-                isCompleted: completed
+                ratio: progress.ratio,
+                clampedRatio: progress.clampedRatio,
+                percent: progress.percent,
+                hasProgress: progress.hasProgress,
+                isCompleted: progress.isCompleted,
+                isOverflow: progress.isOverflow
             ))
         }
 
         if let target = snapshot.goals.weeklySeconds {
             let hero = WidgetFormatters.compactHero(snapshot.weekSeconds)
-            let remaining = roundedRemainingSeconds(max(0, target - snapshot.weekSeconds))
-            let ratio = Double(snapshot.weekSeconds) / Double(target)
-            let percent = min(999, Int((ratio * 100).rounded()))
-            let hasProgress = snapshot.weekSeconds > 0
-            let completed = snapshot.weekSeconds >= target
+            let progress = ReadingGoalProgress.duration(currentSeconds: snapshot.weekSeconds, targetSeconds: target)
             let targetText = WidgetFormatters.durationShort(target)
-            let statusText: String = if !hasProgress {
+            let statusText: String = if !progress.hasProgress {
                 String(format: widgetText("目标 %@"), targetText)
-            } else if percent > 100 {
-                "\(widgetText("已达标")) · \(percent)%"
-            } else if completed {
+            } else if progress.isOverflow {
+                "\(widgetText("已达标")) · \(progress.percent)%"
+            } else if progress.isCompleted {
                 widgetText("已达标")
             } else {
-                String(format: widgetText("还差 %@"), WidgetFormatters.durationShort(remaining))
+                String(format: widgetText("还差 %@"), WidgetFormatters.durationShort(progress.remainingDisplaySeconds))
             }
             result.append(WidgetGoalMetric(
                 kind: .weekly,
@@ -164,28 +155,27 @@ private struct WidgetGoalMetric: Identifiable {
                 heroUnit: hero.unit,
                 targetText: targetText,
                 statusText: statusText,
-                ratio: ratio,
-                hasProgress: hasProgress,
-                isCompleted: completed
+                ratio: progress.ratio,
+                clampedRatio: progress.clampedRatio,
+                percent: progress.percent,
+                hasProgress: progress.hasProgress,
+                isCompleted: progress.isCompleted,
+                isOverflow: progress.isOverflow
             ))
         }
 
         if let target = snapshot.goals.activeYearlyBooks {
             let finished = snapshot.yearlyFinishedBooks ?? 0
-            let remaining = max(0, target - finished)
-            let ratio = Double(finished) / Double(target)
-            let percent = min(999, Int((ratio * 100).rounded()))
-            let hasProgress = finished > 0
-            let completed = finished >= target
+            let progress = ReadingGoalProgress.books(currentBooks: finished, targetBooks: target)
             let targetText = String(format: widgetText("%lld本"), target)
-            let statusText: String = if !hasProgress {
+            let statusText: String = if !progress.hasProgress {
                 String(format: widgetText("目标 %@"), targetText)
-            } else if percent > 100 {
-                "\(widgetText("已达成")) · \(percent)%"
-            } else if completed {
+            } else if progress.isOverflow {
+                "\(widgetText("已达成")) · \(progress.percent)%"
+            } else if progress.isCompleted {
                 widgetText("已达成")
             } else {
-                String(format: widgetText("还差 %lld 本"), remaining)
+                String(format: widgetText("还差 %lld 本"), progress.remainingCount)
             }
             result.append(WidgetGoalMetric(
                 kind: .yearly,
@@ -195,9 +185,12 @@ private struct WidgetGoalMetric: Identifiable {
                 heroUnit: widgetText("本"),
                 targetText: targetText,
                 statusText: statusText,
-                ratio: ratio,
-                hasProgress: hasProgress,
-                isCompleted: completed
+                ratio: progress.ratio,
+                clampedRatio: progress.clampedRatio,
+                percent: progress.percent,
+                hasProgress: progress.hasProgress,
+                isCompleted: progress.isCompleted,
+                isOverflow: progress.isOverflow
             ))
         }
 

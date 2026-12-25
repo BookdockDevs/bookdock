@@ -15,21 +15,17 @@ struct ReadingGoalMetric: Identifiable {
     let targetText: String
     let remainingText: String
     let ratio: Double
+    let clampedRatio: Double
+    let percent: Int
     let hasProgress: Bool
     let isCompleted: Bool
+    let isOverflow: Bool
     let isPending: Bool
 
     var id: String { kind.rawValue }
-    var clampedRatio: Double { min(max(ratio, 0), 1) }
-    var percent: Int { min(999, Int((ratio * 100).rounded())) }
-    var isOverflow: Bool { !isPending && percent > 100 }
     var overflowTargetFraction: CGFloat {
         isOverflow ? min(0.86, max(0.16, CGFloat(1.0 / ratio))) : 1
     }
-}
-
-private func roundedRemainingSeconds(_ remaining: Int) -> Int {
-    remaining > 0 ? Int(ceil(Double(remaining) / 60.0)) * 60 : 0
 }
 
 private func formatGoalBooksTarget(_ count: Int) -> String {
@@ -45,9 +41,7 @@ extension ReadingGoalSnapshot {
         var items: [ReadingGoalMetric] = []
 
         if let targetSeconds = goals.dailySeconds {
-            let remaining = max(0, targetSeconds - todaySeconds)
-            let remainingDisplay = roundedRemainingSeconds(remaining)
-            let isComplete = todaySeconds >= targetSeconds
+            let progress = ReadingGoalProgress.duration(currentSeconds: todaySeconds, targetSeconds: targetSeconds)
             items.append(ReadingGoalMetric(
                 kind: .daily,
                 label: bookDockText("今日"),
@@ -56,20 +50,21 @@ extension ReadingGoalSnapshot {
                 currentBooks: nil,
                 currentText: formatArchiveDuration(todaySeconds),
                 targetText: formatArchiveDuration(targetSeconds),
-                remainingText: isComplete
+                remainingText: progress.isCompleted
                     ? bookDockText("已达标")
-                    : bookDockText("还差 \(formatArchiveDuration(remainingDisplay))"),
-                ratio: Double(todaySeconds) / Double(targetSeconds),
-                hasProgress: todaySeconds > 0,
-                isCompleted: isComplete,
+                    : bookDockText("还差 \(formatArchiveDuration(progress.remainingDisplaySeconds))"),
+                ratio: progress.ratio,
+                clampedRatio: progress.clampedRatio,
+                percent: progress.percent,
+                hasProgress: progress.hasProgress,
+                isCompleted: progress.isCompleted,
+                isOverflow: progress.isOverflow,
                 isPending: false
             ))
         }
 
         if let targetSeconds = goals.weeklySeconds {
-            let remaining = max(0, targetSeconds - weekSeconds)
-            let remainingDisplay = roundedRemainingSeconds(remaining)
-            let isComplete = weekSeconds >= targetSeconds
+            let progress = ReadingGoalProgress.duration(currentSeconds: weekSeconds, targetSeconds: targetSeconds)
             items.append(ReadingGoalMetric(
                 kind: .weekly,
                 label: bookDockText("本周"),
@@ -78,20 +73,22 @@ extension ReadingGoalSnapshot {
                 currentBooks: nil,
                 currentText: formatArchiveDuration(weekSeconds),
                 targetText: formatArchiveDuration(targetSeconds),
-                remainingText: isComplete
+                remainingText: progress.isCompleted
                     ? bookDockText("已达标")
-                    : bookDockText("还差 \(formatArchiveDuration(remainingDisplay))"),
-                ratio: Double(weekSeconds) / Double(targetSeconds),
-                hasProgress: weekSeconds > 0,
-                isCompleted: isComplete,
+                    : bookDockText("还差 \(formatArchiveDuration(progress.remainingDisplaySeconds))"),
+                ratio: progress.ratio,
+                clampedRatio: progress.clampedRatio,
+                percent: progress.percent,
+                hasProgress: progress.hasProgress,
+                isCompleted: progress.isCompleted,
+                isOverflow: progress.isOverflow,
                 isPending: false
             ))
         }
 
         if let targetBooks = goals.activeYearlyBooks {
             if let finished = yearlyFinishedBooks {
-                let remaining = max(0, targetBooks - finished)
-                let isComplete = finished >= targetBooks
+                let progress = ReadingGoalProgress.books(currentBooks: finished, targetBooks: targetBooks)
                 items.append(ReadingGoalMetric(
                     kind: .yearlyBooks,
                     label: bookDockText("年度"),
@@ -100,12 +97,15 @@ extension ReadingGoalSnapshot {
                     currentBooks: finished,
                     currentText: "\(finished)",
                     targetText: formatGoalBooksTarget(targetBooks),
-                    remainingText: isComplete
+                    remainingText: progress.isCompleted
                         ? bookDockText("已达成")
-                        : formatGoalBooksRemaining(remaining),
-                    ratio: Double(finished) / Double(targetBooks),
-                    hasProgress: finished > 0,
-                    isCompleted: isComplete,
+                        : formatGoalBooksRemaining(progress.remainingCount),
+                    ratio: progress.ratio,
+                    clampedRatio: progress.clampedRatio,
+                    percent: progress.percent,
+                    hasProgress: progress.hasProgress,
+                    isCompleted: progress.isCompleted,
+                    isOverflow: progress.isOverflow,
                     isPending: false
                 ))
             } else {
@@ -119,8 +119,11 @@ extension ReadingGoalSnapshot {
                     targetText: formatGoalBooksTarget(targetBooks),
                     remainingText: bookDockText("加载中..."),
                     ratio: 0,
+                    clampedRatio: 0,
+                    percent: 0,
                     hasProgress: false,
                     isCompleted: false,
+                    isOverflow: false,
                     isPending: true
                 ))
             }

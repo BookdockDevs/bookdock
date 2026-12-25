@@ -51,11 +51,11 @@ describe('ReaderHeader', () => {
   it('uses the toolbar estimate as a fallback for the page header and footer', () => {
     const { rerender } = render(<ReaderHeader visible estimatedMinutes={8} />)
 
-    expect(screen.getByText('stats.durationMinutes')).toBeInTheDocument()
+    expect(screen.getByText('readingGoals.minutesOnly')).toBeInTheDocument()
     rerender(<ReaderHeader visible estimatedMinutes={8} chapterTimeInMarginals />)
-    expect(screen.queryByText('stats.durationMinutes')).not.toBeInTheDocument()
+    expect(screen.queryByText('readingGoals.minutesOnly')).not.toBeInTheDocument()
     rerender(<ReaderHeader visible estimatedMinutes={8} chapterTimeInMarginals={false} />)
-    expect(screen.getByText('stats.durationMinutes')).toBeInTheDocument()
+    expect(screen.getByText('readingGoals.minutesOnly')).toBeInTheDocument()
   })
 
   it('notifies onAutoReadingStart when auto reading begins so the reader can unpin the chrome', async () => {

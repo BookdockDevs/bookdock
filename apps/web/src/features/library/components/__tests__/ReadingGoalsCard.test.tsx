@@ -141,4 +141,27 @@ describe('ReadingGoalsCard', () => {
     expect(screen.getByText('160%')).toBeInTheDocument()
     expect(screen.getByText('已达标')).toBeInTheDocument()
   })
+
+  it('aligns percentage with displayed whole minutes so 5m54s against 5m does not show 118%', () => {
+    mockGoals({ dailyMinutes: 5 })
+    mockSummary({ todaySeconds: 354, weekSeconds: 354, currentStreak: 1 })
+
+    render(<ReadingGoalsCard />)
+
+    expect(screen.getByText('5 分钟')).toBeInTheDocument()
+    expect(screen.getByText('已达标')).toBeInTheDocument()
+    expect(screen.queryByText('118%')).toBeNull()
+  })
+
+  it('never rounds incomplete progress up to 100%', () => {
+    mockGoals({ dailyMinutes: 5 })
+    mockSummary({ todaySeconds: 299, weekSeconds: 299, currentStreak: 1 })
+
+    render(<ReadingGoalsCard />)
+
+    expect(screen.getByText('4 分钟')).toBeInTheDocument()
+    expect(screen.getByText('还差 1 分钟')).toBeInTheDocument()
+    expect(screen.getByText('80%')).toBeInTheDocument()
+    expect(screen.queryByText('100%')).toBeNull()
+  })
 })

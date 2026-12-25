@@ -159,10 +159,18 @@ describe('single-book reading data', () => {
   it('retains baseline duration, reading days and words when the source is gone', () => {
     renderData()
     const timeCard = screen.getAllByText('readingData.duration')[0].parentElement!
-    expect(within(timeCard).getByText(/stats.durationHours/)).toBeInTheDocument()
+    expect(within(timeCard).getByText('readingGoals.hoursMinutes {"h":1,"m":1}')).toBeInTheDocument()
     expect(within(screen.getByText('readingData.days').parentElement!).getByText('1')).toBeInTheDocument()
     expect(within(screen.getAllByText('readingData.words')[0].parentElement!).getByText('2,000')).toBeInTheDocument()
     expect(screen.getByText(/readingData.legacyDuration/)).toBeInTheDocument()
+  })
+
+  it('shows a positive duration below one second as less than a minute', () => {
+    state.ledger!.legacyDaily = []
+    state.ledger!.sessions[0].durationSeconds = 0.25
+    renderData()
+    const timeCard = screen.getAllByText('readingData.duration')[0].parentElement!
+    expect(within(timeCard).getByText('readingGoals.lessThanMinute')).toBeInTheDocument()
   })
 
   it('offers automatic session deletion without offering edit', () => {
@@ -188,7 +196,7 @@ describe('single-book reading data', () => {
     expect(screen.getAllByLabelText('readingData.moreActions')).toHaveLength(60)
     view.rerender(<QueryClientProvider client={client}><BookReadingData bookId="b1" range={{ from: '2026-10-17', to: '2026-10-17' }} /></QueryClientProvider>)
     expect(screen.getAllByLabelText('readingData.moreActions')).toHaveLength(50)
-    expect(within(screen.getAllByText('readingData.duration')[0].parentElement!).getByText(/stats.durationHours/)).toBeInTheDocument()
+    expect(within(screen.getAllByText('readingData.duration')[0].parentElement!).getByText('readingGoals.hoursMinutes {"h":2,"m":1}')).toBeInTheDocument()
   })
 
   it('renders completion milestones in the timeline and supports calendar date edit and deletion', async () => {

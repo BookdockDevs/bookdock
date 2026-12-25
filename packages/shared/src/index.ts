@@ -707,6 +707,7 @@ export type { TxtEpubEntry, TxtToEpubChapter, TxtToEpubCover, TxtToEpubMetadata 
 export { countWords } from './text-metrics'
 export * from './client-reading-ledger'
 export { mergeTimeFragments, splitReadingTime, subtractTimeFragments } from './reading-time'
+export { computeBookGoalProgress, computeDurationGoalProgress, type ReadingGoalProgress } from './reading-goal-metrics'
 export * from './reading-timer-claim'
 
 export type { LocalEditorDraftEnvelope } from './local-editor-draft-schema'
