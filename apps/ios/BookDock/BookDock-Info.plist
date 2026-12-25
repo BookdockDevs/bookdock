@@ -5,6 +5,16 @@
   <key>CFBundleDisplayName</key><string>$(BOOKDOCK_DISPLAY_NAME)</string>
   <key>LSHasLocalizedDisplayName</key><true/>
   <key>BookDockAppGroup</key><string>$(BOOKDOCK_APP_GROUP)</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>local.bookdock.BookDock</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>bookdock</string>
+      </array>
+    </dict>
+  </array>
   <key>LSSupportsOpeningDocumentsInPlace</key><false/>
   <key>CFBundleDocumentTypes</key>
   <array>

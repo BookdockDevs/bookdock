@@ -131,6 +131,25 @@ struct ArchiveView: View {
         .sheet(isPresented: $showImportSheet) {
             ArchiveImportSheet(model: model)
         }
+        .onAppear {
+            consumeWidgetDeepLink()
+        }
+        .onChange(of: model.pendingWidgetDeepLink) { _, _ in
+            consumeWidgetDeepLink()
+        }
+    }
+
+    private func consumeWidgetDeepLink() {
+        guard let link = model.pendingWidgetDeepLink else { return }
+        switch link {
+        case .archiveGoals:
+            model.pendingWidgetDeepLink = nil
+            showGoalSettings = true
+        case .archiveStats, .archive:
+            model.pendingWidgetDeepLink = nil
+        case .book:
+            break
+        }
     }
 
     private func withBookActions<Content: View>(_ content: Content) -> some View {

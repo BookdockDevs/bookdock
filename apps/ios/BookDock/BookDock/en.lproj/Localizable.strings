@@ -1950,3 +1950,8 @@
 "搜索书名、作者或系列" = "Search title, author, or series";
 "书名与作者" = "Title & Author";
 "全部信息" = "All Info";
+"未找到该书籍。" = "Book not found.";
+"该书籍已隐藏。" = "This book is hidden.";
+"未找到该书籍，可能已移除。" = "Book not found. It may have been removed.";
+"请先连接服务器以打开该书籍。" = "Connect to your server to open this book.";
+"未找到该书籍，可能已移除或已切换账号。" = "Book not found. It may have been removed or belongs to another account.";

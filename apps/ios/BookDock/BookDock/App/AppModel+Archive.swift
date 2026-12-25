@@ -58,6 +58,7 @@ extension AppModel {
         let today = Self.today
         let local = try DeviceReadingStatistics.summary(statisticsBooks, today: today)
         readingSummary = try deviceCatalog.mergeReadingSummary(remote: serverReadingSummary, device: local)
+        scheduleWidgetSnapshotSync()
     }
 
     func archiveEntry(from item: BookDockServer.ServerArchiveBook) -> ArchiveBookEntry {
@@ -436,6 +437,7 @@ extension AppModel {
                 archiveBookDetailCache.invalidateAll(discard: false)
             }
         }
+        scheduleWidgetSnapshotSync()
     }
 
     func archiveStatsCacheKey(from: String?, to: String?, includeYearlyHeatmap: Bool) -> String {

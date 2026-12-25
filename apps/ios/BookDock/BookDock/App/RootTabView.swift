@@ -150,7 +150,22 @@ struct RootTabView: View {
                 }
                 preparingDeviceLibrary = false
             }
-            .onOpenURL { url in Task { await model.receiveExternalBook(url) } }
+            .onOpenURL { url in
+                if model.handleWidgetDeepLink(url) { return }
+                Task { await model.receiveExternalBook(url) }
+            }
+            .onChange(of: model.pendingWidgetDeepLink) { _, link in
+                guard let link else { return }
+                switch link {
+                case .archive:
+                    selectedTab = .archive
+                    model.pendingWidgetDeepLink = nil
+                case .archiveGoals, .archiveStats:
+                    selectedTab = .archive
+                case .book:
+                    model.pendingWidgetDeepLink = nil
+                }
+            }
             .task {
                 guard !isPreview else { return }
                 ReaderWebViewWarmup.prewarm()
@@ -180,6 +195,8 @@ struct RootTabView: View {
                     Task {
                         await model.refreshUnreadNotifications()
                     }
+                } else if phase == .background {
+                    model.scheduleWidgetSnapshotSync(immediate: true)
                 }
             }
             .task(id: scenePhase == .active ? readingConnectionGeneration : nil) {

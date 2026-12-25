@@ -1,0 +1,235 @@
+import Foundation
+import SwiftUI
+import UIKit
+import WidgetKit
+
+// MARK: - Localization
+
+func widgetText(_ key: String) -> String {
+    NSLocalizedString(key, bundle: .main, comment: "")
+}
+
+// MARK: - Editorial Theme (aligned with ArchiveTheme)
+
+enum WidgetTheme {
+    /// Editorial sage-teal primary accent matching ArchiveTheme.chartAccent.
+    static let accent = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.38, green: 0.70, blue: 0.61, alpha: 1)
+            : UIColor(red: 0.19, green: 0.48, blue: 0.41, alpha: 1)
+    })
+
+    /// Warm amber accent matching ArchiveTheme.amberAccent for streaks.
+    static let amber = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.89, green: 0.67, blue: 0.36, alpha: 1)
+            : UIColor(red: 0.76, green: 0.49, blue: 0.16, alpha: 1)
+    })
+
+    /// Soft card surface for calm editorial widgets.
+    static let surfaceBackground = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.11, green: 0.12, blue: 0.12, alpha: 1)
+            : UIColor(red: 0.965, green: 0.965, blue: 0.955, alpha: 1)
+    })
+
+    /// Soft sage-tinted background for the decoupled Reading Statistics widget.
+    static let statsSurfaceBackground = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.10, green: 0.15, blue: 0.14, alpha: 1)
+            : UIColor(red: 0.91, green: 0.96, blue: 0.94, alpha: 1)
+    })
+
+    /// Muted ambient wash derived from a book cover's dominant color.
+    static func ambientBackground(from rgba: WidgetColorRGBA?, colorScheme: ColorScheme) -> Color {
+        guard let rgba else {
+            return colorScheme == .dark
+                ? Color(red: 0.16, green: 0.17, blue: 0.16)
+                : Color(red: 0.39, green: 0.42, blue: 0.39)
+        }
+        let ui = UIColor(red: rgba.r, green: rgba.g, blue: rgba.b, alpha: 1)
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard ui.getHue(&h, saturation: &s, brightness: &b, alpha: &a) else {
+            return Color(red: rgba.r, green: rgba.g, blue: rgba.b)
+        }
+        // Keep the backdrop restrained and legible under white foreground elements.
+        let mutedSat = min(max(s * 0.42, 0.08), 0.30)
+        let targetBri: CGFloat = colorScheme == .dark ? 0.24 : 0.42
+        return Color(hue: Double(h), saturation: Double(mutedSat), brightness: Double(targetBri))
+    }
+}
+
+// MARK: - Arc Gauge Shape (matching ArchiveGoalsView)
+
+struct WidgetArcGaugeShape: Shape {
+    let inset: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let radius = max(0, min(rect.width / 2 - inset, rect.height - inset))
+        let center = CGPoint(x: rect.midX, y: rect.maxY - inset)
+        var path = Path()
+        path.addArc(
+            center: center,
+            radius: radius,
+            startAngle: .degrees(180),
+            endAngle: .degrees(360),
+            clockwise: false
+        )
+        return path
+    }
+}
+
+// MARK: - Duration & Number Formatting
+
+enum WidgetFormatters {
+    static func durationShort(_ seconds: Int) -> String {
+        let clamped = max(0, seconds)
+        let totalMinutes = clamped / 60
+        let hours = totalMinutes / 60
+        let minutes = totalMinutes % 60
+        if hours > 0 && minutes > 0 {
+            return String(format: widgetText("%lld小时%lld分"), hours, minutes)
+        } else if hours > 0 {
+            return String(format: widgetText("%lld小时"), hours)
+        } else {
+            return String(format: widgetText("%lld分钟"), totalMinutes)
+        }
+    }
+
+    static func durationPair(_ seconds: Int) -> (hours: Int, minutes: Int) {
+        let totalMinutes = max(0, seconds) / 60
+        return (totalMinutes / 60, totalMinutes % 60)
+    }
+
+    static func compactHero(_ seconds: Int) -> (value: String, unit: String) {
+        let totalMinutes = max(0, seconds) / 60
+        if totalMinutes >= 60 {
+            let hours = Double(totalMinutes) / 60.0
+            let formatted = hours.truncatingRemainder(dividingBy: 1) < 0.05
+                ? "\(Int(hours))"
+                : String(format: "%.1f", hours)
+            return (formatted, widgetText("小时"))
+        }
+        return ("\(totalMinutes)", widgetText("分钟"))
+    }
+
+    static func wordCount(_ words: Int) -> String {
+        if words >= 10_000 {
+            return String(format: widgetText("%.1f万字"), Double(words) / 10_000.0)
+        }
+        return String(format: widgetText("%lld字"), words)
+    }
+}
+
+// MARK: - Cover Loader
+
+enum WidgetCoverLoader {
+    static func loadImage(fileName: String?) -> UIImage? {
+        guard let fileName,
+              let url = BookDockWidgetStore.coverURL(for: fileName),
+              let data = try? Data(contentsOf: url) else {
+            return nil
+        }
+        return UIImage(data: data)
+    }
+}
+
+// MARK: - Timeline & Sample Snapshot
+
+enum WidgetSnapshotBuilder {
+    static func currentSnapshot(for date: Date = .now) -> WidgetSnapshot? {
+        BookDockWidgetStore.load()?.projected(at: date)
+    }
+
+    static func buildTimeline(for date: Date = .now) -> (entries: [(date: Date, snapshot: WidgetSnapshot?)], policy: TimelineReloadPolicy) {
+        guard let stored = BookDockWidgetStore.load() else {
+            return ([(date, nil)], .after(Calendar.current.date(byAdding: .hour, value: 4, to: date) ?? date.addingTimeInterval(14_400)))
+        }
+
+        var dates: [Date] = [date]
+        dates.append(contentsOf: WidgetSnapshot.nextBoundaryDates(after: date))
+        let entries = dates.map { entryDate in
+            (date: entryDate, snapshot: Optional(stored.projected(at: entryDate)))
+        }
+        return (entries, .atEnd)
+    }
+
+    static var sample: WidgetSnapshot {
+        let now = Date()
+        let cal = Calendar.current
+        let monday = WidgetSnapshot.mondayStart(for: now, calendar: cal)
+        let sampleDurations = [2400, 1500, 3100, 900, 2700, 1800, 1320]
+        let daily: [WidgetDailyBar] = (0..<7).compactMap { offset in
+            guard let day = cal.date(byAdding: .day, value: offset, to: monday) else { return nil }
+            return WidgetDailyBar(
+                date: WidgetSnapshot.dayKey(for: day, calendar: cal),
+                durationSeconds: sampleDurations[offset]
+            )
+        }
+        return WidgetSnapshot(
+            updatedAt: now,
+            goals: WidgetGoalSnapshot(
+                todaySeconds: 1560, // 26 min
+                weekSeconds: 13_720, // 3h 48m
+                yearlyFinishedBooks: 9,
+                currentStreak: 12,
+                goals: WidgetGoalsConfig(dailyMinutes: 30, weeklyMinutes: 240, yearlyBooks: 24)
+            ),
+            recentBook: WidgetBookSnapshot(
+                source: "device",
+                bookID: "sample",
+                title: widgetText("未来简史"),
+                author: widgetText("尤瓦尔·赫拉利"),
+                progress: 0.42,
+                coverFileName: nil,
+                ambientColor: WidgetColorRGBA(r: 0.36, g: 0.45, b: 0.41, a: 1)
+            ),
+            weekStats: WidgetStatsBucket(
+                durationSeconds: 13_720,
+                finishedBooks: 1,
+                readingDays: 6,
+                totalBooks: 3,
+                totalWordsRead: 84_000,
+                longestStreak: 12
+            ),
+            monthStats: WidgetStatsBucket(
+                durationSeconds: 46_800,
+                finishedBooks: 3,
+                readingDays: 19,
+                totalBooks: 5,
+                totalWordsRead: 320_000,
+                longestStreak: 12
+            ),
+            yearStats: WidgetStatsBucket(
+                durationSeconds: 194_400,
+                finishedBooks: 9,
+                readingDays: 92,
+                totalBooks: 14,
+                totalWordsRead: 1_280_000,
+                longestStreak: 21
+            ),
+            allTimeStats: WidgetStatsBucket(
+                durationSeconds: 512_000,
+                finishedBooks: 28,
+                readingDays: 245,
+                totalBooks: 42,
+                totalWordsRead: 3_640_000,
+                longestStreak: 28
+            ),
+            recentDaily: daily
+        )
+    }
+
+    static var sampleNoGoals: WidgetSnapshot {
+        var copy = sample
+        copy.goals.goals = WidgetGoalsConfig(dailyMinutes: nil, weeklyMinutes: nil, yearlyBooks: nil)
+        return copy
+    }
+
+    static var sampleCompleted: WidgetSnapshot {
+        var copy = sample
+        copy.goals.todaySeconds = 2100 // 35 min >= 30 min
+        copy.goals.weekSeconds = 15_600 // 260 min >= 240 min
+        return copy
+    }
+}

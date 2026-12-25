@@ -472,7 +472,14 @@ final class AppModel {
     var remoteStore: RemoteReadingStore?
     var deviceBooks: [DeviceBook] = []
     var deviceReadStatuses: [UUID: ReaderReadStatus] = [:]
-    var appPreferences = AppPreferences.load() { didSet { appPreferences.save() } }
+    var appPreferences = AppPreferences.load() {
+        didSet {
+            appPreferences.save()
+            if appPreferences.readingGoals != oldValue.readingGoals {
+                scheduleWidgetSnapshotSync(immediate: true)
+            }
+        }
+    }
     var localProfile = LocalProfile.load()
     var localAvatarImage: UIImage? = LocalProfile.loadAvatarImage()
     var deviceTimerExpiry: Int?
@@ -513,6 +520,8 @@ final class AppModel {
     var archiveRemoteDaily: [BookDockServer.ReadingDailyItem] = []
     var archiveRefreshID: UUID?
     var archiveRefreshing = false
+    @ObservationIgnored var widgetSyncTask: Task<Void, Never>?
+    var pendingWidgetDeepLink: BookDockDeepLink?
     var archiveHasSnapshot = false
     var archiveOfflineFallback = false
     var archiveLoadError: String?
@@ -571,7 +580,12 @@ final class AppModel {
     var authorFilter: String? = nil
     var seriesFilter: String? = nil
     var showsHiddenBooks: Bool {
-        didSet { UserDefaults.standard.set(showsHiddenBooks, forKey: Self.showsHiddenBooksKey) }
+        didSet {
+            UserDefaults.standard.set(showsHiddenBooks, forKey: Self.showsHiddenBooksKey)
+            if showsHiddenBooks != oldValue {
+                scheduleWidgetSnapshotSync(immediate: true)
+            }
+        }
     }
     var readStatusFilter: ReaderReadStatus? = nil
     var sortBy: BookSortField {

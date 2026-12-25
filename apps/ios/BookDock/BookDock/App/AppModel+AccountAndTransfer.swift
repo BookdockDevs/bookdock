@@ -264,6 +264,7 @@ extension AppModel {
         self.recentlyDeleted = self.recentlyDeleted.filter(\.isDevice)
         try? self.reloadDeviceCatalog()
         try? self.refreshReadingSummary()
+        self.scheduleWidgetSnapshotSync(immediate: true)
     }
 
     func openBook(_ item: LibraryBookItem, transitionSourceID: String? = nil) {
@@ -710,6 +711,7 @@ extension AppModel {
                 try? await refreshCachedServerBooks()
             }
         }
+        scheduleWidgetSnapshotSync(immediate: true)
     }
 
     func open(_ book: ReadingPublication) {
@@ -892,6 +894,7 @@ extension AppModel {
             yearFinishedBooksYear: yearFinishedBooksYear
         )
         ArchiveSnapshotCache.shared.save(snapshot, for: account)
+        scheduleWidgetSnapshotSync()
     }
 
     func activate(_ connection: BookDockServer) throws {
