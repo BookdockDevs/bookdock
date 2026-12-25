@@ -9,6 +9,7 @@ const systemFonts = new Map(FONT_OPTIONS.map(font => [font.id, font.value]))
 
 export function createReaderAppearance(reader, request, source, onThemeBackground) {
   const resourceURLs = new Map()
+  const resolvedURLs = new Map()
   const wallpaperLayer = document.createElement('div')
   wallpaperLayer.setAttribute('aria-hidden', 'true')
   wallpaperLayer.style.cssText = 'position:fixed;inset:0;pointer-events:none;background:center / cover no-repeat'
@@ -22,6 +23,9 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
   let manualMarks = []
   let currentStyles
   let currentSurface
+  let currentColorVars
+  let currentBackground
+  let currentWallpaperUrl
   let currentFlow
   let geometry
   let marginalLayout
@@ -36,6 +40,15 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
   let epubChapterMetrics
   let chapterMetricsRequest
   let wordsPerMinute = window.publicationInput.wordsPerMinute ?? null
+
+  function applyDocumentColors(doc, vars = currentColorVars) {
+    if (!doc?.documentElement || !vars) return
+    const root = doc.documentElement.style
+    root.setProperty('color-scheme', vars.colorScheme, 'important')
+    root.setProperty('--bd-theme-bg', vars.background)
+    root.setProperty('--bd-theme-text', vars.fg)
+    root.setProperty('--bd-theme-primary', vars.primary)
+  }
 
   function applyPageTurnAnimation(renderer) {
     const curl = nativeCurl && currentFlow === 'paginated'
@@ -108,6 +121,8 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
 
   async function resource(kind, id, cacheOnly) {
     const key = `${kind}/${id}`
+    const cached = resolvedURLs.get(key)
+    if (cached) return [id, cached]
     const existing = resourceURLs.get(key)
     if (existing?.cacheOnly && !cacheOnly) {
       const url = await existing.promise
@@ -122,7 +137,11 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       ).then(response => {
         if (!response.ok) throw new Error('Theme resource unavailable')
         return response.blob()
-      }).then(blob => URL.createObjectURL(blob)).catch(() => {
+      }).then(blob => {
+        const url = URL.createObjectURL(blob)
+        resolvedURLs.set(key, url)
+        return url
+      }).catch(() => {
         if (resourceURLs.get(key) === current) resourceURLs.delete(key)
         return null
       })
@@ -177,9 +196,48 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     const { theme, layout, pageBackground: background, ...preferences } = resolveNativeReadingTheme(source, options.systemDark)
     const { bg, fg, primary } = theme.colors
     const css = theme.contentCss ?? ''
+    const scrolling = layout.readingMode === 'scroll' || Boolean(reader.book?.rendition?.duokanVerticalComic)
+    const colorScheme = isLightCssColor(background) ? 'light' : 'dark'
+    const nextColorVars = { background, fg, primary: primary || fg, colorScheme }
+    currentColorVars = nextColorVars
+
+    // Paint base colors before waiting on any async font/image/worker fetches
+    // so light/dark and palette switches take effect immediately on the current frame.
+    const prevBackground = currentBackground
+    const cachedWallpaper = !reader.isFixedLayout && theme.wallpaperAssetId
+      ? resolvedURLs.get(`image/${theme.wallpaperAssetId}`)
+      : undefined
+    onThemeBackground({ bg: background, fg, primary })
+    document.documentElement.style.backgroundColor = background
+    if (!reader.isFixedLayout) {
+      // WebKit can paint a default canvas inside a mismatched iframe.
+      document.documentElement.style.colorScheme = colorScheme
+      const { renderer } = reader
+      for (const { doc } of renderer?.getContents?.() ?? []) applyDocumentColors(doc, nextColorVars)
+      wallpaperLayer.style.backgroundImage = cachedWallpaper ? `url("${cachedWallpaper}")` : 'none'
+      wallpaperLayer.style.opacity = String(theme.wallpaperOpacity ?? 1)
+      wallpaperLayer.style.filter = cachedWallpaper && theme.wallpaperBlur ? `blur(${theme.wallpaperBlur}px)` : 'none'
+      if (cachedWallpaper) renderer?.setAttribute('wallpaper-url', cachedWallpaper)
+      else renderer?.removeAttribute('wallpaper-url')
+      if (renderer) {
+        renderer.style.color = fg
+        renderer.style.backgroundColor = cachedWallpaper ? 'transparent' : background
+        if (scrolling) {
+          renderer.setAttribute('scrolled-page-color', background)
+          renderer.setAttribute('scrolled-outside-color', background)
+        } else {
+          renderer.removeAttribute('scrolled-page-color')
+          renderer.removeAttribute('scrolled-outside-color')
+        }
+        renderer.setAttribute('background-color', background)
+      }
+    }
+
     const allowedAssets = new Set((theme.assets ?? []).map(asset => asset.id))
-    const images = new Set(collectCssAssetRefs(css).filter(id => allowedAssets.has(id)))
-    if (theme.wallpaperAssetId) images.add(theme.wallpaperAssetId)
+    const imageIds = [...new Set([
+      ...collectCssAssetRefs(css).filter(id => allowedAssets.has(id)),
+      ...(theme.wallpaperAssetId ? [theme.wallpaperAssetId] : []),
+    ])]
 
     const allowedFonts = new Set(source?.availableFonts)
     const hiddenFonts = new Set(source?.hiddenFontIDs)
@@ -188,23 +246,36 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       .filter(id => allowedFonts.has(id) && !hiddenFonts.has(id))
     const nextRules = theme.highlightRules ?? []
     const hasRegexRules = nextRules.some(rule => rule.enabled && rule.isRegex)
-    const worker = hasRegexRules && !workerURL
-      ? fetch('reader-highlight-worker.js').then(response => response.blob()).then(blob => {
-        workerURL = URL.createObjectURL(new Blob([blob], { type: 'text/javascript' }))
-      }).catch(() => {})
-      : Promise.resolve()
-    const [imageResources, fontResources] = await Promise.all([
-      Promise.all([...images].map(id => resource('image', id, !liveUpdate))),
-      Promise.all(fonts.map(id => resource('font', id, !liveUpdate))),
-      worker,
-    ])
-    if (stamp !== generation) return
+    const needsWorker = hasRegexRules && !workerURL
+    const hasUncachedImage = imageIds.some(id => !resolvedURLs.has(`image/${id}`))
+    const hasUncachedFont = fonts.some(id => !resolvedURLs.has(`font/${id}`))
+
+    let imageResources
+    let fontResources
+    if (needsWorker || hasUncachedImage || hasUncachedFont) {
+      const worker = needsWorker
+        ? fetch('reader-highlight-worker.js').then(response => response.blob()).then(blob => {
+          workerURL = URL.createObjectURL(new Blob([blob], { type: 'text/javascript' }))
+        }).catch(() => {})
+        : Promise.resolve()
+      ;[imageResources, fontResources] = await Promise.all([
+        Promise.all(imageIds.map(id => resource('image', id, !liveUpdate))),
+        Promise.all(fonts.map(id => resource('font', id, !liveUpdate))),
+        worker,
+      ])
+      if (stamp !== generation) return
+    } else {
+      imageResources = imageIds.map(id => [id, resolvedURLs.get(`image/${id}`)])
+      fontResources = fonts.map(id => [id, resolvedURLs.get(`font/${id}`)])
+    }
     // Theme CSS and media queries can change which text is visible to the matcher.
-    const nextHighlightInputKey = JSON.stringify([nextRules, css, background, window.innerWidth, window.innerHeight])
+    const nextHighlightInputKey = JSON.stringify([nextRules, css, css ? colorScheme : '', window.innerWidth, window.innerHeight])
     const highlightsChanged = nextHighlightInputKey !== highlightInputKey
     if (highlightsChanged) {
-      highlights.dispose()
-      highlightGeneration++
+      if (rules.length || nextRules.length) {
+        highlights.dispose()
+        highlightGeneration++
+      }
       highlightInputKey = nextHighlightInputKey
       rules = nextRules
     }
@@ -228,14 +299,12 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     const bounded = (value, low, high, fallback) => Number.isFinite(value) ? Math.max(low, Math.min(high, value)) : fallback
     const fontSize = bounded(layout.fontSize, 12, 64, 20)
     const lineHeight = bounded(layout.lineHeight, 1, 3, 1.6)
-    const scrolling = layout.readingMode === 'scroll' || Boolean(reader.book?.rendition?.duokanVerticalComic)
     const wallpaper = reader.isFixedLayout ? undefined : imageURLs.get(theme.wallpaperAssetId)
     const surface = JSON.stringify([background, fg, primary, wallpaper,
       wallpaper && theme.wallpaperOpacity, wallpaper && theme.wallpaperBlur])
     const surfaceChanged = surface !== currentSurface
     currentSurface = surface
-    onThemeBackground({ bg: background, fg, primary })
-    document.documentElement.style.backgroundColor = background
+    currentBackground = background
     if (reader.isFixedLayout) {
       if (liveUpdate) void paint()
       return {
@@ -244,10 +313,9 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       }
     }
     const flow = scrolling ? 'scrolled' : 'paginated'
-    const colorScheme = isLightCssColor(background) ? 'light' : 'dark'
-    // WebKit can paint a default canvas inside a mismatched iframe.
-    document.documentElement.style.colorScheme = colorScheme
     // Paint behind Foliate so filters never blur the publication or its annotations.
+    const wallpaperChanged = wallpaper !== currentWallpaperUrl
+    currentWallpaperUrl = wallpaper
     wallpaperLayer.style.backgroundImage = wallpaper ? `url("${wallpaper}")` : 'none'
     wallpaperLayer.style.opacity = String(theme.wallpaperOpacity ?? 1)
     wallpaperLayer.style.filter = wallpaper && theme.wallpaperBlur ? `blur(${theme.wallpaperBlur}px)` : 'none'
@@ -255,13 +323,6 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     if (wallpaper) renderer.setAttribute('wallpaper-url', wallpaper)
     else renderer.removeAttribute('wallpaper-url')
     renderer.style.backgroundColor = wallpaper ? 'transparent' : background
-    if (scrolling) {
-      renderer.setAttribute('scrolled-page-color', background)
-      renderer.setAttribute('scrolled-outside-color', background)
-    } else {
-      renderer.removeAttribute('scrolled-page-color')
-      renderer.removeAttribute('scrolled-outside-color')
-    }
     const fontFamily = fontStacks.get(primaryFontId) ?? systemFonts.get(primaryFontId) ?? ''
     const isText = window.publicationInput.format === 'txt'
     const cleanReading = Boolean(window.publicationInput.cleanReading) && window.publicationInput.format === 'epub' && !reader.isFixedLayout
@@ -286,17 +347,17 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     const scrolledBottomPad = scrolling
       ? `calc(var(--bd-safe-area-bottom, 0px) + ${hasFooter ? 24 : 0}px + clamp(0px, ${vertical}px, 25vh))`
       : '0px'
-    const nextGeometry = JSON.stringify([inset, pageMargin, cap, hasHeader, hasFooter, nextMarginals, layout.pageAnimation, options.reduceMotion, background, Boolean(wallpaper)])
+    const nextGeometry = JSON.stringify([inset, pageMargin, cap, hasHeader, hasFooter, nextMarginals, layout.pageAnimation, options.reduceMotion])
     let currentThemeState = { bg, fg, fontSize, lineHeight, fontWeight: layout.fontWeight, fontFamily, forceFont, letterSpacing: layout.letterSpacing, fontFacesCss: fontFaces.join('\n') }
     lastFootnoteAppearance = currentThemeState
     const styles = `${fontFaces.join('\n')}
-      html { color-scheme: ${colorScheme} !important; background-color: transparent !important; font-size: ${fontSize}px !important;
-        --bd-font-size: ${fontSize}px; --bd-min-font-size: 8px; --bd-theme-bg: ${background}; --bd-theme-text: ${fg}; --bd-font-weight: ${layout.fontWeight};
+      html { background-color: transparent !important; font-size: ${fontSize}px !important;
+        --bd-font-size: ${fontSize}px; --bd-min-font-size: 8px; --bd-font-weight: ${layout.fontWeight};
         --bd-body-padding-top: ${scrolledTopPad}; }
-      body { color: ${fg} !important; font-size: ${fontSize}px !important; font-weight: ${layout.fontWeight};
+      body { color: var(--bd-theme-text) !important; font-size: ${fontSize}px !important; font-weight: ${layout.fontWeight};
         -webkit-text-size-adjust: none; text-size-adjust: none; }
       body { line-height: ${lineHeight}; ${fontFamily ? `font-family: ${fontFamily};` : ''} }
-      ::selection { background-color: color-mix(in srgb, ${primary || fg} 30%, transparent); color: inherit; }
+      ::selection { background-color: color-mix(in srgb, var(--bd-theme-primary) 30%, transparent); color: inherit; }
       .bd-native-video { position: relative; display: grid; break-inside: avoid; }
       .bd-native-video video { display: block; width: 100%; height: auto; object-fit: contain; }
       .bd-native-video[data-no-poster] { min-height: 3rem; background: color-mix(in srgb, currentColor 12%, transparent); }
@@ -386,7 +447,6 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       renderer.setAttribute('gutter', `${inset}px`)
       renderer.setAttribute('top-margin', `${pageMargin}px`)
       renderer.setAttribute('bottom-margin', `${pageMargin}px`)
-      renderer.setAttribute('background-color', background)
       renderer.toggleAttribute('show-header', hasHeader)
       renderer.toggleAttribute('show-footer', hasFooter)
       marginalLayout = nextMarginals
@@ -399,9 +459,11 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
         }
         tick()
       }
-      renderer.style.color = fg
     }
     if (stylesChanged) renderer.updateSectionStyles(() => renderer.setStyles(styles))
+    else if (wallpaper !== cachedWallpaper || (wallpaperChanged && prevBackground === background)) {
+      renderer.refreshContent?.()
+    }
     currentStyles = styles
     geometry = nextGeometry
     if (liveUpdate) void paint()
@@ -413,6 +475,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
 
   return {
     apply,
+    applyDocumentColors,
     setNativeCurl(enabled) {
       nativeCurl = Boolean(enabled)
       const renderer = reader.renderer
@@ -522,6 +585,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       window.removeEventListener('resize', resize)
       highlights.dispose()
       if (workerURL) URL.revokeObjectURL(workerURL)
+      resolvedURLs.clear()
       for (const { promise } of resourceURLs.values()) void promise.then(value => value && URL.revokeObjectURL(value))
     },
   }

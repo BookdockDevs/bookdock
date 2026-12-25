@@ -242,6 +242,7 @@ final class PageCurlHostController: NSObject, UIGestureRecognizerDelegate {
     private var cacheGeneration = 0
     private var prewarmSuspended = false
     private var annotationsUpdating = false
+    private var appearanceUpdating = false
     private var currentTexture: MTLTexture?
     private var adjacentTextures: [Int: AdjacentTexture] = [:]
     private var unavailableOffsets: Set<Int> = []
@@ -363,6 +364,16 @@ final class PageCurlHostController: NSObject, UIGestureRecognizerDelegate {
         renderedPageDidChange()
     }
 
+    func setAppearanceUpdating(_ updating: Bool) {
+        guard updating || appearanceUpdating else { return }
+        appearanceUpdating = updating
+        if updating {
+            clearCache()
+        } else {
+            renderedPageDidChange()
+        }
+    }
+
     private var prewarmOffsets: [Int] {
         let offsets: [Int]
         if let turn, !turn.destinationPresented {
@@ -379,7 +390,7 @@ final class PageCurlHostController: NSObject, UIGestureRecognizerDelegate {
     }
 
     func schedulePrewarm() {
-        guard !prewarmSuspended, !annotationsUpdating, canUseCurl, warmupTask == nil, let container, let page,
+        guard !prewarmSuspended, !annotationsUpdating, !appearanceUpdating, canUseCurl, warmupTask == nil, let container, let page,
               container.bounds.width > 0, container.bounds.height > 0,
               !prewarmOffsets.isEmpty || (currentTexture == nil && turn?.settling != true) else { return }
 

@@ -1698,7 +1698,13 @@ export class FoliateReader implements BookReader {
     textAlignJustify: false,
     overrideBookLayout: false,
   }
-  private theme: { bg: string; text: string; primary?: string; scrolled?: { page: string; outside: string } } = { bg: '#ffffff', text: '#000000' }
+  private theme: {
+    bg: string
+    text: string
+    primary?: string
+    scrolled?: { page: string; outside: string; wallpaper?: string }
+    wallpaper?: { url: string; opacity?: number; blur?: number }
+  } = { bg: '#ffffff', text: '#000000' }
   private pageWidth = 0
   private lastFraction: number | null = null
   private lastCfi: string | null = null
@@ -3618,9 +3624,15 @@ export class FoliateReader implements BookReader {
     scrolled?: { page: string; outside: string; wallpaper?: string }
     wallpaper?: { url: string; opacity?: number; blur?: number }
   }) {
+    const prevDark = !isLightCssColor(this.theme.bg)
+    const prevBg = this.theme.bg
+    const prevScrolledPage = this.theme.scrolled?.page
+    const prevScrolledOutside = this.theme.scrolled?.outside
+    const prevWallpaper = this.theme.wallpaper?.url ?? this.theme.scrolled?.wallpaper ?? null
     this.theme = theme
     this.emit('readingSettingsChanged')
     if (!this.view?.renderer) return
+    const nextDark = !isLightCssColor(theme.bg)
     const ttsStyle = resolveTtsHighlightStyle({
       bg: this.readingMode === 'scroll' ? (theme.scrolled?.page ?? theme.bg) : theme.bg,
       fg: theme.text,
@@ -3635,6 +3647,7 @@ export class FoliateReader implements BookReader {
     this.view.renderer.style.setProperty('--bd-search-active-highlight', searchActiveHighlightColor(theme))
     this.view.renderer.style.setProperty('--bd-search-active-border', searchActiveBorderColor(theme))
     const hasWp = Boolean(theme.wallpaper?.url)
+    const nextWallpaper = theme.wallpaper?.url ?? theme.scrolled?.wallpaper ?? null
     this.view.renderer.style.setProperty('background-color', hasWp ? 'transparent' : theme.bg)
     if (theme.wallpaper?.url) {
       this.view.renderer.setAttribute('wallpaper-url', theme.wallpaper.url)
@@ -3643,20 +3656,32 @@ export class FoliateReader implements BookReader {
       this.view.renderer.removeAttribute('wallpaper-url')
       this.view.renderer.style.removeProperty('--bg-texture-id')
     }
-    this.applyScrolledThemeAttributes(this.view.renderer, theme)
     if (this.view.isFixedLayout) {
       const contents = this.view.renderer.getContents?.() as Array<{ doc?: Document }> | undefined
       for (const { doc } of contents ?? []) {
         if (doc) this.applyFixedLayoutDocumentStyles(doc)
       }
     }
-    this.view.renderer.setAttribute('background-color', theme.bg)
+    // Sync iframe CSS custom properties, wallpaper state, and dark class before
+    // mutating renderer attributes so paginator's `#replaceBackground()` reads
+    // the new values without needing a full stylesheet rebuild.
     this.syncActiveDocsTheme()
-    this.applyStyles()
-    for (const doc of this.docHighlightResults.keys()) this.paintDocHighlights(doc)
-    for (const value of this.renderedAnnotations.keys()) {
-      const annotation = this.annotationMap.get(value)
-      if (annotation?.style === 'highlight' || annotation?.type === 'note') this.addAnnotationValue(value, false)
+    this.applyScrolledThemeAttributes(this.view.renderer, theme)
+    this.view.renderer.setAttribute('background-color', theme.bg)
+    const colorAttrsChanged = prevBg !== theme.bg
+      || prevScrolledPage !== theme.scrolled?.page
+      || prevScrolledOutside !== theme.scrolled?.outside
+    if (!this.appStyleSheet) {
+      this.applyStyles()
+    } else if (prevWallpaper !== nextWallpaper && !colorAttrsChanged) {
+      this.view.renderer.refreshContent?.()
+    }
+    if (prevDark !== nextDark) {
+      for (const doc of this.docHighlightResults.keys()) this.paintDocHighlights(doc)
+      for (const value of this.renderedAnnotations.keys()) {
+        const annotation = this.annotationMap.get(value)
+        if (annotation?.style === 'highlight' || annotation?.type === 'note') this.addAnnotationValue(value, false)
+      }
     }
   }
 
@@ -3685,19 +3710,49 @@ export class FoliateReader implements BookReader {
     }
   }
 
-  private syncActiveDocsTheme() {
+  private syncDocTheme(doc: Document) {
     const isDarkTheme = !isLightCssColor(this.theme.bg)
     const scheme = isDarkTheme ? 'dark' : 'light'
-    for (const doc of this.activeDocs) {
-      try {
-        doc.documentElement.style.colorScheme = scheme
-        doc.documentElement.setAttribute('data-theme', scheme)
-        doc.documentElement.classList.toggle('dark', isDarkTheme)
-        doc.body?.classList.toggle('dark', isDarkTheme)
-      } catch {
-        // iframe doc may be detached
+    const hasWallpaper = Boolean(this.theme.wallpaper?.url)
+    const ttsStyle = resolveTtsHighlightStyle({
+      bg: this.readingMode === 'scroll' ? (this.theme.scrolled?.page ?? this.theme.bg) : this.theme.bg,
+      fg: this.theme.text,
+      primary: this.theme.primary,
+    })
+    try {
+      const rootStyle = doc.documentElement.style
+      rootStyle.colorScheme = scheme
+      rootStyle.setProperty('--bd-theme-bg', this.theme.bg)
+      rootStyle.setProperty('--theme-bg-color', this.theme.bg)
+      rootStyle.setProperty('--bd-theme-text', this.theme.text)
+      rootStyle.setProperty('--bd-theme-primary', this.theme.primary ?? this.theme.text)
+      rootStyle.setProperty('--bd-tts-highlight', ttsStyle.sentenceColor)
+      rootStyle.setProperty('--bd-tts-word-highlight', ttsStyle.wordColor)
+      rootStyle.setProperty('--bd-tts-highlight-opacity', String(ttsStyle.sentenceOpacity))
+      rootStyle.setProperty('--bd-tts-word-highlight-opacity', String(ttsStyle.wordOpacity))
+      rootStyle.setProperty('--bd-tts-highlight-blend-mode', ttsStyle.blendMode)
+      rootStyle.setProperty('--bd-search-highlight', searchHighlightColor(this.theme))
+      rootStyle.setProperty('--bd-search-active-highlight', searchActiveHighlightColor(this.theme))
+      rootStyle.setProperty('--bd-search-active-border', searchActiveBorderColor(this.theme))
+      if (hasWallpaper) {
+        rootStyle.setProperty('--bg-texture-id', 'custom-wallpaper')
+        rootStyle.setProperty('--bd-selection-mix-base', 'transparent')
+        doc.documentElement.setAttribute('data-bd-has-wallpaper', 'true')
+      } else {
+        rootStyle.removeProperty('--bg-texture-id')
+        rootStyle.removeProperty('--bd-selection-mix-base')
+        doc.documentElement.removeAttribute('data-bd-has-wallpaper')
       }
+      doc.documentElement.setAttribute('data-theme', scheme)
+      doc.documentElement.classList.toggle('dark', isDarkTheme)
+      doc.body?.classList.toggle('dark', isDarkTheme)
+    } catch {
+      // iframe doc may be detached
     }
+  }
+
+  private syncActiveDocsTheme() {
+    for (const doc of this.activeDocs) this.syncDocTheme(doc)
   }
 
   setFontReadyWaiter(waiter: ((signal: AbortSignal) => Promise<void>) | null) {
@@ -5545,16 +5600,7 @@ export class FoliateReader implements BookReader {
         // alone (white page, book typography) before the reader is shown.
         this.ensureDocumentStyles(doc)
         this.applyFixedLayoutDocumentStyles(doc)
-        const isDarkTheme = !isLightCssColor(this.theme.bg)
-        const scheme = isDarkTheme ? 'dark' : 'light'
-        try {
-          doc.documentElement.style.colorScheme = scheme
-          doc.documentElement.setAttribute('data-theme', scheme)
-          doc.documentElement.classList.toggle('dark', isDarkTheme)
-          doc.body?.classList.toggle('dark', isDarkTheme)
-        } catch {
-          // ignore
-        }
+        this.syncDocTheme(doc)
         keepEpubTextAlignment(doc)
         setEpubParagraphWhitespace(doc, this.shouldNormalizeParagraphWhitespace())
         if (this.bookFormat === 'epub' && !this.view?.isFixedLayout) {
@@ -6072,10 +6118,16 @@ export class FoliateReader implements BookReader {
         max-width: 100%;
       }
       p img.has-text-siblings, span img.has-text-siblings, sup img.has-text-siblings {
-        mix-blend-mode: ${isDarkTheme ? 'screen' : 'multiply'};
+        mix-blend-mode: multiply;
       }
       p[width][height] > img:only-child {
-        mix-blend-mode: ${isDarkTheme ? 'screen' : 'multiply'};
+        mix-blend-mode: multiply;
+      }
+      html.dark p img.has-text-siblings, html.dark span img.has-text-siblings, html.dark sup img.has-text-siblings {
+        mix-blend-mode: screen;
+      }
+      html.dark p[width][height] > img:only-child {
+        mix-blend-mode: screen;
       }
       p {
         display: block;
@@ -6393,22 +6445,19 @@ export class FoliateReader implements BookReader {
         box-sizing: border-box !important;
         text-align: center !important;
       }`
-    const themeCompatibilityStyles = isDarkTheme
-      ? `
-      html { color-scheme: dark; }
-      blockquote {
+    const themeCompatibilityStyles = `
+      html.dark { color-scheme: dark; }
+      html.dark blockquote {
         background: color-mix(in srgb, var(--bd-theme-bg) 80%, #000);
         background-color: color-mix(in srgb, var(--bd-theme-bg) 80%, #000);
       }
-      code {
+      html.dark code {
         color: color-mix(in srgb, var(--bd-theme-text) 80%, transparent);
         background-color: color-mix(in srgb, var(--bd-theme-bg) 90%, #000);
-      }`
-      + `
-      body.pbg {
+      }
+      html.dark body.pbg {
         background-color: var(--bd-theme-bg) !important;
       }`
-      : ''
     const cleanReadingStyles = cleanReadingActive ? `
       body * {
         color: inherit !important;
@@ -6483,6 +6532,11 @@ export class FoliateReader implements BookReader {
     const scrollTopPad = this.readingMode !== 'page' && !this.showHeader
       ? `calc(var(--bd-safe-area-top, 0px) + ${vPad}px)`
       : `${vPad}px`
+    const ttsStyle = resolveTtsHighlightStyle({
+      bg: this.readingMode === 'scroll' ? (this.theme.scrolled?.page ?? this.theme.bg) : this.theme.bg,
+      fg: this.theme.text,
+      primary: this.theme.primary,
+    })
     const fontVariables = `
       html {
         --bd-serif: ${fontStack};
@@ -6495,12 +6549,49 @@ export class FoliateReader implements BookReader {
         --theme-bg-color: ${this.theme.bg};
         --bd-theme-text: ${this.theme.text};
         --bd-theme-primary: ${this.theme.primary ?? this.theme.text};
+        --bd-tts-highlight: ${ttsStyle.sentenceColor};
+        --bd-tts-word-highlight: ${ttsStyle.wordColor};
+        --bd-tts-highlight-opacity: ${ttsStyle.sentenceOpacity};
+        --bd-tts-word-highlight-opacity: ${ttsStyle.wordOpacity};
+        --bd-tts-highlight-blend-mode: ${ttsStyle.blendMode};
+        --bd-search-highlight: ${searchHighlightColor(this.theme)};
+        --bd-search-active-highlight: ${searchActiveHighlightColor(this.theme)};
+        --bd-search-active-border: ${searchActiveBorderColor(this.theme)};
+        --bd-eob-divider: rgba(0, 0, 0, 0.12);
+        --bd-eob-badge-label: color-mix(in srgb, currentColor 60%, transparent);
+        --bd-eob-card-border: rgba(0, 0, 0, 0.05);
+        --bd-eob-card-bg: rgba(0, 0, 0, 0.025);
+        --bd-eob-col-hover: rgba(0, 0, 0, 0.04);
+        --bd-eob-btn-bg: #18181b;
+        --bd-eob-btn-fg: #ffffff;
+        --bd-eob-btn-shadow: 0 4px 14px rgba(24, 24, 27, 0.18);
+        --bd-eob-btn-hover-shadow: 0 6px 18px rgba(24, 24, 27, 0.25);
+        --bd-eob-sec-bg: rgba(0, 0, 0, 0.04);
+        --bd-eob-sec-border: rgba(0, 0, 0, 0.08);
+        --bd-eob-sec-hover-bg: rgba(0, 0, 0, 0.08);
         --bd-body-padding-top: ${scrollTopPad};
         --bd-body-padding-left: ${this.readingMode === 'page' ? 0 : this.paragraph.horizontalPadding}px;
         --bd-body-padding-right: ${this.readingMode === 'page' ? 0 : this.paragraph.horizontalPadding}px;
-        ${(this.theme as { wallpaper?: { url: string } }).wallpaper?.url ? '--bg-texture-id: custom-wallpaper;' : ''}
         ${APP_STYLE_MARKER}: 1;
         color-scheme: ${isDarkTheme ? 'dark' : 'light'};
+      }
+      html[data-bd-has-wallpaper="true"] {
+        --bg-texture-id: custom-wallpaper;
+        --bd-selection-mix-base: transparent;
+      }
+      html.dark {
+        --bd-eob-divider: rgba(255, 255, 255, 0.14);
+        --bd-eob-badge-label: #94a3b8;
+        --bd-eob-card-border: rgba(255, 255, 255, 0.08);
+        --bd-eob-card-bg: rgba(255, 255, 255, 0.04);
+        --bd-eob-col-hover: rgba(255, 255, 255, 0.06);
+        --bd-eob-btn-bg: #ffffff;
+        --bd-eob-btn-fg: #09090b;
+        --bd-eob-btn-shadow: 0 4px 16px rgba(255, 255, 255, 0.15), 0 2px 4px rgba(0, 0, 0, 0.4);
+        --bd-eob-btn-hover-shadow: 0 6px 20px rgba(255, 255, 255, 0.22);
+        --bd-eob-sec-bg: rgba(255, 255, 255, 0.08);
+        --bd-eob-sec-border: rgba(255, 255, 255, 0.12);
+        --bd-eob-sec-hover-bg: rgba(255, 255, 255, 0.12);
       }`
     const inlineThemeStyles = `
       *[style*="color: black"], *[style*="color:black"],
@@ -6523,7 +6614,6 @@ export class FoliateReader implements BookReader {
       font[color="rgb(0,0,0)"], font[color="rgb(0, 0, 0)"] {
         color: var(--bd-theme-text) !important;
       }`
-    const hasWallpaper = Boolean((this.theme as { wallpaper?: { url: string } }).wallpaper?.url)
     // External imports must never delay the core theme and layout rules.
     const css = `
       ${fontVariables}
@@ -6537,17 +6627,14 @@ export class FoliateReader implements BookReader {
       html, body {
         ${fontDeclarations}
         ${layoutDeclarations}
-        color: ${this.theme.text} !important;${ttsHighlightCssVars(this.theme)}
-        --bd-search-highlight: ${searchHighlightColor(this.theme)} !important;
-        --bd-search-active-highlight: ${searchActiveHighlightColor(this.theme)} !important;
-        --bd-search-active-border: ${searchActiveBorderColor(this.theme)} !important;
+        color: var(--bd-theme-text) !important;
       }
       ${forceBookdockFont ? 'html body :is(pre, code, kbd)' : ':where(pre, code, kbd)'} {
         font-family: var(--bd-monospace, ui-monospace, SFMono-Regular, Consolas, monospace)${forceBookdockFont ? ' !important' : ''};
         font-variant-ligatures: none;
       }
       ::selection {
-        background-color: color-mix(in srgb, var(--bd-theme-primary, ${this.theme.primary ?? this.theme.text}) 30%, ${hasWallpaper ? 'transparent' : `var(--bd-theme-bg, ${this.theme.bg})`});
+        background-color: color-mix(in srgb, var(--bd-theme-primary) 30%, var(--bd-selection-mix-base, var(--bd-theme-bg)));
         color: inherit;
       }
       ${fontDescendantStyles}
@@ -6565,7 +6652,9 @@ export class FoliateReader implements BookReader {
         color: transparent !important;
       }
       html { background-color: transparent !important; }
-      ${(this.readingMode === 'page' || hasWallpaper) ? 'body { background-color: transparent !important; }' : ''}
+      ${this.readingMode === 'page'
+        ? 'body { background-color: transparent !important; }'
+        : 'html[data-bd-has-wallpaper="true"] body { background-color: transparent !important; }'}
       body {
         padding-top: ${scrollTopPad} !important;
         padding-bottom: ${vPad}px !important;
@@ -6608,7 +6697,7 @@ export class FoliateReader implements BookReader {
         width: 44px !important;
         height: 1px !important;
         margin: 0 auto 28px !important;
-        background: ${isDarkTheme ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.12)'} !important;
+        background: var(--bd-eob-divider) !important;
       }
       .bookdock-end-of-book-mount:has(> .bookdock-end-of-book) {
         break-before: column !important;
@@ -6681,15 +6770,15 @@ export class FoliateReader implements BookReader {
       .bookdock-eob-badge-label {
         margin-top: 10px !important;
         font-size: 12px !important;
-        color: ${isDarkTheme ? '#94a3b8' : 'color-mix(in srgb, currentColor 60%, transparent)'} !important;
+        color: var(--bd-eob-badge-label) !important;
         font-weight: 500 !important;
         letter-spacing: 0.05em !important;
       }
       .bookdock-eob-card {
         width: 100% !important;
         border-radius: 16px !important;
-        border: 1px solid ${isDarkTheme ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)'} !important;
-        background: ${isDarkTheme ? 'rgba(255, 255, 255, 0.04)' : 'rgba(0, 0, 0, 0.025)'} !important;
+        border: 1px solid var(--bd-eob-card-border) !important;
+        background: var(--bd-eob-card-bg) !important;
         padding: 16px 16px !important;
         margin: 0 0 16px !important;
         text-align: center !important;
@@ -6726,7 +6815,7 @@ export class FoliateReader implements BookReader {
         cursor: pointer !important;
       }
       .bookdock-eob-col-interactive:hover {
-        background: ${isDarkTheme ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.04)'} !important;
+        background: var(--bd-eob-col-hover) !important;
       }
       .bookdock-eob-placeholder {
         opacity: 0.45 !important;
@@ -6789,8 +6878,8 @@ export class FoliateReader implements BookReader {
         max-width: 320px !important;
         height: 48px !important;
         border-radius: 9999px !important;
-        background: ${isDarkTheme ? '#ffffff' : '#18181b'} !important;
-        color: ${isDarkTheme ? '#09090b' : '#ffffff'} !important;
+        background: var(--bd-eob-btn-bg) !important;
+        color: var(--bd-eob-btn-fg) !important;
         font-size: 15px !important;
         font-weight: 600 !important;
         letter-spacing: 0.04em !important;
@@ -6799,7 +6888,7 @@ export class FoliateReader implements BookReader {
         display: flex !important;
         align-items: center !important;
         justify-content: center !important;
-        box-shadow: ${isDarkTheme ? '0 4px 16px rgba(255, 255, 255, 0.15), 0 2px 4px rgba(0, 0, 0, 0.4)' : '0 4px 14px rgba(24, 24, 27, 0.18)'} !important;
+        box-shadow: var(--bd-eob-btn-shadow) !important;
         transition: opacity 0.15s, transform 0.1s, box-shadow 0.15s !important;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif !important;
         margin: 0 auto !important;
@@ -6807,7 +6896,7 @@ export class FoliateReader implements BookReader {
       .bookdock-eob-btn-primary:hover {
         opacity: 0.94 !important;
         transform: scale(1.01) !important;
-        box-shadow: ${isDarkTheme ? '0 6px 20px rgba(255, 255, 255, 0.22)' : '0 6px 18px rgba(24, 24, 27, 0.25)'} !important;
+        box-shadow: var(--bd-eob-btn-hover-shadow) !important;
       }
       .bookdock-eob-btn-primary:active {
         transform: scale(0.985) !important;
@@ -6876,9 +6965,9 @@ export class FoliateReader implements BookReader {
         max-width: 320px !important;
         height: 44px !important;
         border-radius: 9999px !important;
-        background: ${isDarkTheme ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.04)'} !important;
+        background: var(--bd-eob-sec-bg) !important;
         color: inherit !important;
-        border: 1px solid ${isDarkTheme ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.08)'} !important;
+        border: 1px solid var(--bd-eob-sec-border) !important;
         font-size: 14px !important;
         font-weight: 500 !important;
         cursor: pointer !important;
@@ -6889,7 +6978,7 @@ export class FoliateReader implements BookReader {
         transition: background 0.15s, border-color 0.15s !important;
       }
       .bookdock-eob-btn-secondary:hover {
-        background: ${isDarkTheme ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.08)'} !important;
+        background: var(--bd-eob-sec-hover-bg) !important;
       }
     `
     this.appStyleSheet = css

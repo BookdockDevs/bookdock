@@ -48,6 +48,81 @@ describe('personal marker theme changes', () => {
 
     expect(repaint).toHaveBeenCalledExactlyOnceWith('marker|highlight', false)
   })
+
+  it('updates iframe CSS variables and dark class without rebuilding the stylesheet once mounted', () => {
+    const reader = new FoliateReader('')
+    const renderer = document.createElement('div')
+    const doc = document.implementation.createHTMLDocument('chapter')
+    const marker = { ...ann('marker'), style: 'highlight' as const }
+    ;(reader as any).view = { renderer }
+    ;(reader as any).activeDocs = new Set([doc])
+    ;(reader as any).appStyleSheet = '/* mounted */'
+    ;(reader as any).annotationMap = new Map([['marker|highlight', marker]])
+    ;(reader as any).renderedAnnotations = new Map([['marker|highlight', 'marker']])
+    const applyStyles = vi.spyOn(reader as any, 'applyStyles')
+    const repaint = vi.spyOn(reader as any, 'addAnnotationValue').mockImplementation(() => {})
+
+    reader.applyReadingTheme({ bg: '#101010', text: '#eeeeee', primary: '#60a5fa' })
+
+    expect(applyStyles).not.toHaveBeenCalled()
+    expect(doc.documentElement.classList.contains('dark')).toBe(true)
+    expect(doc.documentElement.getAttribute('data-theme')).toBe('dark')
+    expect(doc.documentElement.style.getPropertyValue('--bd-theme-bg')).toBe('#101010')
+    expect(doc.documentElement.style.getPropertyValue('--bd-theme-text')).toBe('#eeeeee')
+    expect(doc.documentElement.style.getPropertyValue('--bd-theme-primary')).toBe('#60a5fa')
+    expect(repaint).toHaveBeenCalledTimes(1)
+
+    // Another dark palette keeps the dark tone and avoids repainting markers.
+    reader.applyReadingTheme({ bg: '#18181b', text: '#f4f4f5', primary: '#93c5fd' })
+    expect(applyStyles).not.toHaveBeenCalled()
+    expect(doc.documentElement.style.getPropertyValue('--bd-theme-bg')).toBe('#18181b')
+    expect(repaint).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears stylesheet wallpaper CSS variables when switching from a wallpaper theme to a plain theme', () => {
+    const iframe = document.createElement('iframe')
+    document.body.appendChild(iframe)
+    try {
+      const doc = iframe.contentDocument!
+      const win = iframe.contentWindow!
+      const styleEl = doc.createElement('style')
+      doc.head.appendChild(styleEl)
+      const reader = new FoliateReader('')
+      const refreshContent = vi.fn()
+      const renderer = Object.assign(document.createElement('div'), {
+        setStyles: (css: string) => { styleEl.textContent = css },
+        refreshContent,
+      })
+      ;(reader as any).view = { renderer }
+      ;(reader as any).activeDocs = new Set([doc])
+
+      // Mount with a wallpaper theme so the core stylesheet is generated while wallpaper is active.
+      reader.applyReadingTheme({
+        bg: '#f4f4f4',
+        text: '#1c1917',
+        scrolled: { page: '#f4f4f4', outside: '#e7e5e4' },
+        wallpaper: { url: 'blob:wallpaper-1', opacity: 1, blur: 0 },
+      })
+      expect(doc.documentElement.getAttribute('data-bd-has-wallpaper')).toBe('true')
+      expect(win.getComputedStyle(doc.documentElement).getPropertyValue('--bg-texture-id').trim()).toBe('custom-wallpaper')
+      expect(win.getComputedStyle(doc.documentElement).getPropertyValue('--bd-selection-mix-base').trim()).toBe('transparent')
+
+      // Switch back to a plain-color theme with the same bg: stylesheet must not leave stale wallpaper vars behind.
+      const applyStyles = vi.spyOn(reader as any, 'applyStyles')
+      reader.applyReadingTheme({
+        bg: '#f4f4f4',
+        text: '#1c1917',
+        scrolled: { page: '#f4f4f4', outside: '#e7e5e4' },
+      })
+      expect(applyStyles).not.toHaveBeenCalled()
+      expect(refreshContent).toHaveBeenCalledTimes(1)
+      expect(doc.documentElement.hasAttribute('data-bd-has-wallpaper')).toBe(false)
+      expect(win.getComputedStyle(doc.documentElement).getPropertyValue('--bg-texture-id').trim()).toBe('')
+      expect(win.getComputedStyle(doc.documentElement).getPropertyValue('--bd-selection-mix-base').trim()).toBe('')
+    } finally {
+      iframe.remove()
+    }
+  })
 })
 
 describe('replacement invalid listener ownership', () => {

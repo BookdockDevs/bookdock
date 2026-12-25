@@ -182,6 +182,10 @@ final class ReaderControls: ObservableObject {
     private weak var marksView: WKWebView?
     private var requestedMarks: [[String: String]]?
     private var marksRequestID: UUID?
+    private weak var lastThemeView: WKWebView?
+    private var lastAppliedTheme: ReaderTheme?
+    private var hasAppliedTheme = false
+    private var appearanceRequestID: UUID?
 
     func navigate(_ action: String, chapter: Chapter? = nil) {
         command(action, chapter?.href ?? "")
@@ -246,6 +250,11 @@ final class ReaderControls: ObservableObject {
         selectedMarkID = nil
         activeIdeaHit = nil
         currentChapterHref = nil
+        hasAppliedTheme = false
+        lastAppliedTheme = nil
+        lastThemeView = nil
+        appearanceRequestID = nil
+        curlHost?.setAppearanceUpdating(false)
         clearSearch()
     }
 
@@ -458,11 +467,49 @@ final class ReaderControls: ObservableObject {
     var trialImages: [String: ReaderThemeResource] = [:]
 
     func applyAppearance(_ appearance: ReaderAppearance, theme: ReaderTheme?) {
+        guard ready, let view else { return }
         struct Update: Encodable {
             let appearance: ReaderAppearance
+            let includeSource: Bool
             let source: ReaderTheme?
+
+            enum CodingKeys: String, CodingKey {
+                case appearance
+                case source
+            }
+
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encode(appearance, forKey: .appearance)
+                if includeSource {
+                    if let source {
+                        try container.encode(source, forKey: .source)
+                    } else {
+                        try container.encodeNil(forKey: .source)
+                    }
+                }
+            }
         }
-        command("appearance", Update(appearance: appearance, source: theme))
+        let includeSource = !hasAppliedTheme || lastThemeView !== view || lastAppliedTheme != theme
+        guard let data = try? JSONEncoder().encode(Update(appearance: appearance, includeSource: includeSource, source: theme)),
+              let json = String(data: data, encoding: .utf8) else { return }
+        hasAppliedTheme = true
+        lastThemeView = view
+        lastAppliedTheme = theme
+        let requestID = UUID()
+        appearanceRequestID = requestID
+        let host = curlHost
+        host?.setAppearanceUpdating(true)
+        view.callAsyncJavaScript(
+            "return await window.bookdockReader.appearance(JSON.parse(payload))",
+            arguments: ["payload": json],
+            in: nil,
+            in: .page
+        ) { [weak self, weak view, weak host] result in
+            guard let self, let view, self.view === view, self.appearanceRequestID == requestID else { return }
+            if case .failure = result { self.hasAppliedTheme = false }
+            host?.setAppearanceUpdating(false)
+        }
     }
 
     func resolveAppearancePatch(

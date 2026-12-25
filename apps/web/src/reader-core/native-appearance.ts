@@ -168,7 +168,67 @@ function buildNativeAppearancePatch(
   return { highlightAdds: highlights.adds, highlightRemoves: highlights.removes }
 }
 
-function resolveNativeThemeState(input: NativeReadingThemeInput | undefined, systemDark: boolean) {
+interface ParsedNativeThemeInput {
+  input: {
+    readingConfig?: string
+    deviceConfig?: string
+    trial?: string
+    customThemes?: string
+    deviceThemes?: string
+    instanceThemes?: string
+    bookSettings?: string
+    activePresetId?: string
+    availableFonts?: string[]
+    hiddenFontIDs?: string[]
+  }
+  layout: ReturnType<typeof mergeBookSettings> & { pageCurlEnabled: boolean }
+  library: ReturnType<typeof mergeInstanceThemeLibrary>
+  effectiveLibrary: ReturnType<typeof mergeInstanceThemeLibrary>
+  appearance: GlobalAppearanceState
+  book: ReturnType<typeof readerBookSettingsSchema.safeParse>['data']
+  presets: Array<{ id: string; name: string }>
+  effectivePresetId: string | null
+  mode: 'system' | 'light' | 'dark'
+  presetSnapshot: ReturnType<typeof pickReadingPresetSnapshot>
+  trialCards: {
+    themeCards?: { paletteId: string | null; cssId: string | null; highlightIds: string[] }
+    paletteId?: string
+    cssId?: string
+    highlightId?: string
+  } | null
+}
+
+let cachedParsedNativeInput: ParsedNativeThemeInput | null = null
+
+function sameStringArray(a: string[] | undefined, b: string[] | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function matchesCachedNativeInput(
+  cached: ParsedNativeThemeInput['input'],
+  input: NativeReadingThemeInput | undefined,
+): boolean {
+  return cached.readingConfig === input?.readingConfig
+    && cached.deviceConfig === input?.deviceConfig
+    && cached.trial === input?.trial
+    && cached.customThemes === input?.customThemes
+    && cached.deviceThemes === input?.deviceThemes
+    && cached.instanceThemes === input?.instanceThemes
+    && cached.bookSettings === input?.bookSettings
+    && cached.activePresetId === input?.activePresetId
+    && sameStringArray(cached.availableFonts, input?.availableFonts)
+    && sameStringArray(cached.hiddenFontIDs, input?.hiddenFontIDs)
+}
+
+function getParsedNativeThemeInput(input: NativeReadingThemeInput | undefined): ParsedNativeThemeInput {
+  if (cachedParsedNativeInput && matchesCachedNativeInput(cachedParsedNativeInput.input, input)) {
+    return cachedParsedNativeInput
+  }
   const account = parseReadingConfig(input?.readingConfig, { preservePartialPresets: true })
   const device = parseJSON(input?.deviceConfig) as (NonNullable<ReturnType<typeof parseReadingConfig>> & {
     global: { pageCurlEnabled?: boolean }
@@ -222,7 +282,6 @@ function resolveNativeThemeState(input: NativeReadingThemeInput | undefined, sys
     palettes: [...INITIAL_THEME_LIBRARY.palettes.filter(palette => !combined.palettes.some(item => item.id === palette.id)), ...combined.palettes],
   }, instance)
   const mode = global.readingThemeMode === 'light' || global.readingThemeMode === 'dark' ? global.readingThemeMode : 'system'
-  const slot = readingThemeSlot(mode, systemDark ? 'dark' : 'light')
   const appearance: GlobalAppearanceState = {
     lightReadingThemeId: stringOrNull(global.lightReadingThemeId) ?? 'paper',
     darkReadingThemeId: stringOrNull(global.darkReadingThemeId) ?? 'night',
@@ -233,24 +292,19 @@ function resolveNativeThemeState(input: NativeReadingThemeInput | undefined, sys
     highlightAdds: strings(global.highlightAdds),
     highlightRemoves: strings(global.highlightRemoves),
   }
-  const resolved = resolveAppearance(library, appearance, book?.theme, slot)
   const trial = readThemeLibrary(input?.trial)
-  const palette = trial?.palettes[0]
-  const css = trial?.css[0]
-  const highlight = trial?.highlights[0]
-  const theme = materializeTheme(trial ? {
+  const effectiveLibrary = trial ? {
     ...library,
     palettes: [...trial.palettes, ...library.palettes],
     css: [...trial.css, ...library.css],
     highlights: [...trial.highlights, ...library.highlights],
-  } : library, {
-    id: 'book-appearance', name: '',
-    cards: trial?.themes[0]?.cards ?? {
-      paletteId: palette?.id ?? resolved.effectivePaletteId,
-      cssId: css?.id ?? resolved.cssId,
-      highlightIds: highlight ? [highlight.id, ...resolved.highlightIds.filter(id => id !== highlight.id)] : resolved.highlightIds,
-    },
-  })
+  } : library
+  const trialCards = trial ? {
+    themeCards: trial.themes[0]?.cards,
+    paletteId: trial.palettes[0]?.id,
+    cssId: trial.css[0]?.id,
+    highlightId: trial.highlights[0]?.id,
+  } : null
   const presets = [...presetMap.values()].map(({ id, name }) => ({ id, name }))
   const presetSnapshot = pickReadingPresetSnapshot({
     ...snapshot, ...book?.font, ...book?.layout, ...book?.display, ...layout,
@@ -263,8 +317,64 @@ function resolveNativeThemeState(input: NativeReadingThemeInput | undefined, sys
     return !hiddenFonts.has(id) && (!availableFonts || availableFonts.has(id) || FONT_OPTIONS.some(option => option.id === id))
   })
   layout.fontFamily = font && !isRetiredLatinFont(font) ? font : 'sans-serif'
+
+  cachedParsedNativeInput = {
+    input: {
+      readingConfig: input?.readingConfig,
+      deviceConfig: input?.deviceConfig,
+      trial: input?.trial,
+      customThemes: input?.customThemes,
+      deviceThemes: input?.deviceThemes,
+      instanceThemes: input?.instanceThemes,
+      bookSettings: input?.bookSettings,
+      activePresetId: input?.activePresetId,
+      availableFonts: input?.availableFonts ? [...input.availableFonts] : undefined,
+      hiddenFontIDs: input?.hiddenFontIDs ? [...input.hiddenFontIDs] : undefined,
+    },
+    layout,
+    library,
+    effectiveLibrary,
+    appearance,
+    book,
+    presets,
+    effectivePresetId,
+    mode,
+    presetSnapshot,
+    trialCards,
+  }
+  return cachedParsedNativeInput
+}
+
+function resolveNativeThemeState(input: NativeReadingThemeInput | undefined, systemDark: boolean) {
+  const parsed = getParsedNativeThemeInput(input)
+  const slot = readingThemeSlot(parsed.mode, systemDark ? 'dark' : 'light')
+  const resolved = resolveAppearance(parsed.library, parsed.appearance, parsed.book?.theme, slot)
+  const trialCards = parsed.trialCards
+  const theme = materializeTheme(parsed.effectiveLibrary, {
+    id: 'book-appearance', name: '',
+    cards: trialCards?.themeCards ?? {
+      paletteId: trialCards?.paletteId ?? resolved.effectivePaletteId,
+      cssId: trialCards?.cssId ?? resolved.cssId,
+      highlightIds: trialCards?.highlightId
+        ? [trialCards.highlightId, ...resolved.highlightIds.filter(id => id !== trialCards.highlightId)]
+        : resolved.highlightIds,
+    },
+  })
   const pageBackground = theme.colors.pageBg ?? theme.colors.bg
-  return { layout, theme, pageBackground, library, appearance, book, resolved, presets, effectivePresetId, mode, slot, presetSnapshot }
+  return {
+    layout: parsed.layout,
+    theme,
+    pageBackground,
+    library: parsed.library,
+    appearance: parsed.appearance,
+    book: parsed.book,
+    resolved,
+    presets: parsed.presets,
+    effectivePresetId: parsed.effectivePresetId,
+    mode: parsed.mode,
+    slot,
+    presetSnapshot: parsed.presetSnapshot,
+  }
 }
 
 function parseJSON(raw: string | undefined): unknown {

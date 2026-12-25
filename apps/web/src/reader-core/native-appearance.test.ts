@@ -284,4 +284,25 @@ describe('native appearance', () => {
       highlights: { adds: ['match'], removes: [] },
     })
   })
+
+  it('reuses cached parsed input across systemDark flips and invalidates when input changes', () => {
+    const source = {
+      readingConfig,
+      deviceConfig: JSON.stringify({ global: { readingThemeMode: 'system', lightReadingThemeId: 'day', darkReadingThemeId: 'evening' } }),
+      customThemes: personal,
+      instanceThemes: instance,
+    }
+    const light = resolveNativeReadingTheme(source, false)
+    const dark = resolveNativeReadingTheme(source, true)
+    const lightAgain = resolveNativeReadingTheme({ ...source }, false)
+    expect(light.theme.colors.bg).toBe('#ffeecc')
+    expect(dark.theme.colors.bg).toBe('#112233')
+    expect(lightAgain.theme.colors.bg).toBe('#ffeecc')
+
+    const updated = {
+      ...source,
+      deviceConfig: JSON.stringify({ global: { readingThemeMode: 'system', lightReadingThemeId: 'cream', darkReadingThemeId: 'evening' } }),
+    }
+    expect(resolveNativeReadingTheme(updated, false).theme.colors.bg).toBe('#F4ECE4')
+  })
 })

@@ -149,7 +149,7 @@ nonisolated struct ServerShelf: Codable, Identifiable, Hashable {
 }
 
 extension ServerShelf {
-    init(from decoder: Decoder) throws {
+    nonisolated init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
         name = try values.decode(String.self, forKey: .name)

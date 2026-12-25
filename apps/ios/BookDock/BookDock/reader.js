@@ -1586,6 +1586,7 @@ async function loadPublication() {
     }).catch(() => {})
   }
   reader.addEventListener('load', ({ detail: { doc, index } }) => {
+    appearance.applyDocumentColors(doc)
     applyTtsHighlightVars(doc?.documentElement)
     if (doc && !reader.isFixedLayout) {
       if (window.publicationInput.format === 'txt') {
@@ -2425,7 +2426,12 @@ async function loadPublication() {
     appearance: async options => {
       if (curlPreview) await curlPreview.finished
       gestureAt = -Infinity
-      const applied = await appearance.apply(options.appearance ? { ...options.appearance, source: options.source ?? null } : options)
+      const nextOptions = options.appearance
+        ? (Object.prototype.hasOwnProperty.call(options, 'source')
+          ? { ...options.appearance, source: options.source ?? null }
+          : options.appearance)
+        : options
+      const applied = await appearance.apply(nextOptions)
       if (applied) {
         const { layout, renderedPageChanged } = applied
         autoPreferences.readingMode = layout.scrolling && !reader.isFixedLayout ? 'scroll' : 'page'

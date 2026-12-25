@@ -1053,11 +1053,11 @@ struct ReadingScreen: View {
             appearance.reduceMotion = value
         }
         .onChange(of: colorScheme) { _, newScheme in
-            guard scenePhase == .active else { return }
+            guard scenePhase != .background else { return }
             appearance.systemDark = (systemColorScheme ?? newScheme) == .dark
         }
         .onChange(of: systemColorScheme) { _, newScheme in
-            guard scenePhase == .active else { return }
+            guard scenePhase != .background else { return }
             appearance.systemDark = (newScheme ?? colorScheme) == .dark
         }
     }
@@ -1071,11 +1071,11 @@ struct ReadingScreen: View {
         }
         .onChange(of: scenePhase) { _, phase in
             controls.command("setPrefetchActive", phase == .active)
-            if phase == .active {
+            if phase != .background {
                 appearance.systemDark = effectiveSystemDark
-                if readerVisible {
-                    ReaderOrientationLock.setPortraitLocked(chromePrefs.portraitLock)
-                }
+            }
+            if phase == .active, readerVisible {
+                ReaderOrientationLock.setPortraitLocked(chromePrefs.portraitLock)
             }
             if phase != .active { pendingReadingJump = nil }
             if phase == .background, let server, isRemote {
