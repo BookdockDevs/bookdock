@@ -147,7 +147,7 @@ struct ArchiveView: View {
             showGoalSettings = true
         case .archiveStats, .archive:
             model.pendingWidgetDeepLink = nil
-        case .book:
+        case .book, .readerStopTimer:
             break
         }
     }

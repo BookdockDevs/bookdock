@@ -242,26 +242,71 @@ struct ReaderTopBar: View {
 
 struct ReaderTimerPill: View {
     let timerRunning: Bool
+    let timerPaused: Bool
     let timerStart: Date?
+    let pausedElapsedSeconds: Int
     let busy: Bool
-    let onToggleTimer: () -> Void
+    let onStartTimer: () -> Void
+    let onTogglePause: () -> Void
+    let onStopTimer: () -> Void
+
+    private func formattedClock(_ totalSeconds: Int) -> String {
+        let clamped = max(0, totalSeconds)
+        let hours = clamped / 3600
+        let minutes = (clamped % 3600) / 60
+        let seconds = clamped % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        }
+        return String(format: "%02d:%02d", minutes, seconds)
+    }
 
     var body: some View {
-        Button(action: onToggleTimer) {
-            Group {
-                if timerRunning, let timerStart {
-                    HStack(spacing: 6) {
-                        Image(systemName: "timer")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.accentColor)
-                        Text(timerStart, style: .timer)
-                            .font(.caption.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(.primary)
+        Group {
+            if timerRunning, let timerStart {
+                HStack(spacing: 4) {
+                    Button(action: onTogglePause) {
+                        HStack(spacing: 6) {
+                            Image(systemName: timerPaused ? "play.fill" : "pause.fill")
+                                .font(.caption.weight(.semibold))
+                            if timerPaused {
+                                Text(formattedClock(pausedElapsedSeconds))
+                                    .font(.caption.monospacedDigit().weight(.medium))
+                                    .lineLimit(1)
+                            } else {
+                                Text(timerStart, style: .timer)
+                                    .font(.caption.monospacedDigit().weight(.medium))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.leading, 12)
+                        .padding(.trailing, 8)
+                        .frame(height: 36)
+                        .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 12)
-                    .frame(height: 36)
-                    .readerGlass(in: Capsule())
-                } else {
+                    .buttonStyle(.plain)
+                    .disabled(busy)
+                    .accessibilityLabel(timerPaused ? bookDockText("继续计时") : bookDockText("暂停计时"))
+
+                    Divider()
+                        .frame(height: 16)
+                        .opacity(0.3)
+
+                    Button(action: onStopTimer) {
+                        Image(systemName: "stop.fill")
+                            .font(.caption.weight(.semibold))
+                            .frame(width: 32, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(busy)
+                    .padding(.trailing, 4)
+                    .accessibilityLabel(bookDockText("结束计时"))
+                }
+                .foregroundStyle(.primary)
+                .readerGlass(in: Capsule())
+            } else {
+                Button(action: onStartTimer) {
                     Image(systemName: "timer")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
@@ -269,11 +314,11 @@ struct ReaderTimerPill: View {
                         .contentShape(Circle())
                         .readerGlass(in: Circle())
                 }
+                .buttonStyle(.plain)
+                .disabled(busy)
+                .accessibilityLabel(bookDockText("开始计时"))
             }
         }
-        .buttonStyle(.plain)
-        .disabled(busy)
-        .accessibilityLabel(timerRunning ? bookDockText("结束计时") : bookDockText("开始计时"))
     }
 }
 
@@ -1024,9 +1069,13 @@ private struct SquigglyLineShape: Shape {
                 )
                 ReaderTimerPill(
                     timerRunning: true,
+                    timerPaused: false,
                     timerStart: Date().addingTimeInterval(-126),
+                    pausedElapsedSeconds: 0,
                     busy: false,
-                    onToggleTimer: {}
+                    onStartTimer: {},
+                    onTogglePause: {},
+                    onStopTimer: {}
                 )
             }
             .padding(.trailing, 16)

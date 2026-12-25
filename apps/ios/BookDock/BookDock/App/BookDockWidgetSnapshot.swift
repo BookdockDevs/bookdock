@@ -323,6 +323,7 @@ nonisolated enum BookDockDeepLink: Equatable, Sendable {
     case archiveGoals
     case archiveStats(scope: String?)
     case book(source: String, id: String)
+    case readerStopTimer
 
     static let scheme = "bookdock"
 
@@ -344,6 +345,9 @@ nonisolated enum BookDockDeepLink: Equatable, Sendable {
         case .book(let source, let id):
             components.host = "book"
             components.path = "/\(source)/\(id)"
+        case .readerStopTimer:
+            components.host = "reader"
+            components.path = "/stop-timer"
         }
         return components.url ?? URL(string: "bookdock://archive")!
     }
@@ -377,6 +381,11 @@ nonisolated enum BookDockDeepLink: Equatable, Sendable {
             let id = pathParts[1...].joined(separator: "/")
             guard !id.isEmpty else { return nil }
             return .book(source: source, id: id)
+        case "reader":
+            if pathParts.first?.lowercased() == "stop-timer" {
+                return .readerStopTimer
+            }
+            return nil
         default:
             return nil
         }

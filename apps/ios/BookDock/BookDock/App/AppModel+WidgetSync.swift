@@ -261,10 +261,35 @@ extension AppModel {
         case .book(let source, let id):
             openBookFromDeepLink(source: source, id: id)
             return true
+        case .readerStopTimer:
+            NotificationCenter.default.post(name: ReadingLiveActivityNotification.stopTimer, object: nil)
+            return true
         }
     }
 
+    private func isBookCurrentlyOpen(source: String, id: String) -> Bool {
+        if let content = publication?.content {
+            switch content {
+            case .device(let bookID, _):
+                if source == "device" && bookID.uuidString.caseInsensitiveCompare(id) == .orderedSame {
+                    return true
+                }
+            case .server(_, _, let bookVersionID, _):
+                if source == "server" && bookVersionID == id {
+                    return true
+                }
+            }
+        }
+        if source == "server", openingBook?.id == id {
+            return true
+        }
+        return false
+    }
+
     private func openBookFromDeepLink(source: String, id: String) {
+        if isBookCurrentlyOpen(source: source, id: id) {
+            return
+        }
         if source == "device" {
             guard let uuid = UUID(uuidString: id) else {
                 showToast(.warning, bookDockText("未找到该书籍。"))

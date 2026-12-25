@@ -69,3 +69,15 @@
 "%lld字" = "%lld words";
 "未来简史" = "Homo Deus";
 "尤瓦尔·赫拉利" = "Yuval Noah Harari";
+
+"暂停或继续阅读计时" = "Pause or Resume Reading Timer";
+"阅读计时" = "Reading Timer";
+"已暂停" = "Paused";
+"暂停" = "Pause";
+"继续" = "Resume";
+"结束" = "End";
+"暂停计时" = "Pause";
+"继续计时" = "Resume";
+"结束并保存" = "End & Save";
+"今日目标" = "Daily Goal";
+"阅读进度" = "Progress";

@@ -138,6 +138,7 @@ struct RootTabView: View {
             }
             .onAppear {
                 guard !isPreview else { return }
+                ReadingLiveActivityController.shared.cleanupOrphanedActivities()
                 try? model.reloadIncomingBooks()
             }
             .task {
@@ -162,7 +163,7 @@ struct RootTabView: View {
                     model.pendingWidgetDeepLink = nil
                 case .archiveGoals, .archiveStats:
                     selectedTab = .archive
-                case .book:
+                case .book, .readerStopTimer:
                     model.pendingWidgetDeepLink = nil
                 }
             }

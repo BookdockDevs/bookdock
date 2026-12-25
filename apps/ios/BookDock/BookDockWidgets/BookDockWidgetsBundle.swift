@@ -7,5 +7,6 @@ struct BookDockWidgetsBundle: WidgetBundle {
         ContinueReadingWidget()
         ReadingGoalsWidget()
         ReadingStatsWidget()
+        ReadingTimerLiveActivity()
     }
 }

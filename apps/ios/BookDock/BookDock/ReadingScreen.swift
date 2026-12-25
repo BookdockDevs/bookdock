@@ -159,6 +159,8 @@ struct ReadingScreen: View {
     @State var queuedDraft: MarkDraft?
     @State var timerStart: Date?
     @State var timerUptime: TimeInterval?
+    @State var timerAccumulatedSeconds: TimeInterval = 0
+    @State var timerIsPaused = false
     @State var manualStartAnchor: ReaderAnchor?
     @State var replacementRules: [ReaderReplacementRule]?
     @State var replacementRefreshID = UUID()
@@ -878,7 +880,16 @@ struct ReadingScreen: View {
             pauseAutomatic()
             releaseTimerClaim()
             ReadingTimerFocus.release(timerFocusID)
+            ReadingLiveActivityController.shared.endAllImmediately()
             ReaderOrientationLock.setPortraitLocked(false)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ReadingLiveActivityNotification.togglePause)) { _ in
+            toggleManualTimerPause()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ReadingLiveActivityNotification.stopTimer)) { _ in
+            if timerStart != nil {
+                stopTimer()
+            }
         }
         .task(id: automaticTimingEnabled || isRemote) {
             guard automaticTimingEnabled || isRemote else { return }
@@ -1068,7 +1079,9 @@ struct ReadingScreen: View {
             if phase == .background, let server, isRemote {
                 remoteStore?.scheduleProgressFlush(using: server, immediately: true)
             }
-            if phase != .active, timerStart != nil { stopTimer() }
+            if phase != .active, timerStart != nil, !ReadingLiveActivityController.shared.isActive {
+                stopTimer()
+            }
         }
         .task(id: initialized && scenePhase == .active ? readingConnectionGeneration : nil) {
             if initialized && scenePhase == .active { await refreshRemotePosition() }
@@ -1411,15 +1424,13 @@ struct ReadingScreen: View {
                 if chromePrefs.showTimerPill || timerStart != nil {
                     ReaderTimerPill(
                         timerRunning: timerStart != nil,
+                        timerPaused: timerIsPaused,
                         timerStart: timerStart,
+                        pausedElapsedSeconds: Int(timerAccumulatedSeconds),
                         busy: busy,
-                        onToggleTimer: {
-                            if timerStart != nil {
-                                stopTimer()
-                            } else {
-                                startTimer()
-                            }
-                        }
+                        onStartTimer: startTimer,
+                        onTogglePause: toggleManualTimerPause,
+                        onStopTimer: stopTimer
                     )
                 }
             }

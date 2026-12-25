@@ -649,6 +649,23 @@ extension ReadingScreen {
         readingWordsPerMinute = overview.stats.wordsPerMinute
     }
 
+    private var liveActivityBookIdentity: (source: String, id: String) {
+        switch publication.content {
+        case .device(let bookID, _):
+            return ("device", bookID.uuidString)
+        case .server(_, _, let bookVersionID, _):
+            return ("server", bookVersionID)
+        }
+    }
+
+    private func currentManualElapsedSeconds() -> TimeInterval {
+        var total = timerAccumulatedSeconds
+        if !timerIsPaused, let uptime = timerUptime {
+            total += max(0, ProcessInfo.processInfo.systemUptime - uptime)
+        }
+        return min(86_400, max(0, total))
+    }
+
     func startTimer() {
         finishAfterSavingTime = false
         guard ReadingTimerFocus.acquire(timerFocusID, manual: true, pause: {}) else { return }
@@ -661,18 +678,54 @@ extension ReadingScreen {
         manualStartAnchor = controls.position
         timerStart = Date()
         timerUptime = ProcessInfo.processInfo.systemUptime
+        timerAccumulatedSeconds = 0
+        timerIsPaused = false
         timeZone = .current
         timerClaimAt = AutomaticReadingTimer.now
         renewTimerClaim(force: true)
+        let identity = liveActivityBookIdentity
+        let startedAt = timerStart ?? Date()
+        ReadingLiveActivityController.shared.startManual(
+            bookTitle: publication.title,
+            bookAuthor: publication.author,
+            bookSource: identity.source,
+            bookID: identity.id,
+            progress: controls.position?.fraction,
+            startedAt: startedAt
+        )
+    }
+
+    func toggleManualTimerPause() {
+        guard timerStart != nil else { return }
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        if timerIsPaused {
+            timerIsPaused = false
+            timerUptime = nowUptime
+            timerStart = Date().addingTimeInterval(-timerAccumulatedSeconds)
+        } else {
+            if let uptime = timerUptime {
+                timerAccumulatedSeconds = min(86_400, timerAccumulatedSeconds + max(0, nowUptime - uptime))
+            }
+            timerIsPaused = true
+            timerUptime = nil
+        }
+        ReadingLiveActivityController.shared.updateManual(
+            accumulatedSeconds: Int(timerAccumulatedSeconds),
+            isPaused: timerIsPaused,
+            progress: controls.position?.fraction
+        )
     }
 
     func stopTimer() {
-        guard let started = timerStart, let uptime = timerUptime else { return }
+        guard let started = timerStart else { return }
+        let seconds = Int(currentManualElapsedSeconds())
         timerStart = nil
         timerUptime = nil
+        timerAccumulatedSeconds = 0
+        timerIsPaused = false
         ReadingTimerFocus.release(timerFocusID)
         releaseTimerClaim()
-        let seconds = Int(min(86_400, max(0, ProcessInfo.processInfo.systemUptime - uptime)))
+        ReadingLiveActivityController.shared.endAllImmediately()
         let from = manualStartAnchor
         manualStartAnchor = nil
         guard seconds > 0 else { return }
@@ -738,6 +791,7 @@ extension ReadingScreen {
     func close() {
         pauseAutomatic()
         releaseTimerClaim()
+        ReadingLiveActivityController.shared.endAllImmediately()
         onClose()
     }
 

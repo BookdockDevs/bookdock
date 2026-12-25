@@ -59,6 +59,55 @@ enum WidgetTheme {
     }
 }
 
+// MARK: - Brand Mark Vector Shape (32x32 viewBox from official BookDock logo)
+
+struct BookDockBrandMarkShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let side = min(rect.width, rect.height)
+        let scale = side / 32.0
+        let ox = rect.midX - side / 2.0
+        let oy = rect.midY - side / 2.0
+
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: ox + x * scale, y: oy + y * scale)
+        }
+
+        var path = Path()
+
+        // Main right sail
+        path.move(to: pt(15.2, 3.2))
+        path.addCurve(to: pt(16.8, 2.5), control1: pt(15.2, 2.4), control2: pt(16.1, 2.0))
+        path.addCurve(to: pt(25.3, 18.8), control1: pt(22.4, 6.6), control2: pt(25.6, 12.2))
+        path.addCurve(to: pt(23.9, 19.9), control1: pt(25.3, 19.5), control2: pt(24.6, 20.0))
+        path.addCurve(to: pt(15.2, 20.0), control1: pt(20.8, 19.3), control2: pt(17.8, 19.4))
+        path.addLine(to: pt(15.2, 3.2))
+        path.closeSubpath()
+
+        // Secondary left sail
+        path.move(to: pt(13.2, 8.2))
+        path.addCurve(to: pt(11.8, 7.7), control1: pt(13.2, 7.5), control2: pt(12.3, 7.2))
+        path.addCurve(to: pt(6.8, 18.9), control1: pt(8.4, 10.9), control2: pt(6.6, 14.7))
+        path.addCurve(to: pt(8.1, 19.9), control1: pt(6.8, 19.5), control2: pt(7.4, 20.0))
+        path.addCurve(to: pt(13.2, 19.8), control1: pt(9.9, 19.5), control2: pt(11.6, 19.4))
+        path.addLine(to: pt(13.2, 8.2))
+        path.closeSubpath()
+
+        // Open-book hull
+        path.move(to: pt(2.6, 22.8))
+        path.addCurve(to: pt(15.6, 22.9), control1: pt(7.2, 21.4), control2: pt(11.7, 21.4))
+        path.addCurve(to: pt(16.4, 22.9), control1: pt(15.9, 23.0), control2: pt(16.1, 23.0))
+        path.addCurve(to: pt(29.4, 22.8), control1: pt(20.3, 21.4), control2: pt(24.8, 21.4))
+        path.addCurve(to: pt(29.8, 24.3), control1: pt(30.1, 23.0), control2: pt(30.3, 23.8))
+        path.addCurve(to: pt(16.8, 28.6), control1: pt(27.2, 26.8), control2: pt(22.2, 27.6))
+        path.addCurve(to: pt(15.2, 28.6), control1: pt(16.3, 28.7), control2: pt(15.7, 28.7))
+        path.addCurve(to: pt(2.2, 24.3), control1: pt(9.8, 27.6), control2: pt(4.8, 26.8))
+        path.addCurve(to: pt(2.6, 22.8), control1: pt(1.7, 23.8), control2: pt(1.9, 23.0))
+        path.closeSubpath()
+
+        return path
+    }
+}
+
 // MARK: - Arc Gauge Shape (matching ArchiveGoalsView)
 
 struct WidgetArcGaugeShape: Shape {

@@ -101,6 +101,7 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(BookDockDeepLink.parse(BookDockDeepLink.archiveStats(scope: "month").url), .archiveStats(scope: "month"))
         XCTAssertEqual(BookDockDeepLink.parse(BookDockDeepLink.book(source: "device", id: "abc-123").url), .book(source: "device", id: "abc-123"))
         XCTAssertEqual(BookDockDeepLink.parse(BookDockDeepLink.book(source: "server", id: "ver_42").url), .book(source: "server", id: "ver_42"))
+        XCTAssertEqual(BookDockDeepLink.parse(BookDockDeepLink.readerStopTimer.url), .readerStopTimer)
 
         XCTAssertNil(BookDockDeepLink.parse(URL(string: "https://example.com/archive")!))
         XCTAssertNil(BookDockDeepLink.parse(URL(string: "bookdock://book/unknown/123")!))

@@ -5,6 +5,7 @@
   <key>CFBundleDisplayName</key><string>$(BOOKDOCK_DISPLAY_NAME)</string>
   <key>LSHasLocalizedDisplayName</key><true/>
   <key>BookDockAppGroup</key><string>$(BOOKDOCK_APP_GROUP)</string>
+  <key>NSSupportsLiveActivities</key><true/>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>

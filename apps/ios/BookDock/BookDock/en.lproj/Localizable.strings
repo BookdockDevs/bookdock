@@ -1955,3 +1955,5 @@
 "未找到该书籍，可能已移除。" = "Book not found. It may have been removed.";
 "请先连接服务器以打开该书籍。" = "Connect to your server to open this book.";
 "未找到该书籍，可能已移除或已切换账号。" = "Book not found. It may have been removed or belongs to another account.";
+"暂停计时" = "Pause timer";
+"继续计时" = "Resume timer";

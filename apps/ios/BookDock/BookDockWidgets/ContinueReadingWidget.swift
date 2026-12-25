@@ -97,9 +97,9 @@ private struct ContinueReadingWidgetView: View {
             HStack(alignment: .top) {
                 coverArtwork(book: book, width: 68, height: 96, cornerRadius: 6)
                 Spacer(minLength: 6)
-                Image(systemName: "book.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.88))
+                BookDockBrandMarkShape()
+                    .fill(Color.white.opacity(0.88))
+                    .frame(width: 18, height: 18)
                     .padding(.top, 2)
             }
             .padding(.horizontal, 14)
@@ -135,9 +135,9 @@ private struct ContinueReadingWidgetView: View {
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
-                        Image(systemName: "book.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .opacity(0.75)
+                        BookDockBrandMarkShape()
+                            .frame(width: 15, height: 15)
+                            .opacity(0.78)
                     }
 
                     if let author = book.author, !author.isEmpty {

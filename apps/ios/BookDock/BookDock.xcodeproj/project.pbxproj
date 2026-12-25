@@ -11,6 +11,7 @@
 		B0D202061126000000000003 /* BookDock/App/BookDockShareInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D202061126000000000004 /* BookDock/App/BookDockShareInbox.swift */; };
 		B0D202061225000000000001 /* BookDockWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B0D202061225000000000002 /* BookDockWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		B0D202061225000000000003 /* BookDock/App/BookDockWidgetSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D202061225000000000004 /* BookDock/App/BookDockWidgetSnapshot.swift */; };
+		B0D202061225000000000013 /* BookDock/App/ReadingTimerActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D202061225000000000014 /* BookDock/App/ReadingTimerActivityAttributes.swift */; };
 		D44287FC29644853B8861550 /* foliate-js in Resources */ = {isa = PBXBuildFile; fileRef = D44287FC29644853B8861551 /* foliate-js */; };
 /* End PBXBuildFile section */
 
@@ -59,6 +60,7 @@
 		B0D202061126000000000004 /* BookDock/App/BookDockShareInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookDock/App/BookDockShareInbox.swift; sourceTree = SOURCE_ROOT; };
 		B0D202061225000000000002 /* BookDockWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = BookDockWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		B0D202061225000000000004 /* BookDock/App/BookDockWidgetSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookDock/App/BookDockWidgetSnapshot.swift; sourceTree = SOURCE_ROOT; };
+		B0D202061225000000000014 /* BookDock/App/ReadingTimerActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookDock/App/ReadingTimerActivityAttributes.swift; sourceTree = SOURCE_ROOT; };
 		BD7100000000000000000001 /* BookDockTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = BookDockTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		D44287FC29644853B8861551 /* foliate-js */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "foliate-js"; path = "../../web/public/foliate-js"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
@@ -126,6 +128,7 @@
 			children = (
 				B0D202061126000000000004 /* BookDock/App/BookDockShareInbox.swift */,
 				B0D202061225000000000004 /* BookDock/App/BookDockWidgetSnapshot.swift */,
+				B0D202061225000000000014 /* BookDock/App/ReadingTimerActivityAttributes.swift */,
 			);
 			name = "Recovered References";
 			sourceTree = "<group>";
@@ -336,6 +339,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B0D202061225000000000003 /* BookDock/App/BookDockWidgetSnapshot.swift in Sources */,
+				B0D202061225000000000013 /* BookDock/App/ReadingTimerActivityAttributes.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
