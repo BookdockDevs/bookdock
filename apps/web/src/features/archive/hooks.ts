@@ -5,6 +5,7 @@ import type { ArchiveBooksQuery, ClientBookRef, ReadingRange } from '@bookdock/s
 
 import { isDeviceBook } from '@/features/reading-data/book-source'
 import { useLocalReader } from '@/features/reading-data/reader-source-context'
+import { useCatalogRevealHidden } from '@/features/reading-data/useCatalogRevealHidden'
 import { useVaultCapable } from '@/features/reading-data/vault-availability'
 import { deviceCatalogOperations } from '@/features/local-library/catalog'
 import {
@@ -35,13 +36,14 @@ function useOverviewQuery(
   previousRange?: ReadingRange,
 ) {
   const { mode, device } = useArchiveMode()
+  const { revealHidden } = useCatalogRevealHidden()
   const bounded = range?.from || range?.to ? range : undefined
   const params = archiveRangeParams(bounded).toString()
   const prevParams = previousRange?.from || previousRange?.to ? archiveRangeParams(previousRange).toString() : ''
   return useQuery({
-    queryKey: ['archive', mode, kind, params, ...(prevParams ? [prevParams] : [])],
+    queryKey: ['archive', mode, kind, params, revealHidden, ...(prevParams ? [prevParams] : [])],
     networkMode: mode === 'server' ? 'online' : 'always',
-    queryFn: ({ signal }) => readArchiveOverview(mode, device, range, params, signal, previousRange),
+    queryFn: ({ signal }) => readArchiveOverview(mode, device, range, params, signal, previousRange, revealHidden),
     enabled,
     staleTime: 30_000,
   })
@@ -107,13 +109,14 @@ export function useArchiveBooksInfinite(query: {
   range?: ReadingRange
 }) {
   const { mode, device } = useArchiveMode()
+  const { revealHidden } = useCatalogRevealHidden()
   const pageSize = query.pageSize ?? 20
   const rangeParams = archiveRangeParams(query.range).toString()
   return useInfiniteQuery({
-    queryKey: ['archive', mode, 'books-infinite', query.search?.trim(), query.type, query.sort, query.readStatus, query.tag?.trim(), pageSize, rangeParams],
+    queryKey: ['archive', mode, 'books-infinite', query.search?.trim(), query.type, query.sort, query.readStatus, query.tag?.trim(), pageSize, rangeParams, revealHidden],
     networkMode: mode === 'server' ? 'online' : 'always',
     queryFn: ({ pageParam = 1, signal }) =>
-      readArchiveBooksPage(mode, device, query, pageParam, pageSize, signal),
+      readArchiveBooksPage(mode, device, query, pageParam, pageSize, signal, revealHidden),
     initialPageParam: 1,
     getNextPageParam: (lastPage) => {
       if (!lastPage.data.hasMore) return undefined

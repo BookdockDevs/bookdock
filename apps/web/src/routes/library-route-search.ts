@@ -1,10 +1,11 @@
-import { categoryScopeSchema, type CategoryScope } from '@bookdock/shared'
+import { categoryScopeSchema, searchScopeSchema, type CategoryScope, type SearchScope } from '@bookdock/shared'
 
 export interface LibrarySearch {
   page?: number
   view?: 'grid' | 'list'
   expression?: string
   q?: string
+  searchScope?: SearchScope
   sortBy?: string
   sortOrder?: 'asc' | 'desc'
   shelf?: string
@@ -36,6 +37,7 @@ export function parseLibraryRouteSearch(input: Record<string, unknown>): Library
       view: typeof input.view === 'string' && VALID_VIEWS.has(input.view) ? (input.view as 'grid' | 'list') : undefined,
       expression: typeof input.expression === 'string' && input.expression.length > 0 ? input.expression : undefined,
       q: typeof input.q === 'string' && input.q.length > 0 ? input.q : undefined,
+      searchScope: searchScopeSchema.safeParse(input.searchScope).success && input.searchScope === 'full' ? 'full' : undefined,
       sortBy: typeof input.sortBy === 'string' && input.sortBy.length > 0 ? input.sortBy : undefined,
       sortOrder: VALID_ORDERS.has(input.sortOrder as string) ? (input.sortOrder as 'asc' | 'desc') : undefined,
       shelf: typeof input.shelf === 'string' && input.shelf.length > 0 ? input.shelf : undefined,

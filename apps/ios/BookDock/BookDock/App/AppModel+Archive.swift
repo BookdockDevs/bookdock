@@ -91,8 +91,34 @@ extension AppModel {
         )
     }
 
+    func hiddenServerArchiveBookIDs() -> Set<String> {
+        guard !showsHiddenBooks else { return [] }
+        let lookup = makePrivateHiddenServerLookup()
+        var hidden = Set<String>()
+        if let account = server?.account, let privateID = privateLibrary?.id,
+           let entries = try? CatalogSync.shared.entries(for: privateID, account: account) {
+            for entry in entries where lookup.isHidden(entry) {
+                hidden.insert(entry.bookVersionId)
+            }
+        }
+        for book in serverBooks where book.sharedLibraryId == nil && lookup.isHidden(book) {
+            hidden.insert(book.id)
+        }
+        for book in downloadedBooks where book.sharedLibraryId == nil && lookup.isHidden(book) {
+            hidden.insert(book.id)
+        }
+        for cached in cachedServerBooks where cached.book.sharedLibraryId == nil && lookup.isHidden(cached.book) {
+            hidden.insert(cached.book.id)
+        }
+        return hidden
+    }
+
     var archiveBooks: [ArchiveBookEntry] {
-        (deviceArchiveEntries + serverArchiveBooks.map(archiveEntry(from:))).sorted {
+        let hiddenIDs = hiddenServerArchiveBookIDs()
+        let remote = serverArchiveBooks
+            .filter { !hiddenIDs.contains($0.bookVersionId) }
+            .map(archiveEntry(from:))
+        return (deviceArchiveEntries + remote).sorted {
             ($0.lastActivityAt ?? 0, $0.durationSeconds, $0.id) > ($1.lastActivityAt ?? 0, $1.durationSeconds, $1.id)
         }
     }
@@ -150,9 +176,13 @@ extension AppModel {
 
     func accountArchiveBooks(matching query: ArchiveBookQuery) async throws -> [ArchiveBookEntry] {
         guard let connection = server else { return [] }
-        let items = try await connection.archiveBooks(matching: query)
-        guard server === connection, !Task.isCancelled else { throw CancellationError() }
-        return items.map(archiveEntry(from:))
+        let includeHidden = showsHiddenBooks
+        let items = try await connection.archiveBooks(matching: query, showHidden: includeHidden)
+        guard server === connection, showsHiddenBooks == includeHidden, !Task.isCancelled else { throw CancellationError() }
+        let hiddenIDs = hiddenServerArchiveBookIDs()
+        return items
+            .filter { !hiddenIDs.contains($0.bookVersionId) }
+            .map(archiveEntry(from:))
     }
 
     var archiveTotals: (highlights: Int, ideas: Int, bookmarks: Int, books: Int) {
@@ -285,7 +315,7 @@ extension AppModel {
         return nil
     }
 
-    func refreshArchive(includeRecentReading: Bool = true) async {
+    func refreshArchive(includeRecentReading: Bool = true, userInitiated: Bool = false) async {
         let requestID = UUID()
         archiveRefreshID = requestID
         archiveRefreshing = true
@@ -302,6 +332,7 @@ extension AppModel {
         let localDaily = localDailyReading(from: weekRange.from, to: weekRange.to)
         guard let connection = server else {
             recentDailyReading = localDaily
+            await refreshYearFinishedBooks()
             archiveHasSnapshot = true
             archiveOfflineFallback = false
             archiveLoadError = nil
@@ -313,18 +344,22 @@ extension AppModel {
             return
         }
         let account = connection.account
+        let includeHidden = showsHiddenBooks
         if archiveDailyWeek != weekRange.from { recentDailyReading = localDaily }
         func isCurrent() -> Bool {
-            !Task.isCancelled && archiveRefreshID == requestID && server === connection && connection.account == account
+            !Task.isCancelled && archiveRefreshID == requestID && server === connection
+                && connection.account == account && showsHiddenBooks == includeHidden
         }
 
         async let home: Void? = try? refreshReadingHome(includeRecentReading: includeRecentReading)
-        async let books = connection.archiveBooks()
-        async let daily = connection.readingDaily(from: weekRange.from, to: weekRange.to)
+        async let yearlyFinished: Void = refreshYearFinishedBooks()
+        async let books = connection.archiveBooks(showHidden: includeHidden)
+        async let daily = connection.readingDaily(from: weekRange.from, to: weekRange.to, showHidden: includeHidden)
         var offline = false
         var accessDenied = false
         var complete = true
         var loadFailure: Error?
+        var transportFailure: Error?
         do {
             let fetched = try await books
             guard isCurrent() else { return }
@@ -338,6 +373,7 @@ extension AppModel {
                 loadFailure = error
             } else if BookDockServer.isTransportFailure(error) {
                 offline = true
+                if transportFailure == nil { transportFailure = error }
             } else {
                 loadFailure = error
             }
@@ -357,6 +393,7 @@ extension AppModel {
                 loadFailure = error
             } else if BookDockServer.isTransportFailure(error) {
                 offline = true
+                if transportFailure == nil { transportFailure = error }
             } else if loadFailure == nil {
                 loadFailure = error
             }
@@ -371,10 +408,16 @@ extension AppModel {
         }
         archiveOfflineFallback = offline && !accessDenied
         archiveLoadError = loadFailure.map { BookDockServer.userFacingMessage(for: $0) }
+        if userInitiated, let failure = loadFailure ?? transportFailure {
+            showError(failure)
+        }
         _ = await home
+        await yearlyFinished
         guard isCurrent() else { return }
         if accessDenied, let account {
             ArchiveSnapshotCache.shared.clear(for: account)
+            yearFinishedBooks = nil
+            yearFinishedBooksYear = nil
             archiveHasSnapshot = false
             archiveRevision += 1
             archiveStatsCache.invalidateAll(discard: true)
@@ -397,7 +440,7 @@ extension AppModel {
 
     func archiveStatsCacheKey(from: String?, to: String?, includeYearlyHeatmap: Bool) -> String {
         let scope = server?.account.map { "\($0.instance.absoluteString)|\($0.id)" } ?? "local"
-        return "\(scope)|\(from ?? "")|\(to ?? "")|\(includeYearlyHeatmap)"
+        return "\(scope)|\(from ?? "")|\(to ?? "")|\(includeYearlyHeatmap)|\(showsHiddenBooks)"
     }
 
     func cachedArchiveStats(from: String?, to: String?, includeYearlyHeatmap: Bool) -> ArchiveStatsSnapshot? {
@@ -408,27 +451,30 @@ extension AppModel {
         let key = archiveStatsCacheKey(from: from, to: to, includeYearlyHeatmap: includeYearlyHeatmap)
         let connection = server
         let account = connection?.account
+        let includeHidden = showsHiddenBooks
         return try await archiveStatsCache.read(for: key, force: force) {
             let today = Self.today
             let yearAgo = Self.dayString(daysOffset: -364)
             let local = try await self.localArchiveStats(from: from, to: to, yearFrom: includeYearlyHeatmap ? yearAgo : nil, today: today)
-            guard self.server === connection, connection?.account == account else { throw CancellationError() }
+            guard self.server === connection, connection?.account == account, self.showsHiddenBooks == includeHidden else { throw CancellationError() }
             guard let connection else { return local }
             do {
-                async let summaryTask = connection.readingSummary(today: today, from: from, to: to)
-                async let dailyTask = connection.readingDaily(from: from, to: to, includeMetrics: true)
-                async let hourlyTask = connection.readingHourly(from: from, to: to)
-                async let byBookTask = connection.readingByBook(from: from, to: to)
-                async let byCategoryTask = connection.readingByCategory(from: from, to: to)
-                async let byTagTask = connection.readingByTag(from: from, to: to)
+                async let summaryTask = connection.readingSummary(today: today, from: from, to: to, showHidden: includeHidden)
+                async let dailyTask = connection.readingDaily(from: from, to: to, includeMetrics: true, showHidden: includeHidden)
+                async let hourlyTask = connection.readingHourly(from: from, to: to, showHidden: includeHidden)
+                async let byBookTask = connection.readingByBook(from: from, to: to, showHidden: includeHidden)
+                async let byCategoryTask = connection.readingByCategory(from: from, to: to, showHidden: includeHidden)
+                async let byTagTask = connection.readingByTag(from: from, to: to, showHidden: includeHidden)
                 async let yearlyTask: [BookDockServer.ReadingDailyItem] = includeYearlyHeatmap
-                    ? connection.readingDaily(from: yearAgo, to: today) : []
+                    ? connection.readingDaily(from: yearAgo, to: today, showHidden: includeHidden) : []
                 let remote = try await ArchiveStatsSnapshot(summary: summaryTask, daily: dailyTask, yearlyDaily: yearlyTask,
                     hourly: hourlyTask, byBook: byBookTask, byCategory: byCategoryTask, byTag: byTagTask)
-                guard self.server === connection, connection.account == account, !Task.isCancelled else { throw CancellationError() }
+                guard self.server === connection, connection.account == account,
+                      self.showsHiddenBooks == includeHidden, !Task.isCancelled else { throw CancellationError() }
                 return try self.deviceCatalog.mergeReadingStats(remote: remote, device: local)
             } catch where BookDockServer.isTransportFailure(error) {
-                guard self.server === connection, connection.account == account, !Task.isCancelled else { throw CancellationError() }
+                guard self.server === connection, connection.account == account,
+                      self.showsHiddenBooks == includeHidden, !Task.isCancelled else { throw CancellationError() }
                 return local
             }
         }
@@ -460,8 +506,18 @@ extension AppModel {
     }
 
     func deviceBooksInArchive() throws -> [DeviceBook] {
-        try (DeviceBook.list(includeRemoved: true) + DeviceBook.list(deleted: true))
+        let all = try (DeviceBook.list(includeRemoved: true) + DeviceBook.list(deleted: true))
             .filter { $0.removeReadingData != true }
+        guard !showsHiddenBooks else { return all }
+        let liveIDs = Set(deviceBooks.map(\.id))
+        return all.filter { book in
+            if book.catalogRemoved == true || book.deletedAt != nil { return true }
+            if book.hidden == true { return false }
+            if liveIDs.contains(book.id) {
+                return deviceTaxonomy.visibleIDs.contains(book.id.uuidString)
+            }
+            return true
+        }
     }
 
     func deviceStatisticsBook(_ book: DeviceBook, _ records: ReaderDeviceRecords) -> DeviceReadingStatistics.Book {
@@ -726,10 +782,76 @@ extension AppModel {
         return formatter.string(from: target)
     }
 
+    var readingGoalSnapshot: ReadingGoalSnapshot {
+        let weekSeconds = readingSummary?.weekSeconds ?? recentDailyReading.reduce(0) { $0 + $1.durationSeconds }
+        let currentYear = Self.currentYearRange().year
+        return ReadingGoalSnapshot(
+            todaySeconds: readingSummary?.todaySeconds ?? 0,
+            weekSeconds: weekSeconds,
+            yearlyFinishedBooks: yearFinishedBooksYear == currentYear ? yearFinishedBooks : nil,
+            currentStreak: readingSummary?.currentStreak ?? 0,
+            goals: appPreferences.readingGoals,
+            updatedAt: .now
+        )
+    }
+
+    func refreshYearFinishedBooks() async {
+        guard appPreferences.readingGoals.activeYearlyBooks != nil else { return }
+        let year = Self.currentYearRange()
+        let connection = server
+        let account = connection?.account
+        let includeHidden = showsHiddenBooks
+        let localSnapshot = try? await localArchiveStats(from: year.from, to: year.to, yearFrom: nil, today: year.to)
+        guard !Task.isCancelled, server === connection, connection?.account == account, showsHiddenBooks == includeHidden else { return }
+        let localSummary = localSnapshot?.summary
+        guard let connection else {
+            if let count = localSummary?.scope?.finishedBooks {
+                yearFinishedBooks = count
+                yearFinishedBooksYear = year.year
+            }
+            return
+        }
+        do {
+            let remote = try await connection.readingSummary(today: year.to, from: year.from, to: year.to, showHidden: includeHidden)
+            guard !Task.isCancelled, server === connection, connection.account == account, showsHiddenBooks == includeHidden else { return }
+            let merged: BookDockServer.ReadingSummary?
+            if let localSummary {
+                merged = try? deviceCatalog.mergeReadingSummary(remote: remote, device: localSummary)
+            } else {
+                merged = remote
+            }
+            if let count = merged?.scope?.finishedBooks ?? remote.scope?.finishedBooks {
+                yearFinishedBooks = count
+                yearFinishedBooksYear = year.year
+                if archiveHasSnapshot {
+                    persistArchiveSnapshot(for: account)
+                }
+            }
+        } catch where BookDockServer.isTransportFailure(error) {
+            guard !Task.isCancelled, server === connection, connection.account == account, showsHiddenBooks == includeHidden else { return }
+            if yearFinishedBooksYear != year.year, let count = localSummary?.scope?.finishedBooks {
+                yearFinishedBooks = count
+                yearFinishedBooksYear = year.year
+            }
+        } catch {
+            if (error as? ServerError)?.deniesAccess == true,
+               !Task.isCancelled, server === connection, connection.account == account, showsHiddenBooks == includeHidden {
+                yearFinishedBooks = nil
+                yearFinishedBooksYear = nil
+            }
+        }
+    }
+
     static func currentWeekRange(from base: Date = .now) -> (start: Date, from: String, to: String) {
         var cal = Calendar(identifier: .gregorian)
         cal.firstWeekday = 2
         let start = cal.dateInterval(of: .weekOfYear, for: base)?.start ?? cal.startOfDay(for: base)
         return (start, dayString(daysOffset: 0, from: start), dayString(daysOffset: 6, from: start))
+    }
+
+    static func currentYearRange(from base: Date = .now) -> (year: String, from: String, to: String) {
+        let cal = Calendar(identifier: .gregorian)
+        let year = cal.component(.year, from: base)
+        return (String(year), "\(year)-01-01", dayString(daysOffset: 0, from: base))
     }
 }

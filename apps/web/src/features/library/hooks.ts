@@ -32,6 +32,7 @@ import {
   type CoverPaletteId,
   type Category,
   type CategoryScope,
+  type SearchScope,
   type ForkLocalRes,
   type LibraryCreateReq,
   type LibraryListItem,
@@ -1115,6 +1116,7 @@ export interface CatalogListParams {
   pageSize?: number
   expression?: string
   q?: string
+  searchScope?: SearchScope
   sortBy?: string
   sortOrder?: string
   /** Canonical category value key, or 'none' for the uncategorized shelf. */
@@ -1140,6 +1142,7 @@ export function catalogQueryParts(libraryId: string, params: CatalogListParams) 
     pageSize: params.pageSize,
     expression: params.expression ?? '',
     q: params.q ?? '',
+    searchScope: params.searchScope ?? 'basic',
     sortBy: params.sortBy ?? '',
     sortOrder: params.sortOrder ?? '',
     categoryId: params.categoryId ?? '',
@@ -1154,6 +1157,7 @@ export function catalogQueryParts(libraryId: string, params: CatalogListParams) 
   if (key.pageSize) search.set('pageSize', String(key.pageSize))
   if (key.expression) search.set('expression', key.expression)
   if (key.q) search.set('q', key.q)
+  if (key.searchScope === 'full') search.set('searchScope', 'full')
   if (key.sortBy) search.set('sortBy', key.sortBy)
   if (key.sortOrder) search.set('sortOrder', key.sortOrder)
   // The wire carries the value, never an opaque row id.

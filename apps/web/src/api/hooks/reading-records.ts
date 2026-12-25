@@ -26,6 +26,7 @@ import { apiDelete, apiGet, apiPost, apiPut } from '@/api/client'
 import { useLocalReader, type LocalReaderSession } from '@/features/reading-data/reader-source-context'
 import { withReveal } from '@/lib/reveal-hidden'
 import { useLocalCatalog } from '@/features/reading-data/catalog-source-context'
+import { useCatalogRevealHidden } from '@/features/reading-data/useCatalogRevealHidden'
 import { useVaultCapable } from '@/features/reading-data/vault-availability'
 import { deviceCatalogOperations } from '@/features/local-library/catalog'
 import { mergeByBook, mergeByCategory, mergeDaily, mergeHourly, mergeReadingSummaries, mergeByTag } from '@/features/reading-data/reading-merge'
@@ -52,8 +53,9 @@ function useProjectionSource() {
   const local = useLocalCatalog()
   const vaultCapable = useVaultCapable()
   const user = useAuthStore((state) => state.user)
+  const { revealHidden } = useCatalogRevealHidden()
   const device = useMemo(() => (vaultCapable && !local ? deviceCatalogOperations() : null), [vaultCapable, local])
-  return { local, device, signedIn: Boolean(user) }
+  return { local, device, signedIn: Boolean(user), revealHidden }
 }
 
 function useProjectionQuery<T>(
@@ -119,9 +121,9 @@ export function useReadingSummary(
   if (to) params.set('to', to)
   return useProjectionQuery<ReadingRecordSummaryRes>(
     'summary',
-    [today, from, to, timezone],
+    [today, from, to, timezone, source.revealHidden],
     source,
-    shared ? async () => (await shared.getReadingProjection({ from, to, timezone }, today)).summary : null,
+    shared ? async () => (await shared.getReadingProjection({ from, to, timezone }, today, source.revealHidden)).summary : null,
     (remote, deviceValue) => mergeReadingSummaries(remote, deviceValue)!,
     () => apiGet<{ data: ReadingRecordSummaryRes }>(withReveal(`/reading-records/summary?${params}`)),
     options.enabled !== false,
@@ -138,9 +140,9 @@ export function usePreviousReadingSummary(from?: string, to?: string, timezone =
   if (to) params.set('to', to)
   return useProjectionQuery<ReadingRecordSummaryRes>(
     'summary-prev',
-    [today, from, to, timezone],
+    [today, from, to, timezone, source.revealHidden],
     source,
-    shared ? async () => (await shared.getReadingProjection({ from, to, timezone }, today)).summary : null,
+    shared ? async () => (await shared.getReadingProjection({ from, to, timezone }, today, source.revealHidden)).summary : null,
     (remote, deviceValue) => mergeReadingSummaries(remote, deviceValue)!,
     () => apiGet<{ data: ReadingRecordSummaryRes }>(withReveal(`/reading-records/summary?${params}`)),
     Boolean(from && to),
@@ -161,9 +163,9 @@ export function useReadingDaily(from?: string, to?: string) {
   const shared = source.device ?? source.local?.operations ?? null
   return useProjectionQuery<ReadingRecordDailyItem[]>(
     'daily',
-    [from, to],
+    [from, to, source.revealHidden],
     source,
-    shared ? async () => (await shared.getReadingProjection({ from, to })).daily : null,
+    shared ? async () => (await shared.getReadingProjection({ from, to }, undefined, source.revealHidden)).daily : null,
     mergeDaily,
     () => apiGet<{ data: ReadingRecordDailyItem[] }>(withReveal(`/reading-records/daily${rangeQuery(from, to)}`)),
     true,
@@ -176,9 +178,9 @@ export function useReadingByBook(from?: string, to?: string) {
   const shared = source.device ?? source.local?.operations ?? null
   return useProjectionQuery<ClientReadingBookView[]>(
     'by-book',
-    [from, to],
+    [from, to, source.revealHidden],
     source,
-    shared ? async () => (await shared.getReadingProjection({ from, to })).byBook : null,
+    shared ? async () => (await shared.getReadingProjection({ from, to }, undefined, source.revealHidden)).byBook : null,
     mergeByBook,
     () => apiGet<{ data: ClientReadingBookView[] }>(withReveal(`/reading-records/by-book${rangeQuery(from, to)}`)),
     true,
@@ -191,9 +193,9 @@ export function useReadingByCategory(from?: string, to?: string) {
   const shared = source.device ?? source.local?.operations ?? null
   return useProjectionQuery<ReadingRecordCategoryItem[]>(
     'by-category',
-    [from, to],
+    [from, to, source.revealHidden],
     source,
-    shared ? async () => (await shared.getReadingProjection({ from, to })).byCategory : null,
+    shared ? async () => (await shared.getReadingProjection({ from, to }, undefined, source.revealHidden)).byCategory : null,
     mergeByCategory,
     () => apiGet<{ data: ReadingRecordCategoryItem[] }>(withReveal(`/reading-records/by-category${rangeQuery(from, to)}`)),
     true,
@@ -206,9 +208,9 @@ export function useReadingByTag(from?: string, to?: string) {
   const shared = source.device ?? source.local?.operations ?? null
   return useProjectionQuery<ReadingRecordTagItem[]>(
     'by-tag',
-    [from, to],
+    [from, to, source.revealHidden],
     source,
-    shared ? async () => (await shared.getReadingProjection({ from, to })).byTag : null,
+    shared ? async () => (await shared.getReadingProjection({ from, to }, undefined, source.revealHidden)).byTag : null,
     mergeByTag,
     () => apiGet<{ data: ReadingRecordTagItem[] }>(withReveal(`/reading-records/by-tag${rangeQuery(from, to)}`)),
     true,
@@ -228,11 +230,11 @@ export function useReadingHourly(from?: string, to?: string, bookId?: string) {
   const readDevice = shared ? async () => {
     const snapshot = await shared.readReadingSnapshot()
     if (bookId) snapshot.books = snapshot.books.filter((book) => book.book.ref.bookId === bookId)
-    return projectLocalVaultReading(snapshot, { from, to }).hourly
+    return projectLocalVaultReading(snapshot, { from, to }, undefined, Boolean(bookId) || source.revealHidden).hourly
   } : null
   return useProjectionQuery<ReadingRecordHourlyItem[]>(
     'hourly',
-    [from, to, bookId, tzOffset],
+    [from, to, bookId, tzOffset, source.revealHidden],
     source,
     readDevice,
     mergeHourly,

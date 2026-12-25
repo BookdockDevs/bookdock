@@ -705,28 +705,46 @@ describe('listBooks search escaping', () => {
     expect(byAuthor.data.map((b) => b.title)).toEqual(['Dune'])
   })
 
-  it('matches catalog metadata, shelf names, and tag names', async () => {
+  it('separates basic and full search scopes and excludes shelves and technical fields', async () => {
     const shelfId = createId('shelf')
     db.insert(schema.shelves).values({ id: shelfId, libraryId: ensureLibrary(db, ownerId), userId: ownerId, name: '历史小说', sortOrder: 0, createdAt: Date.now(), updatedAt: Date.now() }).run()
     mirrorShelf(db, ownerId, shelfId)
     const book = seedBook(db, ownerId, {
       title: 'Metadata Book',
       shelfId,
-      meta: { bookmeta: { description: '简介关键词', series: '王朝系列', subjects: ['古代'] } },
+      meta: {
+        bookmeta: {
+          description: '简介关键词',
+          series: '王朝系列',
+          subjects: ['古代'],
+          publisher: '星辰出版社',
+          isbn: '9787111000001',
+          identifier: 'urn:uuid:tech-id',
+          source: 'https://example.com/source-hit',
+        },
+      },
     })
     mirrorTagValue(db, book.id, '宫斗')
 
-    const byShelf = await listBooks(ownerId, 1, 20, '历史小说')
-    const byTag = await listBooks(ownerId, 1, 20, '宫斗')
-    const bySeries = await listBooks(ownerId, 1, 20, '王朝系列')
-    const bySubject = await listBooks(ownerId, 1, 20, '古代')
-    const byDescription = await listBooks(ownerId, 1, 20, '简介关键词')
+    // basic (default): title, authors, series only
+    expect((await listBooks(ownerId, 1, 20, '王朝系列')).data.map((item) => item.id)).toEqual([book.id])
+    expect((await listBooks(ownerId, 1, 20, '简介关键词')).data).toEqual([])
+    expect((await listBooks(ownerId, 1, 20, '古代')).data).toEqual([])
+    expect((await listBooks(ownerId, 1, 20, '宫斗')).data).toEqual([])
+    expect((await listBooks(ownerId, 1, 20, '历史小说')).data).toEqual([])
 
-    expect(byShelf.data.map((item) => item.id)).toEqual([book.id])
-    expect(byTag.data.map((item) => item.id)).toEqual([book.id])
-    expect(bySeries.data.map((item) => item.id)).toEqual([book.id])
-    expect(bySubject.data.map((item) => item.id)).toEqual([book.id])
-    expect(byDescription.data.map((item) => item.id)).toEqual([book.id])
+    // full: adds description, publisher, isbn, subjects, category, tags — still excludes shelf/format/identifier/source
+    const full = (q: string) => listBooks(ownerId, 1, 20, q, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false, 'full')
+    expect((await full('王朝系列')).data.map((item) => item.id)).toEqual([book.id])
+    expect((await full('简介关键词')).data.map((item) => item.id)).toEqual([book.id])
+    expect((await full('古代')).data.map((item) => item.id)).toEqual([book.id])
+    expect((await full('星辰出版社')).data.map((item) => item.id)).toEqual([book.id])
+    expect((await full('9787111000001')).data.map((item) => item.id)).toEqual([book.id])
+    expect((await full('宫斗')).data.map((item) => item.id)).toEqual([book.id])
+    expect((await full('历史小说')).data).toEqual([])
+    expect((await full('tech-id')).data).toEqual([])
+    expect((await full('source-hit')).data).toEqual([])
+    expect((await full('epub')).data).toEqual([])
   })
 })
 

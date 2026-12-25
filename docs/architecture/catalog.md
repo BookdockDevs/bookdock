@@ -226,6 +226,22 @@ authorization, ownership, deleted-state and hidden-state conditions surround
 the entire expression and cannot be negated or widened by OR. No schema changes,
 saved searches, cross-library search, comparisons or chapter-body search are added.
 
+Plain-text search (`search`/`q` and text leaves inside `expression`) accepts an
+explicit `searchScope=basic|full` parameter (default `basic`). Across private
+server libraries, shared catalogs, Web local libraries, and native device
+libraries (including pre-debounce local filtering):
+- `basic` matches effective `title`, `authors`, and `series`.
+- `full` adds book metadata (`description`, `descriptionOverride`, `publisher`,
+  `isbn`, `subjects`) and classification (`category` path segments and `tags`).
+- Container and technical fields (`shelf` name, `format`, `identifier`, `source`)
+  are excluded from plain-text search in both scopes; shelves and formats are
+  filtered explicitly via controls or structured expressions.
+
+Web stores non-default `searchScope=full` in the URL and exposes an explicit
+scope toggle alongside library search; native iOS uses the system search scope
+bar (`basic` / `full`) and applies the same field set to local/device filtering
+and server queries so pre-debounce and server results stay aligned.
+
 ## Metadata presentation
 
 Private-book detail chips display reading status, optional source, category and tags. Category/tag clicks navigate their independent metadata dimensions; only personal cards may edit them. Details do not display or edit shelves. The existing membership PUT accepts independent shelf/category fields and recommendation drafts; omitted fields and tags remain untouched. Saves invalidate private lists, details, reader, membership, taxonomy counts and batch selection. Shared work details keep category and tags; guests and uncollected versions remain read-only. Category names use the current library taxonomy, with null shown as Uncategorized and failed lookups kept unresolved.

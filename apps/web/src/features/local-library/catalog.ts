@@ -65,11 +65,11 @@ export function localCatalogOperations(scope: Extract<ClientDataScope, { kind: '
     clearReadingLedger(command: Omit<ClientReadingLedgerClear, 'scope'>) { assertSourceBook(scope, command.book); return repository.clearReadingLedger(command) },
     clearBookArchive(command: ClientReadingLedgerClear) { assertSourceBook(scope, command.book); return repository.clearBookArchive(command) },
     readReadingSnapshot,
-    async getReadingProjection(range?: ReadingRange, today?: string) { return projectLocalVaultReading(await readReadingSnapshot(), range, today) },
-    async getArchiveOverview(range?: ReadingRange) { return projectLocalArchive(await repository.readVaultReadingSnapshot(scope.vaultId), range).overview },
-    async getArchiveBooks(query: ArchiveBooksQuery) { return projectLocalArchivePage(await repository.readVaultReadingSnapshot(scope.vaultId), query) },
+    async getReadingProjection(range?: ReadingRange, today?: string, showHidden = false) { return projectLocalVaultReading(await readReadingSnapshot(), range, today, showHidden) },
+    async getArchiveOverview(range?: ReadingRange, showHidden = false) { return projectLocalArchive(await repository.readVaultReadingSnapshot(scope.vaultId), range, [], showHidden).overview },
+    async getArchiveBooks(query: ArchiveBooksQuery, showHidden = false) { return projectLocalArchivePage(await repository.readVaultReadingSnapshot(scope.vaultId), query, showHidden) },
     /** Ordered rows without pagination: the merged archive slices after merging. */
-    async getArchiveBookEntries(query: ArchiveBooksQuery) { return projectLocalArchiveEntries(await repository.readVaultReadingSnapshot(scope.vaultId), query) },
+    async getArchiveBookEntries(query: ArchiveBooksQuery, showHidden = false) { return projectLocalArchiveEntries(await repository.readVaultReadingSnapshot(scope.vaultId), query, showHidden) },
     async exportArchiveData(exportScope: ReadingImportScope, bookId?: string) {
       return buildLocalArchiveExport(await repository.readVaultReadingSnapshot(scope.vaultId), { scope: exportScope, bookId })
     },
@@ -137,11 +137,28 @@ export function localCatalogOperations(scope: Extract<ClientDataScope, { kind: '
       const expression = query.expression ? readLibrarySearchExpression(query.expression) : null
       // A category filter is a name path, and naming a root selects its branch.
       const target = query.category ?? null
+      const searchScope = query.searchScope ?? 'basic'
+      const matchesText = (book: ClientBook, rawTerm: string): boolean => {
+        const needle = rawTerm.toLocaleLowerCase()
+        const meta = book.catalog?.metadata
+        const basicFields: (string | null | undefined)[] = [book.title, ...book.authors, meta?.series]
+        if (basicFields.some((value) => value?.toLocaleLowerCase().includes(needle))) return true
+        if (searchScope !== 'full') return false
+        const fullFields: (string | null | undefined)[] = [
+          meta?.description,
+          meta?.publisher,
+          meta?.isbn,
+          ...(meta?.subjects ?? []),
+          ...(book.catalog?.categoryPath ?? []),
+          ...(book.catalog?.tags ?? []),
+        ]
+        return fullFields.some((value) => value?.toLocaleLowerCase().includes(needle))
+      }
       const matchesExpression = (book: ClientBook, state: ClientReadingState | null, node: LibrarySearchExpression): boolean => {
         if (node.kind === 'and') return matchesExpression(book, state, node.left) && matchesExpression(book, state, node.right)
         if (node.kind === 'or') return matchesExpression(book, state, node.left) || matchesExpression(book, state, node.right)
         if (node.kind === 'not') return !matchesExpression(book, state, node.child)
-        if (node.kind === 'text') return `${book.title} ${book.authors.join(' ')}`.toLocaleLowerCase().includes(node.value.toLocaleLowerCase())
+        if (node.kind === 'text') return matchesText(book, node.value)
         if (node.kind !== 'field') throw new LocalLibraryError('invalid-input', 'Unsupported search expression')
         if (node.field === 'format') return book.format === node.value
         if (node.field === 'status') return (state?.readStatus ?? 'reading') === node.value
@@ -159,7 +176,7 @@ export function localCatalogOperations(scope: Extract<ClientDataScope, { kind: '
         const catalog = book.catalog
         if (!query.showHidden && deviceCatalogVisibility(catalog, organization).hiddenReason) return false
         if (expression && !matchesExpression(book, state, expression)) return false
-        if (!expression && query.search && !`${book.title} ${book.authors.join(' ')}`.toLocaleLowerCase().includes(query.search.toLocaleLowerCase())) return false
+        if (!expression && query.search && !matchesText(book, query.search)) return false
         if (!matchesCatalogMembership(catalog, { shelfId: query.shelfId, categoryPath: target, tag: query.tag })) return false
         if (query.author && !book.authors.includes(query.author)) return false
         if (query.series && catalog?.metadata?.series !== query.series) return false

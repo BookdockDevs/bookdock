@@ -328,6 +328,7 @@ extension ReadingScreen {
 
     func uploadDeviceFont(_ id: String) async throws {
         guard let server else { throw ServerError.status(401) }
+        guard allowsServerResourceUpload else { throw ServerError.status(403) }
         try await server.uploadDeviceFont(id)
         localFontOrder = ReaderTheme.deviceFontOrder
         await refreshReaderTheme(remote: true)
@@ -566,15 +567,22 @@ extension ReadingScreen {
     }
 
     func remoteThemeFonts(_ ids: Set<String>, server: BookDockServer, account: ServerAccount) async throws -> [String: String] {
+        guard !ids.isEmpty else { return [:] }
+        guard server.account == account else { throw ServerError.status(403) }
+        let entries = try ReadingResources.fontEntries()
         var fonts: [String: String] = [:]
+        var fontsToUpload: [String] = []
         for id in ids {
-            guard server.account == account else { throw ServerError.status(403) }
-            if let existing = try ReadingResources.fontEntries().first(where: { $0.id == id })?.accountResource {
+            if let existing = entries.first(where: { $0.id == id })?.accountResource {
                 guard existing.account == account else { throw ReaderServiceError.unavailable }
                 fonts[id] = existing.id
             } else {
-                fonts[id] = try await server.copyDeviceFontToAccount(id, account: account)
+                fontsToUpload.append(id)
             }
+        }
+        guard fontsToUpload.isEmpty || allowsServerResourceUpload else { throw ServerError.status(403) }
+        for id in fontsToUpload {
+            fonts[id] = try await server.copyDeviceFontToAccount(id, account: account)
         }
         return fonts
     }

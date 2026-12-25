@@ -39,8 +39,14 @@ struct ArchiveView: View {
     var isPreview = false
 
     @State private var showModuleSettings = false
+    @State private var showGoalSettings = false
     @State private var showExportSheet = false
     @State private var showImportSheet = false
+    @State private var detailBook: LibraryBookItem?
+    @State private var createShelfForBook: LibraryBookItem?
+    @State private var newShelfName = ""
+    @State private var confirmingDeleteBook: LibraryBookItem?
+    @Environment(\.undoManager) private var undoManager
 
     private var visibleModules: [ArchiveModule] {
         model.appPreferences.visibleArchiveModules
@@ -48,112 +54,142 @@ struct ArchiveView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    if model.archiveOfflineFallback {
-                        let hasCachedServer = model.archiveHasSnapshot && (!model.serverArchiveBooks.isEmpty || !model.serverRecentBooks.isEmpty)
-                        HStack(spacing: 8) {
-                            Image(systemName: "wifi.slash")
-                                .font(.caption)
-                            Text(hasCachedServer
-                                 ? bookDockText("当前离线，显示上次缓存与本机记录")
-                                 : bookDockText("当前离线，仅显示本机阅读记录"))
-                                .font(.caption)
-                        }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    } else if let error = model.archiveLoadError {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle")
-                                .font(.caption)
-                            Text(error)
-                                .font(.caption)
-                                .lineLimit(2)
-                            Spacer(minLength: 8)
-                            Button(bookDockText("重试")) {
-                                Task { await model.refreshArchive() }
-                            }
-                            .font(.caption.weight(.medium))
-                            .disabled(model.archiveRefreshing)
-                        }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-
-                    ForEach(visibleModules) { module in
-                        switch module {
-                        case .readingNow:
-                            if !model.recentBooks.isEmpty {
-                                readingNowSection
-                            }
-                        case .summary:
-                            summarySection
-                        case .books:
-                            booksSection
-                        }
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 32)
-            }
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle(bookDockText("档案"))
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button {
-                            showModuleSettings = true
-                        } label: {
-                            Label(bookDockText("自定义模块"), systemImage: "slider.horizontal.3")
-                        }
-
-                        Divider()
-
-                        Button {
-                            showImportSheet = true
-                        } label: {
-                            Label(bookDockText("导入阅读档案"), systemImage: "square.and.arrow.down")
-                        }
-
-                        Button {
-                            showExportSheet = true
-                        } label: {
-                            Label(bookDockText("导出阅读档案"), systemImage: "square.and.arrow.up")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                    .accessibilityLabel(bookDockText("更多操作"))
-                }
-            }
-            .tint(.primary)
-            .refreshable {
-                guard !isPreview else { return }
-                await model.refreshArchive()
-            }
-            .sheet(isPresented: $showModuleSettings) {
-                ArchiveModuleSettingsSheet(model: model)
-            }
-            .sheet(isPresented: $showExportSheet) {
-                ArchiveDataExportSheet(model: model, bookEntry: nil)
-            }
-            .sheet(isPresented: $showImportSheet) {
-                ArchiveImportSheet(model: model)
-            }
+            withBookActions(archiveScrollContent)
         }
     }
 
+    private var archiveScrollContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                ForEach(visibleModules) { module in
+                    switch module {
+                    case .goals:
+                        ArchiveGoalsCard(
+                            snapshot: model.readingGoalSnapshot,
+                            isLoading: isInitialArchiveLoading && model.readingSummary == nil,
+                            onTapSettings: { showGoalSettings = true }
+                        )
+                    case .readingNow:
+                        if !model.recentBooks.isEmpty {
+                            readingNowSection
+                        }
+                    case .summary:
+                        summarySection
+                    case .books:
+                        booksSection
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 32)
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle(bookDockText("档案"))
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        showModuleSettings = true
+                    } label: {
+                        Label(bookDockText("自定义模块"), systemImage: "slider.horizontal.3")
+                    }
+
+                    Divider()
+
+                    Button {
+                        showImportSheet = true
+                    } label: {
+                        Label(bookDockText("导入阅读档案"), systemImage: "square.and.arrow.down")
+                    }
+
+                    Button {
+                        showExportSheet = true
+                    } label: {
+                        Label(bookDockText("导出阅读档案"), systemImage: "square.and.arrow.up")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel(bookDockText("更多操作"))
+            }
+        }
+        .tint(.primary)
+        .refreshable {
+            guard !isPreview else { return }
+            await model.refreshArchive(userInitiated: true)
+        }
+        .sheet(isPresented: $showModuleSettings) {
+            ArchiveModuleSettingsSheet(model: model)
+        }
+        .sheet(isPresented: $showGoalSettings) {
+            ReadingGoalsSettingsSheet(model: model)
+        }
+        .sheet(isPresented: $showExportSheet) {
+            ArchiveDataExportSheet(model: model, bookEntry: nil)
+        }
+        .sheet(isPresented: $showImportSheet) {
+            ArchiveImportSheet(model: model)
+        }
+    }
+
+    private func withBookActions<Content: View>(_ content: Content) -> some View {
+        let deleteBook = confirmingDeleteBook
+        let deletesCollectedBook = deleteBook?.serverBook?.kind == "shared"
+        return content
+            .navigationDestination(item: $detailBook) { book in
+                BookDetailView(model: model, initialBook: book)
+            }
+            .alert(
+                bookDockText("新建书架"),
+                isPresented: Binding(get: { createShelfForBook != nil }, set: { if !$0 { createShelfForBook = nil } }),
+                presenting: createShelfForBook
+            ) { book in
+                TextField(bookDockText("书架名称"), text: $newShelfName)
+                Button(bookDockText("创建")) {
+                    let name = newShelfName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty else { return }
+                    Task {
+                        do {
+                            let created = try await model.createShelf(name: name, forceDevice: !model.isConnected)
+                            try await model.updateBookOrganization(for: book, shelfID: .set(created.id))
+                        } catch {
+                            model.showError(error)
+                        }
+                    }
+                }
+                Button(bookDockText("取消"), role: .cancel) {}
+            }
+            .removeBooksConfirmationDialog(
+                title: deletesCollectedBook
+                    ? bookDockText("彻底删除《\(deleteBook?.title ?? "")》？")
+                    : bookDockText("将《\(deleteBook?.title ?? "")》移至回收站？"),
+                isPresented: Binding(
+                    get: { confirmingDeleteBook != nil },
+                    set: { if !$0 { confirmingDeleteBook = nil } }
+                ),
+                includesPermanentDeletion: deletesCollectedBook
+            ) { deleteReadingData in
+                guard let book = deleteBook else { return }
+                let connection = model.server
+                let account = connection?.account
+                confirmingDeleteBook = nil
+                Task {
+                    guard model.server === connection, connection?.account == account else { return }
+                    do {
+                        try await model.moveToTrash(book, deleteReadingData: deleteReadingData, undoManager: undoManager)
+                        await model.refreshArchive()
+                    } catch {
+                        model.showError(error)
+                    }
+                }
+            }
+    }
+
     private var readingNowSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(bookDockText("正在读"))
-                .font(.headline)
+                .font(.title3.bold())
                 .foregroundStyle(.primary)
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -165,8 +201,23 @@ struct ArchiveView: View {
                             ArchiveReadingNowCard(book: book, server: model.server)
                         }
                         .buttonStyle(.plain)
+                        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .contextMenu {
+                            BookContextMenuContent(
+                                book: book,
+                                model: model,
+                                inTrash: false,
+                                onShowDetail: { detailBook = $0 },
+                                onMoveToShelf: {
+                                    newShelfName = ""
+                                    createShelfForBook = $0
+                                },
+                                onDelete: { confirmingDeleteBook = $0 }
+                            )
+                        }
                     }
                 }
+                .padding(.vertical, 6)
             }
             .padding(.horizontal, -20)
             .contentMargins(.horizontal, 20, for: .scrollContent)
@@ -219,23 +270,19 @@ struct ArchiveView: View {
         }()
 
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(bookDockText("阅读统计"))
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                Spacer()
-                NavigationLink {
-                    ArchiveStatsDetailView(model: model, isPreview: isPreview)
-                } label: {
-                    HStack(spacing: 3) {
-                        Text(bookDockText("详情"))
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+            NavigationLink {
+                ArchiveStatsDetailView(model: model, isPreview: isPreview)
+            } label: {
+                HStack(alignment: .center, spacing: 4) {
+                    Text(bookDockText("阅读统计"))
+                        .font(.title3.bold())
+                        .foregroundStyle(.primary)
+                    Image(systemName: "chevron.right")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.tertiary)
                 }
             }
+            .buttonStyle(.plain)
 
             NavigationLink {
                 ArchiveStatsDetailView(model: model, isPreview: isPreview)
@@ -295,6 +342,10 @@ struct ArchiveView: View {
         let weekStart = AppModel.currentWeekRange().start
         let todayStr = AppModel.dayString(daysOffset: 0)
         let dailyMap = Dictionary(uniqueKeysWithValues: model.recentDailyReading.map { ($0.date, $0.durationSeconds) })
+        let dailyTarget = model.appPreferences.readingGoals.dailySeconds
+        let barHeight: CGFloat = 46
+        let barWidth: CGFloat = 7
+        let columnWidth: CGFloat = 14
         let labels = [
             bookDockText("一"), bookDockText("二"), bookDockText("三"),
             bookDockText("四"), bookDockText("五"), bookDockText("六"), bookDockText("日")
@@ -303,24 +354,51 @@ struct ArchiveView: View {
             let date = AppModel.dayString(daysOffset: offset, from: weekStart)
             return (date, labels[offset], dailyMap[date] ?? 0, date == todayStr)
         }
-        let maxSeconds = max(1, days.map(\.seconds).max() ?? 1)
+        let maxSeconds = max(1, max(days.map(\.seconds).max() ?? 1, dailyTarget ?? 0))
 
-        return HStack(alignment: .bottom, spacing: 7) {
-            ForEach(days, id: \.date) { day in
-                VStack(spacing: 5) {
+        return VStack(spacing: 5) {
+            HStack(alignment: .bottom, spacing: 4) {
+                ForEach(days, id: \.date) { day in
                     let ratio = CGFloat(day.seconds) / CGFloat(maxSeconds)
-                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                        .fill(
-                            day.seconds > 0
-                                ? (day.isToday ? ArchiveTheme.chartAccent : ArchiveTheme.chartAccent.opacity(0.34))
-                                : Color(.tertiarySystemFill)
-                        )
-                        .frame(width: 7, height: day.seconds > 0 ? max(8, 46 * ratio) : 4)
-                        .frame(height: 46, alignment: .bottom)
+                    let metTarget = dailyTarget.map { day.seconds >= $0 }
+                    let fillColor: Color = {
+                        guard day.seconds > 0 else { return Color(.tertiarySystemFill) }
+                        if let metTarget {
+                            return metTarget ? ArchiveTheme.chartAccent : ArchiveTheme.chartAccent.opacity(0.30)
+                        }
+                        return day.isToday ? ArchiveTheme.chartAccent : ArchiveTheme.chartAccent.opacity(0.34)
+                    }()
 
+                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        .fill(fillColor)
+                        .frame(width: barWidth, height: day.seconds > 0 ? max(8, barHeight * ratio) : 4)
+                        .frame(width: columnWidth, height: barHeight, alignment: .bottom)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if let dailyTarget, days.contains(where: { $0.seconds > 0 }) {
+                    let targetOffset = barHeight * (CGFloat(dailyTarget) / CGFloat(maxSeconds))
+                    GeometryReader { geo in
+                        Path { path in
+                            let y = max(0.5, geo.size.height - targetOffset)
+                            path.move(to: CGPoint(x: 0, y: y))
+                            path.addLine(to: CGPoint(x: geo.size.width, y: y))
+                        }
+                        .stroke(
+                            ArchiveTheme.chartAccent.opacity(0.45),
+                            style: StrokeStyle(lineWidth: 1, dash: [3, 3])
+                        )
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+
+            HStack(spacing: 4) {
+                ForEach(days, id: \.date) { day in
                     Text(day.label)
                         .font(.system(size: 10, weight: day.isToday ? .semibold : .regular))
                         .foregroundStyle(day.isToday ? ArchiveTheme.chartAccent : .secondary)
+                        .frame(width: columnWidth)
                 }
             }
         }
@@ -331,24 +409,24 @@ struct ArchiveView: View {
         let previewEntries = Array(allEntries.prefix(5))
 
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
+            if allEntries.isEmpty {
                 Text(bookDockText("书籍档案"))
-                    .font(.headline)
+                    .font(.title3.bold())
                     .foregroundStyle(.primary)
-                Spacer()
-                if !allEntries.isEmpty {
-                    NavigationLink {
-                        ArchiveBooksListView(model: model)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(bookDockText("查看全部"))
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                        }
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+            } else {
+                NavigationLink {
+                    ArchiveBooksListView(model: model)
+                } label: {
+                    HStack(alignment: .center, spacing: 4) {
+                        Text(bookDockText("书籍档案"))
+                            .font(.title3.bold())
+                            .foregroundStyle(.primary)
+                        Image(systemName: "chevron.right")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.tertiary)
                     }
                 }
+                .buttonStyle(.plain)
             }
 
             if previewEntries.isEmpty {
@@ -436,6 +514,7 @@ struct ArchiveBookRowPlaceholder: View {
 private struct ArchiveReadingNowCard: View {
     let book: LibraryBookItem
     let server: BookDockServer?
+    @Environment(\.colorScheme) private var colorScheme
 
     private var progressFraction: Double? {
         book.progressPercent.map { Double($0) / 100 }
@@ -444,8 +523,8 @@ private struct ArchiveReadingNowCard: View {
     var body: some View {
         HStack(spacing: 12) {
             BookCoverView(book: book, server: server, compact: true)
-                .frame(width: 44)
-                .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
+                .frame(width: 48)
+                .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(book.title)
@@ -482,8 +561,13 @@ private struct ArchiveReadingNowCard: View {
             }
         }
         .padding(12)
-        .frame(width: 224, alignment: .leading)
+        .frame(width: 236, alignment: .leading)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .shadow(
+            color: .black.opacity(colorScheme == .dark ? 0.22 : 0.06),
+            radius: 8,
+            y: 3
+        )
     }
 }
 
@@ -555,7 +639,7 @@ struct ArchiveModuleSettingsSheet: View {
         NavigationStack {
             List {
                 Section {
-                    ForEach(ArchiveModule.allCases) { module in
+                    ForEach(model.appPreferences.archiveModuleOrder) { module in
                         Toggle(isOn: Binding(
                             get: { !model.appPreferences.hiddenArchiveModules.contains(module) },
                             set: { visible in
@@ -575,10 +659,12 @@ struct ArchiveModuleSettingsSheet: View {
                             }
                         }
                     }
+                    .onMove { model.appPreferences.archiveModuleOrder.move(fromOffsets: $0, toOffset: $1) }
                 }
                 .tint(nil as Color?)
             }
             .listStyle(.insetGrouped)
+            .environment(\.editMode, .constant(.active))
             .navigationTitle(bookDockText("自定义模块"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -597,10 +683,12 @@ struct ArchiveDurationHeroText: View {
     let seconds: Int
     var numberSize: CGFloat = 28
     var unitSize: CGFloat = 14
+    var numberWeight: Font.Weight = .bold
+    var unitWeight: Font.Weight = .medium
 
     var body: some View {
-        let numFont = Font.system(size: numberSize, weight: .bold, design: .rounded).monospacedDigit()
-        let unitFont = Font.system(size: unitSize, weight: .medium)
+        let numFont = Font.system(size: numberSize, weight: numberWeight, design: .rounded).monospacedDigit()
+        let unitFont = Font.system(size: unitSize, weight: unitWeight)
 
         if seconds <= 0 {
             HStack(alignment: .firstTextBaseline, spacing: 2) {
@@ -2152,6 +2240,12 @@ private struct ImportBookCoverThumbnail: View {
 #if DEBUG
 #Preview("档案首页") {
     ArchiveView(model: .preview(), isPreview: true)
+}
+
+#Preview("档案首页 · 未设置阅读目标") {
+    let model = AppModel.preview()
+    model.appPreferences.readingGoals = ReadingGoalsConfig()
+    return ArchiveView(model: model, isPreview: true)
 }
 
 #Preview("自定义模块") {

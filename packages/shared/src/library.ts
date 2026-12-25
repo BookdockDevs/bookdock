@@ -641,6 +641,9 @@ export interface Category {
 export const categoryScopeSchema = z.enum(['direct', 'subtree'])
 export type CategoryScope = z.infer<typeof categoryScopeSchema>
 
+export const searchScopeSchema = z.enum(['basic', 'full'])
+export type SearchScope = z.infer<typeof searchScopeSchema>
+
 /** One tag value as the sidebar sees it; `id` and `name` are the same value. */
 export interface LibraryTag {
   id: string

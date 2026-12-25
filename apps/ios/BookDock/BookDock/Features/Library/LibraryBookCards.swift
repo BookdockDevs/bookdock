@@ -661,6 +661,7 @@ indirect enum LibraryBookMenuItem: View {
 struct BookContextMenuContent: View {
     let book: LibraryBookItem
     let model: AppModel
+    var inTrash: Bool? = nil
     var onShowDetail: ((LibraryBookItem) -> Void)? = nil
     var onMoveToShelf: ((LibraryBookItem) -> Void)? = nil
     var onUploadToServer: ((LibraryBookItem) -> Void)? = nil
@@ -674,7 +675,7 @@ struct BookContextMenuContent: View {
 
     func items(undoManager: UndoManager?) -> [LibraryBookMenuItem] {
         var items: [LibraryBookMenuItem] = []
-        if model.viewingRecentlyDeleted {
+        if inTrash ?? model.viewingRecentlyDeleted {
             items.append(.action(bookDockText("恢复"), "arrow.uturn.backward") {
                 Task {
                     do {

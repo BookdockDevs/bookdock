@@ -63,7 +63,7 @@ export default function TocRulesSettingsSection() {
   const [importOpen, setImportOpen] = useState(false)
   const busy = readOnly || deleteRule.isPending || reorderRules.isPending || seedRules.isPending
   const showError = (error: unknown) => notify.error(getUserErrorNotification(error, 'settings.tocRuleOperationFailed'))
-  const listReady = !rulesQuery.isError && (!rulesQuery.isPending || data)
+  const listReady = Boolean(data) || (!rulesQuery.isError && !rulesQuery.isPending)
 
   function onToggle(rule: TocRuleRes) {
     if (busy || !listReady || pendingToggleIds.includes(rule.id)) return
@@ -235,7 +235,7 @@ export default function TocRulesSettingsSection() {
           onToggleAll={(checked) => setSelectedIds(checked ? ownRules.map((rule) => rule.id) : [])}
         />
       )}
-      {rulesQuery.isError ? (
+      {rulesQuery.isError && !data ? (
         <QueryErrorState isRetrying={rulesQuery.isFetching} onRetry={rulesQuery.refetch} />
       ) : rulesQuery.isPending && !data ? (
         <div className="space-y-3 py-1">

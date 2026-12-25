@@ -45,7 +45,7 @@ import { capturePrivateArchiveSnapshots, deleteOwnedIdeasInTx, deleteOwnedReview
 import { deleteProgressFile, readProgressFile, writeProgressFile } from '../../lib/progress-file'
 import { coverThumbnailKey, detectImageExtension, blobKey, generateCoverThumbnail } from '../../lib/cover'
 import { log } from '../../lib/logger'
-import { bookMetadataSchema, LibrarySearchError, normalizeAuthors, normalizeCategoryPath, normalizeTagNames, type AppendContentCandidate, type BookSaveReq, type AppendContentPreviewRes, type BatchOrganizeReq, type BatchSelectionItem, type BookFormat, type BookMetadata, type BookMembershipReq, type CoverPaletteId, type Chapter, type HiddenReason, type LibraryVersionKind, type PrivateBatchShelfReq, type PrivateBatchUpdateReq, type PublishedLinkInfo, type TocPreviewChapter, type TocPreviewRes, type TocRulePattern, type TrashSettings } from '@bookdock/shared'
+import { bookMetadataSchema, LibrarySearchError, normalizeAuthors, normalizeCategoryPath, normalizeTagNames, type AppendContentCandidate, type BookSaveReq, type AppendContentPreviewRes, type BatchOrganizeReq, type BatchSelectionItem, type BookFormat, type BookMetadata, type BookMembershipReq, type CoverPaletteId, type Chapter, type HiddenReason, type LibraryVersionKind, type PrivateBatchShelfReq, type PrivateBatchUpdateReq, type PublishedLinkInfo, type SearchScope, type TocPreviewChapter, type TocPreviewRes, type TocRulePattern, type TrashSettings } from '@bookdock/shared'
 
 import { compileSearchExpression } from '../libraries/search-expression'
 
@@ -154,7 +154,7 @@ export function scoreTocRules(userId: string, sample: string) {
   return pickedId ? rules.find((r) => r.id === pickedId) ?? null : null
 }
 
-export async function listBooks(userId: string, page: number, pageSize: number, search?: string, sortBy?: string, sortOrder?: string, shelfId?: string, tag?: string, format?: BookFormat, readStatus?: string, trash?: boolean, author?: string, series?: string, showHidden?: boolean, expression?: string, category?: string[] | 'none', includeSidebarCounts = false) {
+export async function listBooks(userId: string, page: number, pageSize: number, search?: string, sortBy?: string, sortOrder?: string, shelfId?: string, tag?: string, format?: BookFormat, readStatus?: string, trash?: boolean, author?: string, series?: string, showHidden?: boolean, expression?: string, category?: string[] | 'none', includeSidebarCounts = false, searchScope: SearchScope = 'basic') {
   const db = getDb()
   const library = db.select({ id: libraries.id }).from(libraries)
     .where(and(eq(libraries.userId, userId), eq(libraries.type, 'private'))).get()
@@ -183,15 +183,19 @@ export async function listBooks(userId: string, page: number, pageSize: number, 
     // must itself be escaped first.
     const escaped = search.replace(/[!%_]/g, (m) => '!' + m)
     const pattern = '%' + escaped + '%'
+    const basicMatch = sql`(
+      ${effTitle} LIKE ${pattern} ESCAPE '!'
+      OR ${effAuthor} LIKE ${pattern} ESCAPE '!'
+      OR EXISTS (
+        SELECT 1 FROM json_each(coalesce(${libraryBookVersions.authors}, ${libraryBooks.authors}, '[]'))
+        WHERE value LIKE ${pattern} ESCAPE '!'
+      )
+      OR ${revMeta('$.bookmeta.series')} LIKE ${pattern} ESCAPE '!'
+    )`
+    if (searchScope !== 'full') return basicMatch
     const categoryMatch = sql`(
       ${libraryBooks.categoryRoot} LIKE ${pattern} ESCAPE '!'
       OR ${libraryBooks.categoryLeaf} LIKE ${pattern} ESCAPE '!'
-    )`
-    const shelfMatch = sql`EXISTS (
-      SELECT 1 FROM ${shelves} AS search_shelf
-      WHERE search_shelf.id = ${libraryBooks.shelfId}
-        AND search_shelf.library_id = ${library.id}
-        AND search_shelf.name LIKE ${pattern} ESCAPE '!'
     )`
     const tagMatch = sql`EXISTS (
       SELECT 1 FROM ${libraryBookTagValues} AS search_book_tag
@@ -199,23 +203,13 @@ export async function listBooks(userId: string, page: number, pageSize: number, 
         AND search_book_tag.name LIKE ${pattern} ESCAPE '!'
     )`
     return sql`(
-      ${effTitle} LIKE ${pattern} ESCAPE '!'
-      OR ${effAuthor} LIKE ${pattern} ESCAPE '!'
-      OR EXISTS (
-        SELECT 1 FROM json_each(coalesce(${libraryBookVersions.authors}, ${libraryBooks.authors}, '[]'))
-        WHERE value LIKE ${pattern} ESCAPE '!'
-      )
-      OR ${bookVersions.format} LIKE ${pattern} ESCAPE '!'
+      ${basicMatch}
       OR ${revMeta('$.bookmeta.description')} LIKE ${pattern} ESCAPE '!'
       OR coalesce(${libraryBooks.descriptionOverride}, '') LIKE ${pattern} ESCAPE '!'
-      OR ${revMeta('$.bookmeta.series')} LIKE ${pattern} ESCAPE '!'
       OR ${revMeta('$.bookmeta.subjects')} LIKE ${pattern} ESCAPE '!'
       OR ${revMeta('$.bookmeta.publisher')} LIKE ${pattern} ESCAPE '!'
       OR ${revMeta('$.bookmeta.isbn')} LIKE ${pattern} ESCAPE '!'
-      OR ${revMeta('$.bookmeta.identifier')} LIKE ${pattern} ESCAPE '!'
-      OR ${revMeta('$.bookmeta.source')} LIKE ${pattern} ESCAPE '!'
       OR ${categoryMatch}
-      OR ${shelfMatch}
       OR ${tagMatch}
     )`
   }

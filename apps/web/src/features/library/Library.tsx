@@ -258,6 +258,7 @@ export default function Library() {
         page: 1,
         pageSize,
         search: switching ? '' : query,
+        searchScope: switching ? undefined : search.searchScope,
         sortBy: nextSortBy,
         sortOrder: nextSortOrder,
         shelfId: nextShelfId,
@@ -272,7 +273,7 @@ export default function Library() {
         showHidden: revealHidden,
       })
     },
-    [search.expression, search.source, queryClient, query, trash, personalSort, catalogSort, sortBy, sortOrder, shelfId, categoryId, tagId, format, readStatus, pageSize, activeLibrary, author, series, revealHidden, categoryScope],
+    [search.expression, search.searchScope, search.source, queryClient, query, trash, personalSort, catalogSort, sortBy, sortOrder, shelfId, categoryId, tagId, format, readStatus, pageSize, activeLibrary, author, series, revealHidden, categoryScope],
   )
 
   const [uploadOpen, setUploadOpen] = useState(false)
@@ -616,6 +617,7 @@ export default function Library() {
     pageSize,
     expression: search.expression,
     search: query,
+    searchScope: search.searchScope,
     sortBy,
     sortOrder,
     shelfId,
@@ -652,6 +654,7 @@ export default function Library() {
     pageSize,
     expression: search.expression,
     q: query,
+    searchScope: search.searchScope,
     sortBy,
     sortOrder,
     categoryId: categoryId ?? undefined,
@@ -979,7 +982,7 @@ export default function Library() {
       const nextTrash = 'trash' in patch ? (patch.trash ?? false) : trash
       const switchingLibrary = 'libraryId' in patch && patch.libraryId !== search.libraryId
       const sortPatch = switchingLibrary || nextTrash !== trash ? { sortBy: undefined, sortOrder: undefined } : null
-      const filterChanged = (['expression', 'shelf', 'category', 'tag', 'q', 'format', 'status', 'trash', 'author', 'series', 'categoryScope', 'section', 'activityType'] as const)
+      const filterChanged = (['expression', 'shelf', 'category', 'tag', 'q', 'searchScope', 'format', 'status', 'trash', 'author', 'series', 'categoryScope', 'section', 'activityType'] as const)
         .some((key) => key in patch && patch[key] !== search[key])
       const activityFilterOnly = ('activityType' in patch) && !('section' in patch) && !('shelf' in patch) && !('category' in patch) && !('q' in patch) && !('expression' in patch);
       const shouldReplace = options?.replace ?? (activityFilterOnly || (!filterChanged && !('directory' in patch)));
@@ -997,11 +1000,11 @@ export default function Library() {
     const normalizedExpression = expression ? JSON.stringify(normalizeLibrarySearch(readLibrarySearchExpression(expression))) : undefined
     let loaded: boolean
     if (activeLibrary) {
-      const params = { page: 1, pageSize, expression, q: next.q, sortBy, sortOrder, categoryId: next.category ?? next.shelf, categoryScope, tagId: next.tag, author: next.author, series: next.series, format: next.format, trash }
+      const params = { page: 1, pageSize, expression, q: next.q, searchScope: next.searchScope, sortBy, sortOrder, categoryId: next.category ?? next.shelf, categoryScope, tagId: next.tag, author: next.author, series: next.series, format: next.format, trash }
       const request = catalogQueryParts(activeLibrary.id, params)
       loaded = await loadSearchPage(queryClient, { path: request.path, queryKey: catalogQueryParts(activeLibrary.id, { ...params, expression: normalizedExpression }).queryKey }, signal)
     } else {
-      const params = { page: 1, pageSize, expression, search: next.q ?? '', sortBy, sortOrder, shelfId: next.shelf ?? null, categoryId: next.category ?? null, tagId: next.tag ?? null, author: next.author, series: next.series, format: next.format ?? null, readStatus: next.status ?? null, trash, showHidden: revealHidden }
+      const params = { page: 1, pageSize, expression, search: next.q ?? '', searchScope: next.searchScope, sortBy, sortOrder, shelfId: next.shelf ?? null, categoryId: next.category ?? null, tagId: next.tag ?? null, author: next.author, series: next.series, format: next.format ?? null, readStatus: next.status ?? null, trash, showHidden: revealHidden }
       const request = booksQueryParts(params)
       loaded = unifiedShelf
         ? await loadUnifiedSearchPage(queryClient, { ...params, expression: normalizedExpression }, Boolean(user), signal)
@@ -1198,7 +1201,7 @@ export default function Library() {
   useEffect(() => {
     clearSelection()
     setSelectionMode(false)
-  }, [revealHidden, activeLibrary?.id, trash, search.expression, search.q, search.shelf, search.category, search.tag, search.author, search.series, search.format, search.status, categoryScope])
+  }, [revealHidden, activeLibrary?.id, trash, search.expression, search.q, search.searchScope, search.shelf, search.category, search.tag, search.author, search.series, search.format, search.status, categoryScope])
 
   useEffect(() => { lastSelectIndexRef.current = null }, [currentPage, sortBy, sortOrder])
 
@@ -1336,6 +1339,8 @@ export default function Library() {
           navSearch={navSearch}
           view={view}
           query={expressionDisplay(search.expression, query)}
+          searchScope={search.searchScope ?? 'basic'}
+          onSearchScopeChange={(nextScope) => navSearch({ searchScope: nextScope === 'full' ? 'full' : undefined })}
           searchNames={{ shared: !!activeLibrary, tags, categories, shelves: shelvesData?.data ?? [], authors: searchAuthors.data?.data }}
           onSearchFocus={() => setAuthorSuggestionsRequested(true)}
           searchContext={JSON.stringify(search)}

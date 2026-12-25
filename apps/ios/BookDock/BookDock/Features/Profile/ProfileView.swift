@@ -24,6 +24,11 @@ struct ProfileView: View {
 
     @State private var localReviews: [(book: LibraryBookItem, review: DeviceBookReview)] = []
     @State private var selectedBook: LibraryBookItem?
+    @State private var createShelfForBook: LibraryBookItem?
+    @State private var newShelfName = ""
+    @State private var confirmingDeleteBook: LibraryBookItem?
+    @Environment(\.undoManager) private var undoManager
+    @Environment(\.showBookDockToast) private var showToast
 
     init(
         model: AppModel? = nil,
@@ -102,6 +107,10 @@ struct ProfileView: View {
     }
 
     var body: some View {
+        withBookActions(profileScrollContent)
+    }
+
+    private var profileScrollContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 if isLocalMode {
@@ -147,9 +156,65 @@ struct ProfileView: View {
             if isLocalMode {
                 loadLocalReviews()
             } else {
-                await reloadAll(force: true)
+                await reloadAll(force: true, userInitiated: true)
             }
         }
+    }
+
+    private func withBookActions<Content: View>(_ content: Content) -> some View {
+        let deleteBook = confirmingDeleteBook
+        let deletesCollectedBook = deleteBook?.serverBook?.kind == "shared"
+        return content
+            .alert(
+                bookDockText("新建书架"),
+                isPresented: Binding(get: { createShelfForBook != nil }, set: { if !$0 { createShelfForBook = nil } }),
+                presenting: createShelfForBook
+            ) { book in
+                TextField(bookDockText("书架名称"), text: $newShelfName)
+                Button(bookDockText("创建")) {
+                    guard let model else { return }
+                    let name = newShelfName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty else { return }
+                    Task {
+                        do {
+                            let created = try await model.createShelf(name: name, forceDevice: !model.isConnected)
+                            try await model.updateBookOrganization(for: book, shelfID: .set(created.id))
+                        } catch {
+                            model.showError(error)
+                        }
+                    }
+                }
+                Button(bookDockText("取消"), role: .cancel) {}
+            }
+            .removeBooksConfirmationDialog(
+                title: deletesCollectedBook
+                    ? bookDockText("彻底删除《\(deleteBook?.title ?? "")》？")
+                    : bookDockText("将《\(deleteBook?.title ?? "")》移至回收站？"),
+                isPresented: Binding(
+                    get: { confirmingDeleteBook != nil },
+                    set: { if !$0 { confirmingDeleteBook = nil } }
+                ),
+                includesPermanentDeletion: deletesCollectedBook
+            ) { deleteReadingData in
+                guard let model, let book = deleteBook else { return }
+                let connection = model.server
+                let account = connection?.account
+                confirmingDeleteBook = nil
+                Task {
+                    guard model.server === connection, connection?.account == account else { return }
+                    do {
+                        try await model.moveToTrash(book, deleteReadingData: deleteReadingData, undoManager: undoManager)
+                        await model.refreshArchive()
+                        if isLocalMode {
+                            loadLocalReviews()
+                        } else {
+                            await reloadAll(force: true)
+                        }
+                    } catch {
+                        model.showError(error)
+                    }
+                }
+            }
     }
 
     // MARK: - Local Standalone Mode
@@ -228,6 +293,22 @@ struct ProfileView: View {
                             )
                         }
                         .buttonStyle(.plain)
+                        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .contextMenu {
+                            if let model {
+                                BookContextMenuContent(
+                                    book: item,
+                                    model: model,
+                                    inTrash: false,
+                                    onShowDetail: { selectedBook = $0 },
+                                    onMoveToShelf: {
+                                        newShelfName = ""
+                                        createShelfForBook = $0
+                                    },
+                                    onDelete: { confirmingDeleteBook = $0 }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -528,6 +609,26 @@ struct ProfileView: View {
         return [("\(words)", true), (bookDockText("字"), false)]
     }
 
+    private func resolvedLibraryBook(for book: ProfileReadingBook, in model: AppModel) -> LibraryBookItem {
+        if let live = model.serverBooks.first(where: { $0.id == book.id })
+            ?? model.serverRecentBooks.first(where: { $0.id == book.id })
+            ?? model.downloadedBooks.first(where: { $0.id == book.id }) {
+            let downloaded = model.downloadedBooks.contains { $0.id == live.id }
+            return .server(model.applyingCatalogProgress(to: live), downloaded: downloaded)
+        }
+        let fallback = ServerBook(
+            id: book.id,
+            title: book.title,
+            format: book.format,
+            revisionId: nil,
+            size: nil,
+            author: book.author,
+            coverKey: book.coverKey,
+            progress: book.progress
+        )
+        return .server(fallback, downloaded: model.downloadedBooks.contains { $0.id == book.id })
+    }
+
     @ViewBuilder
     private func serverShowcaseSection(books: [ProfileReadingBook]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -537,18 +638,8 @@ struct ProfileView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
                     ForEach(books) { book in
-                        let serverBook = ServerBook(
-                            id: book.id,
-                            title: book.title,
-                            format: book.format,
-                            revisionId: nil,
-                            size: nil,
-                            author: book.author,
-                            coverKey: book.coverKey,
-                            progress: book.progress
-                        )
-                        let item = LibraryBookItem.server(serverBook, downloaded: false)
-                        if model != nil {
+                        if let model {
+                            let item = resolvedLibraryBook(for: book, in: model)
                             Button {
                                 selectedBook = item
                             } label: {
@@ -560,7 +651,34 @@ struct ProfileView: View {
                                 )
                             }
                             .buttonStyle(.plain)
+                            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .contextMenu {
+                                if isOwnProfile {
+                                    BookContextMenuContent(
+                                        book: item,
+                                        model: model,
+                                        inTrash: false,
+                                        onShowDetail: { selectedBook = $0 },
+                                        onMoveToShelf: {
+                                            newShelfName = ""
+                                            createShelfForBook = $0
+                                        },
+                                        onDelete: { confirmingDeleteBook = $0 }
+                                    )
+                                }
+                            }
                         } else {
+                            let serverBook = ServerBook(
+                                id: book.id,
+                                title: book.title,
+                                format: book.format,
+                                revisionId: nil,
+                                size: nil,
+                                author: book.author,
+                                coverKey: book.coverKey,
+                                progress: book.progress
+                            )
+                            let item = LibraryBookItem.server(serverBook, downloaded: false)
                             showcaseBookCard(
                                 item: item,
                                 title: book.title,
@@ -791,33 +909,39 @@ struct ProfileView: View {
         localReviews = collected.sorted { $0.review.updatedAt > $1.review.updatedAt }
     }
 
-    private func reloadAll(force: Bool) async {
-        await loadProfile(force: force)
+    private func reloadAll(force: Bool, userInitiated: Bool = false) async {
+        let profileFailed = await loadProfile(force: force, userInitiated: userInitiated)
         if let profile = resolvedProfile,
            isOwnProfile || (profile.visibility != "private" && profile.showPublicActivity == true) {
-            await loadActivities(force: force)
+            await loadActivities(force: force, userInitiated: userInitiated && !profileFailed)
         }
     }
 
-    private func loadProfile(force: Bool) async {
-        guard let activeServer, let targetUserID else { return }
+    @discardableResult
+    private func loadProfile(force: Bool, userInitiated: Bool = false) async -> Bool {
+        guard let activeServer, let targetUserID else { return false }
         loadingProfile = resolvedProfile == nil
         defer { loadingProfile = false }
         do {
             let result = try await activeServer.cachedReaderProfile(userID: targetUserID, force: force)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return false }
             loadedProfile = result
             profileError = nil
+            return false
         } catch {
-            guard !Task.isCancelled, !BookDockServer.isCancellation(error) else { return }
+            guard !Task.isCancelled, !BookDockServer.isCancellation(error) else { return false }
             if (error as? ServerError)?.deniesAccess == true {
                 loadedProfile = nil
             }
             profileError = BookDockServer.userFacingMessage(for: error)
+            if userInitiated, resolvedProfile != nil {
+                showToast.error(error)
+            }
+            return true
         }
     }
 
-    private func loadActivities(force: Bool) async {
+    private func loadActivities(force: Bool, userInitiated: Bool = false) async {
         guard let activeServer, let targetUserID else { return }
         let generation = UUID()
         activityGeneration = generation
@@ -840,6 +964,9 @@ struct ProfileView: View {
         } catch {
             guard activityGeneration == generation, !Task.isCancelled, !BookDockServer.isCancellation(error) else { return }
             activityError = BookDockServer.userFacingMessage(for: error)
+            if userInitiated, !resolvedActivities.isEmpty {
+                showToast.error(error)
+            }
         }
     }
 

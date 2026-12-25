@@ -27,6 +27,7 @@ struct DictionariesSettingsView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var action: Task<Void, Never>?
+    @Environment(\.showBookDockToast) private var showToast
     private let preview: PreviewSeed?
 
     init(server: BookDockServer?, preview: PreviewSeed? = nil) {
@@ -120,11 +121,21 @@ struct DictionariesSettingsView: View {
 
     private var mainList: some View {
         List {
-            statusSection
-            if !store.ready && error == nil {
+            if !store.ready && error == nil && store.loadError == nil {
                 DelayedLoadingView(active: true) {
                     ProgressView()
                         .frame(maxWidth: .infinity, alignment: .center)
+                }
+            } else if items.isEmpty, let message = store.loadError {
+                Section {
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .foregroundStyle(.secondary)
+                        Text(message)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button(bookDockText("重试")) { perform { try await reload() } }
                 }
             } else if items.isEmpty {
                 ContentUnavailableView {
@@ -135,13 +146,19 @@ struct DictionariesSettingsView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
             } else {
-                ForEach(items) { item in
-                    dictionaryRow(item, locked: !item.bundle && store.offline)
-                }
-                .onMove { offsets, target in
-                    var moved = items
-                    moved.move(fromOffsets: offsets, toOffset: target)
-                    perform { try await store.reorderAll(moved) }
+                Section {
+                    ForEach(items) { item in
+                        dictionaryRow(item, locked: !item.bundle && store.offline)
+                    }
+                    .onMove { offsets, target in
+                        var moved = items
+                        moved.move(fromOffsets: offsets, toOffset: target)
+                        perform { try await store.reorderAll(moved) }
+                    }
+                } footer: {
+                    if store.offline {
+                        Text(bookDockText("离线时账号词典只读。"))
+                    }
                 }
             }
         }
@@ -168,34 +185,24 @@ struct DictionariesSettingsView: View {
             guard preview == nil else { return }
             do { try await reload() } catch { if !Task.isCancelled { self.error = BookDockServer.userFacingMessage(for: error) } }
         }
-        .onDisappear { action?.cancel() }
-    }
-
-    @ViewBuilder
-    private var statusSection: some View {
-        if let message = store.loadError {
-            Section {
-                HStack(spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .foregroundStyle(.secondary)
-                    Text(message)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+        .refreshable {
+            guard preview == nil else { return }
+            do {
+                try await reload()
+                if !items.isEmpty {
+                    if let message = store.loadError {
+                        showToast(.error, message)
+                    } else if store.offline {
+                        showToast(.error, bookDockText("网络连接异常，请检查网络或服务器设置后重试。"))
+                    }
                 }
-                Button(bookDockText("重试")) { perform { try await reload() } }
-            }
-        } else if store.offline {
-            Section {
-                HStack(spacing: 10) {
-                    Image(systemName: "wifi.slash")
-                        .foregroundStyle(.secondary)
-                    Text(bookDockText("离线时账号词典只读。"))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+            } catch {
+                if !Task.isCancelled, !items.isEmpty {
+                    showToast.error(error)
                 }
-                Button(bookDockText("重试")) { perform { try await reload() } }
             }
         }
+        .onDisappear { action?.cancel() }
     }
 
     private var addMenu: some View {

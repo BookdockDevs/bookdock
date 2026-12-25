@@ -101,22 +101,21 @@ struct NotificationsView: View {
                     }
                 }
             }
-
-            if let errorMessage {
-                Section {
-                    Text(errorMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                    Button(bookDockText("重试")) { Task { await reload(force: true) } }
-                        .disabled(loading)
-                }
-            }
         }
         .listStyle(.insetGrouped)
         .overlay {
             if !resolvedLoaded && errorMessage == nil {
                 DelayedLoadingView(active: true) {
                     ProgressView()
+                }
+            } else if resolvedEntries.isEmpty, let errorMessage {
+                ContentUnavailableView {
+                    Label(bookDockText("加载失败"), systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(errorMessage)
+                } actions: {
+                    Button(bookDockText("重试")) { Task { await reload(force: true) } }
+                        .disabled(loading)
                 }
             } else if resolvedLoaded && resolvedEntries.isEmpty && errorMessage == nil {
                 ContentUnavailableView(
@@ -174,7 +173,7 @@ struct NotificationsView: View {
         }
         .refreshable {
             guard previewEntries == nil else { return }
-            await reload(force: true)
+            await reload(force: true, userInitiated: true)
         }
     }
 
@@ -270,7 +269,7 @@ struct NotificationsView: View {
         return isIdea ? bookDockText("评论了你的想法") : bookDockText("评论了你的书评")
     }
 
-    private func reload(force: Bool = false) async {
+    private func reload(force: Bool = false, userInitiated: Bool = false) async {
         guard let server = model.server else { return }
         let id = UUID()
         let filterUnread = unreadOnly
@@ -294,6 +293,9 @@ struct NotificationsView: View {
                 hasMore = false
             }
             errorMessage = BookDockServer.userFacingMessage(for: error)
+            if userInitiated, !resolvedEntries.isEmpty {
+                model.showError(error)
+            }
         }
     }
 
@@ -313,7 +315,7 @@ struct NotificationsView: View {
             hasMore = result.hasMore
         } catch {
             guard reloadID == id, model.server === server, !Task.isCancelled else { return }
-            errorMessage = BookDockServer.userFacingMessage(for: error)
+            model.showError(error)
         }
     }
 

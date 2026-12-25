@@ -95,7 +95,7 @@ export default function ReplacementsSettingsSection() {
   const ownRules = rules.filter((rule) => rule.mine !== false)
   const busy = readOnly || deleteReplacement.isPending || reorderReplacements.isPending
   const showError = (error: unknown) => notify.error(getUserErrorNotification(error, 'settings.replacementOperationFailed'))
-  const listReady = !replacementsQuery.isError && (!replacementsQuery.isPending || replacementsQuery.data)
+  const listReady = Boolean(replacementsQuery.data) || (!replacementsQuery.isError && !replacementsQuery.isPending)
 
   function onToggle(rule: TextReplacementRes) {
     if (busy || !listReady || pendingToggleIds.includes(rule.id)) return
@@ -253,7 +253,7 @@ export default function ReplacementsSettingsSection() {
         />
       )}
 
-      {replacementsQuery.isError ? (
+      {replacementsQuery.isError && !replacementsQuery.data ? (
         <QueryErrorState isRetrying={replacementsQuery.isFetching} onRetry={replacementsQuery.refetch} />
       ) : replacementsQuery.isPending && !replacementsQuery.data ? (
         <div className="space-y-3 py-1">

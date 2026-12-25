@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { editorTxtRechapterPreviewSchema, permanentBookDeleteQuerySchema, readEditorEpubSchema, readEditorTxtBodiesSchema } from '@bookdock/shared'
-import { appendContentSchema, batchOrganizeSchema, batchSelectionSchema, CONTENT_EDITOR_MAX_REQUEST_BYTES, editorEpubSaveSchema, editorTxtSparseSaveSchema, LOCAL_IMPORT_MAX_IMAGES, LOCAL_IMPORT_MAX_PAYLOAD_BYTES, localBookDuplicateCheckSchema, localBookImportPayloadSchema, privateBatchTrashSchema, privateBatchUpdateSchema, paginationSchema, bookMembershipSchema, bookUploadOptionsSchema, bookFormatSchema, bookUpdateSchema, bookSaveSchema, readerBookSettingsPatchSchema, readRevisionSchema, reTocSchema, tocPreviewSchema, parseCategoryQuery } from '@bookdock/shared'
+import { appendContentSchema, batchOrganizeSchema, batchSelectionSchema, CONTENT_EDITOR_MAX_REQUEST_BYTES, editorEpubSaveSchema, editorTxtSparseSaveSchema, LOCAL_IMPORT_MAX_IMAGES, LOCAL_IMPORT_MAX_PAYLOAD_BYTES, localBookDuplicateCheckSchema, localBookImportPayloadSchema, privateBatchTrashSchema, privateBatchUpdateSchema, paginationSchema, bookMembershipSchema, bookUploadOptionsSchema, bookFormatSchema, bookUpdateSchema, bookSaveSchema, readerBookSettingsPatchSchema, readRevisionSchema, reTocSchema, searchScopeSchema, tocPreviewSchema, parseCategoryQuery } from '@bookdock/shared'
 import {
   listBooks,
   getActiveBook,
@@ -156,6 +156,10 @@ booksRoutes.get('/', async (c) => {
   const user = c.get('user')
   if (!user) throw new AppError('UNAUTHORIZED', 'Login required')
   const search = query['search']
+  const searchScopeParsed = searchScopeSchema.safeParse(query['searchScope'] ?? 'basic')
+  if (!searchScopeParsed.success) {
+    throw new AppError('VALIDATION_ERROR', 'Invalid search scope')
+  }
   const sortBy = query['sortBy']
   const sortOrder = query['sortOrder']
   const shelfId = query['shelfId']
@@ -174,7 +178,7 @@ booksRoutes.get('/', async (c) => {
     await purgeExpiredTrash(user.id, trashSettings.autoCleanDays)
     await purgeTrashToCapacity(user.id, trashSettings.maxTrashBytes ?? 0)
   }
-  const result = await listBooks(user.id, parsed.data.page, parsed.data.pageSize, search, sortBy, sortOrder, shelfId, tag, format, readStatus, trash, author, series, requestShowHidden(c), query['expression'], category)
+  const result = await listBooks(user.id, parsed.data.page, parsed.data.pageSize, search, sortBy, sortOrder, shelfId, tag, format, readStatus, trash, author, series, requestShowHidden(c), query['expression'], category, false, searchScopeParsed.data)
   return c.json(result)
 })
 

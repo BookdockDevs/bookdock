@@ -491,13 +491,21 @@ final class AppModel {
         }
     }
     var unreadNotificationCount = 0
-    var instance: BookDockServer.Instance?
+    var instance: BookDockServer.Instance? {
+        didSet {
+            if let key = instanceCacheKey, let instance, let data = try? JSONEncoder().encode(instance) {
+                UserDefaults.standard.set(data, forKey: key)
+            }
+        }
+    }
     var instanceVersion: String?
     var serverRecentBooks: [ServerBook] = []
     @ObservationIgnored var recentReadingRequest: UUID?
     @ObservationIgnored var recentReadingRefresh: (account: ServerAccount, time: ContinuousClock.Instant)?
     var readingSummary: BookDockServer.ReadingSummary?
     var serverReadingSummary: BookDockServer.ReadingSummary?
+    var yearFinishedBooks: Int?
+    var yearFinishedBooksYear: String?
     var serverArchiveBooks: [BookDockServer.ServerArchiveBook] = []
     var deviceArchiveEntries: [ArchiveBookEntry] = []
     var recentDailyReading: [BookDockServer.ReadingDailyItem] = []
@@ -599,6 +607,7 @@ final class AppModel {
     }
 
     var searchText: String = ""
+    var searchScope: LibrarySearchScope = .basic
 
     var viewMode: LibraryViewMode {
         didSet { UserDefaults.standard.set(viewMode.rawValue, forKey: Self.viewModeKey) }
@@ -613,6 +622,7 @@ final class AppModel {
     var importingDeviceBook = false
     var refreshing = false
     var isRestoringSession = false
+    var restoringPersonalLibraryTitle: String?
 
     struct ActiveUpload: Identifiable, Equatable {
         let id: String
@@ -684,7 +694,10 @@ final class AppModel {
     var serverBookListing: ServerBookListing = .none
     var loadedDirectoryID: String?
 
-    init() {
+    init(
+        preloadSavedSession: Bool = false,
+        savedSessionLoader: @MainActor () -> ServerSession? = { try? ServerSession.load() }
+    ) {
         let raw = UserDefaults.standard.string(forKey: Self.viewModeKey)
         if raw == "grid" {
             self.viewMode = .grid2
@@ -705,6 +718,10 @@ final class AppModel {
             self.catalogSortOrder = .desc
         }
         self.searchHistory = UserDefaults.standard.stringArray(forKey: Self.searchHistoryKey) ?? []
+        if preloadSavedSession, let saved = savedSessionLoader() {
+            self.isRestoringSession = true
+            self.restoringPersonalLibraryTitle = cachedLibraries(for: saved.account)?.privateLibrary?.name
+        }
     }
 
     func recordSearch(_ rawQuery: String) {
@@ -733,7 +750,14 @@ final class AppModel {
     var hasServerContext: Bool { isConnected || !serverBooks.isEmpty }
 
     var personalLibraryTitle: String {
-        let name = isConnected ? privateLibrary?.name : appPreferences.personalLibraryName
+        let name: String?
+        if isConnected {
+            name = privateLibrary?.name
+        } else if isRestoringSession {
+            name = restoringPersonalLibraryTitle
+        } else {
+            name = appPreferences.personalLibraryName
+        }
         return (name?.isEmpty == false ? name : nil) ?? bookDockText("个人书库")
     }
 
@@ -770,7 +794,16 @@ final class AppModel {
 
     var allowsServerUpload: Bool {
         guard server != nil else { return false }
-        return activeAccount?.role == "owner" || server?.accountInfo?.role == "owner" || instance?.allowUserUpload != false
+        if activeAccount?.role == "owner" || server?.accountInfo?.role == "owner" { return true }
+        guard let instance else { return false }
+        return instance.allowUserUpload != false
+    }
+
+    var allowsServerResourceUpload: Bool {
+        guard server != nil else { return false }
+        if activeAccount?.role == "owner" || server?.accountInfo?.role == "owner" { return true }
+        guard let instance else { return false }
+        return instance.allowUserResourceUpload != false
     }
 
     var defaultImportDestination: BookImportDestination {
@@ -802,20 +835,30 @@ final class AppModel {
         server?.account.map { "bookdock.account.profile." + ReadingContent.hash([$0.instance.absoluteString, $0.id]) }
     }
 
+    var instanceCacheKey: String? {
+        server?.account.map { "bookdock.instance.policy." + ReadingContent.hash([$0.instance.absoluteString, $0.id]) }
+    }
+
     var recentBooks: [LibraryBookItem] {
         let device = deviceBooks.filter { deviceTaxonomy.visibleIDs.contains($0.id.uuidString) }
             .map { LibraryBookItem.device($0, readStatus: deviceReadStatuses[$0.id] ?? .idle) }
         let downloadedIDs = Set(downloadedBooks.map(\.id))
+        let trashedServerIDs = Set(recentlyDeleted.compactMap { $0.serverBook?.id })
         let hidden = !showsHiddenBooks && activeLibrary == nil && !viewingRecentlyDeleted ? makeHiddenServerLookup() : nil
         let catalogReads = serverBooks.filter { book in
             guard let revision = book.revisionId else { return false }
             return catalogReadingProgress[book.id]?.revisionID == revision
         }
-        let candidates = serverRecentBooks + catalogReads + downloadedBooks + cachedServerBooks.map(\.book)
+        let useOfflineCandidates = archiveOfflineFallback || (!archiveHasSnapshot && serverBookListing == .none)
+        let candidates = useOfflineCandidates
+            ? (serverRecentBooks + catalogReads + downloadedBooks + cachedServerBooks.map(\.book))
+            : (serverRecentBooks + catalogReads)
         var seen = Set<String>()
         let remote = candidates
             .filter { book in
-                guard seen.insert(book.id).inserted, book.deletedAt == nil else { return false }
+                guard seen.insert(book.id).inserted,
+                      book.deletedAt == nil,
+                      !trashedServerIDs.contains(book.id) else { return false }
                 return showsHiddenBooks || (book.effectiveHidden != true && hidden?.isHidden(book) != true)
             }
             .map {
@@ -1002,6 +1045,25 @@ final class AppModel {
             }
             return fallbackToEffectiveHidden && book.effectiveHidden == true
         }
+
+        func isHidden(_ entry: CatalogSyncEntry) -> Bool {
+            if entry.hidden { return true }
+            if let shelfID = entry.shelfId, hiddenShelfIDs.contains(shelfID) {
+                return true
+            }
+            if !hiddenCategoryPaths.isEmpty, let rawPath = entry.categoryPath, !rawPath.isEmpty {
+                let bookPath = rawPath.map { Data($0.utf8) }
+                if hiddenCategoryPaths.contains(where: { bookPath.starts(with: $0) }) {
+                    return true
+                }
+            }
+            if !hiddenTagNames.isEmpty, !entry.tags.isEmpty {
+                if entry.tags.contains(where: { hiddenTagNames.contains(Data($0.utf8)) }) {
+                    return true
+                }
+            }
+            return false
+        }
     }
 
     var currentCatalogVisibility: CatalogVisibility {
@@ -1022,6 +1084,31 @@ final class AppModel {
             hiddenCategoryPaths: directoryLoaded ? current.categoryPaths : current.categoryPaths + (cached?.categoryPaths ?? []),
             hiddenTagNames: directoryLoaded ? current.tagNames : current.tagNames.union(cached?.tagNames ?? []),
             fallbackToEffectiveHidden: !directoryLoaded || (activeLibrary == nil && !catalogShelvesLoaded),
+            shelvesKnown: catalogShelvesLoaded || cached != nil,
+            classificationsKnown: directoryLoaded || cached != nil
+        )
+    }
+
+    func makePrivateHiddenServerLookup() -> HiddenServerLookup {
+        let privateID = privateLibrary?.id
+        let directoryLoaded = privateID != nil && loadedDirectoryID == privateID
+        let cached: CatalogVisibility? = {
+            if let cachedCatalogVisibility, cachedCatalogVisibility.libraryID == privateID {
+                return cachedCatalogVisibility.rules
+            }
+            if let privateID, let account = server?.account {
+                return CatalogSync.shared.visibility(for: privateID, account: account)
+            }
+            return nil
+        }()
+        let shelfIDs = Set(shelves.filter(\.hidden).map(\.id))
+        let categoryPaths = directoryLoaded ? categories.filter(\.hidden).map { $0.path.map { Data($0.utf8) } } : []
+        let tagNames = directoryLoaded ? Set(tags.filter(\.hidden).map { Data($0.name.utf8) }) : []
+        return HiddenServerLookup(
+            hiddenShelfIDs: catalogShelvesLoaded ? shelfIDs : shelfIDs.union(cached?.shelfIDs ?? []),
+            hiddenCategoryPaths: directoryLoaded ? categoryPaths : (cached?.categoryPaths ?? []),
+            hiddenTagNames: directoryLoaded ? tagNames : (cached?.tagNames ?? []),
+            fallbackToEffectiveHidden: !directoryLoaded || !catalogShelvesLoaded,
             shelvesKnown: catalogShelvesLoaded || cached != nil,
             classificationsKnown: directoryLoaded || cached != nil
         )
@@ -1167,6 +1254,7 @@ final class AppModel {
     var currentQueryFilter: BookQueryFilter {
         BookQueryFilter(
             search: searchText,
+            searchScope: searchScope,
             sortBy: effectiveSort.field,
             sortOrder: effectiveSort.order,
             shelfId: activeLibrary == nil && selectedShelf?.id.hasPrefix("device:") != true ? selectedShelf?.id : nil,
@@ -1284,17 +1372,26 @@ final class AppModel {
                 return false
             }
             if !viewingRecentlyDeleted && !query.isEmpty && !serverFiltered {
-                let titleAndAuthors = ([item.title] + item.allAuthors).joined(separator: " ")
-                if titleAndAuthors.lowercased().contains(query) { return true }
-                guard let book = item.serverBook else { return false }
-                let metadata = book.sharedMetadata ?? book.meta?.bookmeta
-                let metadataFields: [String?] = [book.format, metadata?.description, metadata?.series,
-                                                  metadata?.publisher, metadata?.isbn]
-                var fields = metadataFields.compactMap { $0 }
-                fields.append(contentsOf: metadata?.subjects ?? [])
-                fields.append(contentsOf: book.tags ?? [])
-                fields.append(contentsOf: book.categoryPath ?? [])
-                return fields.contains { $0.lowercased().contains(query) }
+                let series = item.deviceBook?.effectiveMetadata.series
+                    ?? item.serverBook?.sharedMetadata?.series
+                    ?? item.serverBook?.meta?.bookmeta?.series
+                let basicFields: [String] = [item.title] + item.allAuthors + (series.map { [$0] } ?? [])
+                if basicFields.contains(where: { $0.lowercased().contains(query) }) { return true }
+                guard searchScope == .full else { return false }
+                let metadata: DeviceBookMetadata? = item.deviceBook?.effectiveMetadata
+                    ?? item.serverBook?.sharedMetadata
+                    ?? item.serverBook?.meta?.bookmeta
+                var fullFields: [String] = [metadata?.description, metadata?.publisher, metadata?.isbn].compactMap { $0 }
+                fullFields.append(contentsOf: metadata?.subjects ?? [])
+                if let deviceBook = item.deviceBook {
+                    let membership = deviceMembership(for: deviceBook)
+                    fullFields.append(contentsOf: membership.categoryPath ?? [])
+                    fullFields.append(contentsOf: membership.tags)
+                } else if let serverBook = item.serverBook {
+                    fullFields.append(contentsOf: serverBook.categoryPath ?? [])
+                    fullFields.append(contentsOf: serverBook.tags ?? [])
+                }
+                return fullFields.contains { $0.lowercased().contains(query) }
             }
             return true
         }
@@ -1727,6 +1824,7 @@ final class AppModel {
         authorFilter = nil
         seriesFilter = nil
         searchText = ""
+        searchScope = .basic
         applyFilters()
     }
 

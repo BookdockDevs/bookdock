@@ -123,9 +123,10 @@ visible only when `!work.hidden AND !categoryEffectiveHidden AND
   a guest never inherits it. The legacy global `bd-reveal-hidden` key is ignored.
   This is a display preference, not an unlock credential or authorization grant;
   it changes no book/shelf/tag hide flags or shared-library permission rules.
-  List/search, taxonomy, detail, recent reads and statistics caches must switch
-  together, discarding stale hidden-inclusive results. A hidden private book
-  remains readable by its owner even after the display toggle is closed.
+  List/search, taxonomy, detail, recent reads, statistics, and archive overview/book-list
+  caches must switch together, discarding stale hidden-inclusive results. A hidden private book
+  and its direct single-book archive detail remain readable by its owner even after the display
+  toggle is closed.
   Direct links never enable reveal. Session
   expiry collapses immediately even when saving is no longer possible. The Legado
   book source reads with `showHidden` set, because it deliberately lists hidden

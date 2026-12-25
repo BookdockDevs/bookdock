@@ -10,6 +10,7 @@ import type {
 } from '@bookdock/shared'
 
 import { apiGet } from '@/api/client'
+import { withReveal } from '@/lib/reveal-hidden'
 import { deviceCatalogOperations } from '@/features/local-library/catalog'
 import { isDeviceBook } from './book-source'
 import type { LocalReaderSession } from './reader-source-context'
@@ -26,18 +27,19 @@ export async function readArchiveOverview(
   params: string,
   signal?: AbortSignal,
   previousRange?: ReadingRange,
+  showHidden = false,
 ): Promise<{ data: ArchiveOverview }> {
   const query = new URLSearchParams(params)
   if (previousRange?.from) query.set('previousFrom', previousRange.from)
   if (previousRange?.to) query.set('previousTo', previousRange.to)
   const qs = query.toString()
   const fetchRemote = async () =>
-    (await apiGet<{ data: ArchiveOverview }>(`/archive/overview${qs ? `?${qs}` : ''}`, signal)).data
+    (await apiGet<{ data: ArchiveOverview }>(withReveal(`/archive/overview${qs ? `?${qs}` : ''}`), signal)).data
 
   if (mode === 'server' || !device) return { data: await fetchRemote() }
   const [deviceOverview, devicePrevious] = await Promise.all([
-    device.getArchiveOverview(range),
-    previousRange ? device.getArchiveOverview(previousRange) : Promise.resolve(undefined),
+    device.getArchiveOverview(range, showHidden),
+    previousRange ? device.getArchiveOverview(previousRange, showHidden) : Promise.resolve(undefined),
   ])
   signal?.throwIfAborted()
   if (mode === 'device') {
@@ -111,6 +113,7 @@ export async function readArchiveBooksPage(
   pageParam: number,
   pageSize: number,
   signal?: AbortSignal,
+  showHidden = false,
 ): Promise<{ data: ArchivePage<ClientArchiveBookView> }> {
   const pageQuery = (page: number) => {
     const params = archiveRangeParams(query.range)
@@ -125,7 +128,7 @@ export async function readArchiveBooksPage(
   }
 
   const remotePage = async (page: number) => {
-    const result = await apiGet<{ data: ArchivePage<ArchiveBookItem> }>(`/archive/books?${pageQuery(page)}`, signal)
+    const result = await apiGet<{ data: ArchivePage<ArchiveBookItem> }>(withReveal(`/archive/books?${pageQuery(page)}`), signal)
     return {
       entries: result.data.entries.map(({ bookVersionId, ...book }): ClientArchiveBookView => ({ ...book, id: bookVersionId })),
       hasMore: result.data.hasMore,
@@ -146,7 +149,7 @@ export async function readArchiveBooksPage(
     tag: query.tag,
     page: 1,
     pageSize: 50,
-  })
+  }, showHidden)
   signal?.throwIfAborted()
   if (mode === 'device') {
     return { data: mergeArchivePage([], deviceEntries, { sort: query.sort, type: query.type, page: pageParam, pageSize }) }

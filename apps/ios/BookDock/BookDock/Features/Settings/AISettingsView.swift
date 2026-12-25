@@ -83,6 +83,7 @@ struct AISettingsView: View {
     @State private var creatingCommand = false
     @State private var statusMessage: String?
     @State private var errorMessage: String?
+    @Environment(\.showBookDockToast) private var showToast
 
     init(server: BookDockServer?, previewState: AISettingsPreviewState? = nil) {
         self.server = server
@@ -171,7 +172,7 @@ struct AISettingsView: View {
         }
         .refreshable {
             guard previewState == nil else { return }
-            await reload(force: true)
+            await reload(force: true, userInitiated: true)
         }
         .sheet(isPresented: $showProviderPicker) {
             AIProviderPickerSheet(presets: providerPresets) { preset in
@@ -321,9 +322,10 @@ struct AISettingsView: View {
                 }
             }
 
-            if let error = cloudLoadError ?? localLoadError {
+            if let error = cloudLoadError ?? localLoadError,
+               serverConnections.isEmpty && visibleDeviceConnections.isEmpty {
                 loadFailure(error)
-            } else if !localLoaded || (isLoggedIn && resolvedCloudConfiguration == nil) {
+            } else if !localLoaded || (isLoggedIn && resolvedCloudConfiguration == nil && cloudLoadError == nil) {
                 DelayedLoadingView(active: true) {
                     ProgressView()
                         .frame(maxWidth: .infinity, alignment: .center)
@@ -582,7 +584,7 @@ struct AISettingsView: View {
         }
     }
 
-    private func reload(force: Bool = false) async {
+    private func reload(force: Bool = false, userInitiated: Bool = false) async {
         let requestID = UUID()
         loadID = requestID
         loading = true
@@ -617,6 +619,9 @@ struct AISettingsView: View {
             guard loadID == requestID, isLoggedIn, !Task.isCancelled, !(error is CancellationError) else { return }
             if (error as? ServerError)?.deniesAccess == true { cloudConfiguration = nil }
             cloudLoadError = BookDockServer.userFacingMessage(for: error)
+            if userInitiated, !(serverConnections.isEmpty && visibleDeviceConnections.isEmpty) {
+                showToast.error(error)
+            }
         }
     }
 
@@ -889,6 +894,7 @@ struct AIConnectionDetailView: View {
     @State private var addingManualModel = false
     @State private var statusMessage: String?
     @State private var errorMessage: String?
+    @Environment(\.showBookDockToast) private var showToast
 
     init(
         target: Target,

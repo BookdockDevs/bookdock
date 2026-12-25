@@ -71,13 +71,16 @@ struct ArchiveBooksListView: View {
                         .skeletonPlaceholder()
                     }
                 } else {
-                    if let errorMessage {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(errorMessage).font(.footnote).foregroundStyle(.secondary)
+                    if visible.isEmpty, let errorMessage {
+                        ContentUnavailableView {
+                            Label(bookDockText("加载失败"), systemImage: "exclamationmark.triangle")
+                        } description: {
+                            Text(errorMessage)
+                        } actions: {
                             Button(bookDockText("重试")) { retry += 1 }
                         }
-                    }
-                    if visible.isEmpty && errorMessage == nil {
+                        .padding(.top, 40)
+                    } else if visible.isEmpty {
                         ContentUnavailableView {
                             Label(bookDockText("未找到匹配的档案"), systemImage: "text.book.closed")
                         }
@@ -131,12 +134,12 @@ struct ArchiveBooksListView: View {
             await load(activeRequest)
         }
         .refreshable {
-            await load(activeRequest)
+            await load(activeRequest, userInitiated: true)
         }
         .tint(.primary)
     }
 
-    private func load(_ active: Request) async {
+    private func load(_ active: Request, userInitiated: Bool = false) async {
         var local: [ArchiveBookEntry] = []
         do {
             if !active.query.trimmedSearch.isEmpty { try await Task.sleep(for: .milliseconds(250)) }
@@ -151,6 +154,9 @@ struct ArchiveBooksListView: View {
                 entries = local.sorted(by: active.query.precedes)
             }
             errorMessage = BookDockServer.userFacingMessage(for: error)
+            if userInitiated, !displayedEntries.isEmpty {
+                model.showError(error)
+            }
         }
         loadedRequest = active
     }

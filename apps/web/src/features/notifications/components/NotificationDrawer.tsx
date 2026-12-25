@@ -181,7 +181,7 @@ export default function NotificationDrawer({ anchorRef, open, onClose }: Notific
               ))}
             </ul>
           )
-            : list.isError ? <QueryErrorState className="px-4 py-8" isRetrying={list.isFetching} onRetry={() => void list.refetch()} />
+            : list.isError && !list.data ? <QueryErrorState className="px-4 py-8" isRetrying={list.isFetching} onRetry={() => void list.refetch()} />
               : entries.length === 0 ? <p role="status" className="px-4 py-12 text-center text-sm text-stone-500 dark:text-stone-400">{_(unreadOnly ? 'notificationDrawer.noUnread' : 'notificationDrawer.noNotifications')}</p>
                 : <ul className="divide-y divide-stone-100 dark:divide-stone-800">
                   {entries.map((entry) => (

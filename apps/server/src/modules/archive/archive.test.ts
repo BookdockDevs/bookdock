@@ -869,4 +869,34 @@ describe('archive scoped deletion', () => {
     expect(files.has('covers/archive.cover.jpg')).toBe(false)
     expect(files.has('covers/archive.thumb.webp')).toBe(false)
   })
+
+  it('excludes hidden books from archive overview and book lists by default, reveals them with showHidden, and keeps direct detail readable', async () => {
+    const visibleId = 'bv-visible'
+    const hiddenId = 'bv-hidden'
+    seedVersion(db, ownerId, visibleId, 'Visible Book')
+    const hiddenWork = seedVersion(db, ownerId, hiddenId, 'Hidden Book')
+    db.update(schema.libraryBooks).set({ hidden: true }).where(eq(schema.libraryBooks.id, hiddenWork.libraryBookId)).run()
+    seedHighlight(db, ownerId, visibleId, 300)
+    seedHighlight(db, ownerId, hiddenId, 400)
+
+    const defaultOverview = await getOverview(ownerId)
+    expect(defaultOverview.counts.highlights).toBe(2) // existing seeded bookId + visibleId
+    expect(defaultOverview.totalBooks).toBe(2)
+
+    const defaultBooks = await listBooks(ownerId, { page: 1, pageSize: 20, sort: 'recent' })
+    expect(defaultBooks.entries.map((e) => e.bookVersionId)).not.toContain(hiddenId)
+    expect(defaultBooks.entries.map((e) => e.bookVersionId)).toContain(visibleId)
+
+    const revealedOverview = await getOverview(ownerId, {}, true)
+    expect(revealedOverview.counts.highlights).toBe(3)
+    expect(revealedOverview.totalBooks).toBe(3)
+
+    const revealedBooks = await listBooks(ownerId, { page: 1, pageSize: 20, sort: 'recent' }, true)
+    expect(revealedBooks.entries.map((e) => e.bookVersionId)).toContain(hiddenId)
+
+    // Direct single-book archive detail stays readable for the owner even while hidden.
+    const directDetail = await getBookDetail(ownerId, hiddenId)
+    expect(directDetail.counts?.highlight).toBe(1)
+    expect(directDetail.annotations).toHaveLength(1)
+  })
 })

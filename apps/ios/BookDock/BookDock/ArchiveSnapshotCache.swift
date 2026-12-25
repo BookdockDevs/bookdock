@@ -13,6 +13,8 @@ struct ArchiveHomeSnapshot: Codable {
     var archiveBooks: [BookDockServer.ServerArchiveBook]
     var remoteDaily: [BookDockServer.ReadingDailyItem]
     var dailyWeek: String?
+    var yearFinishedBooks: Int?
+    var yearFinishedBooksYear: String?
 
     init(
         savedAt: Date = .now,
@@ -20,7 +22,9 @@ struct ArchiveHomeSnapshot: Codable {
         readingSummary: BookDockServer.ReadingSummary?,
         archiveBooks: [BookDockServer.ServerArchiveBook],
         remoteDaily: [BookDockServer.ReadingDailyItem],
-        dailyWeek: String?
+        dailyWeek: String?,
+        yearFinishedBooks: Int? = nil,
+        yearFinishedBooksYear: String? = nil
     ) {
         self.schemaVersion = Self.currentSchemaVersion
         self.savedAt = savedAt
@@ -29,6 +33,8 @@ struct ArchiveHomeSnapshot: Codable {
         self.archiveBooks = archiveBooks
         self.remoteDaily = remoteDaily
         self.dailyWeek = dailyWeek
+        self.yearFinishedBooks = yearFinishedBooks
+        self.yearFinishedBooksYear = yearFinishedBooksYear
     }
 }
 

@@ -96,6 +96,7 @@ struct ReadingScreen: View {
     let server: BookDockServer?
     let remoteStore: RemoteReadingStore?
     var readingConnectionGeneration = 0
+    var allowsServerResourceUpload = false
     var shareAuthor: ShareAuthorIdentity = .fallback
     var systemColorScheme: ColorScheme? = nil
     var automaticTimingEnabled = true
@@ -1621,6 +1622,7 @@ struct ReadingScreen: View {
                 onToggleBookOverrideGroup: setBookOverrideGroup,
                 onResetAllBookOverrides: resetAllBookOverrides,
                 canManageServerResources: server?.account != nil,
+                canUploadServerResources: server?.account != nil && allowsServerResourceUpload,
                 deviceThemesRaw: theme?.deviceThemes,
                 accountThemesRaw: theme?.customThemes,
                 ownedInstanceThemes: server?.accountInfo?.role == "owner" ? try? ReadingResources.instanceThemeLibrary(theme?.instanceThemes) : nil,

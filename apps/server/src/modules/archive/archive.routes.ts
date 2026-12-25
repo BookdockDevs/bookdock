@@ -20,6 +20,7 @@ archiveRoutes.get('/overview', async (c) => {
   if (!user) return c.json({ error: { code: 'UNAUTHORIZED', message: 'Login required' } }, 401)
   const parsed = readingRangeSchema.safeParse(c.req.query())
   if (!parsed.success) throw new AppError('VALIDATION_ERROR')
+  const showHidden = c.req.query('showHidden') === '1'
   const previousFrom = c.req.query('previousFrom')
   const previousTo = c.req.query('previousTo')
   if (previousFrom || previousTo) {
@@ -30,12 +31,12 @@ archiveRoutes.get('/overview', async (c) => {
     })
     if (!prevParsed.success) throw new AppError('VALIDATION_ERROR')
     const [current, previous] = await Promise.all([
-      getOverview(user.id, parsed.data),
-      getOverview(user.id, prevParsed.data),
+      getOverview(user.id, parsed.data, showHidden),
+      getOverview(user.id, prevParsed.data, showHidden),
     ])
     return c.json({ data: { ...current, previous } })
   }
-  return c.json({ data: await getOverview(user.id, parsed.data) })
+  return c.json({ data: await getOverview(user.id, parsed.data, showHidden) })
 })
 
 archiveRoutes.get('/books', async (c) => {
@@ -43,7 +44,8 @@ archiveRoutes.get('/books', async (c) => {
   if (!user) return c.json({ error: { code: 'UNAUTHORIZED', message: 'Login required' } }, 401)
   const parsed = archiveBooksQuerySchema.safeParse(c.req.query())
   if (!parsed.success) throw new AppError('VALIDATION_ERROR')
-  return c.json({ data: await listBooks(user.id, parsed.data) })
+  const showHidden = c.req.query('showHidden') === '1'
+  return c.json({ data: await listBooks(user.id, parsed.data, showHidden) })
 })
 
 archiveRoutes.get('/books/:bookVersionId', async (c) => {

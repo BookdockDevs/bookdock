@@ -35,6 +35,7 @@ import {
   publishedWorkExists,
   sharedListConditions,
   taxonomyNameMatch,
+  versionBookmetaMatch,
   versionEffectiveMatch,
   workHiddenExclusion,
   type LibraryHiddenTaxonomy,
@@ -463,14 +464,21 @@ export async function listCatalogBooks(
     const page = Math.max(1, params.page ?? 1)
     const pageSize = Math.min(100, Math.max(1, params.pageSize ?? CATALOG_PAGE_SIZE))
     const filters: SQL[] = [eq(libraryBooks.libraryId, libraryId), isNotNull(libraryBooks.deletedAt)]
+    const searchScope = params.searchScope ?? 'basic'
     const textMatch = (term: string): SQL => {
       const pattern = likePattern(term)
-      return sql`(
+      const basicMatch = sql`(
         ${libraryBooks.title} LIKE ${pattern} ESCAPE '!'
         OR ${libraryBooks.author} LIKE ${pattern} ESCAPE '!'
-        OR ${libraryBooks.description} LIKE ${pattern} ESCAPE '!'
-        OR ${taxonomyNameMatch(pattern, libraryId)}
         OR ${versionEffectiveMatch(pattern, libraryId, {})}
+        OR ${versionBookmetaMatch(pattern, libraryId, 'basic', {})}
+      )`
+      if (searchScope !== 'full') return basicMatch
+      return sql`(
+        ${basicMatch}
+        OR ${libraryBooks.description} LIKE ${pattern} ESCAPE '!'
+        OR ${versionBookmetaMatch(pattern, libraryId, 'full', {})}
+        OR ${taxonomyNameMatch(pattern, libraryId)}
       )`
     }
     if (params.search) filters.push(textMatch(params.search))
@@ -528,17 +536,24 @@ export async function listCatalogBooks(
   const page = Math.max(1, params.page ?? 1)
   const pageSize = Math.min(100, Math.max(1, params.pageSize ?? CATALOG_PAGE_SIZE))
   const filters: SQL[] = [eq(libraryBooks.libraryId, libraryId), isNull(libraryBooks.deletedAt)]
+  const searchScope = params.searchScope ?? 'basic'
   const textMatch = (term: string): SQL => {
-    // The same searchable surface as a private list: the work's own fields plus
-    // the names of the category and tags it is filed under, plus what a reader
-    // actually sees on each version (override, else the work default).
+    // Shared with private lists: `basic` matches title/authors/series across
+    // visible versions; `full` adds description, publisher, isbn, subjects,
+    // category and tags.
     const pattern = likePattern(term)
-    return sql`(
+    const basicMatch = sql`(
       ${libraryBooks.title} LIKE ${pattern} ESCAPE '!'
       OR ${libraryBooks.author} LIKE ${pattern} ESCAPE '!'
-      OR ${libraryBooks.description} LIKE ${pattern} ESCAPE '!'
-      OR ${taxonomyNameMatch(pattern, libraryId)}
       OR ${versionEffectiveMatch(pattern, libraryId, { publishedOnly: !includeUnlisted })}
+      OR ${versionBookmetaMatch(pattern, libraryId, 'basic', { publishedOnly: !includeUnlisted })}
+    )`
+    if (searchScope !== 'full') return basicMatch
+    return sql`(
+      ${basicMatch}
+      OR ${libraryBooks.description} LIKE ${pattern} ESCAPE '!'
+      OR ${versionBookmetaMatch(pattern, libraryId, 'full', { publishedOnly: !includeUnlisted })}
+      OR ${taxonomyNameMatch(pattern, libraryId)}
     )`
   }
   if (params.search) filters.push(textMatch(params.search))
@@ -708,24 +723,27 @@ export async function listLibraryVersionEntries(
   }
   if (params.search) {
     const pattern = likePattern(params.search)
-    conditions.push(sql`(
+    const searchScope = params.searchScope ?? 'basic'
+    const basicMatch = sql`(
       ${effTitle} LIKE ${pattern} ESCAPE '!'
       OR ${effAuthor} LIKE ${pattern} ESCAPE '!'
       OR EXISTS (
         SELECT 1 FROM json_each(coalesce(${libraryBookVersions.authors}, ${libraryBooks.authors}, '[]'))
         WHERE value LIKE ${pattern} ESCAPE '!'
       )
-      OR ${bookVersions.format} LIKE ${pattern} ESCAPE '!'
-      OR ${revMeta('$.bookmeta.description')} LIKE ${pattern} ESCAPE '!'
-      OR ${libraryBooks.descriptionOverride} LIKE ${pattern} ESCAPE '!'
       OR ${revMeta('$.bookmeta.series')} LIKE ${pattern} ESCAPE '!'
-      OR ${revMeta('$.bookmeta.subjects')} LIKE ${pattern} ESCAPE '!'
-      OR ${revMeta('$.bookmeta.publisher')} LIKE ${pattern} ESCAPE '!'
-      OR ${revMeta('$.bookmeta.isbn')} LIKE ${pattern} ESCAPE '!'
-      OR ${revMeta('$.bookmeta.identifier')} LIKE ${pattern} ESCAPE '!'
-      OR ${revMeta('$.bookmeta.source')} LIKE ${pattern} ESCAPE '!'
-      OR ${taxonomyNameMatch(pattern, libraryId)}
-    )`)
+    )`
+    conditions.push(searchScope === 'full'
+      ? sql`(
+          ${basicMatch}
+          OR ${revMeta('$.bookmeta.description')} LIKE ${pattern} ESCAPE '!'
+          OR ${libraryBooks.descriptionOverride} LIKE ${pattern} ESCAPE '!'
+          OR ${revMeta('$.bookmeta.subjects')} LIKE ${pattern} ESCAPE '!'
+          OR ${revMeta('$.bookmeta.publisher')} LIKE ${pattern} ESCAPE '!'
+          OR ${revMeta('$.bookmeta.isbn')} LIKE ${pattern} ESCAPE '!'
+          OR ${taxonomyNameMatch(pattern, libraryId)}
+        )`
+      : basicMatch)
   }
   const { author, format } = params
   conditions.push(...sharedListConditions({

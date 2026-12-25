@@ -1,11 +1,12 @@
 import { parseCategoryValueKey } from '@bookdock/shared'
-import type { BookFormat, ClientCatalogQuery, ReadStatus } from '@bookdock/shared'
+import type { BookFormat, ClientCatalogQuery, ReadStatus, SearchScope } from '@bookdock/shared'
 
 export interface UseBooksParams {
   page: number
   pageSize: number
   expression?: string
   search: string
+  searchScope?: SearchScope
   sortBy: string
   sortOrder: string
   shelfId: string | null
@@ -41,6 +42,7 @@ export function toCatalogQuery(params: UseBooksParams): ClientCatalogQuery {
     page: params.page,
     pageSize: params.pageSize,
     search: params.search,
+    searchScope: params.searchScope,
     expression: params.expression,
     sortBy: params.sortBy,
     sortOrder: params.sortOrder,
@@ -55,7 +57,7 @@ export function toCatalogQuery(params: UseBooksParams): ClientCatalogQuery {
   }
 }
 
-export function buildBooksPath({ page, pageSize, search, sortBy, sortOrder, shelfId, categoryId, tagId, author, series, format, readStatus, trash, showHidden, expression }: UseBooksParams): string {
+export function buildBooksPath({ page, pageSize, search, searchScope, sortBy, sortOrder, shelfId, categoryId, tagId, author, series, format, readStatus, trash, showHidden, expression }: UseBooksParams): string {
   const params = new URLSearchParams({
     page: String(page),
     pageSize: String(pageSize),
@@ -64,6 +66,7 @@ export function buildBooksPath({ page, pageSize, search, sortBy, sortOrder, shel
   })
   if (expression) params.set('expression', expression)
   if (search) params.set('search', search)
+  if (searchScope === 'full') params.set('searchScope', 'full')
   if (shelfId) params.set('shelfId', shelfId)
   const category = categoryFilterValue(categoryId)
   if (category) params.set('category', category === 'none' ? 'none' : JSON.stringify(category))
@@ -82,6 +85,6 @@ export function booksQueryParts(params: UseBooksParams) {
   // a caller that passes null describe the same request, so they must land on
   // the same cache entry - otherwise writing the validated page after a search
   // submit would miss the entry the shelf reads.
-  const key = { ...params, categoryId: params.categoryId ?? null, author: params.author ?? null, series: params.series ?? null, source: params.source ?? null, showHidden: params.showHidden ?? false }
+  const key = { ...params, searchScope: params.searchScope ?? 'basic', categoryId: params.categoryId ?? null, author: params.author ?? null, series: params.series ?? null, source: params.source ?? null, showHidden: params.showHidden ?? false }
   return { queryKey: ['books', key] as const, path: buildBooksPath(key) }
 }

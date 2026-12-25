@@ -121,7 +121,7 @@ export default function DictionariesSettingsSection({ canImportDictionaries = tr
   const restoreAvailable = Boolean(library?.restoreAvailable)
   const canUploadMdx = library?.source === 'account' && canImportDictionaries
   const busy = ruleMutation.isPending || mdxMutation.isPending || exporting
-  const listReady = !query.isError && (!query.isPending || Boolean(library))
+  const listReady = Boolean(library) || (!query.isError && !query.isPending)
   const exportableAll = items.filter((item) => isExportable(item, Boolean(rulesMap[item.id])))
   const selectedItems = items.filter((item) => selectedIds.includes(item.id))
   const selectedExportableItems = selectedItems.filter((item) => isExportable(item, Boolean(rulesMap[item.id])))
@@ -476,7 +476,7 @@ export default function DictionariesSettingsSection({ canImportDictionaries = tr
         {uploadState && (
           <ResourceUploadProgress fileName={uploadState.fileName} progress={uploadState.progress} phase={uploadState.phase} />
         )}
-        {query.isError ? (
+        {query.isError && !library ? (
           <QueryErrorState isRetrying={query.isFetching} onRetry={query.refetch} />
         ) : query.isPending && !library ? (
           <div className="space-y-3 py-1">

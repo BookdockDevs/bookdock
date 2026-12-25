@@ -1,5 +1,28 @@
 import SwiftUI
 
+struct BookDockToastAction {
+    let perform: (ToastMessage.Style, String) -> Void
+
+    func callAsFunction(_ style: ToastMessage.Style, _ text: String) {
+        perform(style, text)
+    }
+
+    func error(_ error: Error) {
+        perform(.error, BookDockServer.userFacingMessage(for: error))
+    }
+}
+
+private struct BookDockToastActionKey: EnvironmentKey {
+    static let defaultValue = BookDockToastAction { _, _ in }
+}
+
+extension EnvironmentValues {
+    var showBookDockToast: BookDockToastAction {
+        get { self[BookDockToastActionKey.self] }
+        set { self[BookDockToastActionKey.self] = newValue }
+    }
+}
+
 struct ToastBanner: View {
     let message: ToastMessage
 

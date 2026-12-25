@@ -152,7 +152,7 @@ struct LibraryActivityView: View {
         }
         .refreshable {
             guard previewPage == nil, previewError == nil else { return }
-            await loadActivities(force: true)
+            await loadActivities(force: true, userInitiated: true)
         }
     }
 
@@ -240,7 +240,7 @@ struct LibraryActivityView: View {
         selectedBook = .server(stub, downloaded: false)
     }
 
-    private func loadActivities(force: Bool) async {
+    private func loadActivities(force: Bool, userInitiated: Bool = false) async {
         guard let server = model.server else { return }
         let generation = UUID()
         loadGeneration = generation
@@ -291,6 +291,9 @@ struct LibraryActivityView: View {
                 loaded = true
             }
             errorMessage = BookDockServer.userFacingMessage(for: error)
+            if userInitiated, !resolvedItems.isEmpty {
+                model.showError(error)
+            }
         }
     }
 
@@ -314,7 +317,7 @@ struct LibraryActivityView: View {
             nextCursor = page.nextCursor
         } catch {
             guard loadGeneration == generation, !Task.isCancelled, !BookDockServer.isCancellation(error) else { return }
-            errorMessage = BookDockServer.userFacingMessage(for: error)
+            model.showError(error)
         }
     }
 }

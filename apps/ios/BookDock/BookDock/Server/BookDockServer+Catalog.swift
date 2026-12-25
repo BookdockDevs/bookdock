@@ -10,7 +10,12 @@ extension BookDockServer {
             query.append(URLQueryItem(name: "sortOrder", value: filter.sortOrder.rawValue))
             if trash { query.append(URLQueryItem(name: "trash", value: "1")) }
             let trimmed = filter.search.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { query.append(URLQueryItem(name: "search", value: trimmed)) }
+            if !trimmed.isEmpty {
+                query.append(URLQueryItem(name: "search", value: trimmed))
+                if filter.searchScope == .full {
+                    query.append(URLQueryItem(name: "searchScope", value: filter.searchScope.rawValue))
+                }
+            }
             if let shelfId = filter.shelfId { query.append(URLQueryItem(name: "shelfId", value: shelfId)) }
             if filter.categoryPath == [] {
                 query.append(URLQueryItem(name: "category", value: "none"))
@@ -201,7 +206,12 @@ extension BookDockServer {
             query.append(URLQueryItem(name: "sortBy", value: filter.sortBy.rawValue))
             query.append(URLQueryItem(name: "sortOrder", value: filter.sortOrder.rawValue))
             let trimmed = filter.search.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { query.append(URLQueryItem(name: "q", value: trimmed)) }
+            if !trimmed.isEmpty {
+                query.append(URLQueryItem(name: "q", value: trimmed))
+                if filter.searchScope == .full {
+                    query.append(URLQueryItem(name: "searchScope", value: filter.searchScope.rawValue))
+                }
+            }
             if filter.categoryPath == [] {
                 query.append(URLQueryItem(name: "category", value: "none"))
             } else if let categoryPath = filter.categoryPath,

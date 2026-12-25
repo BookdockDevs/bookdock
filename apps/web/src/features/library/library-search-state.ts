@@ -46,7 +46,7 @@ export function submittedSearchPatch(source: string, names: LibrarySearchNames):
 
 export function searchExitTarget(search: LibrarySearch, saved?: LibrarySearchReturn): LibrarySearch {
   if (saved && saved.search.libraryId === search.libraryId && saved.search.trash === search.trash) return saved.search
-  return { ...search, expression: undefined, q: undefined, page: undefined }
+  return { ...search, expression: undefined, q: undefined, searchScope: undefined, page: undefined }
 }
 
 export function searchSessionNavigation(search: LibrarySearch, patch: Partial<LibrarySearch>, saved?: LibrarySearchReturn, scrollTop = 0) {
@@ -56,7 +56,7 @@ export function searchSessionNavigation(search: LibrarySearch, patch: Partial<Li
 }
 
 export function keepsSearchSession(patch: Partial<LibrarySearch>): boolean {
-  return Object.keys(patch).every((key) => ['page', 'view', 'sortBy', 'sortOrder'].includes(key))
+  return Object.keys(patch).every((key) => ['page', 'view', 'sortBy', 'sortOrder', 'searchScope'].includes(key))
 }
 
 /**

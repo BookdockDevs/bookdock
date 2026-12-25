@@ -18,6 +18,7 @@ import {
   reTocSchema,
   tocPreviewSchema,
   categoryScopeSchema,
+  searchScopeSchema,
   categoryValuePatchSchema,
   categoryValueOrderSchema,
   categoryValueClearSchema,
@@ -273,6 +274,8 @@ librariesRoutes.get('/:id/books', async (c) => {
   const format = c.req.query('format')
   const scope = categoryScopeSchema.safeParse(c.req.query('categoryScope') ?? 'direct')
   if (!scope.success) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid category scope' } }, 400)
+  const searchScope = searchScopeSchema.safeParse(c.req.query('searchScope') ?? 'basic')
+  if (!searchScope.success) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid search scope' } }, 400)
   const library = await getLibrary({ userId: user.id, isGuest: c.get('guest') === true }, c.req.param('id'))
   // Same query vocabulary as GET /books, so one library list and the other can
   // share a single UI without the two drifting apart. Reading-state dimensions
@@ -287,6 +290,7 @@ librariesRoutes.get('/:id/books', async (c) => {
       pageSize: Number.isFinite(pageSize) ? pageSize : undefined,
       expression: c.req.query('expression'),
       search: c.req.query('q') ?? undefined,
+      searchScope: searchScope.data,
       sortBy: c.req.query('sortBy') ?? undefined,
       sortOrder: c.req.query('sortOrder') ?? undefined,
       category: parseCategoryQuery(c.req.query('category')),

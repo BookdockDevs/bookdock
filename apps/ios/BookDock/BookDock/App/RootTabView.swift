@@ -57,7 +57,7 @@ struct RootTabView: View {
     private let isPreview: Bool
 
     init(model: AppModel? = nil, isPreview: Bool = false) {
-        _model = State(initialValue: model ?? AppModel())
+        _model = State(initialValue: model ?? AppModel(preloadSavedSession: !isPreview))
         self.isPreview = isPreview
     }
 
@@ -117,6 +117,9 @@ struct RootTabView: View {
         tabContent
             .environment(\.locale, model.appPreferences.language.locale)
             .environment(\.colorScheme, effectiveColorScheme)
+            .environment(\.showBookDockToast, BookDockToastAction { style, text in
+                model.showToast(style, text)
+            })
             .overlay(alignment: .top) {
                 if let toast = model.toast {
                     ToastBanner(message: toast)
@@ -203,6 +206,7 @@ struct RootTabView: View {
                     if let book = model.publication {
                         ReadingScreen(publication: book, server: model.server, remoteStore: model.remoteStore,
                                       readingConnectionGeneration: readingConnectionGeneration,
+                                      allowsServerResourceUpload: model.allowsServerResourceUpload,
                                       shareAuthor: model.shareAuthorIdentity, systemColorScheme: effectiveColorScheme,
                                       automaticTimingEnabled: model.appPreferences.automaticReadingTimer,
                                       chromeVisible: $readerChromeVisible,

@@ -478,6 +478,7 @@ export type {
   BlobRef,
   Category,
   CategoryScope,
+  SearchScope,
   LibraryTag,
   BookState,
   RelocationStatus,
@@ -516,7 +517,7 @@ export type {
   PrivateBatchTrashReq,
 } from './library'
 
-export { categoryScopeSchema } from './library'
+export { categoryScopeSchema, searchScopeSchema } from './library'
 
 export {
   libraryTypeSchema,

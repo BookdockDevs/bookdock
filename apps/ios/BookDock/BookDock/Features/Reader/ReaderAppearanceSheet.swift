@@ -444,6 +444,7 @@ struct ReaderAppearanceSheet: View {
     let onToggleBookOverrideGroup: (ReaderSettingGroup, Bool) -> Void
     let onResetAllBookOverrides: () -> Void
     var canManageServerResources: Bool = false
+    var canUploadServerResources: Bool = false
     var deviceThemesRaw: String? = nil
     var accountThemesRaw: String? = nil
     var ownedInstanceThemes: String? = nil
@@ -666,6 +667,7 @@ struct ReaderAppearanceSheet: View {
                         snapshot: snapshot,
                         isBookOverride: bookOverrideGroups.contains(.font),
                         canManageServerResources: canManageServerResources,
+                        canUploadServerResources: canUploadServerResources,
                         onUpdateFields: { onUpdateFields($0, .font) },
                         onToggleBookOverride: { onToggleBookOverrideGroup(.font, $0) },
                         onImportDeviceFont: onImportDeviceFont,
@@ -1410,6 +1412,7 @@ private struct ReaderFontSettingsView: View {
     let snapshot: ReaderAppearanceSnapshot
     let isBookOverride: Bool
     let canManageServerResources: Bool
+    var canUploadServerResources: Bool = false
     let onUpdateFields: ([String: Any]) -> Void
     let onToggleBookOverride: (Bool) -> Void
     let onImportDeviceFont: (URL) async throws -> Void
@@ -1790,7 +1793,7 @@ private struct ReaderFontSettingsView: View {
                 Label(bookDockText("移除下载"), systemImage: "trash")
             }
         }
-        if option.isDevice && canManageServerResources {
+        if option.isDevice && canManageServerResources && canUploadServerResources {
             Button {
                 runAction { try await onUploadDeviceFont(option.id) }
             } label: {

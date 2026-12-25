@@ -32,6 +32,7 @@ struct AllReviewsView: View {
     @State private var editorTarget: EditorTarget?
     @State private var deletingReview: InstanceReview?
     @State private var errorMessage: String?
+    @Environment(\.showBookDockToast) private var showToast
 
     private enum EditorTarget: Identifiable {
         case server(String, InstanceReviewContext.Composer, InstanceReview?, BookDockServer)
@@ -116,19 +117,6 @@ struct AllReviewsView: View {
 
                 filterAndSortBar
 
-                if let errorMessage, resolvedContext != nil {
-                    HStack(spacing: 8) {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                        Spacer(minLength: 8)
-                        Button(bookDockText("重试")) {
-                            Task { await reload(force: true) }
-                        }
-                        .font(.footnote.weight(.medium))
-                    }
-                }
-
                 if resolvedContext == nil && loading {
                     DelayedLoadingView(active: true) {
                         ProgressView()
@@ -183,7 +171,7 @@ struct AllReviewsView: View {
             await reload(force: false)
         }
         .refreshable {
-            await reload(force: true)
+            await reload(force: true, userInitiated: true)
         }
         .sheet(item: $editorTarget) { target in
             switch target {
@@ -399,7 +387,7 @@ struct AllReviewsView: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    private func reload(force: Bool) async {
+    private func reload(force: Bool, userInitiated: Bool = false) async {
         guard let serverBook = book.serverBook, let server, server.account != nil else { return }
         loading = resolvedContext == nil
         defer { loading = false }
@@ -417,6 +405,9 @@ struct AllReviewsView: View {
                 context = nil
             }
             errorMessage = BookDockServer.userFacingMessage(for: error)
+            if userInitiated, resolvedContext != nil {
+                showToast.error(error)
+            }
         }
     }
 
@@ -430,7 +421,7 @@ struct AllReviewsView: View {
                 await onChanged?()
             } catch {
                 if !BookDockServer.isCancellation(error) {
-                    errorMessage = BookDockServer.userFacingMessage(for: error)
+                    showToast.error(error)
                 }
             }
         }
@@ -447,7 +438,7 @@ struct AllReviewsView: View {
                 await onChanged?()
             } catch {
                 if !BookDockServer.isCancellation(error) {
-                    errorMessage = BookDockServer.userFacingMessage(for: error)
+                    showToast.error(error)
                 }
             }
         }

@@ -119,6 +119,39 @@ describe('scoped catalog operations', () => {
     expect((await operations.list({ ...query, showHidden: true })).total).toBe(2)
   })
 
+  it('matches series in basic searchScope and metadata/taxonomy only in full searchScope', async () => {
+    await repository.addBook(book, new Blob(['abc']))
+    await repository.saveOrganization(scope.vaultId, organization, 0)
+    await repository.updateMetadata(book.ref, {
+      catalog: {
+        shelfId: 'shelf',
+        categoryPath: ['Fiction', 'Adventure'],
+        tags: ['Favorites'],
+        metadata: {
+          series: 'Foundation Saga',
+          description: 'Galactic empire chronicle',
+          publisher: 'Starlight Press',
+          isbn: '9780000000001',
+          subjects: ['Space Opera'],
+        },
+      },
+    }, 0)
+    const operations = localCatalogOperations(scope, repository)
+    expect((await operations.list({ ...query, search: 'Foundation' })).total).toBe(1)
+    expect((await operations.list({ ...query, search: 'Galactic' })).total).toBe(0)
+    expect((await operations.list({ ...query, search: 'Starlight' })).total).toBe(0)
+    expect((await operations.list({ ...query, search: 'Adventure' })).total).toBe(0)
+    expect((await operations.list({ ...query, search: 'Favorites' })).total).toBe(0)
+
+    expect((await operations.list({ ...query, search: 'Galactic', searchScope: 'full' })).total).toBe(1)
+    expect((await operations.list({ ...query, search: 'Starlight', searchScope: 'full' })).total).toBe(1)
+    expect((await operations.list({ ...query, search: '9780000000001', searchScope: 'full' })).total).toBe(1)
+    expect((await operations.list({ ...query, search: 'Space Opera', searchScope: 'full' })).total).toBe(1)
+    expect((await operations.list({ ...query, search: 'Adventure', searchScope: 'full' })).total).toBe(1)
+    expect((await operations.list({ ...query, search: 'Favorites', searchScope: 'full' })).total).toBe(1)
+    expect((await operations.list({ ...query, search: 'epub', searchScope: 'full' })).total).toBe(0)
+  })
+
   it('renames a category branch and its sidebar preferences in one vault operation', async () => {
     await repository.addBook(book, new Blob(['abc']))
     const withPreferences = { ...organization, valueState: organization.valueState.map((state) => ({ ...state, pinned: true })) }

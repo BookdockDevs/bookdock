@@ -329,7 +329,6 @@ struct TocRulesSettingsView: View {
             if let error = error as? ServerError, error.httpStatus == 403 || error.httpStatus == 404 {
                 rules.removeAll { $0.account != nil }
             }
-            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 
@@ -1125,7 +1124,6 @@ struct ReplacementsSettingsView: View {
             if let error = error as? ServerError, error.httpStatus == 403 || error.httpStatus == 404 {
                 rules.removeAll { $0.account != nil }
             }
-            errorMessage = BookDockServer.userFacingMessage(for: error)
         }
     }
 

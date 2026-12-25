@@ -878,7 +878,7 @@ extension BookDockServer {
         return page.items
     }
 
-    func archiveBooks(matching filter: ArchiveBookQuery = .init()) async throws -> [ServerArchiveBook] {
+    func archiveBooks(matching filter: ArchiveBookQuery = .init(), showHidden: Bool = false) async throws -> [ServerArchiveBook] {
         struct ArchiveBooksPage: Decodable {
             let entries: [ServerArchiveBook]
             let hasMore: Bool
@@ -886,11 +886,12 @@ extension BookDockServer {
         let originalAccount = account
         var result: [ServerArchiveBook] = []
         var page = 1
+        let visibility = showHidden ? [URLQueryItem(name: "showHidden", value: "1")] : []
         while true {
             try Task.checkCancellation()
             guard account == originalAccount else { throw CancellationError() }
             let response: ArchiveBooksPage = try await get(
-                ["archive", "books"], query: filter.queryItems + pagination(page)
+                ["archive", "books"], query: filter.queryItems + visibility + pagination(page)
             )
             guard account == originalAccount else { throw CancellationError() }
             result.append(contentsOf: response.entries)

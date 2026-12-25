@@ -119,7 +119,7 @@ struct ThirdPartyServicesSettingsView: View {
         }
         .refreshable {
             if !isPreviewSeeded && model.isConnected {
-                await loadData(force: true)
+                await loadData(force: true, userInitiated: true)
             }
         }
         .sheet(item: $editingService) { service in
@@ -381,7 +381,7 @@ struct ThirdPartyServicesSettingsView: View {
                     }
                 }
             }
-            if let sourcesLoadError {
+            if let sourcesLoadError, resolvedSources.isEmpty && deviceSources.isEmpty {
                 HStack {
                     Text(sourcesLoadError).font(.footnote).foregroundStyle(.secondary)
                     Spacer()
@@ -427,13 +427,14 @@ struct ThirdPartyServicesSettingsView: View {
         }
     }
 
-    private func loadData(force: Bool = false) async {
+    private func loadData(force: Bool = false, userInitiated: Bool = false) async {
         guard let server = model.server, !loading else { return }
         loading = true
         defer { loading = false }
 
         async let cfg = server.cachedMetadataConfiguration(force: force)
         async let list = server.cachedMetadataSources(force: force)
+        var reportedError = false
         do {
             let sources = try await list
             guard model.server === server, !Task.isCancelled else { return }
@@ -463,6 +464,10 @@ struct ThirdPartyServicesSettingsView: View {
                 sourcesLoaded = false
             }
             sourcesLoadError = BookDockServer.userFacingMessage(for: error)
+            if userInitiated, !(resolvedSources.isEmpty && deviceSources.isEmpty) {
+                model.showError(error)
+                reportedError = true
+            }
         }
         do {
             let configuration = try await cfg
@@ -472,7 +477,9 @@ struct ThirdPartyServicesSettingsView: View {
         } catch {
             guard model.server === server, !Task.isCancelled else { return }
             if (error as? ServerError)?.deniesAccess == true { config = nil }
-            errorMessage = BookDockServer.userFacingMessage(for: error)
+            if userInitiated, !reportedError {
+                model.showError(error)
+            }
         }
     }
 

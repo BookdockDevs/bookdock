@@ -12,7 +12,7 @@ final class BookDockServer {
         let bio: String?
     }
 
-    struct Instance: Decodable {
+    struct Instance: Codable {
         let uploadMaxBytes: Int?
         let allowUserUpload: Bool?
         let allowUserResourceUpload: Bool?
@@ -563,14 +563,15 @@ final class BookDockServer {
         return result
     }
 
-    func readingSummary(today: String, from: String? = nil, to: String? = nil) async throws -> ReadingSummary {
+    func readingSummary(today: String, from: String? = nil, to: String? = nil, showHidden: Bool = false) async throws -> ReadingSummary {
         var query = [URLQueryItem(name: "today", value: today), URLQueryItem(name: "timezone", value: TimeZone.current.identifier)]
         if let from { query.append(URLQueryItem(name: "from", value: from)) }
         if let to { query.append(URLQueryItem(name: "to", value: to)) }
+        if showHidden { query.append(URLQueryItem(name: "showHidden", value: "1")) }
         return try await get(["reading-records", "summary"], query: query)
     }
 
-    func readingDaily(from: String? = nil, to: String? = nil, includeMetrics: Bool = false) async throws -> [ReadingDailyItem] {
+    func readingDaily(from: String? = nil, to: String? = nil, includeMetrics: Bool = false, showHidden: Bool = false) async throws -> [ReadingDailyItem] {
         var query: [URLQueryItem] = []
         if let from { query.append(URLQueryItem(name: "from", value: from)) }
         if let to { query.append(URLQueryItem(name: "to", value: to)) }
@@ -578,34 +579,39 @@ final class BookDockServer {
             query.append(URLQueryItem(name: "includeMetrics", value: "1"))
             query.append(URLQueryItem(name: "timezone", value: TimeZone.current.identifier))
         }
+        if showHidden { query.append(URLQueryItem(name: "showHidden", value: "1")) }
         return try await get(["reading-records", "daily"], query: query)
     }
 
-    func readingHourly(from: String? = nil, to: String? = nil, timezone: String = TimeZone.current.identifier) async throws -> [ReadingHourlyItem] {
+    func readingHourly(from: String? = nil, to: String? = nil, timezone: String = TimeZone.current.identifier, showHidden: Bool = false) async throws -> [ReadingHourlyItem] {
         var query = [URLQueryItem(name: "timezone", value: timezone)]
         if let from { query.append(URLQueryItem(name: "from", value: from)) }
         if let to { query.append(URLQueryItem(name: "to", value: to)) }
+        if showHidden { query.append(URLQueryItem(name: "showHidden", value: "1")) }
         return try await get(["reading-records", "hourly"], query: query)
     }
 
-    func readingByBook(from: String? = nil, to: String? = nil) async throws -> [ReadingBookStatItem] {
+    func readingByBook(from: String? = nil, to: String? = nil, showHidden: Bool = false) async throws -> [ReadingBookStatItem] {
         var query = [URLQueryItem(name: "includeMetrics", value: "1")]
         if let from { query.append(URLQueryItem(name: "from", value: from)) }
         if let to { query.append(URLQueryItem(name: "to", value: to)) }
+        if showHidden { query.append(URLQueryItem(name: "showHidden", value: "1")) }
         return try await get(["reading-records", "by-book"], query: query)
     }
 
-    func readingByCategory(from: String? = nil, to: String? = nil) async throws -> [ReadingCategoryStatItem] {
+    func readingByCategory(from: String? = nil, to: String? = nil, showHidden: Bool = false) async throws -> [ReadingCategoryStatItem] {
         var query: [URLQueryItem] = []
         if let from { query.append(URLQueryItem(name: "from", value: from)) }
         if let to { query.append(URLQueryItem(name: "to", value: to)) }
+        if showHidden { query.append(URLQueryItem(name: "showHidden", value: "1")) }
         return try await get(["reading-records", "by-category"], query: query)
     }
 
-    func readingByTag(from: String? = nil, to: String? = nil) async throws -> [ReadingTagStatItem] {
+    func readingByTag(from: String? = nil, to: String? = nil, showHidden: Bool = false) async throws -> [ReadingTagStatItem] {
         var query: [URLQueryItem] = []
         if let from { query.append(URLQueryItem(name: "from", value: from)) }
         if let to { query.append(URLQueryItem(name: "to", value: to)) }
+        if showHidden { query.append(URLQueryItem(name: "showHidden", value: "1")) }
         return try await get(["reading-records", "by-tag"], query: query)
     }
 

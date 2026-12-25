@@ -3,13 +3,17 @@ import SwiftUI
 
 extension AppModel {
     func restoreServer() async {
-        defer { isRestoringSession = false }
+        defer {
+            isRestoringSession = false
+            restoringPersonalLibraryTitle = nil
+        }
         guard server == nil else { return }
         do {
             guard let saved = try ServerSession.load() else { return }
             let connection = try BookDockServer(saved: saved)
             try activate(connection)
             isRestoringSession = false
+            restoringPersonalLibraryTitle = nil
             do { try await refreshAll() }
             catch where BookDockServer.isTransportFailure(error) {}
         } catch {
@@ -218,6 +222,7 @@ extension AppModel {
         self.server = nil
         self.serverBooks = []
         self.privateLibrary = nil
+        self.restoringPersonalLibraryTitle = nil
         self.sharedLibraries = []
         self.shelves = []
         self.catalogShelvesLoaded = false
@@ -242,6 +247,8 @@ extension AppModel {
         self.recentReadingRefresh = nil
         self.catalogRefresh = nil
         self.serverReadingSummary = nil
+        self.yearFinishedBooks = nil
+        self.yearFinishedBooksYear = nil
         self.serverArchiveBooks = []
         self.archiveRefreshID = nil
         self.archiveRefreshing = false
@@ -836,6 +843,12 @@ extension AppModel {
         return "bookdock.libraries." + ReadingContent.hash([account.instance.absoluteString, account.id])
     }
 
+    func cachedLibraries(for account: ServerAccount?) -> CachedLibraries? {
+        guard let key = librariesCacheKey(for: account),
+              let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(CachedLibraries.self, from: data)
+    }
+
     func cacheLibraries(for account: ServerAccount?) {
         if let key = librariesCacheKey(for: account),
            let data = try? JSONEncoder().encode(CachedLibraries(privateLibrary: privateLibrary, sharedLibraries: sharedLibraries)) {
@@ -853,6 +866,8 @@ extension AppModel {
         serverArchiveBooks = snapshot.archiveBooks
         archiveRemoteDaily = snapshot.remoteDaily
         archiveDailyWeek = snapshot.dailyWeek
+        yearFinishedBooks = snapshot.yearFinishedBooks
+        yearFinishedBooksYear = snapshot.yearFinishedBooksYear
         archiveHasSnapshot = true
         try? refreshReadingSummary()
         let weekRange = Self.currentWeekRange()
@@ -872,7 +887,9 @@ extension AppModel {
             readingSummary: serverReadingSummary,
             archiveBooks: serverArchiveBooks,
             remoteDaily: archiveRemoteDaily,
-            dailyWeek: archiveDailyWeek
+            dailyWeek: archiveDailyWeek,
+            yearFinishedBooks: yearFinishedBooks,
+            yearFinishedBooksYear: yearFinishedBooksYear
         )
         ArchiveSnapshotCache.shared.save(snapshot, for: account)
     }
@@ -919,6 +936,11 @@ extension AppModel {
         } else {
             serverPreferences = nil
         }
+        if let key = instanceCacheKey, let data = UserDefaults.standard.data(forKey: key) {
+            instance = try? JSONDecoder().decode(BookDockServer.Instance.self, from: data)
+        } else {
+            instance = nil
+        }
         if let info = connection.accountInfo, info.id == account.id {
             activeAccount = info
         } else if let key = accountProfileCacheKey, let data = UserDefaults.standard.data(forKey: key),
@@ -928,9 +950,7 @@ extension AppModel {
         } else {
             activeAccount = nil
         }
-        if let cacheKey = librariesCacheKey(for: account),
-           let data = UserDefaults.standard.data(forKey: cacheKey),
-           let cached = try? JSONDecoder().decode(CachedLibraries.self, from: data) {
+        if let cached = cachedLibraries(for: account) {
             privateLibrary = cached.privateLibrary
             sharedLibraries = cached.sharedLibraries
             if activeLibrary == nil, let privateID = cached.privateLibrary?.id {
@@ -1091,6 +1111,13 @@ extension AppModel {
             weekSeconds: 19_200,
             prevWeekSeconds: 15_000,
             totalWordsRead: 642_000
+        )
+        model.yearFinishedBooks = 8
+        model.yearFinishedBooksYear = AppModel.currentYearRange().year
+        model.appPreferences.readingGoals = ReadingGoalsConfig(
+            dailyMinutes: 30,
+            weeklyMinutes: 240,
+            yearlyBooks: 24
         )
         let weekStart = AppModel.currentWeekRange().start
         let sampleWeekDurations = [2_400, 3_600, 1_500, 4_800, 2_700, 0, 0]
@@ -1370,8 +1397,25 @@ extension AppModel {
             if let selectedCategory, !selectedCategory.path.isEmpty,
                !directoryCategories.contains(where: { $0.path == selectedCategory.path }) { self.selectedCategory = nil }
             if let selectedTag, !directoryTags.contains(where: { $0.name == selectedTag.name }) { self.selectedTag = nil }
+            if let account = server?.account {
+                ArchiveSnapshotCache.shared.clear(for: account)
+            }
+            serverArchiveBooks = []
+            serverReadingSummary = nil
+            readingSummary = nil
+            archiveRemoteDaily = []
+            archiveDailyWeek = nil
+            yearFinishedBooks = nil
+            yearFinishedBooksYear = nil
+            archiveHasSnapshot = false
+            let week = Self.currentWeekRange()
+            recentDailyReading = localDailyReading(from: week.from, to: week.to)
         }
+        archiveStatsCache.invalidateAll(discard: true)
+        archiveRevision += 1
+        try? refreshReadingSummary()
         applyFilters(refreshVisibility: true)
+        Task { await refreshArchive(includeRecentReading: true) }
     }
 
     func updateBookVisibility(_ item: LibraryBookItem, pinned: Bool? = nil, hidden: Bool? = nil) async throws {
@@ -1379,11 +1423,24 @@ extension AppModel {
         if let book = item.deviceBook {
             try DeviceLibrary.updateVisibility(book.id, pinned: pinned, hidden: hidden)
             reloadDeviceBooks()
+            if hidden != nil {
+                archiveStatsCache.invalidateAll(discard: true)
+                archiveRevision += 1
+                try? refreshReadingSummary()
+            }
         } else if let book = item.serverBook, let server, book.sharedLibraryId == nil {
             let updated = try await server.updateBookVisibility(book.id, pinned: pinned, hidden: hidden)
             guard self.server === server else { return }
             replaceServerBook(updated)
             applyFilters()
+            if hidden != nil {
+                if let account = server.account {
+                    ArchiveSnapshotCache.shared.clear(for: account)
+                }
+                archiveStatsCache.invalidateAll(discard: true)
+                archiveRevision += 1
+                Task { await refreshArchive(includeRecentReading: true) }
+            }
         } else { throw ServerError.status(403) }
     }
 
@@ -1411,6 +1468,15 @@ extension AppModel {
         if !showsHiddenBooks && hidden == true && selectedShelf?.id == shelf.id { selectedShelf = nil }
         try reloadDeviceCatalog()
         applyFilters()
+        if hidden != nil {
+            if let account = server?.account {
+                ArchiveSnapshotCache.shared.clear(for: account)
+            }
+            archiveStatsCache.invalidateAll(discard: true)
+            archiveRevision += 1
+            try? refreshReadingSummary()
+            Task { await refreshArchive(includeRecentReading: true) }
+        }
     }
 
     func organizeSelection(_ items: [LibraryBookItem], shelf: FieldUpdate<String?>,

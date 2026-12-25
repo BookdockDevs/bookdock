@@ -10,11 +10,14 @@ All notable changes to Bookdock are documented here.
 - Web bookshelf grid covers use an inset outline and shadow without the light outer border.
 - The Web reader keeps cached text visible while checking for a newer position saved by another device, then resumes there automatically. An open reader checks again when you return to its tab, reconnect, or move the pointer after a period of inactivity.
 - Recently Read and library views sorted by last read refresh when you return to the Web library or switch back to its tab, reflecting reading activity on other devices.
+- Web library search defaults to title, author, and series. Use the All toggle to include descriptions, publishers, ISBNs, subjects, categories, and tags.
+- The Web reading archive and reading statistics follow the Show Hidden setting. Owners can still open a hidden book's archive directly.
 
 ### Fixed
 
 - The Web editor workbench's Import Chapters dialog opens the file picker when clicking anywhere in the file drop zone, not only on the centered icon and label.
 - Cover borders no longer show the placeholder palette color through their translucent edge, removing the tinted ring around artwork covers in dark mode.
+- Web notifications and settings for AI, dictionaries, text replacements, and TOC rules keep their last loaded data visible if a background refresh fails.
 
 ## [0.8.18] - 2026-12-24
 
@@ -1742,11 +1745,14 @@ All notable changes to Bookdock are documented here.
 - Web 书架网格移除了封面的浅色外描边，保留内描边和阴影。
 - Web 阅读器在显示缓存正文的同时检查其他设备保存的最新进度，发现更新后自动续读。切回已打开的阅读标签页、恢复网络连接，或闲置后首次移动鼠标时，会再次检查。
 - 返回 Web 书库或切回书库标签页时，「最近阅读」区域和按最近阅读排序的书籍列表会刷新，反映其他设备上的最新阅读时间和进度。
+- Web 书库默认按书名、作者和系列搜索。开启「全部」后，还可搜索简介、出版社、ISBN、主题、分类和标签。
+- Web 阅读档案和阅读统计遵循「显示隐藏」设置。所有者仍可直接打开隐藏书籍的档案。
 
 #### 修复
 
 - Web 编辑工作台的「导入章节」弹窗中，点击文件拖拽区域的任意位置都可以选择文件，不再局限于中间的图标和文字。
 - 封面边框不再透出占位配色的颜色，移除深色模式下真实封面外沿的彩色描边。
+- 后台刷新失败时，Web 通知以及 AI、词典、文本替换和目录规则设置会继续显示上次加载的数据。
 
 ### [0.8.18] - 2026-12-24
 

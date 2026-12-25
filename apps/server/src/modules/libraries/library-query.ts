@@ -2,7 +2,7 @@ import { and, asc, desc, eq, inArray, isNull, notInArray, or, sql, type SQL, typ
 
 import { bookVersions, contentRevisions, libraryBookTagValues, libraryBooks, libraryBookVersions, libraryMetadataValueState, shelves, libraries } from '../../db/schema'
 import { getDb } from '../../db/client'
-import { parseCategoryValueKey, type CategoryScope, type HiddenReason, type HiddenVia } from '@bookdock/shared'
+import { parseCategoryValueKey, type CategoryScope, type HiddenReason, type HiddenVia, type SearchScope } from '@bookdock/shared'
 
 export function pendingBookDataDeletionVersionIds(db: ReturnType<typeof getDb>, userId: string): string[] {
   return db.select({ id: libraryBookVersions.bookVersionId }).from(libraryBookVersions)
@@ -33,6 +33,7 @@ export interface LibraryListQuery {
   pageSize: number
   expression?: string
   search?: string
+  searchScope?: SearchScope
   sortBy?: string
   sortOrder?: string
   /** Category path, or the 'none' sentinel for uncategorized. */
@@ -316,26 +317,59 @@ export function authorFilter(author: string, libraryId: string, opts?: { publish
 }
 
 /**
- * Shelf, category, and tag *names* are searchable alongside the work's own fields, so
- * typing a shelf or tag name finds the works filed under it.
+ * Category and tag *names* are searchable in `full` scope alongside the work's
+ * own metadata. Shelves are organizational containers and excluded from text
+ * search (filtered explicitly instead).
  */
 export function taxonomyNameMatch(pattern: string, libraryId: string): SQL {
-  const shelfMatch = sql`EXISTS (
-    SELECT 1 FROM ${shelves} AS q_shelf
-    WHERE q_shelf.id = ${libraryBooks.shelfId}
-      AND q_shelf.library_id = ${libraryId}
-      AND q_shelf.name LIKE ${pattern} ESCAPE '!'
-  )`
   const categoryMatch = sql`(
     ${libraryBooks.categoryRoot} LIKE ${pattern} ESCAPE '!'
     OR ${libraryBooks.categoryLeaf} LIKE ${pattern} ESCAPE '!'
   )`
   const tagMatch = sql`EXISTS (
     SELECT 1 FROM ${libraryBookTagValues} AS q_book_tag
+    INNER JOIN ${libraryBooks} AS q_tag_book ON q_tag_book.id = q_book_tag.library_book_id
     WHERE q_book_tag.library_book_id = ${libraryBooks.id}
+      AND q_tag_book.library_id = ${libraryId}
       AND q_book_tag.name LIKE ${pattern} ESCAPE '!'
   )`
-  return sql`(${shelfMatch} OR ${categoryMatch} OR ${tagMatch})`
+  return sql`(${categoryMatch} OR ${tagMatch})`
+}
+
+/**
+ * Matches latest-revision `bookmeta` fields across visible versions of a work.
+ * `basic` matches `series` only; `full` adds `description`, `publisher`,
+ * `isbn`, and `subjects`.
+ */
+export function versionBookmetaMatch(
+  pattern: string,
+  libraryId: string,
+  scope: SearchScope,
+  opts?: { publishedOnly?: boolean },
+): SQL {
+  const revMeta = (jsonPath: string) => sql`json_extract((
+    SELECT ${contentRevisions.meta} FROM ${contentRevisions}
+    WHERE ${contentRevisions.bookVersionId} = q_meta_book.id
+    ORDER BY ${contentRevisions.revisionNo} DESC LIMIT 1
+  ), ${jsonPath})`
+  const fields = scope === 'full'
+    ? sql`(
+        ${revMeta('$.bookmeta.series')} LIKE ${pattern} ESCAPE '!'
+        OR ${revMeta('$.bookmeta.description')} LIKE ${pattern} ESCAPE '!'
+        OR ${revMeta('$.bookmeta.publisher')} LIKE ${pattern} ESCAPE '!'
+        OR ${revMeta('$.bookmeta.isbn')} LIKE ${pattern} ESCAPE '!'
+        OR ${revMeta('$.bookmeta.subjects')} LIKE ${pattern} ESCAPE '!'
+      )`
+    : sql`${revMeta('$.bookmeta.series')} LIKE ${pattern} ESCAPE '!'`
+  return sql`EXISTS (
+    SELECT 1 FROM ${libraryBookVersions} AS q_meta_version
+    INNER JOIN ${bookVersions} AS q_meta_book
+      ON q_meta_book.id = q_meta_version.book_version_id
+    WHERE q_meta_version.library_book_id = ${libraryBooks.id}
+      AND q_meta_version.library_id = ${libraryId}
+      ${opts?.publishedOnly ? sql`AND q_meta_version.status = 'published'` : sql``}
+      AND ${fields}
+  )`
 }
 
 /**

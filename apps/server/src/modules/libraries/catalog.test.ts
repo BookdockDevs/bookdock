@@ -433,12 +433,15 @@ describe('shared library catalog', () => {
     await uploadCatalogBook(otherLibraryId, ownerId, txtFile('f.txt', '第一章\n丁'), { title: 'Foreign', tags: ['Foreign'] })
     expect((await listCatalogBooks(ownerId, libraryId, { tag: 'Foreign' })).items).toHaveLength(0)
 
-    // Search reaches the work description and the taxonomy names, like a
-    // private list does, not just title and author.
+    // Basic search stays on title, authors, and series; full scope reaches
+    // description, publisher/isbn/subjects, category, and tags.
     await updateCatalogBook(ownerId, libraryId, beta.libraryBookId, { description: '关于奖金的说明' })
-    expect((await listCatalogBooks(ownerId, libraryId, { search: '奖金' })).items.map((b) => b.title)).toEqual(['Beta'])
-    expect((await listCatalogBooks(ownerId, libraryId, { search: 'Sci-Fi' })).items.map((b) => b.title)).toEqual(['Alpha'])
-    expect((await listCatalogBooks(ownerId, libraryId, { search: 'Award' })).items.map((b) => b.title)).toEqual(['Alpha'])
+    expect((await listCatalogBooks(ownerId, libraryId, { search: '奖金' })).items).toHaveLength(0)
+    expect((await listCatalogBooks(ownerId, libraryId, { search: 'Sci-Fi' })).items).toHaveLength(0)
+    expect((await listCatalogBooks(ownerId, libraryId, { search: 'Award' })).items).toHaveLength(0)
+    expect((await listCatalogBooks(ownerId, libraryId, { search: '奖金', searchScope: 'full' })).items.map((b) => b.title)).toEqual(['Beta'])
+    expect((await listCatalogBooks(ownerId, libraryId, { search: 'Sci-Fi', searchScope: 'full' })).items.map((b) => b.title)).toEqual(['Alpha'])
+    expect((await listCatalogBooks(ownerId, libraryId, { search: 'Award', searchScope: 'full' })).items.map((b) => b.title)).toEqual(['Alpha'])
 
     // Ordering, both directions, with the work id breaking ties.
     const titles = (await listCatalogBooks(ownerId, libraryId, { sortBy: 'title', sortOrder: 'asc' })).items.map((b) => b.title)

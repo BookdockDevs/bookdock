@@ -48,6 +48,7 @@ import { AppError } from '../../middleware/error'
 import { readingTimestampBounds } from '../../lib/reading-range'
 import { aggregateDurationFacts, countReadingDays, getDurationFacts } from '../reading-records/duration-facts'
 import { clearReadingLedgerInTx, hasReadingTimeInTx, rebuildReadingProjection } from '../reading-records/reading-ledger.service'
+import { excludedReadingBookVersionIds } from '../reading-records/reading-visibility'
 import { coverThumbnailKey } from '../../lib/cover'
 import { getStorage } from '../../storage'
 import { toRes } from '../annotations/annotations.service'
@@ -81,9 +82,9 @@ export async function getArchiveCover(userId: string, bookVersionId: string) {
   return archived
 }
 
-async function countOwned(userId: string, range: ReadingRange): Promise<ArchiveCounts> {
+async function countOwned(userId: string, range: ReadingRange, showHidden = false): Promise<ArchiveCounts> {
   const db = getDb()
-  const excluded = pendingBookDataDeletionVersionIds(db, userId)
+  const excluded = excludedReadingBookVersionIds(db, userId, showHidden)
   const visibleVersion = excluded.length ? sql`(book_version_id IS NULL OR book_version_id NOT IN (${sql.join(excluded.map((id) => sql`${id}`), sql`, `)}))` : sql`1 = 1`
   const bounds = readingTimestampBounds(range)
   const inRange = (column: typeof highlights.createdAt | typeof bookmarks.createdAt | typeof ideas.createdAt | typeof bookReviews.createdAt) => [
@@ -204,7 +205,7 @@ function reviewVersions(userId: string, rows: ReviewRow[]): Map<string, ReviewRo
   return byVersion
 }
 
-function rawTallies(userId: string, type?: ArchiveBooksQuery['type'], range: ReadingRange = {}): Map<string, VersionTally> {
+function rawTallies(userId: string, type?: ArchiveBooksQuery['type'], range: ReadingRange = {}, showHidden = false): Map<string, VersionTally> {
   const db = getDb()
   const tallies = new Map<string, VersionTally>()
   const tally = (versionId: string) => {
@@ -311,7 +312,7 @@ function rawTallies(userId: string, type?: ArchiveBooksQuery['type'], range: Rea
       }
     }
   }
-  for (const id of pendingBookDataDeletionVersionIds(db, userId)) tallies.delete(id)
+  for (const id of excludedReadingBookVersionIds(db, userId, showHidden)) tallies.delete(id)
   return tallies
 }
 
@@ -477,29 +478,29 @@ async function loadCandidateTitles(userId: string, versionIds: string[]): Promis
   return titles
 }
 
-export async function getOverview(userId: string, range: ReadingRange = {}): Promise<ArchiveOverview> {
-  return summarizeArchive(userId, range, rawTallies(userId, undefined, range))
+export async function getOverview(userId: string, range: ReadingRange = {}, showHidden = false): Promise<ArchiveOverview> {
+  return summarizeArchive(userId, range, rawTallies(userId, undefined, range, showHidden), showHidden)
 }
 
-async function summarizeArchive(userId: string, range: ReadingRange, tallies: Map<string, VersionTally>): Promise<ArchiveOverview> {
+async function summarizeArchive(userId: string, range: ReadingRange, tallies: Map<string, VersionTally>, showHidden = false): Promise<ArchiveOverview> {
   const db = getDb()
-  const pending = new Set(pendingBookDataDeletionVersionIds(db, userId))
+  const excluded = new Set(excludedReadingBookVersionIds(db, userId, showHidden))
   const bookIds = new Set(tallies.keys())
   for (const archive of db.select({ id: readingArchives.bookVersionId }).from(readingArchives).where(
     eq(readingArchives.userId, userId),
-  ).all()) if (!pending.has(archive.id)) bookIds.add(archive.id)
-  return { counts: await countOwned(userId, range), totalBooks: bookIds.size }
+  ).all()) if (!excluded.has(archive.id)) bookIds.add(archive.id)
+  return { counts: await countOwned(userId, range, showHidden), totalBooks: bookIds.size }
 }
 
-export async function listBooks(userId: string, query: ArchiveBooksQuery) {
-  return pageArchiveBooks(userId, query, rawTallies(userId, query.type, query))
+export async function listBooks(userId: string, query: ArchiveBooksQuery, showHidden = false) {
+  return pageArchiveBooks(userId, query, rawTallies(userId, query.type, query, showHidden))
 }
 
-export async function getArchiveOverviewPage(userId: string, query: ArchiveBooksQuery) {
+export async function getArchiveOverviewPage(userId: string, query: ArchiveBooksQuery, showHidden = false) {
   // The note type changes the sort timestamps while the tally still counts all types.
-  const tallies = rawTallies(userId, query.type, query)
+  const tallies = rawTallies(userId, query.type, query, showHidden)
   const [overview, page] = await Promise.all([
-    summarizeArchive(userId, query, tallies),
+    summarizeArchive(userId, query, tallies, showHidden),
     pageArchiveBooks(userId, query, tallies),
   ])
   return { overview, ...page }

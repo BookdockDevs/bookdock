@@ -56,6 +56,7 @@ struct TTSSettingsView: View {
     @State private var busy = false
     @State private var cloudLoadError: String?
     @State private var errorMessage: String?
+    @Environment(\.showBookDockToast) private var showToast
     @State private var statusMessage: String?
     @State private var pendingToggleIDs: Set<String> = []
     @State private var editMode: EditMode = .inactive
@@ -111,7 +112,7 @@ struct TTSSettingsView: View {
 
     var body: some View {
         List {
-            if let cloudLoadError {
+            if let cloudLoadError, resolvedServerServices.isEmpty && deviceServices.isEmpty {
                 Section {
                     HStack(spacing: 10) {
                         Image(systemName: "exclamationmark.triangle")
@@ -188,7 +189,7 @@ struct TTSSettingsView: View {
         }
         .refreshable {
             guard previewState == nil else { return }
-            await reload(force: true)
+            await reload(force: true, userInitiated: true)
         }
         .sheet(isPresented: $showProviderPicker) {
             TTSProviderPickerSheet(presets: providerPresets) { preset in
@@ -391,7 +392,7 @@ struct TTSSettingsView: View {
         }
     }
 
-    private func reload(force: Bool) async {
+    private func reload(force: Bool, userInitiated: Bool = false) async {
         deviceServices = DeviceTTSStore.shared.standaloneServices()
         localLoaded = true
         guard isLoggedIn, let server, let account = server.account else {
@@ -413,6 +414,9 @@ struct TTSSettingsView: View {
             guard !Task.isCancelled, !(error is CancellationError) else { return }
             if resolvedServerServices.isEmpty {
                 cloudLoadError = BookDockServer.userFacingMessage(for: error)
+            }
+            if userInitiated, !(resolvedServerServices.isEmpty && deviceServices.isEmpty) {
+                showToast.error(error)
             }
         }
     }
@@ -622,6 +626,7 @@ private struct TTSServiceEditorSheet: View {
     @State private var testing = false
     @State private var testFeedback: (ok: Bool, message: String)?
     @State private var errorMessage: String?
+    @Environment(\.showBookDockToast) private var showToast
 
     init(
         mode: Mode,

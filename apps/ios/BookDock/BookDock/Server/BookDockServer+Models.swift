@@ -221,8 +221,14 @@ enum BookSortOrder: String, CaseIterable {
     case desc
 }
 
+nonisolated enum LibrarySearchScope: String, CaseIterable, Hashable, Sendable {
+    case basic
+    case full
+}
+
 nonisolated struct BookQueryFilter: Equatable {
     var search: String = ""
+    var searchScope: LibrarySearchScope = .basic
     var sortBy: BookSortField = .lastReadAt
     var sortOrder: BookSortOrder = .desc
     var shelfId: String? = nil

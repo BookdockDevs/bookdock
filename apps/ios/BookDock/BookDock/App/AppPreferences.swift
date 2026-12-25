@@ -76,6 +76,7 @@ enum DirectoryKind: String, Codable, CaseIterable {
 }
 
 enum ArchiveModule: String, Codable, CaseIterable, Identifiable {
+    case goals
     case readingNow
     case summary
     case books
@@ -85,6 +86,7 @@ enum ArchiveModule: String, Codable, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .readingNow: return bookDockText("正在读")
+        case .goals: return bookDockText("阅读目标")
         case .summary: return bookDockText("阅读统计")
         case .books: return bookDockText("书籍档案")
         }
@@ -93,10 +95,48 @@ enum ArchiveModule: String, Codable, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .readingNow: return "book"
+        case .goals: return "target"
         case .summary: return "chart.bar"
         case .books: return "books.vertical"
         }
     }
+
+    static let defaultOrder: [Self] = [.goals, .readingNow, .summary, .books]
+}
+
+struct ReadingGoalsConfig: Codable, Equatable, Sendable {
+    var dailyMinutes: Int?
+    var weeklyMinutes: Int?
+    var yearlyBooks: Int?
+
+    var hasAny: Bool {
+        dailySeconds != nil || weeklySeconds != nil || activeYearlyBooks != nil
+    }
+
+    var dailySeconds: Int? {
+        guard let dailyMinutes, dailyMinutes > 0 else { return nil }
+        return dailyMinutes * 60
+    }
+
+    var weeklySeconds: Int? {
+        guard let weeklyMinutes, weeklyMinutes > 0 else { return nil }
+        return weeklyMinutes * 60
+    }
+
+    var activeYearlyBooks: Int? {
+        guard let yearlyBooks, yearlyBooks > 0 else { return nil }
+        return yearlyBooks
+    }
+}
+
+/// Lightweight read-only snapshot shared by the Archive goals card and future WidgetKit extensions.
+struct ReadingGoalSnapshot: Codable, Equatable, Sendable {
+    let todaySeconds: Int
+    let weekSeconds: Int
+    let yearlyFinishedBooks: Int?
+    let currentStreak: Int
+    let goals: ReadingGoalsConfig
+    let updatedAt: Date
 }
 
 enum ArchiveSummaryCard: String, Codable, CaseIterable, Identifiable {
@@ -170,7 +210,9 @@ struct AppPreferences: Codable {
     var personalLibraryName: String?
     var directorySort: [DirectoryKind: DirectorySortPreference] = [:]
     var directoryModules: Set<DirectoryKind> = Set(DirectoryKind.allCases)
+    var archiveModuleOrder = ArchiveModule.defaultOrder
     var hiddenArchiveModules: Set<ArchiveModule> = []
+    var readingGoals = ReadingGoalsConfig()
     var archiveSummaryCardOrder = ArchiveSummaryCard.defaultOrder
     var enabledArchiveSummaryCards = ArchiveSummaryCard.defaults
     var archiveSummaryComparison = false
@@ -193,7 +235,11 @@ struct AppPreferences: Codable {
         personalLibraryName = try container.decodeIfPresent(String.self, forKey: .personalLibraryName)
         directorySort = try container.decodeIfPresent([DirectoryKind: DirectorySortPreference].self, forKey: .directorySort) ?? [:]
         directoryModules = try container.decodeIfPresent(Set<DirectoryKind>.self, forKey: .directoryModules) ?? Set(DirectoryKind.allCases)
+        let storedModules = try container.decodeIfPresent([ArchiveModule].self, forKey: .archiveModuleOrder) ?? []
+        var seenModules = Set<ArchiveModule>()
+        archiveModuleOrder = (storedModules + ArchiveModule.defaultOrder).filter { seenModules.insert($0).inserted }
         hiddenArchiveModules = try container.decodeIfPresent(Set<ArchiveModule>.self, forKey: .hiddenArchiveModules) ?? []
+        readingGoals = try container.decodeIfPresent(ReadingGoalsConfig.self, forKey: .readingGoals) ?? ReadingGoalsConfig()
         let storedOrder = try container.decodeIfPresent([ArchiveSummaryCard].self, forKey: .archiveSummaryCardOrder) ?? []
         var seenCards = Set<ArchiveSummaryCard>()
         archiveSummaryCardOrder = (storedOrder + ArchiveSummaryCard.defaultOrder).filter { seenCards.insert($0).inserted }
@@ -212,7 +258,7 @@ struct AppPreferences: Codable {
     }
 
     var visibleArchiveModules: [ArchiveModule] {
-        ArchiveModule.allCases.filter { !hiddenArchiveModules.contains($0) }
+        archiveModuleOrder.filter { !hiddenArchiveModules.contains($0) }
     }
 
     private static let key = "bookdock.app.preferences"

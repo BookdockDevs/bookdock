@@ -1,6 +1,13 @@
 import Foundation
 
 extension AppModel {
+    func refreshInstancePolicy() async throws {
+        guard let connection = server, let account = connection.account else { return }
+        let policy = try await connection.instanceInfo()
+        guard !Task.isCancelled, server === connection, connection.account == account else { return }
+        instance = policy
+    }
+
     func refreshSettingsData() async throws {
         guard let connection = server else { return }
         async let account = connection.currentAccount()
@@ -18,12 +25,13 @@ extension AppModel {
     func refreshReadingHome(includeRecentReading: Bool = true) async throws {
         if let connection = server {
             let account = connection.account
-            async let summary = connection.readingSummary(today: Self.today)
+            let includeHidden = showsHiddenBooks
+            async let summary = connection.readingSummary(today: Self.today, showHidden: includeHidden)
             if includeRecentReading {
                 try await refreshRecentReading(using: connection)
             }
             let stats = try await summary
-            guard !Task.isCancelled, server === connection, connection.account == account else { return }
+            guard !Task.isCancelled, server === connection, connection.account == account, showsHiddenBooks == includeHidden else { return }
             serverReadingSummary = stats
             persistArchiveSnapshot(for: connection.account)
         }
@@ -33,20 +41,22 @@ extension AppModel {
     func refreshRecentReading(using connection: BookDockServer) async throws {
         guard server === connection, let account = connection.account else { return }
         let request = UUID()
+        let includeHidden = showsHiddenBooks
         recentReadingRequest = request
         let books = try await connection.books(
-            filter: BookQueryFilter(sortBy: .lastReadAt, sortOrder: .desc, readStatus: .reading), limit: 24
+            filter: BookQueryFilter(sortBy: .lastReadAt, sortOrder: .desc, readStatus: .reading, showHidden: includeHidden), limit: 24
         )
-        guard !Task.isCancelled, server === connection, connection.account == account, recentReadingRequest == request else { return }
+        guard !Task.isCancelled, server === connection, connection.account == account,
+              recentReadingRequest == request, showsHiddenBooks == includeHidden else { return }
         serverRecentBooks = books
         recentReadingRefresh = (account, .now)
     }
 
     func applyRecentReading(from books: [ServerBook]) {
-        let hidden = makeHiddenServerLookup()
+        let hidden = showsHiddenBooks ? nil : makeHiddenServerLookup()
         recentReadingRequest = nil
         serverRecentBooks = Array(books
-            .filter { $0.readStatus == .reading && $0.lastReadAt != nil && $0.effectiveHidden != true && !hidden.isHidden($0) }
+            .filter { $0.readStatus == .reading && $0.lastReadAt != nil && (showsHiddenBooks || ($0.effectiveHidden != true && hidden?.isHidden($0) != true)) }
             .sorted { ($0.lastReadAt ?? 0, $0.id) > ($1.lastReadAt ?? 0, $1.id) }
             .prefix(24))
         if let account = server?.account { recentReadingRefresh = (account, .now) }

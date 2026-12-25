@@ -42,6 +42,7 @@ struct LibraryView: View {
         let accountKey: String?
         let showsHiddenBooks: Bool
         let searchText: String
+        let searchScope: LibrarySearchScope
         let shelfID: String?
         let categoryPath: [String]?
         let categoryDirectOnly: Bool
@@ -62,6 +63,7 @@ struct LibraryView: View {
             accountKey: accountKey,
             showsHiddenBooks: model.showsHiddenBooks,
             searchText: trimmedSearch,
+            searchScope: model.searchScope,
             shelfID: model.selectedShelf?.id,
             categoryPath: model.selectedCategory?.path,
             categoryDirectOnly: model.categoryDirectOnly,
@@ -404,7 +406,7 @@ struct LibraryView: View {
                     onUploadToServer: { uploadToServerBook = $0 },
                     onDelete: { confirmingDeleteBook = $0 },
                     onPurgeFromTrash: { confirmingPurgeBook = $0 },
-                    onRefresh: refreshLibraryCatalog
+                    onRefresh: { await refreshLibraryCatalog(userInitiated: true) }
                 )
             } else if effectiveViewMode.isGrid {
                 gridContent
@@ -415,7 +417,17 @@ struct LibraryView: View {
         .background(Color("LaunchBackground").ignoresSafeArea())
         .navigationTitle(effectiveViewMode == .gallery ? "" : model.activeLibraryTitle)
         .navigationBarTitleDisplayMode(effectiveViewMode == .gallery ? .inline : .large)
-        .modifier(LibrarySearchModifier(enabled: !model.viewingRecentlyDeleted && effectiveViewMode != .gallery, model: model, onSearchChange: scheduleServerSearch) {
+        .modifier(LibrarySearchModifier(
+            enabled: !model.viewingRecentlyDeleted && effectiveViewMode != .gallery,
+            model: model,
+            onSearchChange: scheduleServerSearch,
+            onSearchScopeChange: {
+                searchDebounceTask?.cancel()
+                if !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    model.applyFilters()
+                }
+            }
+        ) {
             searchSuggestionsContent
         })
         .toolbar {
@@ -425,27 +437,13 @@ struct LibraryView: View {
             selectionBottomBar
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(spacing: 0) {
-                if !model.visibleFileUploads.isEmpty {
-                    UploadActivityBanner(
-                        uploads: model.visibleFileUploads,
-                        onCancel: { model.cancelUpload(id: $0) }
-                    )
-                }
-                if !isEmpty, let error = model.libraryLoadError {
-                    HStack {
-                        Text(error)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        retryCatalogButton
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(.regularMaterial)
-                }
+            if !model.visibleFileUploads.isEmpty {
+                UploadActivityBanner(
+                    uploads: model.visibleFileUploads,
+                    onCancel: { model.cancelUpload(id: $0) }
+                )
+                .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: model.visibleFileUploads.map(\.id))
             }
-            .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: model.visibleFileUploads.map(\.id))
         }
     }
 
@@ -492,9 +490,9 @@ struct LibraryView: View {
                 }
                 filterMenu
                     .disabled(model.visibleBooks.isEmpty && !hasVisibleFilterChips && !model.hasActiveFilters)
-                if !model.viewingRecentlyDeleted {
+                if !model.viewingRecentlyDeleted, canImportInCurrentView {
                     importMenu
-                } else if !model.recentlyDeleted.isEmpty {
+                } else if model.viewingRecentlyDeleted, !model.recentlyDeleted.isEmpty {
                     Button(role: .destructive) {
                         emptyTrashTargets = model.recentlyDeleted
                     } label: {
@@ -651,7 +649,7 @@ struct LibraryView: View {
                 .frame(minHeight: geo.size.height, alignment: .top)
             }
             .refreshable {
-                await refreshLibraryCatalog()
+                await refreshLibraryCatalog(userInitiated: true)
             }
         }
     }
@@ -718,7 +716,7 @@ struct LibraryView: View {
                 .frame(minHeight: geo.size.height, alignment: .top)
             }
             .refreshable {
-                await refreshLibraryCatalog()
+                await refreshLibraryCatalog(userInitiated: true)
             }
         }
     }
@@ -828,13 +826,14 @@ struct LibraryView: View {
             } description: {
                 Text(bookDockText("导入 EPUB 或 TXT 即可开始阅读。"))
             } actions: {
-                Button(bookDockText("添加书籍")) {
-                    uploadToServer = (model.libraryImportDestination ?? model.defaultImportDestination) == .server
-                    importing = true
+                if canImportInCurrentView {
+                    Button(bookDockText("添加书籍")) {
+                        uploadToServer = (model.libraryImportDestination ?? model.defaultImportDestination) == .server
+                        importing = true
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.blue)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.blue)
-                .disabled(model.libraryImportDestination == .server && !model.allowsServerUpload)
             }
         }
     }
@@ -1165,16 +1164,22 @@ struct LibraryView: View {
         }
     }
 
+    private var canImportInCurrentView: Bool {
+        model.libraryImportDestination != .server || model.allowsServerUpload
+    }
+
     @ViewBuilder
     private var importMenu: some View {
         if let destination = model.libraryImportDestination {
-            Button {
-                uploadToServer = destination == .server
-                importing = true
-            } label: {
-                Label(bookDockText("导入"), systemImage: "plus")
+            if destination != .server || model.allowsServerUpload {
+                Button {
+                    uploadToServer = destination == .server
+                    importing = true
+                } label: {
+                    Label(bookDockText("导入"), systemImage: "plus")
+                }
+                .disabled(model.busy)
             }
-            .disabled(model.busy || (destination == .server && !model.allowsServerUpload))
         } else if model.allowsServerUpload {
             Menu {
                 ForEach(model.availableImportDestinations, id: \.self) { destination in
@@ -1250,24 +1255,39 @@ struct LibraryView: View {
         .disabled(loadingCatalog)
     }
 
-    private func refreshLibraryCatalog() async {
+    private func refreshLibraryCatalog(userInitiated: Bool = false) async {
         guard !loadingCatalog else { return }
         if model.viewingRecentlyDeleted {
-            try? await model.refreshRecentlyDeleted()
+            do {
+                try await model.refreshRecentlyDeleted()
+            } catch {
+                if userInitiated, !model.visibleBooks.isEmpty, !BookDockServer.isCancellation(error) {
+                    model.showError(error)
+                }
+            }
             return
         }
         if model.activeLibrary == nil {
             model.reloadDeviceBooks()
         }
         if model.libraryIncludesServer {
-            if model.activeLibrary == nil && model.privateLibrary == nil {
-                try? await model.refreshAll()
-            } else {
-                try? await model.reloadActiveContext(
-                    includeDirectory: model.directoryLoadError != nil,
-                    refreshShelves: model.shelvesLoadError != nil
-                )
+            let needsInitialCatalog = model.activeLibrary == nil && model.privateLibrary == nil
+            async let policy: Void? = needsInitialCatalog ? nil : (try? model.refreshInstancePolicy())
+            do {
+                if needsInitialCatalog {
+                    try await model.refreshAll()
+                } else {
+                    try await model.reloadActiveContext(
+                        includeDirectory: model.directoryLoadError != nil,
+                        refreshShelves: model.shelvesLoadError != nil
+                    )
+                }
+            } catch {
+                if userInitiated, !model.visibleBooks.isEmpty, !BookDockServer.isCancellation(error) {
+                    model.showError(error)
+                }
             }
+            _ = await policy
         }
     }
 
@@ -1646,6 +1666,7 @@ private struct LibrarySearchModifier<Suggestions: View>: ViewModifier {
     let enabled: Bool
     @Bindable var model: AppModel
     let onSearchChange: () -> Void
+    let onSearchScopeChange: () -> Void
     @ViewBuilder let suggestions: () -> Suggestions
 
     func body(content: Content) -> some View {
@@ -1654,8 +1675,12 @@ private struct LibrarySearchModifier<Suggestions: View>: ViewModifier {
                 .searchable(
                     text: $model.searchText,
                     placement: .navigationBarDrawer(displayMode: .automatic),
-                    prompt: bookDockText("搜索书名或作者")
+                    prompt: bookDockText("搜索书名、作者或系列")
                 )
+                .searchScopes($model.searchScope) {
+                    Text(bookDockText("书名与作者")).tag(LibrarySearchScope.basic)
+                    Text(bookDockText("全部信息")).tag(LibrarySearchScope.full)
+                }
                 .searchSuggestions {
                     if !model.searchHistory.isEmpty && model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         suggestions()
@@ -1667,6 +1692,9 @@ private struct LibrarySearchModifier<Suggestions: View>: ViewModifier {
                 }
                 .onChange(of: model.searchText) { _, _ in
                     onSearchChange()
+                }
+                .onChange(of: model.searchScope) { _, _ in
+                    onSearchScopeChange()
                 }
         } else {
             content

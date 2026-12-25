@@ -1,14 +1,15 @@
-import { readingRangeSchema } from '@bookdock/shared'
+import { deviceCatalogVisibility, readingRangeSchema } from '@bookdock/shared'
 import type { ClientVaultReadingSnapshot, ClientReadingBookView, ReadingRange, ReadingRecordSummaryRes } from '@bookdock/shared'
 import { projectDeviceReading } from '@bookdock/shared/device-reading-projection'
 
 import { localReadingContributions } from './reading-projection'
 
-export function projectLocalVaultReading(snapshot: ClientVaultReadingSnapshot, input: ReadingRange = {}, today?: string) {
+export function projectLocalVaultReading(snapshot: ClientVaultReadingSnapshot, input: ReadingRange = {}, today?: string, showHidden = false) {
   const range = readingRangeSchema.parse(input)
   const timezone = range.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
   const formatter = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' })
-  const books = snapshot.books.map(({ book, state, completions, ...reading }) => ({
+  const visibleSources = snapshot.books.filter(({ book }) => showHidden || !deviceCatalogVisibility(book.catalog, snapshot.organization).hiddenReason)
+  const books = visibleSources.map(({ book, state, completions, ...reading }) => ({
     bookId: book.ref.bookId, title: book.title, author: book.authors.join(', '),
     progress: state?.fraction == null ? null : state.fraction * 100,
     readStatus: state?.readStatus ?? null,

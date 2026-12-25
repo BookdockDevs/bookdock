@@ -1,6 +1,6 @@
 import type { BookFormat, ReadStatus } from './constants'
 import type { AnnotationRes, BookDetailRes, BookListItem, BookMetadata, PaginatedResponse, ReadingRecordBookItem, ShelfListItem } from './contract'
-import type { BatchSelectionItem, CatalogBook, Category } from './library'
+import type { BatchSelectionItem, CatalogBook, Category, SearchScope } from './library'
 import type { Review } from './review'
 import type { ArchiveBookDetailCounts, ArchiveBookDetailPage, ArchiveBookItem } from './reader-profile'
 import type { ClientBook, ClientBookRef, ClientOrganization, ClientPresetBinding, ClientReadingState } from './client-reading'
@@ -55,6 +55,7 @@ export interface ClientCatalogQuery {
   page: number
   pageSize: number
   search: string
+  searchScope?: SearchScope
   expression?: string
   sortBy: string
   sortOrder: string

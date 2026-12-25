@@ -174,7 +174,7 @@ export default function AiSettingsSection({ id }: { id?: string }) {
               {_('auth.signIn')} →
             </button>
           </div>
-        ) : isError ? (
+        ) : isError && !config ? (
           <QueryErrorState isRetrying={isFetching} onRetry={refetch} />
         ) : isLoading || !config ? (
           <div className="space-y-3 py-1">
