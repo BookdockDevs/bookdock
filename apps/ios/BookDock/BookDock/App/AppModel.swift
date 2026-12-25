@@ -21,12 +21,13 @@ enum LibrarySourceFilter: String, CaseIterable, Identifiable {
 }
 
 enum LibraryViewMode: String, CaseIterable {
+    case gridAuto
     case grid2
     case grid3
     case list
     case gallery
 
-    var isGrid: Bool { self == .grid2 || self == .grid3 }
+    var isGrid: Bool { self == .gridAuto || self == .grid2 || self == .grid3 }
 }
 
 struct ToastMessage: Identifiable, Equatable {
@@ -725,9 +726,9 @@ final class AppModel {
     ) {
         let raw = UserDefaults.standard.string(forKey: Self.viewModeKey)
         if raw == "grid" {
-            self.viewMode = .grid2
+            self.viewMode = .gridAuto
         } else {
-            self.viewMode = LibraryViewMode(rawValue: raw ?? "") ?? .grid2
+            self.viewMode = LibraryViewMode(rawValue: raw ?? "") ?? .gridAuto
         }
         self.sourceFilter = LibrarySourceFilter(rawValue: UserDefaults.standard.string(forKey: Self.sourceFilterKey) ?? "") ?? .all
         self.showsHiddenBooks = UserDefaults.standard.bool(forKey: Self.showsHiddenBooksKey)

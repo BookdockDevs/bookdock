@@ -360,7 +360,33 @@ struct RootTabView: View {
                 .badge(model.unreadNotificationCount)
                 .tag(Tab.settings)
         }
+        .modifier(SidebarAdaptableTabViewModifier())
         .tint(.primary)
+        .background {
+            if model.publication == nil && !showConnectSheet {
+                Group {
+                    Button("") { selectedTab = .library }
+                        .keyboardShortcut("1", modifiers: .command)
+                    Button("") { selectedTab = .archive }
+                        .keyboardShortcut("2", modifiers: .command)
+                    Button("") { selectedTab = .settings }
+                        .keyboardShortcut("3", modifiers: .command)
+                }
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+private struct SidebarAdaptableTabViewModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.tabViewStyle(.sidebarAdaptable)
+        } else {
+            content
+        }
     }
 }
 

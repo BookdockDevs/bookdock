@@ -5,7 +5,7 @@ import { READING_PROFILE_DEFAULTS, parseReadingConfig, pickReadingPresetSnapshot
 import { mergeBookSettings } from '@/features/reader/lib/view-settings'
 import { FONT_OPTIONS, isRetiredLatinFont } from '@/features/reader/types'
 import { resolveAppearance, themeApplication, toggleAppearanceHighlight, type GlobalAppearanceState } from '@/features/reading-theme/appearance'
-import { INITIAL_THEME_LIBRARY, findThemeCombination, materializeTheme, mergeInstanceThemeLibrary, readThemeLibrary } from '@/features/reading-theme/theme-library'
+import { INITIAL_THEME_LIBRARY, findThemeCombination, materializeTheme, mergeInstanceThemeLibrary, readThemeLibrary, type ThemeDefinitionCards } from '@/features/reading-theme/theme-library'
 import { readingThemeSlot } from '@/lib/reading-theme'
 
 export interface NativeReadingThemeInput {
@@ -191,7 +191,7 @@ interface ParsedNativeThemeInput {
   mode: 'system' | 'light' | 'dark'
   presetSnapshot: ReturnType<typeof pickReadingPresetSnapshot>
   trialCards: {
-    themeCards?: { paletteId: string | null; cssId: string | null; highlightIds: string[] }
+    themeCards?: ThemeDefinitionCards
     paletteId?: string
     cssId?: string
     highlightId?: string

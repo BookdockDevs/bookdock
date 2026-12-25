@@ -1357,6 +1357,43 @@ struct ReadingScreen: View {
             }
             Button(bookDockText("取消"), role: .cancel) {}
         }
+        .background(keyboardPageTurnShortcuts)
+    }
+
+    @ViewBuilder
+    private var keyboardPageTurnShortcuts: some View {
+        if canUseKeyboardPageTurn {
+            VStack(spacing: 0) {
+                Button("") { controls.turnPage(.previous) }
+                    .keyboardShortcut(.leftArrow, modifiers: [])
+                Button("") { controls.turnPage(.next) }
+                    .keyboardShortcut(.rightArrow, modifiers: [])
+                Button("") { controls.turnPage(.previous) }
+                    .keyboardShortcut(.upArrow, modifiers: [])
+                Button("") { controls.turnPage(.next) }
+                    .keyboardShortcut(.downArrow, modifiers: [])
+                Button("") { controls.turnPage(.next) }
+                    .keyboardShortcut(.space, modifiers: [])
+            }
+            .opacity(0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private var canUseKeyboardPageTurn: Bool {
+        controls.ready
+            && panel == nil
+            && draft == nil
+            && viewingIdea == nil
+            && viewingIdeaList == nil
+            && dictionaryDraft == nil
+            && translationDraft == nil
+            && shareDraft == nil
+            && selectionReplacementDraft == nil
+            && endReviewEditor == nil
+            && pendingTime == nil
+            && mediaPlayback == nil
     }
 
     @ViewBuilder

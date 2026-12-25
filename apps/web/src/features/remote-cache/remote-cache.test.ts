@@ -421,7 +421,7 @@ describe('useRemoteCacheStore & offline sync', () => {
     const session = remoteReaderSession('book-1', false)
     const remote = { id: 'progress', bookId: 'book-1', updatedAt: 3000, percent: 70 }
     apiGetMock.mockResolvedValueOnce({ data: { ...remote, updatedAt: 2000, percent: 10 } })
-      .mockResolvedValueOnce({ data: remote })
+      .mockResolvedValue({ data: remote })
     apiPutMock.mockRejectedValueOnce(new ApiError('READING_PROGRESS_CONFLICT', 'Position changed', {}, 409))
       .mockResolvedValueOnce({ data: { ...remote, updatedAt: 4000, percent: 40 } })
     await session.getProgress()
@@ -429,9 +429,12 @@ describe('useRemoteCacheStore & offline sync', () => {
     const conflict = session.saveProgress({ percent: 20 })
     const buffered = session.saveProgress({ percent: 30 })
     await expect(conflict).rejects.toMatchObject({ code: 'READING_PROGRESS_CONFLICT' })
-    await expect(buffered).resolves.toEqual({ data: remote })
+    await expect(buffered).rejects.toMatchObject({ name: 'AbortError' })
     expect(apiPutMock).toHaveBeenCalledTimes(1)
 
+    const latest = await session.readLatestProgress(new AbortController().signal)
+    expect(latest).toEqual(remote)
+    expect(latest && session.acceptRemoteProgress(latest)).toBe(true)
     await session.saveProgress({ percent: 40 })
     expect(apiPutMock).toHaveBeenLastCalledWith('/progress/book-1',
       expect.objectContaining({ percent: 40, expectedUpdatedAt: 3000 }))

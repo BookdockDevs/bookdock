@@ -499,6 +499,8 @@ struct BookDetailView: View {
                 .padding(.top, 24)
                 .padding(.bottom, 40)
             }
+            .frame(maxWidth: 780, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
         .background {
             ZStack(alignment: .top) {

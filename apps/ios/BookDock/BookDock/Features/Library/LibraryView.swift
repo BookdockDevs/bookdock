@@ -10,7 +10,7 @@ struct LibraryView: View {
     @Environment(\.undoManager) private var undoManager
 
     @State private var showDirectory = false
-    @State private var lastGridMode: LibraryViewMode = .grid2
+    @State private var lastGridMode: LibraryViewMode = .gridAuto
     @State private var importing = false
     @State private var uploadToServer = false
     @State private var searchDebounceTask: Task<Void, Never>?
@@ -127,13 +127,20 @@ struct LibraryView: View {
     }
 
     private var gridColumns: [GridItem] {
-        if horizontalSizeClass == .regular {
-            let minWidth: CGFloat = model.viewMode == .grid3 ? 110 : 150
-            return [GridItem(.adaptive(minimum: minWidth, maximum: 190), spacing: 16, alignment: .top)]
+        switch effectiveViewMode {
+        case .gridAuto:
+            return [GridItem(.adaptive(minimum: 132, maximum: 185), spacing: 16, alignment: .top)]
+        case .grid3:
+            if horizontalSizeClass == .regular {
+                return [GridItem(.adaptive(minimum: 110, maximum: 190), spacing: 16, alignment: .top)]
+            }
+            return Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 3)
+        case .grid2, .list, .gallery:
+            if horizontalSizeClass == .regular {
+                return [GridItem(.adaptive(minimum: 150, maximum: 190), spacing: 16, alignment: .top)]
+            }
+            return Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: 2)
         }
-        let count = model.viewMode == .grid3 ? 3 : 2
-        let spacing: CGFloat = model.viewMode == .grid3 ? 12 : 16
-        return Array(repeating: GridItem(.flexible(), spacing: spacing, alignment: .top), count: count)
     }
 
     var body: some View {
@@ -611,12 +618,12 @@ struct LibraryView: View {
                         activeFilterChips
                     }
                     let isThreeFour = model.appPreferences.coverDisplayMode == .crop3x4
-                    LazyVGrid(columns: gridColumns, spacing: model.viewMode == .grid3 ? (isThreeFour ? 14 : 16) : (isThreeFour ? 18 : 20)) {
+                    LazyVGrid(columns: gridColumns, spacing: effectiveViewMode == .grid3 ? (isThreeFour ? 14 : 16) : (isThreeFour ? 18 : 20)) {
                         ForEach(model.visibleBooks) { book in
                             BookGridCard(
                                 book: book,
                                 model: model,
-                                dense: model.viewMode == .grid3,
+                                dense: effectiveViewMode == .grid3,
                                 isSelecting: selectingBooks,
                                 isSelected: bookSelection[book.id] != nil,
                                 onShowDetail: { detailBook = $0 },
@@ -720,7 +727,8 @@ struct LibraryView: View {
                     bookCountFooter
                 }
                 .padding(.top, 4)
-                .frame(minHeight: geo.size.height, alignment: .top)
+                .frame(maxWidth: 780, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .top)
             }
             .refreshable {
                 await refreshLibraryCatalog(userInitiated: true)
@@ -743,10 +751,10 @@ struct LibraryView: View {
         ScrollView {
             if model.viewMode.isGrid {
                 let isThreeFour = model.appPreferences.coverDisplayMode == .crop3x4
-                LazyVGrid(columns: gridColumns, spacing: model.viewMode == .grid3 ? (isThreeFour ? 14 : 16) : (isThreeFour ? 18 : 20)) {
-                    ForEach(0..<(model.viewMode == .grid3 ? 9 : 6), id: \.self) { _ in
+                LazyVGrid(columns: gridColumns, spacing: effectiveViewMode == .grid3 ? (isThreeFour ? 14 : 16) : (isThreeFour ? 18 : 20)) {
+                    ForEach(0..<(effectiveViewMode == .grid3 ? 9 : 6), id: \.self) { _ in
                         VStack(alignment: .leading, spacing: 8) {
-                            SkeletonBlock(height: model.viewMode == .grid3 ? 148 : 186, cornerRadius: 10)
+                            SkeletonBlock(height: effectiveViewMode == .grid3 ? 148 : 186, cornerRadius: 10)
                             Text("书籍标题占位文本")
                                 .font(.subheadline.weight(.medium))
                                 .lineLimit(1)
@@ -1006,12 +1014,13 @@ struct LibraryView: View {
                 Menu {
                     if effectiveViewMode.isGrid {
                         Picker(bookDockText("网格列数"), selection: Binding(
-                            get: { model.viewMode == .grid3 ? LibraryViewMode.grid3 : LibraryViewMode.grid2 },
+                            get: { effectiveViewMode.isGrid ? effectiveViewMode : lastGridMode },
                             set: { mode in
                                 lastGridMode = mode
                                 model.viewMode = mode
                             }
                         )) {
+                            Text(bookDockText("自动")).tag(LibraryViewMode.gridAuto)
                             Text(bookDockText("两列")).tag(LibraryViewMode.grid2)
                             Text(bookDockText("三列")).tag(LibraryViewMode.grid3)
                         }
