@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct LibraryView: View {
     @Bindable var model: AppModel
     var preparingDeviceLibrary = false
+    var preparingServerCatalog = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.undoManager) private var undoManager
 
@@ -81,6 +82,12 @@ struct LibraryView: View {
             return lastGridMode
         }
         return model.viewMode
+    }
+
+    private var waitingForInitialUnifiedCatalog: Bool {
+        guard model.activeLibrary == nil, !model.viewingRecentlyDeleted, model.sourceFilter == .all,
+              model.selectedShelf?.id.hasPrefix("device:") != true else { return false }
+        return preparingDeviceLibrary || (preparingServerCatalog && model.serverBookListing == .none)
     }
 
     private var loadingCatalog: Bool {
@@ -198,7 +205,7 @@ struct LibraryView: View {
                 }
             }
             .sheet(isPresented: $showDirectory) {
-                LibraryDirectorySheet(model: model)
+                LibraryDirectorySheet(model: model, preparingDeviceLibrary: preparingDeviceLibrary)
             }
             .minimalBackButton()
             .navigationDestination(item: $detailBook) { book in
@@ -375,13 +382,13 @@ struct LibraryView: View {
     private var libraryContent: some View {
         let isEmpty = model.visibleBooks.isEmpty
         return Group {
-            if isEmpty {
-                if loadingCatalog {
-                    DelayedLoadingView(active: true) {
-                        libraryLoadingPlaceholder
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let error = model.libraryLoadError {
+            if waitingForInitialUnifiedCatalog || (isEmpty && loadingCatalog) {
+                DelayedLoadingView(active: true) {
+                    libraryLoadingPlaceholder
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if isEmpty {
+                if let error = model.libraryLoadError {
                     ContentUnavailableView {
                         Label(bookDockText("加载失败"), systemImage: "exclamationmark.triangle")
                     } description: {
@@ -1642,8 +1649,10 @@ private struct BookDocumentPicker: UIViewControllerRepresentable {
     LibraryView(model: .preview(empty: true))
 }
 
-#Preview("书库 - 启动加载") {
-    LibraryView(model: .preview(empty: true), preparingDeviceLibrary: true)
+#Preview("书库 - 已有服务器缓存，正在加载本机书库") {
+    let model = AppModel.preview()
+    model.serverBookListing = .mirror
+    return LibraryView(model: model, preparingDeviceLibrary: true)
 }
 
 #Preview("Library load failed") {

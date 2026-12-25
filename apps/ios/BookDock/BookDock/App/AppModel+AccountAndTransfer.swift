@@ -969,9 +969,7 @@ extension AppModel {
             privateLibrary = cached.privateLibrary
             sharedLibraries = cached.sharedLibraries
             if activeLibrary == nil, let privateID = cached.privateLibrary?.id {
-                if let rules = CatalogSync.shared.visibility(for: privateID, account: account) {
-                    cachedCatalogVisibility = (privateID, rules)
-                }
+                restoreCatalogDirectory(for: privateID, account: account)
                 if let entries = try? CatalogSync.shared.entries(for: privateID, account: account) {
                     serverBooks = projectCatalogMirror(entries, libraryID: privateID, isPersonal: true)
                     serverBookListing = .mirror

@@ -101,10 +101,19 @@ struct CatalogSyncPage: Decodable {
     let hasMore: Bool?
 }
 
+nonisolated struct CatalogDirectorySnapshot: Codable, Equatable {
+    let shelves: [ServerShelf]?
+    let categories: [ServerCategory]
+    let visibleCategories: [ServerCategory]
+    let tags: [ServerTag]
+    let visibleTags: [ServerTag]
+}
+
 nonisolated struct CatalogVisibility: Codable, Equatable {
     let shelfIDs: Set<String>
     let categoryPaths: [[Data]]
     let tagNames: Set<Data>
+    var directory: CatalogDirectorySnapshot? = nil
 }
 
 actor CatalogSync {

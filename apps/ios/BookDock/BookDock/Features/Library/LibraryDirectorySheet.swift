@@ -22,6 +22,7 @@ struct LibraryDirectorySheet: View {
     }
 
     @Bindable var model: AppModel
+    var preparingDeviceLibrary = false
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var personalLibraryRename: PersonalLibraryRename?
@@ -78,24 +79,61 @@ struct LibraryDirectorySheet: View {
             && (trimmedQuery.isEmpty || bookDockText("未分类").lowercased().contains(trimmedQuery))
     }
 
+    private var needsServerDirectory: Bool {
+        !model.viewingRecentlyDeleted && !model.hasServerDirectory
+            && (model.isRestoringSession || model.usesServerDirectory
+                || (model.server != nil && model.activeLibrary == nil && model.isDirectoryModuleEnabled(.shelf)))
+    }
+
+    private var directoryError: String? {
+        guard needsServerDirectory else { return nil }
+        return model.directoryLoadError
+            ?? (model.activeLibrary == nil ? model.shelvesLoadError : nil)
+            ?? model.catalogLoadError
+    }
+
+    private var deviceDirectoryLoading: Bool {
+        preparingDeviceLibrary && model.usesDeviceDirectory
+    }
+
+    private var directoryLoading: Bool {
+        let loadingServer = needsServerDirectory && (directoryError == nil || model.refreshing || model.catalogHomeRequest != nil)
+        return deviceDirectoryLoading || loadingServer
+    }
+
     var body: some View {
         NavigationStack {
             List {
                 if showsPersonalLibrary || !filteredSharedLibraries.isEmpty { librariesSection }
 
-                if model.isDirectoryModuleEnabled(.shelf) && model.activeLibrary == nil && (!filteredShelves.isEmpty || trimmedQuery.isEmpty) {
-                    shelvesSection
+                if !deviceDirectoryLoading {
+                    if model.isDirectoryModuleEnabled(.shelf) && model.activeLibrary == nil && (!filteredShelves.isEmpty || trimmedQuery.isEmpty) {
+                        shelvesSection
+                    }
+
+                    if model.isDirectoryModuleEnabled(.category) && (!filteredCategories.isEmpty || showsUncategorizedCategory) {
+                        categoriesSection
+                    }
+
+                    if model.isDirectoryModuleEnabled(.tag) && (!filteredTags.isEmpty || (trimmedQuery.isEmpty && model.hasManageableDirectoryTags)) {
+                        tagsSection
+                    }
                 }
 
-                if model.isDirectoryModuleEnabled(.category) && (!filteredCategories.isEmpty || showsUncategorizedCategory) {
-                    categoriesSection
-                }
-
-                if model.isDirectoryModuleEnabled(.tag) && (!filteredTags.isEmpty || (trimmedQuery.isEmpty && model.hasManageableDirectoryTags)) {
-                    tagsSection
-                }
-
-                if filteredShelves.isEmpty && filteredCategories.isEmpty && filteredTags.isEmpty && !showsUncategorizedCategory
+                if directoryLoading {
+                    Section {
+                        ProgressView(bookDockText("正在加载…"))
+                    }
+                } else if let directoryError {
+                    Section {
+                        Text(directoryError)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Button(bookDockText("重试")) {
+                            Task { await reloadDirectory() }
+                        }
+                    }
+                } else if filteredShelves.isEmpty && filteredCategories.isEmpty && filteredTags.isEmpty && !showsUncategorizedCategory
                     && (trimmedQuery.isEmpty || (!showsPersonalLibrary && filteredSharedLibraries.isEmpty)) {
                     Section {
                         Text(trimmedQuery.isEmpty
@@ -282,7 +320,20 @@ struct LibraryDirectorySheet: View {
         }
         .tint(.primary)
         .task {
+            guard needsServerDirectory, directoryError == nil, !model.isRestoringSession,
+                  !model.refreshing, model.catalogHomeRequest == nil else { return }
+            await reloadDirectory()
+        }
+        .task {
             try? await model.refreshRecentlyDeleted()
+        }
+    }
+
+    private func reloadDirectory() async {
+        if model.activeLibrary == nil && model.privateLibrary == nil {
+            try? await model.refreshAll()
+        } else {
+            try? await model.reloadActiveContext(refreshShelves: model.activeLibrary == nil)
         }
     }
 
@@ -297,9 +348,11 @@ struct LibraryDirectorySheet: View {
                         Label(model.personalLibraryTitle, systemImage: "books.vertical")
                             .foregroundStyle(.primary)
                         Spacer()
-                        Text("\(model.personalLibraryCount)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        if !deviceDirectoryLoading {
+                            Text("\(model.personalLibraryCount)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         if model.activeLibrary == nil && !model.viewingRecentlyDeleted {
                             Image(systemName: "checkmark")
                                 .foregroundStyle(.tint)
@@ -726,5 +779,11 @@ struct LibraryDirectorySheet: View {
 #if DEBUG
 #Preview("藏书") {
     LibraryDirectorySheet(model: .preview())
+}
+
+#Preview("藏书 - 首次读取目录") {
+    let model = AppModel.preview(empty: true)
+    model.isRestoringSession = true
+    return LibraryDirectorySheet(model: model)
 }
 #endif

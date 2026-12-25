@@ -1217,21 +1217,71 @@ final class AppModel {
 
     func cacheCatalogVisibility() {
         guard let account = server?.account, let libraryID = activeLibrary?.id ?? privateLibrary?.id,
-              loadedDirectoryID == libraryID, activeLibrary != nil || catalogShelvesLoaded else { return }
-        let visibility = currentCatalogVisibility
+              hasServerDirectory else { return }
+        var visibility = currentCatalogVisibility
+        visibility.directory = CatalogDirectorySnapshot(
+            shelves: activeLibrary == nil ? shelves : nil,
+            categories: categories, visibleCategories: visiblePrivateCategories,
+            tags: tags, visibleTags: visiblePrivateTags
+        )
         guard cachedCatalogVisibility?.libraryID != libraryID || cachedCatalogVisibility?.rules != visibility else { return }
         do {
             try CatalogSync.shared.saveVisibility(visibility, for: libraryID, account: account)
             cachedCatalogVisibility = (libraryID, visibility)
         } catch {
-            // The live directory still supplies visibility if the cache cannot be written.
+            // The live directory remains available if the cache cannot be written.
         }
     }
 
-    private func discardCatalogVisibility(on error: Error, libraryID: String?, account: ServerAccount?) {
-        guard (error as? ServerError)?.deniesAccess == true, let libraryID, let account else { return }
-        if cachedCatalogVisibility?.libraryID == libraryID { cachedCatalogVisibility = nil }
-        CatalogSync.shared.discardVisibility(for: account, libraryID: libraryID)
+    var hasServerDirectory: Bool {
+        guard let libraryID = activeLibrary?.id ?? privateLibrary?.id else { return false }
+        if cachedCatalogVisibility?.libraryID == libraryID, cachedCatalogVisibility?.rules.directory != nil { return true }
+        return loadedDirectoryID == libraryID && (activeLibrary != nil || catalogShelvesLoaded)
+    }
+
+    func restoreCatalogDirectory(for libraryID: String, account: ServerAccount) {
+        guard let rules = CatalogSync.shared.visibility(for: libraryID, account: account) else { return }
+        cachedCatalogVisibility = (libraryID, rules)
+        guard let directory = rules.directory else { return }
+        if activeLibrary != nil, !canManageClassification {
+            categories = directory.categories.filter { !$0.hidden }
+            tags = directory.tags.filter { !$0.hidden }
+        } else {
+            (categories, visiblePrivateCategories) = (directory.categories, directory.visibleCategories)
+            (tags, visiblePrivateTags) = (directory.tags, directory.visibleTags)
+        }
+        if let cachedShelves = directory.shelves, !catalogShelvesLoaded {
+            shelves = cachedShelves
+            if !deviceBooks.isEmpty { try? reloadDeviceCatalog() }
+        }
+    }
+
+    func discardCatalogDirectoryIfDenied(_ error: Error, libraryID: String?, account: ServerAccount?) {
+        guard let status = (error as? ServerError)?.httpStatus, [401, 403, 404].contains(status) else { return }
+        discardCatalogDirectory(libraryID: libraryID, account: account, sessionLost: status == 401)
+    }
+
+    private func discardCatalogDirectory(libraryID: String?, account: ServerAccount?, sessionLost: Bool = false) {
+        guard let account else { return }
+        if sessionLost {
+            CatalogSync.shared.discardVisibility(for: account)
+        } else if let libraryID {
+            CatalogSync.shared.discardVisibility(for: account, libraryID: libraryID)
+        }
+        if sessionLost || (activeLibrary?.id ?? privateLibrary?.id) == libraryID {
+            cachedCatalogVisibility = nil
+            loadedDirectoryID = nil
+            (categories, visiblePrivateCategories) = ([], [])
+            (tags, visiblePrivateTags) = ([], [])
+            selectedCategory = nil
+            selectedTag = nil
+        }
+        if sessionLost || privateLibrary?.id == libraryID {
+            shelves = []
+            catalogShelvesLoaded = false
+            if selectedShelf?.id.hasPrefix("device:") == false { selectedShelf = nil }
+            try? reloadDeviceCatalog()
+        }
     }
 
     func isServerBookHidden(_ book: ServerBook) -> Bool {
@@ -1344,8 +1394,7 @@ final class AppModel {
             catalogAccessDenied = true
             serverBooks = []
             serverBookListing = .none
-            loadedDirectoryID = nil
-            cachedCatalogVisibility = nil
+            discardCatalogDirectory(libraryID: activeLibrary?.id ?? privateLibrary?.id, account: server?.account, sessionLost: status == 401)
             if let account = server?.account, let libraryID = activeLibrary?.id ?? privateLibrary?.id {
                 CatalogSync.shared.discard(libraryID: libraryID, account: account)
             }
@@ -1572,11 +1621,25 @@ final class AppModel {
         let currentSortBy = sortBy
         let currentSortOrder = sortOrder
         let goalsRevision = readingGoalsWriteRevision
-        if activeLibrary == nil, !viewingRecentlyDeleted,
-           let home = try? await server.catalogHome(
-               showHidden: showHidden, sortBy: currentSortBy, sortOrder: currentSortOrder,
-               settingsRevision: goalsRevision
-           ) {
+        let home: BookDockServer.CatalogHome?
+        if activeLibrary == nil, !viewingRecentlyDeleted {
+            do {
+                home = try await server.catalogHome(
+                    showHidden: showHidden, sortBy: currentSortBy, sortOrder: currentSortOrder,
+                    settingsRevision: goalsRevision
+                )
+            } catch {
+                guard self.server === server, catalogHomeRequest == homeRequest, !Task.isCancelled else { return }
+                if (error as? ServerError)?.deniesAccess == true {
+                    recordCatalogLoadFailure(error)
+                    if (error as? ServerError)?.httpStatus == 401 { throw error }
+                }
+                home = nil
+            }
+        } else {
+            home = nil
+        }
+        if let home {
             guard self.server === server, catalogHomeRequest == homeRequest,
                   !Task.isCancelled, activeLibrary == nil, !viewingRecentlyDeleted else { return }
             try server.acceptAccount(home.session)
@@ -1584,16 +1647,20 @@ final class AppModel {
             instance = home.instance
             applyServerPreferences(home.settings, readingGoalsRevision: goalsRevision)
             let homes = home.libraries
-            if let fetched = homes.first(where: { $0.type == "private" }), let current = privateLibrary,
+            let fetchedPrivate = homes.first { $0.type == "private" }
+            if let currentID = privateLibrary?.id, currentID != fetchedPrivate?.id {
+                discardCatalogDirectory(libraryID: currentID, account: server.account)
+            }
+            if let fetched = fetchedPrivate, let current = privateLibrary,
                current.id == fetched.id, (current.updatedAt ?? 0) > (fetched.updatedAt ?? 0) {
                 var library = fetched
                 library.name = current.name
                 library.updatedAt = current.updatedAt
                 privateLibrary = library
             } else {
-                privateLibrary = homes.first { $0.type == "private" }
+                privateLibrary = fetchedPrivate
             }
-            sharedLibraries = homes.filter { $0.type == "shared" }
+            replaceSharedLibraries(homes.filter { $0.type == "shared" })
             shelves = home.shelves
             catalogShelvesLoaded = true
             shelvesLoadError = nil
@@ -1650,10 +1717,17 @@ final class AppModel {
             fetchedShelves = try await shelvesTask
         } catch {
             if !BookDockServer.isCancellation(error) { shelvesError = error }
-            fetchedShelves = (error as? ServerError)?.deniesAccess == true ? [] : nil
+            fetchedShelves = nil
         }
         guard self.server === server, catalogHomeRequest == homeRequest, !Task.isCancelled else { return }
         shelvesLoadError = shelvesError.map { BookDockServer.userFacingMessage(for: $0) }
+        if let shelvesError {
+            discardCatalogDirectoryIfDenied(shelvesError, libraryID: privateLibrary?.id, account: server.account)
+            if (shelvesError as? ServerError)?.httpStatus == 401 { throw shelvesError }
+        }
+        if let currentID = privateLibrary?.id, currentID != libs.privateLibrary?.id {
+            discardCatalogDirectory(libraryID: currentID, account: server.account)
+        }
         if let fetched = libs.privateLibrary, let current = privateLibrary, current.id == fetched.id,
            (current.updatedAt ?? 0) > (fetched.updatedAt ?? 0) {
             var library = fetched
@@ -1663,12 +1737,11 @@ final class AppModel {
         } else {
             privateLibrary = libs.privateLibrary
         }
-        sharedLibraries = libs.shared
+        replaceSharedLibraries(libs.shared)
         cacheLibraries(for: server.account)
         if let fetchedShelves {
             shelves = fetchedShelves
-            catalogShelvesLoaded = shelvesError == nil
-            if let shelvesError { discardCatalogVisibility(on: shelvesError, libraryID: privateLibrary?.id, account: server.account) }
+            catalogShelvesLoaded = true
         }
         try reloadDeviceCatalog()
 
@@ -1680,6 +1753,9 @@ final class AppModel {
             self.tags = []
             self.loadedDirectoryID = nil
             self.cachedCatalogVisibility = nil
+            if let privateID = privateLibrary?.id, let account = server.account {
+                restoreCatalogDirectory(for: privateID, account: account)
+            }
         }
 
         try await reloadActiveContext(using: server)
@@ -1707,6 +1783,7 @@ final class AppModel {
         func isCurrent() -> Bool {
             !Task.isCancelled && self.server === server && server.account == account && catalogRequest == request
                 && !viewingRecentlyDeleted && activeLibrary?.id == activeLib?.id
+                && activeLibrary?.relation == activeLib?.relation
                 && (activeLibrary?.id ?? privateLibrary?.id) == targetLibraryID
         }
 
@@ -1745,7 +1822,7 @@ final class AppModel {
         async let shelvesTask: (items: [ServerShelf]?, error: Error?) = {
             guard loadShelves else { return (nil, nil) }
             do { return (try await server.shelves(showHidden: true), nil) }
-            catch { return ((error as? ServerError)?.deniesAccess == true ? [] : nil, error) }
+            catch { return (nil, error) }
         }()
 
         do {
@@ -1756,44 +1833,48 @@ final class AppModel {
                     if !BookDockServer.isCancellation(error) {
                         shelvesLoadError = BookDockServer.userFacingMessage(for: error)
                     }
+                    discardCatalogDirectoryIfDenied(error, libraryID: privateLibrary?.id, account: account)
+                    if (error as? ServerError)?.httpStatus == 401 { throw error }
                 } else {
                     shelvesLoadError = nil
                 }
                 if let fetched = shelvesResult.items {
                     shelves = fetched
-                    catalogShelvesLoaded = shelvesResult.error == nil
-                    if let error = shelvesResult.error {
-                        discardCatalogVisibility(on: error, libraryID: privateLibrary?.id, account: account)
-                    }
+                    catalogShelvesLoaded = true
                     try reloadDeviceCatalog()
                 }
             }
             if loadDirectory {
-                var complete = true
-                var dirError: Error?
+                var errors: [Error] = []
+                let fetchedCategories: (all: [ServerCategory], visible: [ServerCategory])?
+                let fetchedTags: (all: [ServerTag], visible: [ServerTag])?
                 do {
-                    if let fetched = try await categoriesTask, isCurrent() { (categories, visiblePrivateCategories) = fetched }
+                    fetchedCategories = try await categoriesTask
                 } catch {
-                    guard isCurrent() else { return }
-                    if (error as? ServerError)?.deniesAccess == true { (categories, visiblePrivateCategories) = ([], []) }
-                    discardCatalogVisibility(on: error, libraryID: targetLibraryID, account: account)
-                    if !BookDockServer.isCancellation(error), dirError == nil { dirError = error }
-                    complete = false
+                    fetchedCategories = nil
+                    errors.append(error)
                 }
                 do {
-                    if let fetched = try await tagsTask, isCurrent() { (tags, visiblePrivateTags) = fetched }
+                    fetchedTags = try await tagsTask
                 } catch {
-                    guard isCurrent() else { return }
-                    if (error as? ServerError)?.deniesAccess == true { (tags, visiblePrivateTags) = ([], []) }
-                    discardCatalogVisibility(on: error, libraryID: targetLibraryID, account: account)
-                    if !BookDockServer.isCancellation(error), dirError == nil { dirError = error }
-                    complete = false
+                    fetchedTags = nil
+                    errors.append(error)
                 }
-                if isCurrent() {
-                    loadedDirectoryID = complete ? targetLibraryID : nil
-                    if complete || dirError != nil {
-                        directoryLoadError = dirError.map { BookDockServer.userFacingMessage(for: $0) }
+                guard isCurrent() else { return }
+                if errors.isEmpty {
+                    if let fetchedCategories { (categories, visiblePrivateCategories) = fetchedCategories }
+                    if let fetchedTags { (tags, visiblePrivateTags) = fetchedTags }
+                    loadedDirectoryID = targetLibraryID
+                    directoryLoadError = nil
+                } else {
+                    loadedDirectoryID = nil
+                    if let error = errors.first(where: { !BookDockServer.isCancellation($0) }) {
+                        directoryLoadError = BookDockServer.userFacingMessage(for: error)
                     }
+                    for error in errors {
+                        discardCatalogDirectoryIfDenied(error, libraryID: targetLibraryID, account: account)
+                    }
+                    if let error = errors.first(where: { ($0 as? ServerError)?.httpStatus == 401 }) { throw error }
                 }
             }
             guard isCurrent() else { return }
@@ -1863,7 +1944,7 @@ final class AppModel {
 
     func updateSharedLibraries(allShared: [ServerLibrary]?, joinedFallback: ServerLibrary) {
         if let allShared {
-            sharedLibraries = allShared
+            replaceSharedLibraries(allShared)
         }
         if let index = sharedLibraries.firstIndex(where: { $0.id == joinedFallback.id }) {
             if !sharedLibraries[index].isJoined { sharedLibraries[index] = joinedFallback }
@@ -1871,6 +1952,20 @@ final class AppModel {
             sharedLibraries.append(joinedFallback)
         }
         cacheLibraries(for: server?.account)
+    }
+
+    private func replaceSharedLibraries(_ libraries: [ServerLibrary]) {
+        let byID = Dictionary(libraries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for previous in sharedLibraries {
+            let current = byID[previous.id]
+            let managed = previous.relation == "owner" || previous.relation == "admin"
+            let stillManages = current?.relation == "owner" || current?.relation == "admin"
+            if current == nil || (previous.isJoined && current?.isJoined != true) || (managed && !stillManages) {
+                discardCatalogDirectory(libraryID: previous.id, account: server?.account)
+            }
+        }
+        if let id = activeLibrary?.id, let current = byID[id] { activeLibrary = current }
+        sharedLibraries = libraries
     }
 
     func switchLibrary(_ library: ServerLibrary?) {
@@ -1897,9 +1992,7 @@ final class AppModel {
         selectedCategory = nil
         selectedTag = nil
         if let targetID = library?.id ?? privateLibrary?.id, let account = server?.account {
-            if let rules = CatalogSync.shared.visibility(for: targetID, account: account) {
-                cachedCatalogVisibility = (targetID, rules)
-            }
+            restoreCatalogDirectory(for: targetID, account: account)
             if let cached = try? CatalogSync.shared.entries(for: targetID, account: account) {
                 serverBooks = projectCatalogMirror(cached, libraryID: targetID, isPersonal: library == nil)
                 serverBookListing = .mirror
@@ -1914,7 +2007,18 @@ final class AppModel {
         catalogHomeRequest = nil
         refreshing = false
         viewingRecentlyDeleted = true
+        let returningFromSharedLibrary = activeLibrary != nil
         activeLibrary = nil
+        if returningFromSharedLibrary {
+            loadedDirectoryID = nil
+            directoryLoadError = nil
+            cachedCatalogVisibility = nil
+            (categories, visiblePrivateCategories) = ([], [])
+            (tags, visiblePrivateTags) = ([], [])
+            if let privateID = privateLibrary?.id, let account = server?.account {
+                restoreCatalogDirectory(for: privateID, account: account)
+            }
+        }
         selectedShelf = nil
         selectedCategory = nil
         selectedTag = nil

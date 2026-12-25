@@ -52,12 +52,15 @@ struct RootTabView: View {
     @State private var readerChromeVisible = false
     @State private var showReaderOpeningIndicator = false
     @State private var preparingDeviceLibrary = true
+    @State private var preparingServerCatalog: Bool
     @State private var readingConnectionGeneration = 0
     @State private var selectedTab: Tab = .library
     private let isPreview: Bool
 
     init(model: AppModel? = nil, isPreview: Bool = false) {
-        _model = State(initialValue: model ?? AppModel(preloadSavedSession: !isPreview))
+        let initialModel = model ?? AppModel(preloadSavedSession: !isPreview)
+        _model = State(initialValue: initialModel)
+        _preparingServerCatalog = State(initialValue: !isPreview && initialModel.isRestoringSession)
         self.isPreview = isPreview
     }
 
@@ -169,8 +172,18 @@ struct RootTabView: View {
             }
             .task {
                 guard !isPreview else { return }
+                defer { preparingServerCatalog = false }
                 ReaderWebViewWarmup.prewarm()
                 await model.restoreServer()
+            }
+            .task(id: preparingServerCatalog) {
+                guard preparingServerCatalog else { return }
+                // Release the on-device shelf while a slow initial server request continues.
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                preparingServerCatalog = false
+            }
+            .onChange(of: model.serverBookListing != .none, initial: true) { _, available in
+                if available { preparingServerCatalog = false }
             }
             .task(id: model.deviceTimerExpiry) {
                 guard !isPreview, let expiry = model.deviceTimerExpiry else { return }
@@ -323,7 +336,11 @@ struct RootTabView: View {
 
     private var tabContent: some View {
         TabView(selection: $selectedTab) {
-            LibraryView(model: model, preparingDeviceLibrary: preparingDeviceLibrary && !isPreview)
+            LibraryView(
+                model: model,
+                preparingDeviceLibrary: preparingDeviceLibrary && !isPreview,
+                preparingServerCatalog: preparingServerCatalog
+            )
                 .tabItem {
                     Label(bookDockText("书库"), systemImage: "books.vertical")
                 }

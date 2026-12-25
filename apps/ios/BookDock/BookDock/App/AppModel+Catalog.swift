@@ -390,6 +390,7 @@ extension AppModel {
             let created = try await server.createShelf(name: trimmed)
             guard self.server === server else { throw CancellationError() }
             shelves.append(created)
+            if activeLibrary == nil { cacheCatalogVisibility() }
             try? reloadDeviceCatalog()
             return created
         }
@@ -411,6 +412,7 @@ extension AppModel {
             guard self.server === server else { throw CancellationError() }
             updated.bookCount = shelves.first(where: { $0.id == shelf.id })?.bookCount ?? updated.bookCount
             shelves = shelves.map { $0.id == shelf.id ? updated : $0 }
+            if activeLibrary == nil { cacheCatalogVisibility() }
             try? reloadDeviceCatalog()
         }
         if selectedShelf?.id == shelf.id {
@@ -434,6 +436,7 @@ extension AppModel {
             }
             if self.server === server {
                 shelves.removeAll { $0.id == shelf.id }
+                if activeLibrary == nil { cacheCatalogVisibility() }
                 serverBooks = serverBooks.map(clearingShelf)
                 serverRecentBooks = serverRecentBooks.map(clearingShelf)
                 downloadedBooks = downloadedBooks.map(clearingShelf)
@@ -470,23 +473,31 @@ extension AppModel {
         guard let server else { return }
         let privateLibraryID = privateLibrary?.id
         let account = server.account
-        async let fetchedShelves = try? server.shelves(showHidden: true)
-        async let fetchedTags = try? server.privateCatalogTags()
+        async let fetchedShelves = server.shelves(showHidden: true)
+        async let fetchedTags = server.privateCatalogTags()
         async let fetchedCategories: (all: [ServerCategory], visible: [ServerCategory])? = {
             guard let libID = privateLibraryID else { return nil }
-            return try? await server.privateCatalogCategories(in: libID)
+            return try await server.privateCatalogCategories(in: libID)
         }()
-        let (newShelves, newTags, newCategories) = await (fetchedShelves, fetchedTags, fetchedCategories)
-        guard self.server === server, server.account == account, privateLibrary?.id == privateLibraryID else { return }
-        if let newShelves {
+        do {
+            let (newShelves, newTags, newCategories) = try await (fetchedShelves, fetchedTags, fetchedCategories)
+            guard !Task.isCancelled, self.server === server, server.account == account,
+                  privateLibrary?.id == privateLibraryID else { return }
             shelves = newShelves
             catalogShelvesLoaded = true
             try? reloadDeviceCatalog()
+            if activeLibrary == nil, let newCategories {
+                (tags, visiblePrivateTags) = newTags
+                (categories, visiblePrivateCategories) = newCategories
+                loadedDirectoryID = privateLibraryID
+                directoryLoadError = nil
+                shelvesLoadError = nil
+                cacheCatalogVisibility()
+            }
+        } catch {
+            guard !Task.isCancelled, self.server === server, server.account == account,
+                  privateLibrary?.id == privateLibraryID else { return }
+            discardCatalogDirectoryIfDenied(error, libraryID: privateLibraryID, account: account)
         }
-        if activeLibrary == nil {
-            if let newTags { (tags, visiblePrivateTags) = newTags }
-            if let newCategories { (categories, visiblePrivateCategories) = newCategories }
-        }
-        cacheCatalogVisibility()
     }
 }

@@ -134,7 +134,7 @@ struct LibraryInviteJoinReceipt: Decodable {
     let relation: String
 }
 
-struct ServerShelf: Decodable, Identifiable, Hashable {
+nonisolated struct ServerShelf: Codable, Identifiable, Hashable {
     let id: String
     let name: String
     var pinned: Bool = false
@@ -161,7 +161,7 @@ extension ServerShelf {
     }
 }
 
-struct ServerCategory: Decodable, Identifiable, Hashable {
+nonisolated struct ServerCategory: Codable, Identifiable, Hashable {
     let id: String
     let path: [String]
     let name: String
@@ -174,7 +174,7 @@ struct ServerCategory: Decodable, Identifiable, Hashable {
     var updatedAt: Int? = nil
 }
 
-struct ServerTag: Decodable, Identifiable, Hashable {
+nonisolated struct ServerTag: Codable, Identifiable, Hashable {
     let id: String
     let name: String
     var pinned: Bool = false
