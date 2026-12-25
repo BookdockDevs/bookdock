@@ -74,7 +74,7 @@ import LibraryContextBar from './components/LibraryContextBar'
 import TaxonomyDirectory from './components/TaxonomyDirectory'
 import ListItemWrapper from './components/ListItemWrapper'
 import { SelectionCheck } from './components/RowChrome'
-import ReadingStatsCard from './components/ReadingStatsCard'
+import ReadingGoalsCard from './components/ReadingGoalsCard'
 import RecentlyRead from './components/RecentlyRead'
 import ActivityFeed from '@/features/activity/ActivityFeed'
 import SelectionBar from './components/SelectionBar'
@@ -1166,7 +1166,7 @@ export default function Library() {
 
   const gridColumns = useUiStore((s) => s.gridColumns)
   const recentlyReadStyle = prefsReady ? (libraryPrefs?.recentlyReadStyle ?? 'off') : 'off'
-  const readingStatsEnabled = prefsReady ? (libraryPrefs?.readingStatsEnabled === true) : false
+  const readingGoalsEnabled = prefsReady ? (libraryPrefs?.readingGoalsEnabled === true) : false
   const gridCardFields = prefsReady ? libraryPrefs?.gridCardFields : undefined
 
   const containerRef = useRef<HTMLDivElement>(null)
@@ -1402,7 +1402,7 @@ export default function Library() {
           />
         )}
 
-        {!isGuest && !requestedLibraryId && readingStatsEnabled && !trash && !query && !metadataFilter && !selectionActive && <ReadingStatsCard />}
+        {!isGuest && !requestedLibraryId && readingGoalsEnabled && !trash && !query && !metadataFilter && !selectionActive && <ReadingGoalsCard />}
         {!isGuest && !requestedLibraryId && recentlyReadStyle !== 'off' && !trash && !query && !metadataFilter && !selectionActive && <RecentlyRead style={recentlyReadStyle as Exclude<RecentlyReadStyle, 'off'>} />}
 
         <div

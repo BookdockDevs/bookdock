@@ -8,7 +8,7 @@ import type { ReadingRecordSummaryRes, SettingsRes } from '@bookdock/shared'
 import * as apiClient from '@/api/client'
 import { useReadingSummary } from '@/api/hooks/reading-records'
 import { useLibraryPrefsState } from '@/features/library/hooks'
-import ReadingStatsCard from '@/features/library/components/ReadingStatsCard'
+import ReadingGoalsCard from '@/features/library/components/ReadingGoalsCard'
 import { clearStoredSettings, writeStoredSettings } from '@/lib/settings-cache'
 import { useAuthStore } from '@/stores/auth.store'
 
@@ -88,11 +88,11 @@ describe('library settings readiness and loading state', () => {
 
   it('retains known layout and isReady: true if background refresh fails after cache hit', async () => {
     useAuthStore.setState({ user: { id: 'user-alice', username: 'alice', role: 'member' } })
-    writeStoredSettings({ library: { readingStatsEnabled: true, view: 'grid' } }, 'user-alice')
+    writeStoredSettings({ library: { readingGoalsEnabled: true, view: 'grid' } }, 'user-alice')
 
     const client = createTestQueryClient()
     client.setQueryData(['settings'], {
-      data: { library: { readingStatsEnabled: true, view: 'grid' } },
+      data: { library: { readingGoalsEnabled: true, view: 'grid' } },
     })
     vi.mocked(apiClient.apiGet).mockRejectedValueOnce(new Error('Network error'))
 
@@ -101,19 +101,19 @@ describe('library settings readiness and loading state', () => {
     })
 
     expect(result.current.isReady).toBe(true)
-    expect(result.current.prefs?.readingStatsEnabled).toBe(true)
+    expect(result.current.prefs?.readingGoalsEnabled).toBe(true)
 
     // Trigger refetch that fails
     await result.current.refetch().catch(() => {})
 
     // Should retain known settings from cache
     expect(result.current.isReady).toBe(true)
-    expect(result.current.prefs?.readingStatsEnabled).toBe(true)
+    expect(result.current.prefs?.readingGoalsEnabled).toBe(true)
   })
 
   it('does not leak Alice cached settings to Bob upon switching accounts', () => {
     // Alice has cached settings
-    writeStoredSettings({ library: { readingStatsEnabled: false, view: 'list' } }, 'user-alice')
+    writeStoredSettings({ library: { readingGoalsEnabled: false, view: 'list' } }, 'user-alice')
 
     // Bob logs in
     useAuthStore.setState({ user: { id: 'user-bob', username: 'bob', role: 'member' } })
@@ -140,13 +140,13 @@ describe('library settings readiness and loading state', () => {
     await waitFor(() => expect(result.current.isError).toBe(true))
 
     expect(result.current.isReady).toBe(false)
-    const readingStatsEnabled = result.current.isReady
-      ? result.current.prefs?.readingStatsEnabled !== false
+    const readingGoalsEnabled = result.current.isReady
+      ? result.current.prefs?.readingGoalsEnabled === true
       : false
-    expect(readingStatsEnabled).toBe(false)
+    expect(readingGoalsEnabled).toBe(false)
   })
 
-  it('never mounts ReadingStatsCard when settings are closed on server, even if reading summary returned first', async () => {
+  it('never mounts ReadingGoalsCard when settings are closed on server, even if reading summary returned first', async () => {
     useAuthStore.setState({ user: { id: 'user-alice', username: 'alice', role: 'member' } })
     let resolveSettings: (val: { data: SettingsRes }) => void = () => {}
     const settingsPromise = new Promise<{ data: SettingsRes }>((resolve) => {
@@ -168,10 +168,10 @@ describe('library settings readiness and loading state', () => {
 
     function TestLibrarySection() {
       const { prefs, isReady } = useLibraryPrefsState()
-      const readingStatsEnabled = isReady ? (prefs?.readingStatsEnabled !== false) : false
+      const readingGoalsEnabled = isReady ? (prefs?.readingGoalsEnabled === true) : false
       return (
         <div>
-          {readingStatsEnabled && <ReadingStatsCard />}
+          {readingGoalsEnabled && <ReadingGoalsCard />}
           <div data-testid="library-content">Content</div>
         </div>
       )
@@ -186,19 +186,19 @@ describe('library settings readiness and loading state', () => {
 
     // Stage 1: Settings is still pending; reading summary has data.
     // The card MUST NOT be mounted!
-    expect(screen.queryByText(/stats\.today/)).toBeNull()
+    expect(screen.queryByRole('region')).toBeNull()
     expect(screen.getByTestId('library-content')).toBeInTheDocument()
 
-    // Stage 2: Server returns readingStatsEnabled: false
+    // Stage 2: Server returns readingGoalsEnabled: false
     resolveSettings({
       data: {
-        library: { readingStatsEnabled: false },
+        library: { readingGoalsEnabled: false },
       },
     })
 
     await waitFor(() => {
       // Stage 3: Card still MUST NOT be mounted!
-      expect(screen.queryByText(/stats\.today/)).toBeNull()
+      expect(screen.queryByRole('region')).toBeNull()
     })
   })
 })

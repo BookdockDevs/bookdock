@@ -158,7 +158,7 @@ function rangeQuery(from?: string, to?: string): string {
   return qs ? `?${qs}` : ''
 }
 
-export function useReadingDaily(from?: string, to?: string) {
+export function useReadingDaily(from?: string, to?: string, options: { enabled?: boolean } = {}) {
   const source = useProjectionSource()
   const shared = source.device ?? source.local?.operations ?? null
   return useProjectionQuery<ReadingRecordDailyItem[]>(
@@ -168,7 +168,7 @@ export function useReadingDaily(from?: string, to?: string) {
     shared ? async () => (await shared.getReadingProjection({ from, to }, undefined, source.revealHidden)).daily : null,
     mergeDaily,
     () => apiGet<{ data: ReadingRecordDailyItem[] }>(withReveal(`/reading-records/daily${rangeQuery(from, to)}`)),
-    true,
+    options.enabled ?? true,
     isEmptyList,
   )
 }

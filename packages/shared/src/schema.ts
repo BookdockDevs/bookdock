@@ -5,7 +5,7 @@ import { categoryPathSchema, tagNameListSchema } from './classification'
 import { isOrderedReadingRange, readingRangeShape } from './reading-range'
 
 import { ACCESS_TOKEN_DURATIONS, ACCESS_TOKEN_NAME_MAX_LENGTH, ACCESS_TOKEN_PERMISSIONS } from './access-tokens'
-import { BOOK_SORT_PREF_FIELDS, CATALOG_BOOK_SORT_PREF_FIELDS, GRID_CARD_FIELDS, LIBRARY_SORT_MODES, RECENTLY_READ_STYLES, SELECTION_TOOLBAR_ACTION_KEYS, SIDEBAR_MODULES } from './contract'
+import { BOOK_SORT_PREF_FIELDS, CATALOG_BOOK_SORT_PREF_FIELDS, GRID_CARD_FIELDS, LIBRARY_SORT_MODES, READING_GOAL_BOUNDS, RECENTLY_READ_STYLES, SELECTION_TOOLBAR_ACTION_KEYS, SIDEBAR_MODULES } from './contract'
 import {
   ANNOTATION_MAX_TEXT_LENGTH,
   BOOKMARK_CONTEXT_MAX_LENGTH,
@@ -234,8 +234,13 @@ export const settingsUpdateSchema = z.object({
     hiddenLibraryIds: z.array(z.string().max(64)).optional(),
     libraryOrder: z.array(z.string().max(64)).optional(),
     gridCardFields: z.array(z.enum(GRID_CARD_FIELDS)).max(GRID_CARD_FIELDS.length).optional(),
-    readingStatsEnabled: z.boolean().optional(),
+    readingGoalsEnabled: z.boolean().optional(),
     recentlyReadStyle: z.enum(RECENTLY_READ_STYLES).optional(),
+  }).optional(),
+  readingGoals: z.object({
+    dailyMinutes: z.number().int().min(READING_GOAL_BOUNDS.dailyMinutes.min).max(READING_GOAL_BOUNDS.dailyMinutes.max).nullable().optional(),
+    weeklyMinutes: z.number().int().min(READING_GOAL_BOUNDS.weeklyMinutes.min).max(READING_GOAL_BOUNDS.weeklyMinutes.max).nullable().optional(),
+    yearlyBooks: z.number().int().min(READING_GOAL_BOUNDS.yearlyBooks.min).max(READING_GOAL_BOUNDS.yearlyBooks.max).nullable().optional(),
   }).optional(),
   profile: z.object({
     showStats: z.boolean().optional(),

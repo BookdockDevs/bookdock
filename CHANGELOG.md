@@ -4,6 +4,10 @@ All notable changes to Bookdock are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Replaced the Web library home reading statistics banner with a Reading Goals card (controlled by the Home reading goals setting). Signed-in readers can configure account-synced daily reading time, weekly reading time, and yearly finished-book targets, track progress and overflow beyond 100%, and view the current week's daily reading trend and streak on wide screens.
+
 ### Changed
 
 - The Web bookshelf combines cover ratio and fit into one Cover Display setting with Fit Full Cover, 2:3 Crop, and 3:4 Crop. Fit Full Cover shows the entire image at its original proportions, aligned to the bottom of a 2:3 slot.
@@ -1738,6 +1742,10 @@ All notable changes to Bookdock are documented here.
 ## 中文
 
 ### [未发布]
+
+#### 新增
+
+- Web 书库首页的阅读统计横条替换为「阅读目标」卡片（通过设置中的「首页阅读目标」开关控制）。已登录用户可配置账号同步的每日阅读时长、每周阅读时长与年度读完本数目标，查看进度及超额完成情况，并在宽屏下查看本周每日阅读趋势与连续阅读天数。
 
 #### 优化
 

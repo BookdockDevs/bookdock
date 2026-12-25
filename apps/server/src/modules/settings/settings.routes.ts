@@ -4,19 +4,21 @@ import {
   getIntegrationsSettings,
   getLibrarySettings,
   getProfileSettings,
+  getReadingGoalsSettings,
   getSettings,
   getSettingsProjection,
   getTrashSettings,
   updateIntegrationsSettings,
   updateLibrarySettings,
   updateProfileSettings,
+  updateReadingGoalsSettings,
   updateSettings,
   updateTrashSettings,
 } from './settings.service'
 import { revokeLegadoAccessKey } from '../books/legado-access.service'
 import { effectiveUploadMaxBytes } from '../auth/auth.service'
 import { AppError } from '../../middleware/error'
-import type { IntegrationsSettings, ProfileSettings, SettingsRes, TrashSettings } from '@bookdock/shared'
+import type { IntegrationsSettings, ProfileSettings, ReadingGoalsConfig, SettingsRes, TrashSettings } from '@bookdock/shared'
 
 const settingsRoutes = new Hono()
 
@@ -39,7 +41,7 @@ settingsRoutes.put('/', async (c) => {
   if (!parsed.success) {
     return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid input', details: parsed.error.flatten() } }, 400)
   }
-  const { trash, library, profile, integrations, expectedReadingConfig, expectedCustomThemes, ...ui } = parsed.data
+  const { trash, library, profile, integrations, readingGoals, expectedReadingConfig, expectedCustomThemes, ...ui } = parsed.data
   const current = getSettings(user.id)
   if (expectedReadingConfig !== undefined && expectedReadingConfig !== (current?.readingConfig ?? null)) {
     throw new AppError('READING_CONFIG_CONFLICT', 'Reading settings changed on another client')
@@ -75,6 +77,14 @@ settingsRoutes.put('/', async (c) => {
       revokeLegadoAccessKey(user.id)
     }
   }
+  if (readingGoals) {
+    const merged = { ...getReadingGoalsSettings(user.id), ...readingGoals }
+    const normalized: ReadingGoalsConfig = {}
+    if (typeof merged.dailyMinutes === 'number') normalized.dailyMinutes = merged.dailyMinutes
+    if (typeof merged.weeklyMinutes === 'number') normalized.weeklyMinutes = merged.weeklyMinutes
+    if (typeof merged.yearlyBooks === 'number') normalized.yearlyBooks = merged.yearlyBooks
+    updateReadingGoalsSettings(user.id, normalized)
+  }
   if (trash) {
     const current = getTrashSettings(user.id)
     const merged: TrashSettings = {
@@ -94,6 +104,7 @@ settingsRoutes.put('/', async (c) => {
       library: getLibrarySettings(user.id),
       profile: getProfileSettings(user.id),
       integrations: getIntegrationsSettings(user.id),
+      readingGoals: getReadingGoalsSettings(user.id),
     },
   })
 })

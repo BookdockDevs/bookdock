@@ -108,7 +108,7 @@ describe('the existing library screen with local authority', () => {
     render(<QueryClientProvider client={queryClient}><RouterProvider router={router} /></QueryClientProvider>)
     // The pending skeleton shares the page heading; wait for the real section
     // content so the lazy route component has settled before asserting.
-    expect(await screen.findByRole('switch', { name: i18n.t('settings.prefReadingStats') }, { timeout: 10000 })).toBeInTheDocument()
+    expect(await screen.findByRole('switch', { name: i18n.t('settings.prefReadingGoals') }, { timeout: 10000 })).toBeInTheDocument()
     onlineManager.setOnline(true)
     fireEvent.click(await screen.findByRole('button', { name: i18n.t('settings.reading'), exact: true }))
     expect(await screen.findByRole('button', { name: i18n.t('settings.replacementsNew') })).toBeInTheDocument()

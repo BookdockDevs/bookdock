@@ -452,10 +452,23 @@ export interface LibrarySettings {
    * not, so the preference failed to follow the user to another device.
    */
   gridCardFields?: GridCardField[]
-  /** Show the reading-stats banner on the library home. */
-  readingStatsEnabled?: boolean
+  /** Show the reading-goals card on the library home. */
+  readingGoalsEnabled?: boolean
   /** Recently-read shelf presentation on the library home. */
   recentlyReadStyle?: RecentlyReadStyle
+}
+
+export const READING_GOAL_BOUNDS = {
+  dailyMinutes: { min: 5, max: 360, step: 5, default: 30 },
+  weeklyMinutes: { min: 30, max: 2520, step: 15, default: 180 },
+  yearlyBooks: { min: 1, max: 365, step: 1, default: 12 },
+} as const
+
+/** Account-synced reading goal targets shared across clients. */
+export interface ReadingGoalsConfig {
+  dailyMinutes?: number | null
+  weeklyMinutes?: number | null
+  yearlyBooks?: number | null
 }
 
 /** Profile display preferences and public homepage visibility controls. */
@@ -595,6 +608,7 @@ export interface SettingsRes {
   library?: LibrarySettings
   profile?: ProfileSettings
   integrations?: IntegrationsSettings
+  readingGoals?: ReadingGoalsConfig
   /**
    * Read-only instance limit (env UPLOAD_MAX_BYTES), injected by GET /settings
    * for client-side display/pre-check. settingsUpdateSchema strips it from PUT

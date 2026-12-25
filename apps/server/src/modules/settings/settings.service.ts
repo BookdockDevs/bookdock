@@ -3,13 +3,14 @@ import { and, eq } from 'drizzle-orm'
 import { getDb } from '../../db/client'
 import { settings } from '../../db/schema'
 import { createId } from '../../lib/id'
-import type { IntegrationsSettings, LibrarySettings, ProfileSettings, SettingsRes, TrashSettings } from '@bookdock/shared'
+import type { IntegrationsSettings, LibrarySettings, ProfileSettings, ReadingGoalsConfig, SettingsRes, TrashSettings } from '@bookdock/shared'
 
 const UI_KEY = 'ui'
 const TRASH_KEY = 'trash'
 const LIBRARY_KEY = 'library'
 const PROFILE_KEY = 'profile'
 const INTEGRATIONS_KEY = 'integrations'
+const READING_GOALS_KEY = 'readingGoals'
 
 const DEFAULT_TRASH: TrashSettings = { autoCleanDays: 30 }
 
@@ -53,6 +54,7 @@ export function getSettingsProjection(userId: string, uploadMaxBytes: number): S
     library: getLibrarySettings(userId),
     profile: getProfileSettings(userId),
     integrations: getIntegrationsSettings(userId),
+    readingGoals: getReadingGoalsSettings(userId),
     uploadMaxBytes,
   }
 }
@@ -116,4 +118,12 @@ export function isLegadoEpubMediaEnabled(userId: string): boolean {
 
 export function updateIntegrationsSettings(userId: string, value: IntegrationsSettings) {
   upsertValue(userId, INTEGRATIONS_KEY, value)
+}
+
+export function getReadingGoalsSettings(userId: string): ReadingGoalsConfig {
+  return getValue<ReadingGoalsConfig>(userId, READING_GOALS_KEY) ?? {}
+}
+
+export function updateReadingGoalsSettings(userId: string, value: ReadingGoalsConfig) {
+  upsertValue(userId, READING_GOALS_KEY, value)
 }

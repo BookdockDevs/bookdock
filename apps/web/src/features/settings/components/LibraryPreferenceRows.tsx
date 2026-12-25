@@ -170,7 +170,7 @@ export default function LibraryPreferenceRows() {
   const prefs = useLibraryPrefs()
   const update = useUpdateLibraryPrefs()
 
-  const readingStatsEnabled = prefs?.readingStatsEnabled === true
+  const readingGoalsEnabled = prefs?.readingGoalsEnabled === true
   const recentlyReadStyle = prefs?.recentlyReadStyle ?? 'off'
   const shelfSort = prefs?.shelfSort
   const categorySort = prefs?.categorySort
@@ -211,9 +211,9 @@ export default function LibraryPreferenceRows() {
   return (
     <>
       <ToggleRow
-        label={_('settings.prefReadingStats')}
-        checked={readingStatsEnabled}
-        onChange={(checked) => update.mutate({ readingStatsEnabled: checked })}
+        label={_('settings.prefReadingGoals')}
+        checked={readingGoalsEnabled}
+        onChange={(checked) => update.mutate({ readingGoalsEnabled: checked })}
       />
       <Divider />
       <SegRow

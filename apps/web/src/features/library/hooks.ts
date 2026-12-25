@@ -14,6 +14,7 @@ import {
   type BookListItem,
   type BookListRes,
   type BookUploadRes,
+  type ReadingGoalsConfig,
   type ClientBookRef,
   type ClientCategoryView,
   type ClientCatalogAttributes,
@@ -1718,6 +1719,71 @@ export function useUpdateProfileSettings() {
         if (userId) void queryClient.invalidateQueries({ queryKey: ['reviews', 'author', userId] })
       }
       if ('showPublicActivity' in patch || 'isPublic' in patch) void invalidateActivityQueries(queryClient)
+    },
+  })
+}
+
+/** Per-user reading goal targets synced across devices. */
+export function useReadingGoals(): { goals: ReadingGoalsConfig; isReady: boolean } {
+  const user = useAuthStore((state) => state.user)
+  const query = useQuery<{ data: SettingsRes }>({
+    enabled: Boolean(user),
+    queryKey: ['settings'],
+    queryFn: fetchSettings,
+  })
+  if (!user) return { goals: {}, isReady: true }
+  const stored = readStoredSettings(user.id)
+  const goals = query.data?.data.readingGoals ?? stored?.readingGoals ?? {}
+  return {
+    goals,
+    isReady: query.data !== undefined || stored?.readingGoals !== undefined,
+  }
+}
+
+/** Saves the full account-level reading goals configuration via PUT /settings. */
+export function useUpdateReadingGoals() {
+  const queryClient = useQueryClient()
+  const writeQueueRef = useRef(Promise.resolve())
+  const activeWritesCountRef = useRef(0)
+
+  return useMutation({
+    mutationFn: (nextGoals: ReadingGoalsConfig) => {
+      const payload: ReadingGoalsConfig = {
+        dailyMinutes: nextGoals.dailyMinutes ?? null,
+        weeklyMinutes: nextGoals.weeklyMinutes ?? null,
+        yearlyBooks: nextGoals.yearlyBooks ?? null,
+      }
+      const request = writeQueueRef.current.then(() => apiPut<{ data: SettingsRes }>('/settings', { readingGoals: payload }))
+      writeQueueRef.current = request.then(() => undefined, () => undefined)
+      return request
+    },
+    onMutate: async (nextGoals) => {
+      activeWritesCountRef.current += 1
+      await queryClient.cancelQueries({ queryKey: ['settings'] })
+      const prev = queryClient.getQueryData<{ data: SettingsRes }>(['settings'])
+      const normalized: ReadingGoalsConfig = {}
+      if (typeof nextGoals.dailyMinutes === 'number') normalized.dailyMinutes = nextGoals.dailyMinutes
+      if (typeof nextGoals.weeklyMinutes === 'number') normalized.weeklyMinutes = nextGoals.weeklyMinutes
+      if (typeof nextGoals.yearlyBooks === 'number') normalized.yearlyBooks = nextGoals.yearlyBooks
+      if (prev) {
+        const next = { ...prev.data, readingGoals: normalized }
+        queryClient.setQueryData(['settings'], { data: next })
+        writeStoredSettings(next)
+      }
+      return { prev }
+    },
+    onError: (error, _nextGoals, ctx) => {
+      if (ctx?.prev) {
+        queryClient.setQueryData(['settings'], ctx.prev)
+        writeStoredSettings(ctx.prev.data)
+      }
+      notify.error(getUserErrorNotification(error, 'settings.readingGoalsUpdateFailed'))
+    },
+    onSettled: () => {
+      activeWritesCountRef.current = Math.max(0, activeWritesCountRef.current - 1)
+      if (activeWritesCountRef.current === 0) {
+        void queryClient.refetchQueries({ queryKey: ['settings'] })
+      }
     },
   })
 }

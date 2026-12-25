@@ -19,6 +19,8 @@ vi.mock('./settings.service', () => ({
   updateProfileSettings: vi.fn(),
   getIntegrationsSettings: vi.fn(() => ({})),
   updateIntegrationsSettings: vi.fn(),
+  getReadingGoalsSettings: vi.fn(() => ({})),
+  updateReadingGoalsSettings: vi.fn(),
   isTrashEnabled: vi.fn(() => true),
   isTitleNormalizeEnabled: vi.fn(() => true),
   isLegadoEnabled: vi.fn(() => true),
@@ -264,7 +266,7 @@ describe('Settings routes - Library preferences', () => {
     // but forgotten in the route.
     vi.mocked(settingsService.getLibrarySettings).mockReturnValue({
       gridCardFields: ['title', 'progress'],
-      readingStatsEnabled: false,
+      readingGoalsEnabled: false,
       recentlyReadStyle: 'cards',
     })
 
@@ -277,10 +279,51 @@ describe('Settings routes - Library preferences', () => {
 
     expect(settingsService.updateLibrarySettings).toHaveBeenCalledWith('u1', {
       gridCardFields: ['title', 'progress'],
-      readingStatsEnabled: false,
+      readingGoalsEnabled: false,
       recentlyReadStyle: 'cards',
       view: 'list',
     })
+  })
+
+  it('merges reading goals and clears explicitly nulled goals', async () => {
+    vi.mocked(settingsService.getReadingGoalsSettings).mockReturnValue({
+      dailyMinutes: 30,
+      weeklyMinutes: 180,
+    })
+
+    const app = createApp()
+    const res = await app.request('http://test/api/v1/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        readingGoals: {
+          weeklyMinutes: null,
+          yearlyBooks: 24,
+        },
+      }),
+    })
+
+    expect(res.status).toBe(200)
+    expect(settingsService.updateReadingGoalsSettings).toHaveBeenCalledWith('u1', {
+      dailyMinutes: 30,
+      yearlyBooks: 24,
+    })
+  })
+
+  it('rejects out-of-range reading goals', async () => {
+    const app = createApp()
+    const res = await app.request('http://test/api/v1/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        readingGoals: {
+          dailyMinutes: 2,
+        },
+      }),
+    })
+
+    expect(res.status).toBe(400)
+    expect(settingsService.updateReadingGoalsSettings).not.toHaveBeenCalled()
   })
 
   it('merges profile preferences without wiping siblings', async () => {
