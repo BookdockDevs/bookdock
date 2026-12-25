@@ -73,15 +73,17 @@ enum ReaderMarginalField: String, CaseIterable, Identifiable {
 }
 
 // Intentional iOS adaptation: collapses Web's separate `readingMode` (翻页/滚动)
-// and `pageAnimation` (翻页动画) controls into a single 3-option mobile picker.
+// and `pageAnimation` (翻页动画) controls plus iOS-native realistic curl into a
+// single 4-option mobile picker.
 enum ReaderPageTurnStyle: String, CaseIterable, Identifiable {
-    case slide, fast, scroll
+    case slide, curl, fast, scroll
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
         case .slide: return bookDockText("滑动")
+        case .curl: return bookDockText("仿真")
         case .fast: return bookDockText("快速")
         case .scroll: return bookDockText("滚动")
         }
@@ -90,9 +92,19 @@ enum ReaderPageTurnStyle: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .slide: return "rectangle.portrait.on.rectangle.portrait"
+        case .curl: return "book.pages"
         case .fast: return "bolt.square"
         case .scroll: return "list.bullet.rectangle.portrait"
         }
+    }
+
+    var displayFields: [String: Any] {
+        var fields: [String: Any] = [
+            "readingMode": self == .scroll ? "scroll" : "page",
+            "pageCurlEnabled": self == .curl,
+        ]
+        if self != .scroll { fields["pageAnimation"] = self != .fast }
+        return fields
     }
 }
 
@@ -228,6 +240,7 @@ struct ReaderAppearanceSnapshot {
 
     let scrolling: Bool
     let pageAnimation: Bool
+    let pageCurlEnabled: Bool
     let showHeader: Bool
     let headerLeft: ReaderMarginalField
     let headerCenter: ReaderMarginalField
@@ -263,6 +276,7 @@ struct ReaderAppearanceSnapshot {
 
     var pageTurnStyle: ReaderPageTurnStyle {
         if scrolling { return .scroll }
+        if pageCurlEnabled { return .curl }
         return pageAnimation ? .slide : .fast
     }
 
@@ -316,6 +330,7 @@ struct ReaderAppearanceSnapshot {
 
         scrolling = values["scrolling"] as? Bool ?? fallbackAppearance.scrolling
         pageAnimation = values["pageAnimation"] as? Bool ?? true
+        pageCurlEnabled = values["pageCurlEnabled"] as? Bool ?? false
         showHeader = values["showHeader"] as? Bool ?? false
         headerLeft = (values["headerLeft"] as? String).flatMap(ReaderMarginalField.init(rawValue:)) ?? .none
         headerCenter = (values["headerCenter"] as? String).flatMap(ReaderMarginalField.init(rawValue:)) ?? .none
@@ -511,17 +526,6 @@ struct ReaderAppearanceSheet: View {
             .first { $0.activationState == .foregroundActive }
             ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         scene?.screen.brightness = CGFloat(clamped)
-    }
-
-    private func applyPageTurnStyle(_ style: ReaderPageTurnStyle) {
-        switch style {
-        case .slide:
-            onUpdateFields(["readingMode": "page", "pageAnimation": true], .display)
-        case .fast:
-            onUpdateFields(["readingMode": "page", "pageAnimation": false], .display)
-        case .scroll:
-            onUpdateFields(["readingMode": "scroll"], .display)
-        }
     }
 
     private var maxFontSize: Int {
@@ -912,7 +916,7 @@ struct ReaderAppearanceSheet: View {
         Menu {
             ForEach(ReaderPageTurnStyle.allCases) { style in
                 Button {
-                    applyPageTurnStyle(style)
+                    onUpdateFields(style.displayFields, .display)
                 } label: {
                     if snapshot.pageTurnStyle == style {
                         Label(style.label, systemImage: "checkmark")
@@ -936,6 +940,8 @@ struct ReaderAppearanceSheet: View {
             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(bookDockText("阅读模式"))
+        .accessibilityValue(snapshot.pageTurnStyle.label)
     }
 
     private var brightnessCapsule: some View {
@@ -2156,6 +2162,7 @@ private struct ReaderChapterTitleSettingsView: View {
 }
 
 private struct ReaderDisplaySettingsView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let snapshot: ReaderAppearanceSnapshot
     let isBookOverride: Bool
     let onUpdateFields: ([String: Any]) -> Void
@@ -2164,24 +2171,11 @@ private struct ReaderDisplaySettingsView: View {
     var body: some View {
         List {
             Section {
-                Picker(bookDockText("阅读模式"), selection: Binding(
-                    get: { snapshot.pageTurnStyle },
-                    set: { style in
-                        switch style {
-                        case .slide:
-                            onUpdateFields(["readingMode": "page", "pageAnimation": true])
-                        case .fast:
-                            onUpdateFields(["readingMode": "page", "pageAnimation": false])
-                        case .scroll:
-                            onUpdateFields(["readingMode": "scroll"])
-                        }
-                    }
-                )) {
-                    ForEach(ReaderPageTurnStyle.allCases) { style in
-                        Text(style.label).tag(style)
-                    }
+                if dynamicTypeSize.isAccessibilitySize {
+                    pageTurnPicker.pickerStyle(.menu)
+                } else {
+                    pageTurnPicker.pickerStyle(.segmented)
                 }
-                .pickerStyle(.segmented)
             }
 
             Section {
@@ -2262,6 +2256,17 @@ private struct ReaderDisplaySettingsView: View {
         .listStyle(.insetGrouped)
         .navigationTitle(bookDockText("显示"))
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var pageTurnPicker: some View {
+        Picker(bookDockText("阅读模式"), selection: Binding(
+            get: { snapshot.pageTurnStyle },
+            set: { onUpdateFields($0.displayFields) }
+        )) {
+            ForEach(ReaderPageTurnStyle.allCases) { style in
+                Text(style.label).tag(style)
+            }
+        }
     }
 
     private func marginalPicker(

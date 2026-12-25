@@ -129,9 +129,9 @@ extension ReadingScreen {
         }
         switch zone {
         case .left:
-            controls.navigate(chromePrefs.singleHandMode ? "next" : "previous")
+            controls.turnPage(chromePrefs.singleHandMode ? .next : .previous)
         case .right:
-            controls.navigate("next")
+            controls.turnPage(.next)
         case .center:
             chromeVisible.toggle()
         }

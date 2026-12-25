@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { composeMarginalLine, estimateRemainingMinutes } from '../features/reader/lib/marginals'
+import { foldReadingChange, parseReadingConfig, serializeReadingConfig } from '../features/reader/lib/reading-profiles'
 import { resolveNativeAppearancePatch, resolveNativeReadingBackground, resolveNativeReadingTheme } from './native-appearance'
 
 const personal = JSON.stringify({
@@ -210,6 +211,31 @@ describe('native appearance', () => {
     expect(resolveNativeReadingTheme({
       ...source, activePresetId: 'simplified', bookSettings: JSON.stringify({ display: { chineseConversion: 'off' } }),
     }, false).layout.chineseConversion).toBe('off')
+  })
+
+  it('resolves curl at the display scope and preserves it when Web edits unrelated preset fields', () => {
+    const curl = { readingMode: 'page', pageAnimation: true, pageCurlEnabled: true }
+    const source = { deviceConfig: JSON.stringify({ global: curl }) }
+    const resolveDisplay = (display: Record<string, unknown>) => resolveNativeReadingTheme({
+      ...source, bookSettings: JSON.stringify({ display }),
+    }, false).layout
+    expect(resolveDisplay({ readingMode: 'scroll', pageCurlEnabled: false })).toMatchObject({
+      readingMode: 'scroll', pageCurlEnabled: false,
+    })
+    expect(resolveDisplay({ pageAnimation: true }).pageCurlEnabled).toBe(false)
+    expect(resolveDisplay({ pageAnimation: false }).pageCurlEnabled).toBe(false)
+    expect(resolveDisplay({ showHeader: true }).pageCurlEnabled).toBe(true)
+
+    const account = parseReadingConfig(JSON.stringify({
+      global: {}, presets: [{ id: 'curl', name: 'Curl', snapshot: curl }],
+    }))!
+    const resolvePreset = (config: typeof account) => resolveNativeReadingTheme({
+      readingConfig: serializeReadingConfig(config), activePresetId: 'curl',
+    }, false).layout
+    expect(resolvePreset(foldReadingChange(account, 'fontSize', 26, 'curl'))).toMatchObject({
+      fontSize: 26, pageCurlEnabled: true,
+    })
+    expect(resolvePreset(foldReadingChange(account, 'pageAnimation', false, 'curl')).pageCurlEnabled).toBe(false)
   })
 
   it('applies themes to the current slot while preserving the local mode and independent book slots', () => {

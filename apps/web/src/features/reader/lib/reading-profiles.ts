@@ -132,7 +132,7 @@ export type ReadingSnapshot = Record<ReadingProfileKey, unknown>
 const READING_GLOBAL_ONLY_KEYS: ReadonlySet<string> = new Set([...READING_THEME_KEYS, ...READING_APPEARANCE_KEYS])
 
 type ReadingPresetKey = Exclude<ReadingProfileKey, (typeof READING_THEME_KEYS)[number] | (typeof READING_APPEARANCE_KEYS)[number]>
-type ReadingPresetSnapshot = Record<ReadingPresetKey, unknown>
+type ReadingPresetSnapshot = Record<ReadingPresetKey, unknown> & { pageCurlEnabled?: boolean }
 
 function isReadingPresetKey(key: ReadingProfileKey): key is ReadingPresetKey {
   return !READING_GLOBAL_ONLY_KEYS.has(key)
@@ -141,7 +141,9 @@ function isReadingPresetKey(key: ReadingProfileKey): key is ReadingPresetKey {
 const READING_PRESET_KEYS = READING_PROFILE_KEYS.filter(isReadingPresetKey)
 
 export function pickReadingPresetSnapshot(snapshot: ReadingPresetSnapshot): ReadingPresetSnapshot {
-  return Object.fromEntries(READING_PRESET_KEYS.map((key) => [key, snapshot[key]])) as ReadingPresetSnapshot
+  const fields = Object.fromEntries(READING_PRESET_KEYS.map((key) => [key, snapshot[key]])) as ReadingPresetSnapshot
+  if (typeof snapshot.pageCurlEnabled === 'boolean') fields.pageCurlEnabled = snapshot.pageCurlEnabled
+  return fields
 }
 
 export interface ReadingPreset {
@@ -205,7 +207,10 @@ export function parseReadingConfig(raw: string | null | undefined, options?: { p
       ? parsed.presets.filter((p) => p && typeof p.id === 'string' && typeof p.name === 'string' && p.snapshot && typeof p.snapshot === 'object')
         .map((p) => ({
           ...p,
-          snapshot: pickReadingPresetSnapshot(options?.preservePartialPresets ? p.snapshot : resolveProfileSnapshot(READING_PROFILE_DEFAULTS, p.snapshot)),
+          snapshot: pickReadingPresetSnapshot(options?.preservePartialPresets ? p.snapshot : {
+            ...resolveProfileSnapshot(READING_PROFILE_DEFAULTS, p.snapshot),
+            pageCurlEnabled: p.snapshot.pageCurlEnabled,
+          }),
         }))
       : []
     const global = parsed.global && typeof parsed.global === 'object' ? parsed.global : null
@@ -246,9 +251,11 @@ export function foldReadingChange(config: ReadingConfig, key: ReadingProfileKey,
     ? config.presets.find((p) => p.id === targetId)
     : undefined
   if (target) {
+    const snapshot = { ...target.snapshot, [key]: value }
+    if (key === 'readingMode' || key === 'pageAnimation') delete snapshot.pageCurlEnabled
     return {
       ...config,
-      presets: config.presets.map((p) => (p.id === target.id ? { ...p, snapshot: { ...p.snapshot, [key]: value } } : p)),
+      presets: config.presets.map((p) => (p.id === target.id ? { ...p, snapshot } : p)),
     }
   }
   return { ...config, global: { ...config.global, [key]: value } }

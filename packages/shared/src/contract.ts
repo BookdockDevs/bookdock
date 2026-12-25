@@ -1681,6 +1681,7 @@ export interface ReaderBookDisplaySettings {
   columnGap?: number
   continuousScroll?: 'off' | 'snap' | 'seamless'
   pageAnimation?: boolean
+  pageCurlEnabled?: boolean
   chineseConversion?: 'off' | 'simplified' | 'traditional'
   cleanReading?: boolean
   showHeader?: boolean

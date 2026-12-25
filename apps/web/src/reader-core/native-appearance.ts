@@ -1,5 +1,5 @@
 import { mergeReaderBookGroups, readerBookSettingsSchema } from '@bookdock/shared'
-import type { InstanceThemeLibraryRes } from '@bookdock/shared'
+import type { InstanceThemeLibraryRes, ReaderBookDisplaySettings } from '@bookdock/shared'
 
 import { READING_PROFILE_DEFAULTS, parseReadingConfig, pickReadingPresetSnapshot } from '@/features/reader/lib/reading-profiles'
 import { mergeBookSettings } from '@/features/reader/lib/view-settings'
@@ -170,7 +170,9 @@ function buildNativeAppearancePatch(
 
 function resolveNativeThemeState(input: NativeReadingThemeInput | undefined, systemDark: boolean) {
   const account = parseReadingConfig(input?.readingConfig, { preservePartialPresets: true })
-  const device = parseJSON(input?.deviceConfig) as ReturnType<typeof parseReadingConfig>
+  const device = parseJSON(input?.deviceConfig) as (NonNullable<ReturnType<typeof parseReadingConfig>> & {
+    global: { pageCurlEnabled?: boolean }
+  }) | undefined
   const rawBook = parseJSON(input?.bookSettings) as { layout?: { lineHeight?: unknown } } | undefined
   const parsedBook = readerBookSettingsSchema.safeParse({ ...rawBook, layout: { ...rawBook?.layout, lineHeight: undefined } })
   const book = parsedBook.success ? parsedBook.data : undefined
@@ -190,10 +192,19 @@ function resolveNativeThemeState(input: NativeReadingThemeInput | undefined, sys
   })
   const groups = profile.success ? profile.data : undefined
   const lineHeight = typeof snapshot.lineHeight === 'number' ? Math.max(1, Math.min(3, snapshot.lineHeight)) : NATIVE_READING_DEFAULTS.lineHeight
-  const layout = mergeBookSettings({
+  const mergedLayout = mergeBookSettings({
     ...NATIVE_READING_DEFAULTS, ideaDisplayMode: 'sidebar',
     ...groups?.font, ...groups?.layout, ...groups?.display, lineHeight,
   }, book)
+  const bookDisplay = book?.display
+  const presetDisplay = readerBookSettingsSchema.shape.display.safeParse(activeFields).data
+  const hasPageMode = (display?: ReaderBookDisplaySettings) => display?.readingMode !== undefined
+    || display?.pageAnimation !== undefined || display?.pageCurlEnabled !== undefined
+  const modeSource = [bookDisplay, presetDisplay].find(hasPageMode) ?? global
+  const layout = {
+    ...mergedLayout,
+    pageCurlEnabled: mergedLayout.readingMode === 'page' && mergedLayout.pageAnimation && modeSource.pageCurlEnabled === true,
+  }
   const personal = readThemeLibrary(input?.customThemes) ?? INITIAL_THEME_LIBRARY
   const deviceLibrary = readThemeLibrary(input?.deviceThemes)
   const localThemes = deviceLibrary?.themes.filter(item => !input?.customThemes || !INITIAL_THEME_LIBRARY.themes.some(builtin => builtin.id === item.id)) ?? []

@@ -169,7 +169,9 @@ describe('foliate view renderer search contract', () => {
       dir: 'ltr',
     } as never)
     ;(view.renderer as any).getContents = () => [{ index: 0, doc, overlayer }]
-    view.renderer.dispatchEvent(new CustomEvent('load', { detail: { doc, index: 0 } }))
+    const reportLoad = () => view.renderer.dispatchEvent(new CustomEvent('load', { detail: { doc, index: 0 } }))
+    reportLoad()
+    reportLoad()
     const click = (clientY: number) => doc.body.dispatchEvent(new MouseEvent('click', {
       bubbles: true, clientX: 35, clientY,
     }))

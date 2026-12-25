@@ -1401,9 +1401,21 @@ async function loadPublication() {
     }).catch(() => {})
   }
   window.addEventListener('pagehide', stopBgAudio, { once: true })
+  let curlPreview
+  let marksUpdate = Promise.resolve()
+  const curlPageKey = () => reader.renderer?.nativePageKey ?? reader.lastLocation?.cfi ?? null
+  let committedCurlPage
+  let curlVisit = 0
+  const recordCurlPage = page => {
+    if (page !== committedCurlPage) {
+      committedCurlPage = page
+      curlVisit++
+    }
+  }
   reader.addEventListener('relocate', ({ detail }) => {
     renderEndOfBookMount()
     appearance.updateMarginals()
+    if (curlPreview) return
     const chapterIndex = detail.section?.current
     const r = reader.renderer
     const scrolled = r?.getAttribute?.('flow') === 'scrolled'
@@ -1430,7 +1442,9 @@ async function loadPublication() {
     const activity = navigationKind ?? (autoReading?.getSnapshot().status === 'running' && !interactive
       ? 'passive' : jump ? 'jump' : interactive ? 'continuous' : 'passive')
     const lastIdx = lastReadableSectionIndex()
-    position = { position: positionAtEndOfBookMount() ?? detail.cfi, fraction: detail.fraction, chapter: detail.tocItem?.label, chapterHref: detail.tocItem?.href,
+    const curlPage = curlPageKey()
+    recordCurlPage(curlPage)
+    position = { curlPage, curlVisit, atBookStart: r?.atStart === true, position: positionAtEndOfBookMount() ?? detail.cfi, fraction: detail.fraction, chapter: detail.tocItem?.label, chapterHref: detail.tocItem?.href,
       activity, atBookEnd: reader.renderer?.atEnd === true, inLastSection: lastIdx >= 0 && chapterIndex === lastIdx }
     if (loaded && position.position) {
       void send('position', position).catch(() => {})
@@ -1602,16 +1616,17 @@ async function loadPublication() {
       doc?.addEventListener(name, observeGesture, { passive: true, capture: true })
     }
   })
-  reader.addEventListener('click-view', ({ detail: { x } }) => {
+  const sendTapZone = x => {
     const ratio = x / (window.innerWidth || 1)
     const zone = ratio < 0.28 ? 'left' : ratio > 0.72 ? 'right' : 'center'
-    void send('tap', { zone }).catch(() => {})
+    void send('tap', { zone, curlVisit }).catch(() => {})
+  }
+  reader.addEventListener('click-view', ({ detail: { x } }) => {
+    sendTapZone(x)
   })
   reader.addEventListener('open-media', ({ detail }) => {
     const x = typeof detail?.x === 'number' ? detail.x : (window.innerWidth || 1) * 0.5
-    const ratio = x / (window.innerWidth || 1)
-    const zone = ratio < 0.28 ? 'left' : ratio > 0.72 ? 'right' : 'center'
-    void send('tap', { zone }).catch(() => {})
+    sendTapZone(x)
   })
   reader.addEventListener('draw-annotation', ({ detail: { draw, annotation, doc, range } }) => {
     const colors = { yellow: '#eab308', red: '#ef4444', purple: '#a855f7', blue: '#3b82f6', green: '#22c55e' }
@@ -1865,7 +1880,7 @@ async function loadPublication() {
     })
   }
   applyTtsHighlightVars(reader.renderer)
-  const layout = await appearance.apply(window.publicationInput.appearance, false)
+  const { layout } = await appearance.apply(window.publicationInput.appearance, false)
   reader.renderer.setPageBufferActive?.(prefetchActive && !document.hidden)
   let sectionLoadGeneration
   let sectionLoadingVisible = false
@@ -1901,6 +1916,7 @@ async function loadPublication() {
   let fixedScale = 1
 
   async function navigate(kind, operation) {
+    if (curlPreview) await curlPreview.finished
     if (navigationKind) return
     failedNavigation = undefined
     if (speechActive && kind !== 'passive') stopSpeech()
@@ -1929,6 +1945,7 @@ async function loadPublication() {
     }
   }
 
+  let nativeCurlEnabled = false
   const autoPreferences = { mode: 'timed', speed: 30, readingMode: reader.renderer.scrolled && !reader.isFixedLayout ? 'scroll' : 'page' }
   autoReading = new AutoReadingController({
     on: (name, listener) => {
@@ -1942,8 +1959,16 @@ async function loadPublication() {
       if (navigationKind) return true
       return await navigate('passive', () => reader.renderer.scrollByPixels(distance))
     },
-    scrollByPages: () => navigate('passive', () => reader.next(autoPreferences.readingMode === 'scroll'
-      ? Math.round(reader.renderer.size * 0.92) : undefined)),
+    scrollByPages: async () => {
+      if (nativeCurlEnabled && autoPreferences.readingMode === 'page' && reader.renderer?.atEnd !== true) {
+        try {
+          const handled = await send('curl-auto-turn', { direction: 'next' })
+          if (handled) return
+        } catch {}
+      }
+      return navigate('passive', () => reader.next(autoPreferences.readingMode === 'scroll'
+        ? Math.round(reader.renderer.size * 0.92) : undefined))
+    },
   }, autoPreferences)
   autoReading.subscribe(() => void send('auto-reading-state', autoReading.getSnapshot()).catch(() => {}))
 
@@ -1974,6 +1999,61 @@ async function loadPublication() {
     setEndOfBookState,
     previous: () => navigate('continuous', () => reader.prev()),
     next: () => navigate('continuous', () => reader.next()),
+    setNativeCurl: enabled => {
+      nativeCurlEnabled = Boolean(enabled)
+      appearance.setNativeCurl(nativeCurlEnabled)
+    },
+    curlPageKey,
+    curlPreviewBegin: async (offset, sourcePage) => {
+      const r = reader.renderer
+      if (!r?.beginNativePagePreview) return false
+      if (!nativeCurlEnabled || navigationKind || curlPreview || !sourcePage || sourcePage !== curlPageKey()) return null
+      let finish
+      const finished = new Promise(resolve => { finish = resolve })
+      const preview = { finished, finish }
+      curlPreview = preview
+      let restore
+      try {
+        preview.started = r.beginNativePagePreview(offset)
+        restore = await preview.started
+        if (restore) return curlPageKey()
+      } finally {
+        if (!restore) {
+          curlPreview = undefined
+          finish()
+        }
+      }
+      return restore === null ? null : false
+    },
+    curlPreviewEnd: async () => {
+      const preview = curlPreview
+      const restore = await preview?.started
+      if (!restore) return null
+      const capturedPage = curlPageKey()
+      try {
+        await restore()
+        return { capturedPage, restoredPage: curlPageKey() }
+      } finally {
+        curlPreview = undefined
+        preview.finish()
+      }
+    },
+    curlTurn: async (direction, automatic, sourcePage, sourceVisit) => {
+      const r = reader.renderer
+      let destination = null
+      await navigate(automatic ? 'passive' : 'continuous', async () => {
+        if (!sourcePage || sourcePage !== curlPageKey() || sourceVisit !== curlVisit) return
+        if (r?.turnNativePage && !r.scrolled) await r.turnNativePage(direction === 'next' ? 1 : -1, sourcePage)
+        else if (direction === 'next') await reader.next()
+        else await reader.prev()
+        const after = curlPageKey()
+        if (after && after !== sourcePage) {
+          recordCurlPage(after)
+          destination = { page: after, visit: curlVisit }
+        }
+      })
+      return destination
+    },
     fixedLayoutZoom: (action, scale) => {
       if (!reader.isFixedLayout || !Number.isFinite(scale)) return
       const renderer = reader.renderer
@@ -2343,12 +2423,14 @@ async function loadPublication() {
       }
     },
     appearance: async options => {
+      if (curlPreview) await curlPreview.finished
       gestureAt = -Infinity
-      const layout = await appearance.apply(options.appearance ? { ...options.appearance, source: options.source ?? null } : options)
-      if (layout) {
+      const applied = await appearance.apply(options.appearance ? { ...options.appearance, source: options.source ?? null } : options)
+      if (applied) {
+        const { layout, renderedPageChanged } = applied
         autoPreferences.readingMode = layout.scrolling && !reader.isFixedLayout ? 'scroll' : 'page'
         autoReading.setPreferences(autoPreferences)
-        await send('appearance-layout', { layout })
+        await send('appearance-layout', { layout, renderedPageChanged })
       }
     },
     themePatch: ({ source, systemDark, id, forBook }) => resolveNativeReadingTheme(source, systemDark, id, forBook).themePatch,
@@ -2362,13 +2444,16 @@ async function loadPublication() {
     },
     clearSearchHistory: () => { searchHistory = [] },
     setSearchHistory: items => { searchHistory = Array.isArray(items) ? items : [] },
-    marks: async marks => {
-      const previousMarks = paintedMarks
-      paintedMarks = marks
-      await Promise.all(previousMarks.map(mark => reader.deleteAnnotation(mark)))
-      if (paintedMarks !== marks) return
-      await Promise.all(marks.map(mark => reader.addAnnotation(mark)))
-      if (paintedMarks === marks) await appearance.setManualMarks(marks)
+    marks: marks => {
+      const update = marksUpdate.then(async () => {
+        const previousMarks = paintedMarks
+        paintedMarks = marks
+        await Promise.all(previousMarks.map(mark => reader.deleteAnnotation(mark)))
+        await Promise.all(marks.map(mark => reader.addAnnotation(mark)))
+        await appearance.setManualMarks(marks)
+      })
+      marksUpdate = update.catch(() => {})
+      return update
     },
     setFocusedAnnotation: async payload => {
       const previous = focusedIdeaMark
@@ -2388,7 +2473,8 @@ async function loadPublication() {
   }
   const readyLastIdx = lastReadableSectionIndex()
   const readyCurrentIdx = reader.lastLocation?.section?.current
-  const readyMessage = send('ready', { chapters: chapters(book.toc), layout, atBookEnd: reader.renderer?.atEnd === true, inLastSection: readyLastIdx >= 0 && readyCurrentIdx === readyLastIdx })
+  recordCurlPage(curlPageKey())
+  const readyMessage = send('ready', { chapters: chapters(book.toc), layout, rtl: book.dir === 'rtl', curlPage: committedCurlPage, curlVisit, atBookStart: reader.renderer?.atStart === true, atBookEnd: reader.renderer?.atEnd === true, inLastSection: readyLastIdx >= 0 && readyCurrentIdx === readyLastIdx })
   // Paint the opening section while the native opening cover fades.
   if (Number.isInteger(readyCurrentIdx)) void appearance.refresh(readyCurrentIdx).catch(() => {})
   await readyMessage

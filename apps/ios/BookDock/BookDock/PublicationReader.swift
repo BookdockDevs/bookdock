@@ -177,10 +177,24 @@ final class ReaderControls: ObservableObject {
     fileprivate(set) var conversionPosition: String?
     private(set) var searchGeneration = 0
     weak var view: WKWebView?
+    weak var curlHost: PageCurlHostController?
     @Published fileprivate(set) var navigationActive = false
+    private weak var marksView: WKWebView?
+    private var requestedMarks: [[String: String]]?
+    private var marksRequestID: UUID?
 
     func navigate(_ action: String, chapter: Chapter? = nil) {
         command(action, chapter?.href ?? "")
+    }
+
+    func turnPage(_ direction: PageCurlHostController.TurnDirection) {
+        if curlHost?.performAnimatedTurn(direction: direction) != true {
+            navigate(direction.rawValue)
+        }
+    }
+
+    func setNativeCurl(_ enabled: Bool) {
+        command("setNativeCurl", enabled)
     }
 
     func seek(to fraction: Double) {
@@ -485,6 +499,7 @@ final class ReaderControls: ObservableObject {
     }
 
     func showMarks(_ marks: [ReaderMark], friendIdeas: [ReaderIdea] = [], revision: String) {
+        guard ready, let view else { return }
         var visible = marks.compactMap { mark -> [String: String]? in
             guard mark.type != .bookmark, let cfi = mark.navigation(in: revision) else { return nil }
             return ["value": cfi + "|" + mark.id, "type": mark.type.rawValue, "color": mark.color, "style": mark.style, "own": "1"]
@@ -496,7 +511,22 @@ final class ReaderControls: ObservableObject {
             return ["value": cfi + "|" + idea.annotation.id, "type": "note", "color": "#9ca3af", "style": "dashed", "own": "0"]
         }
         visible.append(contentsOf: friendVisible)
-        command("marks", visible)
+        if marksView !== view || requestedMarks != visible {
+            marksView = view
+            requestedMarks = visible
+            let requestID = UUID()
+            marksRequestID = requestID
+            let host = curlHost
+            host?.setAnnotationsUpdating(true)
+            view.callAsyncJavaScript(
+                "return await window.bookdockReader.marks(marks)",
+                arguments: ["marks": visible], in: nil, in: .page
+            ) { [weak self, weak view, weak host] result in
+                guard let self, let view, self.view === view, self.marksRequestID == requestID else { return }
+                if case .failure = result { self.requestedMarks = nil }
+                host?.setAnnotationsUpdating(false)
+            }
+        }
         let bookmarks = marks.compactMap { mark -> [String: String]? in
             guard mark.type == .bookmark, let cfi = mark.navigation(in: revision) else { return nil }
             return ["id": mark.id, "cfiRange": cfi]
@@ -723,6 +753,8 @@ struct PublicationReader: UIViewRepresentable {
     var active = true
     var replacementRules: [ReaderReplacementRule]? = nil
     var readingWordsPerMinute: Double? = nil
+    var reduceMotion = false
+    var chromeVisible = false
 
     func makeCoordinator() -> Coordinator { Coordinator(reader: self) }
 
@@ -760,8 +792,16 @@ struct PublicationReader: UIViewRepresentable {
         }
     }
 
-    func makeUIView(context: Context) -> WKWebView {
-        makeWebView(coordinator: context.coordinator)
+    func makeUIView(context: Context) -> ReaderContainerView {
+        let webView = makeWebView(coordinator: context.coordinator)
+        let container = ReaderContainerView(webView: webView)
+        let curlHost = context.coordinator.curlHost
+        curlHost.isReduceMotion = reduceMotion
+        curlHost.isChromeVisible = chromeVisible
+        curlHost.isActive = active
+        curlHost.attach(to: container, controls: controls)
+        controls.curlHost = curlHost
+        return container
     }
 
     private func makeWebView(coordinator: Coordinator) -> WKWebView {
@@ -916,9 +956,29 @@ struct PublicationReader: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: ReaderContainerView, context: Context) {
+        let curlHost = context.coordinator.curlHost
+        let becameInactive = curlHost.isActive && !active
+        let openedChrome = !curlHost.isChromeVisible && chromeVisible
+        curlHost.isReduceMotion = reduceMotion
+        curlHost.isChromeVisible = chromeVisible
+        curlHost.isActive = active
+        if becameInactive || openedChrome {
+            curlHost.cancelActiveTurn()
+        }
+        context.coordinator.syncCurlMode()
+        curlHost.schedulePrewarm()
+    }
 
-    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+    static func dismantleUIView(_ container: ReaderContainerView, coordinator: Coordinator) {
+        coordinator.curlHost.detach()
+        if coordinator.reader.controls.curlHost === coordinator.curlHost {
+            coordinator.reader.controls.curlHost = nil
+        }
+        dismantleWebView(container.webView, coordinator: coordinator)
+    }
+
+    private static func dismantleWebView(_ view: WKWebView, coordinator: Coordinator) {
         coordinator.closed = true
         coordinator.cancelEntryRequests()
         coordinator.searchRequest?.cancel()
@@ -935,7 +995,7 @@ struct PublicationReader: UIViewRepresentable {
             appearance: ReaderAppearance(), progress: nil, pendingPosition: nil, theme: nil, server: nil, onFailure: { _ in })
         let coordinator = Coordinator(reader: reader, importDirectory: staged.directory, importFileName: staged.book.fileName)
         let view = reader.makeWebView(coordinator: coordinator)
-        defer { dismantleUIView(view, coordinator: coordinator) }
+        defer { dismantleWebView(view, coordinator: coordinator) }
         let timeout = Task { @MainActor in
             do {
                 try await Task.sleep(nanoseconds: 180_000_000_000)
@@ -957,6 +1017,21 @@ struct PublicationReader: UIViewRepresentable {
         let reader: PublicationReader
         let importDirectory: URL?
         let importFileName: String?
+        let curlHost = PageCurlHostController()
+        private var lastEffectiveCurl = false
+
+        func syncCurlMode() {
+            let controls = reader.controls
+            guard controls.ready else { return }
+            let requested = controls.layout?.values["pageCurlEnabled"] as? Bool == true
+                && controls.layout?.scrolling == false && !curlHost.isReduceMotion
+            curlHost.setEnabled(requested)
+            let effective = requested && curlHost.isAvailable
+            if effective != lastEffectiveCurl {
+                lastEffectiveCurl = effective
+                controls.setNativeCurl(effective)
+            }
+        }
         private let chineseConversion: ReaderControls.ChineseConversion
         private let appearanceAccount: ServerAccount?
         var validation: CheckedContinuation<DeviceBookMetadata, any Error>?
@@ -1005,6 +1080,7 @@ struct PublicationReader: UIViewRepresentable {
             if importDirectory != nil {
                 finishValidation(.failure(PublicationError.invalid))
             } else if !closed {
+                curlHost.cancelActiveTurn()
                 reader.controls.ready = false
                 reader.controls.coverLoading = false
                 reader.controls.sectionLoading = false
@@ -1015,6 +1091,7 @@ struct PublicationReader: UIViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            curlHost.cancelActiveTurn()
             if !closed, let recover = reader.onContentProcessTerminated {
                 recover()
                 return
@@ -1354,6 +1431,15 @@ struct PublicationReader: UIViewRepresentable {
                 }
                 return
             }
+            if type == "curl-auto-turn" {
+                let rawDirection = (body["direction"] as? String) ?? "next"
+                let direction = PageCurlHostController.TurnDirection(rawValue: rawDirection) ?? .next
+                let accepted = curlHost.performAnimatedTurn(direction: direction) { handled in
+                    replyHandler(handled, nil)
+                }
+                if !accepted { replyHandler(false, nil) }
+                return
+            }
             if type == "cancel-publication-search",
                body["generation"] as? Int == reader.controls.searchGeneration {
                 searchRequest?.cancel()
@@ -1412,10 +1498,17 @@ struct PublicationReader: UIViewRepresentable {
                         reader.controls.view?.tintColor = tint
                     }
                     reader.controls.atBookEnd = body["atBookEnd"] as? Bool == true
+                    curlHost.isRTL = body["rtl"] as? Bool == true
+                    curlHost.positionDidChange(
+                        page: body["curlPage"] as? String, visit: body["curlVisit"] as? Int ?? 0,
+                        atStart: body["atBookStart"] as? Bool == true
+                    )
                     reader.controls.inLastSection = body["inLastSection"] as? Bool == true
                     reader.controls.conversionPosition = nil
                     reader.controls.searchHistory = UserDefaults.standard.stringArray(forKey: reader.publication.searchHistoryKey) ?? []
                     reader.controls.ready = true
+                    syncCurlMode()
+                    curlHost.schedulePrewarm()
                     log.info("Publication ready")
                 case "section-loading":
                     if importDirectory == nil {
@@ -1429,6 +1522,7 @@ struct PublicationReader: UIViewRepresentable {
                         let kind = body["kind"] as? String
                         reader.controls.navigationActive = active
                         reader.controls.jumping = active && (kind == "jump" || kind == "sync")
+                        if !active { curlHost.schedulePrewarm() }
                     }
                 case "position":
                     guard ready, reader.controls.ready, let position = body["position"] as? String, position.count <= 16_384,
@@ -1436,6 +1530,7 @@ struct PublicationReader: UIViewRepresentable {
                     let fraction = body["fraction"] as? Double
                     let validFraction = fraction.flatMap { (0...1).contains($0) ? $0 : nil }
                     let anchor = ReaderAnchor(cfi: position, chapter: body["chapter"] as? String, fraction: validFraction)
+                    let positionChanged = reader.controls.position.map { $0 != anchor } ?? false
                     reader.controls.currentChapterHref = body["chapterHref"] as? String
                     reader.controls.position = anchor
                     reader.controls.atBookEnd = body["atBookEnd"] as? Bool == true
@@ -1443,6 +1538,11 @@ struct PublicationReader: UIViewRepresentable {
                     let activity = (body["activity"] as? String).flatMap(AutomaticReadingTimer.Activity.init(rawValue:)) ?? .passive
                     reader.controls.readingActivity.send((anchor, activity))
                     UserDefaults.standard.set(position, forKey: reader.publication.positionKey)
+                    curlHost.positionDidChange(
+                        page: body["curlPage"] as? String, visit: body["curlVisit"] as? Int ?? 0,
+                        atStart: body["atBookStart"] as? Bool == true,
+                        positionChanged: positionChanged
+                    )
                 case "bookmark-state":
                     guard ready, reader.controls.ready, let cfi = body["cfi"] as? String,
                           cfi.hasPrefix("epubcfi("), cfi.count <= 16_384,
@@ -1557,7 +1657,16 @@ struct PublicationReader: UIViewRepresentable {
                         controls.searching = false
                     }
                 case "appearance-layout":
-                    reader.controls.layout = ReaderControls.Layout(body["layout"])
+                    guard let layout = ReaderControls.Layout(body["layout"]) else { break }
+                    let flowChanged = reader.controls.layout?.scrolling != layout.scrolling
+                    reader.controls.layout = layout
+                    syncCurlMode()
+                    if flowChanged {
+                        curlHost.cancelActiveTurn()
+                        curlHost.schedulePrewarm()
+                    } else if body["renderedPageChanged"] as? Bool == true {
+                        curlHost.renderedPageDidChange()
+                    }
                     if let tint = reader.controls.layout?.selectionTintColor {
                         reader.controls.view?.tintColor = tint
                     }
@@ -1600,6 +1709,8 @@ struct PublicationReader: UIViewRepresentable {
                     }
                 case "tap":
                     if let raw = body["zone"] as? String, let zone = TapZone(rawValue: raw) {
+                        if lastEffectiveCurl, zone != .center, reader.controls.layout?.scrolling == false,
+                           let origin = body["curlVisit"] as? Int, origin != curlHost.visit { break }
                         reader.onTapZone?(zone)
                     }
                 case "failed": fail(body["reason"] as? String)

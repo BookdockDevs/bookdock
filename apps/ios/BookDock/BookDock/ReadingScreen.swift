@@ -501,7 +501,9 @@ struct ReadingScreen: View {
                     },
                     active: scenePhase == .active,
                     replacementRules: replacementRules,
-                    readingWordsPerMinute: readingWordsPerMinute
+                    readingWordsPerMinute: readingWordsPerMinute,
+                    reduceMotion: reduceMotion,
+                    chromeVisible: chromeVisible
                 )
                 .id("\(controls.chineseConversion.rawValue):\(controls.cleanReading):\(replacementVersion)")
                 .ignoresSafeArea()

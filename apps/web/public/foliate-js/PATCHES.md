@@ -24,6 +24,14 @@
 - A valid text anchor can fall on collapsed indentation before the generated TXT heading. When its range has no layout box, scroll to the selected section's start and emit relocation so startup can prepare that section.
 - Verification: `paginator-navigation.html` restores to leading indentation and checks relocation, then switches layout in the target chapter's load event and checks that its document receives the navigation anchor.
 
+## iOS curl preview
+
+- The native adapter can preview either of the two already laid-out pages on each side. The paginator owns the preview lock and restores the section-local page even if the offset of its section changes. A turn carries the source page identity and can only advance from that page. The native host checks the destination identity before using a cached texture to settle the turn.
+- The preview returns `null` when layout or section buffering may allow a later retry. The native host waits for WebKit to restore the page before committing a turn and can discard a cancelled texture upload independently.
+- While the native curl overlay owns pagination, the content reveal skips the paginator's opacity transition so snapshots cannot bake a partially faded page into either sheet.
+- Click handling attaches once per section document so repeated load notifications cannot dispatch duplicate tap actions. The native host ties a curl tap to its originating reading position and keeps ownership until the turn settles.
+- `paginator-navigation.html` covers repeated restores in both directions, excludes overlapping and delayed duplicate commits, and checks that each accepted turn advances one page.
+
 ## Inline images before chapter positioning
 
 - Baseline: Readest foliate-js `74d8022c3700ea76088afd58c3ae6dabfcaf2cc4`.

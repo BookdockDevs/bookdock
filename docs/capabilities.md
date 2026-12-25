@@ -35,6 +35,7 @@ Use this page to compare what a reader can do with the same book or data on diff
 | Customize the text selection toolbar | Yes | Yes | Yes | Yes | [Web preferences](../apps/web/src/features/settings/components/SelectionToolbarPreferenceRow.tsx) and [iOS preferences](../apps/ios/BookDock/BookDock/Features/Settings/SelectionToolbarSettingsView.swift) control which actions appear. |
 | Adjust layout, fonts, themes and presets | Yes | Yes | Yes | Yes | Device preferences can apply to both sources. |
 | Use automatic page turning and simplified/traditional Chinese conversion | Yes | Yes | Yes | Yes | Reader display operations leave the source file intact. |
+| Use the paper curl page turn | No | No | Yes | Yes | iOS offers curl in the [reader mode picker](../apps/ios/BookDock/BookDock/Features/Reader/ReaderAppearanceSheet.swift). It requires Metal and follows Reduce Motion. |
 | Add bookmarks, highlights, notes and images | Yes | Yes | Yes | Yes | Offline server writes stay bound to the original account. |
 | Create a quote card and save an image | Yes | Yes | Yes | Yes | Web renders a card in the browser. iOS uses a native share sheet. |
 

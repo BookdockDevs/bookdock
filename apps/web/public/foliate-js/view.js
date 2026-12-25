@@ -233,6 +233,7 @@ export class View extends HTMLElement {
     #cfiProgress
     #searchResults = new Map()
     #suppressedImageClicks = new WeakSet()
+    #clickDocuments = new WeakSet()
     #ttsValue
     #ttsWordValue
     #cursorAutohider = new CursorAutohider(this, () =>
@@ -605,6 +606,8 @@ export class View extends HTMLElement {
         })
     }
     #handleClick(doc, index) {
+        if (this.#clickDocuments.has(doc)) return
+        this.#clickDocuments.add(doc)
         doc.addEventListener('click', e => {
             if (e.defaultPrevented || doc.getSelection()?.type === 'Range') return
             let image = e.target?.closest?.('img, image')

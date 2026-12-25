@@ -1139,6 +1139,7 @@ export const readerBookDisplaySettingsSchema = z.object({
   columnGap: z.number().min(0).max(15).optional(),
   continuousScroll: z.enum(['off', 'snap', 'seamless']).optional(),
   pageAnimation: z.boolean().optional(),
+  pageCurlEnabled: z.boolean().optional(),
   chineseConversion: z.enum(['off', 'simplified', 'traditional']).optional(),
   cleanReading: z.boolean().optional(),
   showHeader: z.boolean().optional(),

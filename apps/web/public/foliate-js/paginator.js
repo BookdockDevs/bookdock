@@ -1696,6 +1696,7 @@ export class Paginator extends HTMLElement {
     #justAnchored = false
     #justAnchoredPosition = 0
     #locked = false // while true, prevent any further navigation
+    #nativePagePreviewing = false
     #styles
     #styleMap = new WeakMap()
     #mediaQuery = matchMedia('(prefers-color-scheme: dark)')
@@ -1871,6 +1872,10 @@ export class Paginator extends HTMLElement {
             display: flex;
             flex-direction: row;
             transition: opacity 50ms ease-in;
+        }
+        /* The native overlay captures this layer and owns the turn animation. */
+        :host([native-page-curl]) #container {
+            transition: none;
         }
         :host([page-surfaces]) #top {
             grid-template-rows: 0 minmax(0, 1fr) 0 !important;
@@ -2167,7 +2172,7 @@ export class Paginator extends HTMLElement {
 
         this.#observer.observe(this.#container)
         const debouncedScroll = debounce(() => {
-            if (this.#stabilizing || (this.scrolled && this.#isAnimating)) return
+            if (this.#nativePagePreviewing || this.#stabilizing || (this.scrolled && this.#isAnimating)) return
             if (this.#justAnchored) {
                 if (Math.abs(this.containerPosition - this.#justAnchoredPosition) < 1) return
                 this.#justAnchored = false
@@ -2175,6 +2180,7 @@ export class Paginator extends HTMLElement {
             this.#afterScroll(this.scrolled ? 'scroll' : 'container-scroll')
         }, 250)
         this.#container.addEventListener('scroll', () => {
+            if (this.#nativePagePreviewing) return
             if (this.#selectionDrag.active
                 && Math.abs(this.containerPosition - this.#selectionPosition) > 0.5) {
                 this.containerPosition = this.#selectionPosition
@@ -4141,7 +4147,7 @@ export class Paginator extends HTMLElement {
                 if (index !== this.#primaryIndex) {
                     this.#primaryIndex = index
             if (this.scrolled) this.#replaceBackground()
-                    if (this.hasAttribute('eink') && !this.scrolled) {
+                    if (!this.#nativePagePreviewing && this.hasAttribute('eink') && !this.scrolled) {
                         const position = this.containerPosition
                         let removed = 0
                         for (const [oldIndex, oldView] of this.#sortedViews) {
@@ -4152,11 +4158,15 @@ export class Paginator extends HTMLElement {
                         if (removed) this.containerPosition = (position < 0 ? -1 : 1) * Math.max(0, Math.abs(position) - removed)
                     }
                     this.#syncA11y()
-                    if (this.#usesPageBuffer) this.#trimPageBuffer()
-                    else this.#trimDistantViews()
+                    if (!this.#nativePagePreviewing) {
+                        if (this.#usesPageBuffer) this.#trimPageBuffer()
+                        else this.#trimDistantViews()
+                    }
                     this.#replaceBackground()
-                    if (this.hasAttribute('eink') && !this.scrolled) this.#scheduleEinkPreload()
-                    else if (!this.#usesPageBuffer && !this.#filling) this.#fillPromise = this.#preloadNext()
+                    if (!this.#nativePagePreviewing) {
+                        if (this.hasAttribute('eink') && !this.scrolled) this.#scheduleEinkPreload()
+                        else if (!this.#usesPageBuffer && !this.#filling) this.#fillPromise = this.#preloadNext()
+                    }
                 }
                 return
             }
@@ -4251,7 +4261,7 @@ export class Paginator extends HTMLElement {
             // a newly visible view stops being aria-hidden.
             this.#syncA11y()
         }
-        this.#schedulePageBuffer()
+        if (!this.#nativePagePreviewing) this.#schedulePageBuffer()
         const { range, index: visibleIndex } = this.#getVisibleRange() || {}
         if (!range) return
         this.#lastVisibleRange = range
@@ -5291,7 +5301,53 @@ export class Paginator extends HTMLElement {
         for (let index = fromIndex + dir; this.#canGoToIndex(index); index += dir)
             if (this.sections[index]?.linear !== 'no') return index
     }
-    async #turnPage(dir, distance) {
+    get nativePageKey() {
+        return this.#primaryView && this.size ? `${this.#primaryIndex}:${this.page}` : null
+    }
+    async beginNativePagePreview(offset) {
+        if (this.scrolled || !Number.isInteger(offset) || offset === 0 || Math.abs(offset) > 2) return
+        if (this.#locked || this.#isAnimating || this.#stabilizing || this.#pageBufferLoad || !this.size) return null
+        if ((offset < 0 && this.atStart) || (offset > 0 && this.atEnd)) return
+        const from = this.#renderedPage
+        const to = from + offset
+        if (to < 0 || to >= this.#renderedPages) return this.#pageBufferTimer != null ? null : undefined
+
+        const size = this.size
+        const index = this.#primaryIndex
+        const localPage = this.page
+        const source = this.nativePageKey
+        const anchor = this.#getVisibleRange()?.range ?? this.#anchor
+        this.#locked = true
+        this.#nativePagePreviewing = true
+        const restore = async () => {
+            try {
+                if (this.size === size && this.#views.has(index)) {
+                    await this.#scrollToPage(this.#getPagesBeforeView(index) + localPage, 'native-preview', false)
+                }
+                if (this.nativePageKey !== source && this.#views.has(index)) {
+                    this.#primaryIndex = index
+                    await this.#scrollToAnchor(anchor, 'native-preview')
+                }
+                this.#justAnchored = true
+                this.#justAnchoredPosition = this.containerPosition
+            } finally {
+                this.#nativePagePreviewing = false
+                this.#locked = false
+            }
+        }
+        try {
+            await this.#scrollToPage(to, 'native-preview', false)
+            return restore
+        } catch (error) {
+            await restore()
+            throw error
+        }
+    }
+    async turnNativePage(dir, sourcePage) {
+        if (sourcePage !== this.nativePageKey) return
+        return this.#turnPage(dir, undefined, true)
+    }
+    async #turnPage(dir, distance, native = false) {
         this.#selectionDrag.stop(true)
         if (this.#locked) return
         clearTimeout(this.#einkPreloadTimer)
@@ -5328,7 +5384,7 @@ export class Paginator extends HTMLElement {
                     anchor: prev ? () => 1 : () => 0,
                 })
             }
-            if (!this.#usesPageBuffer
+            if (!native && !this.#usesPageBuffer
                 && (shouldGo || (!this.hasAttribute('animated') && !this.hasAttribute('eink')))) await wait(100)
         } finally {
             this.#locked = false

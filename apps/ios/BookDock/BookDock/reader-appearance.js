@@ -21,6 +21,7 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
   let highlightInputKey
   let manualMarks = []
   let currentStyles
+  let currentSurface
   let currentFlow
   let geometry
   let marginalLayout
@@ -28,10 +29,20 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
   let resizeFrame
   let lastOptions
   let lastFootnoteAppearance
+  let nativeCurl = false
+  let lastPageAnimation = true
+  let lastReduceMotion = false
   const wordCounts = new WeakMap()
   let epubChapterMetrics
   let chapterMetricsRequest
   let wordsPerMinute = window.publicationInput.wordsPerMinute ?? null
+
+  function applyPageTurnAnimation(renderer) {
+    const curl = nativeCurl && currentFlow === 'paginated'
+    renderer.toggleAttribute('animated', lastPageAnimation && !lastReduceMotion && !curl)
+    renderer.toggleAttribute('no-swipe', curl)
+    renderer.toggleAttribute('native-page-curl', curl)
+  }
 
   function updateMarginals() {
     if (!marginalLayout || reader.isFixedLayout) return
@@ -190,7 +201,8 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     if (stamp !== generation) return
     // Theme CSS and media queries can change which text is visible to the matcher.
     const nextHighlightInputKey = JSON.stringify([nextRules, css, background, window.innerWidth, window.innerHeight])
-    if (nextHighlightInputKey !== highlightInputKey) {
+    const highlightsChanged = nextHighlightInputKey !== highlightInputKey
+    if (highlightsChanged) {
       highlights.dispose()
       highlightGeneration++
       highlightInputKey = nextHighlightInputKey
@@ -217,17 +229,24 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
     const fontSize = bounded(layout.fontSize, 12, 64, 20)
     const lineHeight = bounded(layout.lineHeight, 1, 3, 1.6)
     const scrolling = layout.readingMode === 'scroll' || Boolean(reader.book?.rendition?.duokanVerticalComic)
+    const wallpaper = reader.isFixedLayout ? undefined : imageURLs.get(theme.wallpaperAssetId)
+    const surface = JSON.stringify([background, fg, primary, wallpaper,
+      wallpaper && theme.wallpaperOpacity, wallpaper && theme.wallpaperBlur])
+    const surfaceChanged = surface !== currentSurface
+    currentSurface = surface
     onThemeBackground({ bg: background, fg, primary })
     document.documentElement.style.backgroundColor = background
     if (reader.isFixedLayout) {
       if (liveUpdate) void paint()
-      return { ...layout, ...preferences, fontSize, lineHeight, scrolling: false, background, foreground: fg, primary: primary || fg, fixed: true }
+      return {
+        layout: { ...layout, ...preferences, fontSize, lineHeight, scrolling: false, background, foreground: fg, primary: primary || fg, fixed: true },
+        renderedPageChanged: surfaceChanged || highlightsChanged,
+      }
     }
     const flow = scrolling ? 'scrolled' : 'paginated'
     const colorScheme = isLightCssColor(background) ? 'light' : 'dark'
     // WebKit can paint a default canvas inside a mismatched iframe.
     document.documentElement.style.colorScheme = colorScheme
-    const wallpaper = imageURLs.get(theme.wallpaperAssetId)
     // Paint behind Foliate so filters never blur the publication or its annotations.
     wallpaperLayer.style.backgroundImage = wallpaper ? `url("${wallpaper}")` : 'none'
     wallpaperLayer.style.opacity = String(theme.wallpaperOpacity ?? 1)
@@ -350,14 +369,18 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
         text-indent: 0 !important; }` : ''}
       body:not([data-bd-page-background]) { padding: ${scrolling ? `${scrolledTopPad} 0 ${scrolledBottomPad}` : '0'} !important; }
       ${contentCss}`
-    if (currentFlow !== flow || geometry !== nextGeometry) {
+    const geometryChanged = currentFlow !== flow || geometry !== nextGeometry
+    const stylesChanged = currentStyles !== styles
+    if (geometryChanged) {
       renderer.setAttribute('page-surfaces', '')
       renderer.setAttribute('flow', flow)
       currentFlow = flow
       renderer.removeAttribute('snap-turn')
       renderer.removeAttribute('no-continuous-scroll')
       renderer.toggleAttribute('continuous', scrolling)
-      renderer.toggleAttribute('animated', layout.pageAnimation && !options.reduceMotion)
+      lastPageAnimation = layout.pageAnimation
+      lastReduceMotion = Boolean(options.reduceMotion)
+      applyPageTurnAnimation(renderer)
       renderer.setAttribute('max-inline-size', String(cap))
       renderer.setAttribute('gap', '0%')
       renderer.setAttribute('gutter', `${inset}px`)
@@ -378,15 +401,23 @@ export function createReaderAppearance(reader, request, source, onThemeBackgroun
       }
       renderer.style.color = fg
     }
-    if (currentStyles !== styles) renderer.updateSectionStyles(() => renderer.setStyles(styles))
+    if (stylesChanged) renderer.updateSectionStyles(() => renderer.setStyles(styles))
     currentStyles = styles
     geometry = nextGeometry
     if (liveUpdate) void paint()
-    return { ...layout, ...preferences, unavailableFontIds, fontSize, lineHeight, scrolling, background, foreground: fg, primary: primary || fg, fixed: false }
+    return {
+      layout: { ...layout, ...preferences, unavailableFontIds, fontSize, lineHeight, scrolling, background, foreground: fg, primary: primary || fg, fixed: false },
+      renderedPageChanged: surfaceChanged || highlightsChanged || geometryChanged || stylesChanged,
+    }
   }
 
   return {
     apply,
+    setNativeCurl(enabled) {
+      nativeCurl = Boolean(enabled)
+      const renderer = reader.renderer
+      if (renderer && !reader.isFixedLayout) applyPageTurnAnimation(renderer)
+    },
     setEpubChapterMetrics(resolve) {
       epubChapterMetrics = resolve
     },

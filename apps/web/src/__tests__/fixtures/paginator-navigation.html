@@ -81,7 +81,47 @@ try {
         }
         if (relocatedIndex !== index) throw new Error('Jump missed the target')
     }
-    result.textContent = 'Passed: the requested chapter stayed current'
+
+    phase = 'native curl preview'
+    const viewport = renderer.shadowRoot.querySelector('#container')
+    if (getComputedStyle(viewport).transitionProperty !== 'opacity') {
+        throw new Error('Normal pagination lost its content fade')
+    }
+    renderer.setAttribute('native-page-curl', '')
+    viewport.style.opacity = '0'
+    if (getComputedStyle(viewport).opacity !== '0') throw new Error('The curl viewport still fades out')
+    viewport.style.opacity = '1'
+    if (getComputedStyle(viewport).opacity !== '1') throw new Error('The curl viewport can expose partially faded content')
+    renderer.setAttribute('no-preload', '')
+    const origin = renderer.containerPosition
+    const originPage = renderer.nativePageKey
+    const reasons = []
+    renderer.addEventListener('relocate', event => reasons.push(event.detail.reason))
+    for (const offset of [1, -1, 2, -2, -1, 1]) {
+        const restore = await renderer.beginNativePagePreview(offset)
+        if (!restore || Math.abs(renderer.containerPosition - origin - offset * renderer.size) > 1) {
+            throw new Error('Preview did not expose the adjacent page')
+        }
+        const preview = renderer.containerPosition
+        await renderer.turnNativePage(Math.sign(offset), renderer.nativePageKey)
+        if (renderer.containerPosition !== preview) throw new Error('A turn overtook the preview')
+        await restore()
+        if (Math.abs(renderer.containerPosition - origin) > 1 || renderer.nativePageKey !== originPage) {
+            throw new Error('Preview lost the original page')
+        }
+    }
+    if (reasons.some(reason => reason !== 'native-preview')) throw new Error('Preview emitted a normal turn')
+    await Promise.all([renderer.turnNativePage(1, originPage), renderer.turnNativePage(1, originPage)])
+    const destinationPage = renderer.nativePageKey
+    await renderer.turnNativePage(1, originPage)
+    if (Math.abs(renderer.containerPosition - origin - renderer.size) > 1 || reasons.at(-1) !== 'page') {
+        throw new Error('Committed turn did not advance one page')
+    }
+    await renderer.turnNativePage(-1, destinationPage)
+    if (renderer.nativePageKey !== originPage || Math.abs(renderer.containerPosition - origin) > 1) {
+        throw new Error('Reverse turn did not return to the original page')
+    }
+    result.textContent = 'Passed: chapter navigation, native curl preview and stale turns'
 } catch (error) {
     result.textContent = `Failed (${phase}): ${error?.stack ?? String(error)}`
 } finally {
