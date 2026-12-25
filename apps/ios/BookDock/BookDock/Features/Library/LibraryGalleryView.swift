@@ -886,6 +886,10 @@ private struct GalleryCoverMenuHost<Content: View>: UIViewControllerRepresentabl
             fatalError("init(coder:) has not been implemented")
         }
 
+        // Work around the Swift optimizer crash in swiftlang/swift#90385.
+        @inline(never)
+        deinit {}
+
         override func viewDidLoad() {
             super.viewDidLoad()
             view.backgroundColor = .clear

@@ -2404,6 +2404,10 @@ private struct ReaderThemeGalleryCard<Content: View>: UIViewControllerRepresenta
             self.cornerRadius = cornerRadius
         }
 
+        // Work around the Swift optimizer crash in swiftlang/swift#90385.
+        @inline(never)
+        deinit {}
+
         func contextMenuInteraction(
             _ interaction: UIContextMenuInteraction,
             configurationForMenuAtLocation location: CGPoint

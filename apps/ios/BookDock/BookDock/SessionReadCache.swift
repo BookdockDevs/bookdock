@@ -89,6 +89,10 @@ final class KeyedSessionCache<Key: Hashable, Value> {
         self.limit = max(1, limit)
     }
 
+    // Work around the Swift optimizer crash in swiftlang/swift#90385.
+    @inline(never)
+    deinit {}
+
     func cachedValue(for key: Key) -> Value? {
         entries[key]?.value
     }
