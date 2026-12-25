@@ -77,6 +77,7 @@ import { publishUndoOpportunity } from '@/lib/undo'
 import { getErrorKeyByCode, getUserErrorNotification } from '@/lib/error-message'
 import { notify } from '@/lib/notifications'
 import { fetchSettings, readStoredSettings, writeStoredSettings } from '@/lib/settings-cache'
+import { getSessionEpoch } from '@/lib/session-scope'
 import { saveLibrariesSnapshot, saveLibraryCategoriesSnapshot, saveLibraryTagsSnapshot, saveShelvesSnapshot, saveTagsSnapshot } from '@/lib/library-name-cache'
 
 export { buildBooksPath, booksQueryParts, type UseBooksParams } from './catalog-query'
@@ -1740,52 +1741,61 @@ export function useReadingGoals(): { goals: ReadingGoalsConfig; isReady: boolean
   }
 }
 
-/** Saves the full account-level reading goals configuration via PUT /settings. */
-export function useUpdateReadingGoals() {
-  const queryClient = useQueryClient()
-  const writeQueueRef = useRef(Promise.resolve())
-  const activeWritesCountRef = useRef(0)
+interface ReadingGoalsWrite {
+  goals: ReadingGoalsConfig
+  userId: string
+  epoch: number
+}
 
-  return useMutation({
-    mutationFn: (nextGoals: ReadingGoalsConfig) => {
-      const payload: ReadingGoalsConfig = {
-        dailyMinutes: nextGoals.dailyMinutes ?? null,
-        weeklyMinutes: nextGoals.weeklyMinutes ?? null,
-        yearlyBooks: nextGoals.yearlyBooks ?? null,
-      }
-      const request = writeQueueRef.current.then(() => apiPut<{ data: SettingsRes }>('/settings', { readingGoals: payload }))
-      writeQueueRef.current = request.then(() => undefined, () => undefined)
-      return request
+function isCurrentReadingGoalsWrite({ userId, epoch }: ReadingGoalsWrite): boolean {
+  return getSessionEpoch() === epoch && useAuthStore.getState().user?.id === userId
+}
+
+/** Saves the full account-level reading goals configuration via PUT /settings. */
+export function useUpdateReadingGoals(onSaved: () => void) {
+  const queryClient = useQueryClient()
+  const userId = useAuthStore((state) => state.user?.id)
+  const epoch = getSessionEpoch()
+
+  const mutation = useMutation({
+    networkMode: 'always',
+    mutationFn: (write: ReadingGoalsWrite) => {
+      if (!isCurrentReadingGoalsWrite(write)) throw new DOMException('Session changed', 'AbortError')
+      return apiPut<{ data: SettingsRes }>(`/settings?expectedUserId=${encodeURIComponent(write.userId)}`, {
+        readingGoals: {
+          dailyMinutes: write.goals.dailyMinutes ?? null,
+          weeklyMinutes: write.goals.weeklyMinutes ?? null,
+          yearlyBooks: write.goals.yearlyBooks ?? null,
+        },
+      })
     },
-    onMutate: async (nextGoals) => {
-      activeWritesCountRef.current += 1
-      await queryClient.cancelQueries({ queryKey: ['settings'] })
-      const prev = queryClient.getQueryData<{ data: SettingsRes }>(['settings'])
-      const normalized: ReadingGoalsConfig = {}
-      if (typeof nextGoals.dailyMinutes === 'number') normalized.dailyMinutes = nextGoals.dailyMinutes
-      if (typeof nextGoals.weeklyMinutes === 'number') normalized.weeklyMinutes = nextGoals.weeklyMinutes
-      if (typeof nextGoals.yearlyBooks === 'number') normalized.yearlyBooks = nextGoals.yearlyBooks
-      if (prev) {
-        const next = { ...prev.data, readingGoals: normalized }
+    onSuccess: async ({ data }, write) => {
+      if (!isCurrentReadingGoalsWrite(write)) return
+      await queryClient.cancelQueries({ queryKey: ['settings'], exact: true })
+      if (!isCurrentReadingGoalsWrite(write)) return
+      const current = queryClient.getQueryData<{ data: SettingsRes }>(['settings'])?.data
+        ?? readStoredSettings(write.userId)
+      if (current && data.readingGoals !== undefined) {
+        const next = { ...current, readingGoals: data.readingGoals }
         queryClient.setQueryData(['settings'], { data: next })
-        writeStoredSettings(next)
+        writeStoredSettings(next, write.userId)
       }
-      return { prev }
+      void queryClient.invalidateQueries({ queryKey: ['settings'], exact: true })
+      onSaved()
     },
-    onError: (error, _nextGoals, ctx) => {
-      if (ctx?.prev) {
-        queryClient.setQueryData(['settings'], ctx.prev)
-        writeStoredSettings(ctx.prev.data)
-      }
-      notify.error(getUserErrorNotification(error, 'settings.readingGoalsUpdateFailed'))
-    },
-    onSettled: () => {
-      activeWritesCountRef.current = Math.max(0, activeWritesCountRef.current - 1)
-      if (activeWritesCountRef.current === 0) {
-        void queryClient.refetchQueries({ queryKey: ['settings'] })
+    onError: (error, write) => {
+      if (isCurrentReadingGoalsWrite(write)) {
+        notify.error(getUserErrorNotification(error, 'settings.readingGoalsUpdateFailed'))
       }
     },
   })
+
+  return {
+    isPending: mutation.isPending,
+    mutate: (goals: ReadingGoalsConfig) => {
+      if (userId) mutation.mutate({ goals, userId, epoch })
+    },
+  }
 }
 
 /**

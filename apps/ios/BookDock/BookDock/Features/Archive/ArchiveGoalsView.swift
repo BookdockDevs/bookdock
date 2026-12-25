@@ -21,6 +21,15 @@ struct ReadingGoalMetric: Identifiable {
 
     var id: String { kind.rawValue }
     var clampedRatio: Double { min(max(ratio, 0), 1) }
+    var percent: Int { min(999, Int((ratio * 100).rounded())) }
+    var isOverflow: Bool { !isPending && percent > 100 }
+    var overflowTargetFraction: CGFloat {
+        isOverflow ? min(0.86, max(0.16, CGFloat(1.0 / ratio))) : 1
+    }
+}
+
+private func roundedRemainingSeconds(_ remaining: Int) -> Int {
+    remaining > 0 ? Int(ceil(Double(remaining) / 60.0)) * 60 : 0
 }
 
 private func formatGoalBooksTarget(_ count: Int) -> String {
@@ -37,6 +46,7 @@ extension ReadingGoalSnapshot {
 
         if let targetSeconds = goals.dailySeconds {
             let remaining = max(0, targetSeconds - todaySeconds)
+            let remainingDisplay = roundedRemainingSeconds(remaining)
             let isComplete = todaySeconds >= targetSeconds
             items.append(ReadingGoalMetric(
                 kind: .daily,
@@ -48,7 +58,7 @@ extension ReadingGoalSnapshot {
                 targetText: formatArchiveDuration(targetSeconds),
                 remainingText: isComplete
                     ? bookDockText("已达标")
-                    : bookDockText("还差 \(formatArchiveDuration(remaining))"),
+                    : bookDockText("还差 \(formatArchiveDuration(remainingDisplay))"),
                 ratio: Double(todaySeconds) / Double(targetSeconds),
                 hasProgress: todaySeconds > 0,
                 isCompleted: isComplete,
@@ -58,6 +68,7 @@ extension ReadingGoalSnapshot {
 
         if let targetSeconds = goals.weeklySeconds {
             let remaining = max(0, targetSeconds - weekSeconds)
+            let remainingDisplay = roundedRemainingSeconds(remaining)
             let isComplete = weekSeconds >= targetSeconds
             items.append(ReadingGoalMetric(
                 kind: .weekly,
@@ -69,7 +80,7 @@ extension ReadingGoalSnapshot {
                 targetText: formatArchiveDuration(targetSeconds),
                 remainingText: isComplete
                     ? bookDockText("已达标")
-                    : bookDockText("还差 \(formatArchiveDuration(remaining))"),
+                    : bookDockText("还差 \(formatArchiveDuration(remainingDisplay))"),
                 ratio: Double(weekSeconds) / Double(targetSeconds),
                 hasProgress: weekSeconds > 0,
                 isCompleted: isComplete,
@@ -146,6 +157,19 @@ private struct ReadingGoalArchShape: Shape {
     }
 }
 
+private struct ReadingGoalArchTerminalDot: Shape {
+    let inset: CGFloat
+    let isLeading: Bool
+
+    func path(in rect: CGRect) -> Path {
+        let radius = max(0, min(rect.width / 2 - inset, rect.height - inset))
+        let center = CGPoint(x: rect.midX, y: rect.maxY - inset)
+        let x = isLeading ? center.x - radius : center.x + radius
+        let dotRect = CGRect(x: x - inset, y: center.y - inset, width: inset * 2, height: inset * 2)
+        return Path(ellipseIn: dotRect)
+    }
+}
+
 private struct ReadingGoalArcGauge: View {
     let metric: ReadingGoalMetric
 
@@ -158,22 +182,56 @@ private struct ReadingGoalArcGauge: View {
     var body: some View {
         let inset = strokeWidth / 2
         let visibleTrim: CGFloat = metric.isPending ? 0 : max(0.004, metric.clampedRatio)
+        let gapFraction: CGFloat = 0.018
+        let targetFraction = metric.overflowTargetFraction
+        let baseEnd = max(0.02, targetFraction - gapFraction / 2)
+        let overStart = min(0.98, targetFraction + gapFraction / 2)
 
         ZStack(alignment: .bottom) {
-            ReadingGoalArchShape(inset: inset)
-                .stroke(
-                    accent.opacity(0.13),
-                    style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round)
-                )
+            if metric.isOverflow {
+                // Completed 100% baseline segment (softened accent, flattened to avoid cap overlap seam).
+                ZStack {
+                    ReadingGoalArchTerminalDot(inset: inset, isLeading: true)
+                        .fill(accent)
+                    ReadingGoalArchShape(inset: inset)
+                        .trim(from: 0, to: baseEnd)
+                        .stroke(
+                            accent,
+                            style: StrokeStyle(lineWidth: strokeWidth, lineCap: .butt)
+                        )
+                }
+                .compositingGroup()
+                .opacity(0.42)
+                .animation(.snappy(duration: 0.45), value: baseEnd)
 
-            if !metric.isPending {
+                // Overflow segment beyond 100% (full-strength accent).
+                ZStack {
+                    ReadingGoalArchShape(inset: inset)
+                        .trim(from: overStart, to: 1)
+                        .stroke(
+                            accent,
+                            style: StrokeStyle(lineWidth: strokeWidth, lineCap: .butt)
+                        )
+                    ReadingGoalArchTerminalDot(inset: inset, isLeading: false)
+                        .fill(accent)
+                }
+                .animation(.snappy(duration: 0.45), value: overStart)
+            } else {
                 ReadingGoalArchShape(inset: inset)
-                    .trim(from: 0, to: visibleTrim)
                     .stroke(
-                        accent,
+                        accent.opacity(0.13),
                         style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round)
                     )
-                    .animation(.snappy(duration: 0.45), value: visibleTrim)
+
+                if !metric.isPending {
+                    ReadingGoalArchShape(inset: inset)
+                        .trim(from: 0, to: visibleTrim)
+                        .stroke(
+                            accent,
+                            style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round)
+                        )
+                        .animation(.snappy(duration: 0.45), value: visibleTrim)
+                }
             }
 
             VStack(spacing: 4) {
@@ -184,16 +242,30 @@ private struct ReadingGoalArcGauge: View {
                 heroReadout
 
                 HStack(spacing: 4) {
-                    Text(bookDockText("目标 \(metric.targetText)"))
-                        .foregroundStyle(.secondary)
-
-                    if metric.hasProgress, !metric.isPending {
-                        Text("·")
-                            .foregroundStyle(.quaternary)
+                    if metric.isPending || !metric.hasProgress {
+                        Text(bookDockText("目标 \(metric.targetText)"))
+                            .foregroundStyle(.secondary)
+                    } else if metric.isCompleted {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(accent)
+                            .accessibilityHidden(true)
 
                         Text(metric.remainingText)
-                            .foregroundStyle(metric.isCompleted ? accent : .secondary)
-                            .fontWeight(metric.isCompleted ? .medium : .regular)
+                            .foregroundStyle(accent)
+                            .fontWeight(.medium)
+
+                        if metric.isOverflow {
+                            Text("·")
+                                .foregroundStyle(.quaternary)
+
+                            Text("\(metric.percent)%")
+                                .foregroundStyle(accent)
+                                .fontWeight(.medium)
+                        }
+                    } else {
+                        Text(metric.remainingText)
+                            .foregroundStyle(.secondary)
                     }
 
                     Image(systemName: "chevron.right")
@@ -215,9 +287,9 @@ private struct ReadingGoalArcGauge: View {
     @ViewBuilder
     private var heroReadout: some View {
         if metric.isPending {
-            Text("--")
-                .font(.system(size: 46, weight: .medium, design: .rounded).monospacedDigit())
-                .foregroundStyle(.secondary)
+            SkeletonBlock(width: 72, height: 36, cornerRadius: 8)
+                .padding(.vertical, 7)
+                .skeletonPlaceholder()
         } else if let seconds = metric.currentSeconds {
             ArchiveDurationHeroText(
                 seconds: seconds,
@@ -275,18 +347,31 @@ private struct ReadingGoalSecondaryStrip: View {
                     .foregroundStyle(.primary)
 
                 if item.hasProgress, !item.isPending {
-                    Text(item.remainingText)
-                        .font(.caption)
-                        .foregroundStyle(item.isCompleted ? accent : Color(.tertiaryLabel))
-                        .lineLimit(1)
+                    HStack(spacing: 3) {
+                        if item.isCompleted {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(accent)
+                                .accessibilityHidden(true)
+                        }
+                        Text(item.isOverflow ? "\(item.remainingText) · \(item.percent)%" : item.remainingText)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(item.isCompleted ? accent : Color(.tertiaryLabel))
+                            .lineLimit(1)
+                    }
                 }
 
                 Spacer(minLength: 8)
 
                 HStack(alignment: .firstTextBaseline, spacing: 2) {
-                    Text(item.currentText)
-                        .font(.footnote.weight(.medium).monospacedDigit())
-                        .foregroundStyle(item.isPending ? .secondary : .primary)
+                    if item.isPending {
+                        SkeletonBlock(width: 34, height: 12, cornerRadius: 4)
+                            .skeletonPlaceholder()
+                    } else {
+                        Text(item.currentText)
+                            .font(.footnote.weight(.medium).monospacedDigit())
+                            .foregroundStyle(.primary)
+                    }
                     Text("/ \(item.targetText)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
@@ -308,9 +393,14 @@ private struct ReadingGoalSecondaryStrip: View {
                 Spacer(minLength: 4)
 
                 HStack(alignment: .firstTextBaseline, spacing: 2) {
-                    Text(item.currentText)
-                        .font(.footnote.weight(.medium).monospacedDigit())
-                        .foregroundStyle(item.isCompleted ? accent : (item.isPending ? .secondary : .primary))
+                    if item.isPending {
+                        SkeletonBlock(width: 30, height: 12, cornerRadius: 4)
+                            .skeletonPlaceholder()
+                    } else {
+                        Text(item.currentText)
+                            .font(.footnote.weight(.medium).monospacedDigit())
+                            .foregroundStyle(item.isCompleted ? accent : .primary)
+                    }
                     Text("/ \(item.targetText)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
@@ -326,14 +416,30 @@ private struct ReadingGoalSecondaryStrip: View {
 
     private func progressBar(_ item: ReadingGoalMetric, height: CGFloat) -> some View {
         GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(accent.opacity(0.13))
-                if !item.isPending {
+            if item.isOverflow {
+                let gap: CGFloat = 2
+                let available = max(0, geo.size.width - gap)
+                let baseWidth = max(height, available * item.overflowTargetFraction)
+                HStack(spacing: gap) {
+                    Rectangle()
+                        .fill(accent.opacity(0.42))
+                        .frame(width: baseWidth)
+                    Rectangle()
+                        .fill(accent)
+                        .frame(maxWidth: .infinity)
+                }
+                .clipShape(Capsule())
+                .animation(.snappy(duration: 0.45), value: item.overflowTargetFraction)
+            } else {
+                ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(item.clampedRatio > 0 ? accent : accent.opacity(0.5))
-                        .frame(width: item.clampedRatio > 0 ? max(height, geo.size.width * item.clampedRatio) : height)
-                        .animation(.snappy(duration: 0.45), value: item.clampedRatio)
+                        .fill(accent.opacity(0.13))
+                    if !item.isPending {
+                        Capsule()
+                            .fill(item.clampedRatio > 0 ? accent : accent.opacity(0.5))
+                            .frame(width: item.clampedRatio > 0 ? max(height, geo.size.width * item.clampedRatio) : height)
+                            .animation(.snappy(duration: 0.45), value: item.clampedRatio)
+                    }
                 }
             }
         }
@@ -376,7 +482,9 @@ struct ArchiveGoalsCard: View {
 
             Button(action: onTapSettings) {
                 Group {
-                    if let primary = metrics.first {
+                    if isLoading && metrics.isEmpty {
+                        loadingPlaceholderLayout
+                    } else if let primary = metrics.first {
                         let secondary = Array(metrics.dropFirst())
                         VStack(spacing: 16) {
                             ReadingGoalArcGauge(metric: primary)
@@ -387,16 +495,14 @@ struct ArchiveGoalsCard: View {
                                 ReadingGoalSecondaryStrip(metrics: secondary)
                             }
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 18)
-                        .padding(.bottom, 16)
+                        .skeletonPlaceholder(active: isLoading)
                     } else {
                         emptyStateLayout
-                            .padding(.horizontal, 16)
-                            .padding(.top, 18)
-                            .padding(.bottom, 16)
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 18)
+                .padding(.bottom, 16)
                 .frame(maxWidth: .infinity)
                 .background(Color(.secondarySystemGroupedBackground), in: shape)
                 .background(tintGradient, in: shape)
@@ -407,49 +513,63 @@ struct ArchiveGoalsCard: View {
                     )
                 )
                 .contentShape(shape)
-                .skeletonPlaceholder(active: isLoading && !metrics.isEmpty)
             }
             .buttonStyle(GoalCardPressButtonStyle())
+            .disabled(isLoading)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(accessibilitySummary)
-            .accessibilityHint(bookDockText("轻点设置阅读目标"))
+            .accessibilityLabel(isLoading ? bookDockText("正在加载") : accessibilitySummary)
+            .accessibilityHint(isLoading ? "" : bookDockText("轻点设置阅读目标"))
         }
     }
 
-    private var emptyStateLayout: some View {
+    private var loadingPlaceholderLayout: some View {
         let inset: CGFloat = 4
         return ZStack(alignment: .bottom) {
             ReadingGoalArchShape(inset: inset)
                 .stroke(
-                    ArchiveTheme.chartAccent.opacity(0.26),
-                    style: StrokeStyle(lineWidth: 6, lineCap: .round, dash: [6, 8])
+                    ArchiveTheme.chartAccent.opacity(0.13),
+                    style: StrokeStyle(lineWidth: 8, lineCap: .round)
                 )
 
-            VStack(spacing: 5) {
-                Text(bookDockText("设定阅读目标"))
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.primary)
-
-                Text(bookDockText("每日时长 · 每周时长 · 年度本数"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-
-                HStack(spacing: 3) {
-                    Text(bookDockText("开始设置"))
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .accessibilityHidden(true)
-                }
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(ArchiveTheme.chartAccent)
-                .padding(.top, 3)
+            VStack(spacing: 8) {
+                SkeletonBlock(width: 56, height: 14, cornerRadius: 5)
+                SkeletonBlock(width: 96, height: 38, cornerRadius: 8)
+                SkeletonBlock(width: 72, height: 12, cornerRadius: 4)
             }
-            .padding(.horizontal, 20)
+            .padding(.bottom, 2)
         }
-        .frame(width: 240, height: 118)
+        .frame(width: 256, height: 132)
         .frame(maxWidth: .infinity)
+        .skeletonPlaceholder()
+    }
+
+    private var emptyStateLayout: some View {
+        HStack(spacing: 14) {
+            ReadingGoalArchShape(inset: 2)
+                .stroke(
+                    ArchiveTheme.chartAccent.opacity(0.24),
+                    style: StrokeStyle(lineWidth: 4, lineCap: .round)
+                )
+                .frame(width: 44, height: 24)
+                .accessibilityHidden(true)
+
+            Text(bookDockText("设定阅读目标"))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 3) {
+                Text(bookDockText("开始设置"))
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .accessibilityHidden(true)
+            }
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(ArchiveTheme.chartAccent)
+        }
+        .padding(.vertical, 2)
     }
 }
 
@@ -633,14 +753,6 @@ private enum ReadingGoalKind: String, Identifiable {
         }
     }
 
-    var systemImage: String {
-        switch self {
-        case .daily: "sun.max"
-        case .weekly: "calendar"
-        case .yearly: "books.vertical"
-        }
-    }
-
     static let dailyRange = 5...(6 * 60)
     static let weeklyRange = 30...(42 * 60)
     static let yearlyRange = 1...365
@@ -658,10 +770,19 @@ struct ReadingGoalsSettingsSheet: View {
     @State private var yearlyBooks = 12
     @State private var didLoad = false
     @State private var expandedGoal: ReadingGoalKind?
+    @State private var saving = false
+    @State private var errorMessage: String?
 
     var body: some View {
         NavigationStack {
             List {
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
                 dailySection
                 weeklySection
                 yearlySection
@@ -674,19 +795,24 @@ struct ReadingGoalsSettingsSheet: View {
                     Button(bookDockText("取消")) {
                         dismiss()
                     }
+                    .disabled(saving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(bookDockText("完成")) {
-                        save()
-                        dismiss()
+                    if saving {
+                        ProgressView()
+                    } else {
+                        Button(bookDockText("完成")) {
+                            save()
+                        }
+                        .fontWeight(.semibold)
                     }
-                    .fontWeight(.semibold)
                 }
             }
+            .interactiveDismissDisabled(saving)
             .onAppear {
                 guard !didLoad else { return }
                 didLoad = true
-                let goals = model.appPreferences.readingGoals
+                let goals = model.readingGoals
                 dailyEnabled = goals.dailySeconds != nil
                 dailyMinutes = snapMinutes(goals.dailyMinutes ?? 30, step: 5, range: ReadingGoalKind.dailyRange)
                 weeklyEnabled = goals.weeklySeconds != nil
@@ -772,13 +898,8 @@ struct ReadingGoalsSettingsSheet: View {
                 }
             }
         )) {
-            Label {
-                Text(goal.title)
-                    .foregroundStyle(.primary)
-            } icon: {
-                Image(systemName: goal.systemImage)
-                    .foregroundStyle(.secondary)
-            }
+            Text(goal.title)
+                .foregroundStyle(.primary)
         }
         .tint(nil as Color?)
     }
@@ -815,18 +936,27 @@ struct ReadingGoalsSettingsSheet: View {
     }
 
     private func save() {
+        guard !saving else { return }
+        errorMessage = nil
         let updated = ReadingGoalsConfig(
             dailyMinutes: dailyEnabled ? dailyMinutes : nil,
             weeklyMinutes: weeklyEnabled ? weeklyMinutes : nil,
             yearlyBooks: yearlyEnabled ? yearlyBooks : nil
         )
-        let yearlyTurnedOn = updated.activeYearlyBooks != nil && model.appPreferences.readingGoals.activeYearlyBooks == nil
-        model.appPreferences.readingGoals = updated
-        if updated.hasAny {
-            model.appPreferences.hiddenArchiveModules.remove(.goals)
-        }
-        if yearlyTurnedOn {
-            Task { await model.refreshYearFinishedBooks() }
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                try await model.updateReadingGoals(updated)
+                if updated.hasAny {
+                    model.appPreferences.hiddenArchiveModules.remove(.goals)
+                }
+                dismiss()
+            } catch is CancellationError {
+                dismiss()
+            } catch {
+                errorMessage = BookDockServer.userFacingMessage(for: error)
+            }
         }
     }
 }
@@ -933,6 +1063,25 @@ struct ReadingGoalsSettingsSheet: View {
                 goals: ReadingGoalsConfig(dailyMinutes: 30, weeklyMinutes: 240, yearlyBooks: 24),
                 updatedAt: .now
             ),
+            onTapSettings: {}
+        )
+        .padding(20)
+    }
+    .background(Color(.systemGroupedBackground))
+}
+
+#Preview("阅读目标 · 首次加载中") {
+    ScrollView {
+        ArchiveGoalsCard(
+            snapshot: ReadingGoalSnapshot(
+                todaySeconds: 0,
+                weekSeconds: 0,
+                yearlyFinishedBooks: nil,
+                currentStreak: 0,
+                goals: ReadingGoalsConfig(),
+                updatedAt: .now
+            ),
+            isLoading: true,
             onTapSettings: {}
         )
         .padding(20)

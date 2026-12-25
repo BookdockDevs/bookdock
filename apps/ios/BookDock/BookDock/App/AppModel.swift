@@ -475,7 +475,8 @@ final class AppModel {
     var appPreferences = AppPreferences.load() {
         didSet {
             appPreferences.save()
-            if appPreferences.readingGoals != oldValue.readingGoals {
+            if appPreferences.readingGoals != oldValue.readingGoals,
+               server == nil || serverSupportsReadingGoals == false {
                 scheduleWidgetSnapshotSync(immediate: true)
             }
         }
@@ -483,10 +484,17 @@ final class AppModel {
     var localProfile = LocalProfile.load()
     var localAvatarImage: UIImage? = LocalProfile.loadAvatarImage()
     var deviceTimerExpiry: Int?
+    /// Tracks whether the connected server supports account-synced `readingGoals` (`PUT/GET /settings`).
+    /// `nil` when unknown, `true` when `readingGoals` is present, `false` for confirmed older servers.
+    var serverSupportsReadingGoals: Bool?
+    @ObservationIgnored var readingGoalsWriteRevision: UInt64 = 0
     var serverPreferences: BookDockServer.Preferences? {
         didSet {
             if let key = serverSettingsKey, let serverPreferences, let data = try? JSONEncoder().encode(serverPreferences) {
                 UserDefaults.standard.set(data, forKey: key)
+                if let supportKey = serverReadingGoalsSupportKey, let serverSupportsReadingGoals {
+                    UserDefaults.standard.set(serverSupportsReadingGoals, forKey: supportKey)
+                }
             }
         }
     }
@@ -845,6 +853,10 @@ final class AppModel {
         server?.account.map { "bookdock.server.preferences." + ReadingContent.hash([$0.instance.absoluteString, $0.id]) }
     }
 
+    var serverReadingGoalsSupportKey: String? {
+        serverSettingsKey.map { $0 + ".supportsReadingGoals" }
+    }
+
     var accountProfileCacheKey: String? {
         server?.account.map { "bookdock.account.profile." + ReadingContent.hash([$0.instance.absoluteString, $0.id]) }
     }
@@ -890,8 +902,80 @@ final class AppModel {
     func setNormalizeTitle(_ enabled: Bool) async throws {
         guard let connection = server else { appPreferences.normalizeTitle = enabled; return }
         guard let account = connection.account else { throw ServerError.status(401) }
+        let goalsRevision = readingGoalsWriteRevision
         let result = try await connection.setNormalizeTitle(enabled)
-        if server === connection, connection.account == account { serverPreferences = result }
+        if server === connection, connection.account == account {
+            applyServerPreferences(result, readingGoalsRevision: goalsRevision)
+        }
+    }
+
+    var readingGoals: ReadingGoalsConfig {
+        guard server != nil else { return appPreferences.readingGoals }
+        if let remote = serverPreferences?.readingGoals {
+            return remote
+        }
+        if serverSupportsReadingGoals == false {
+            return appPreferences.readingGoals
+        }
+        return ReadingGoalsConfig()
+    }
+
+    var isReadingGoalsPending: Bool {
+        guard server != nil else { return false }
+        return serverPreferences?.readingGoals == nil && serverSupportsReadingGoals == nil
+    }
+
+    func applyServerPreferences(_ preferences: BookDockServer.Preferences, readingGoalsRevision: UInt64? = nil) {
+        let previousGoals = readingGoals
+        var updated = preferences
+        if let readingGoalsRevision, readingGoalsRevision != readingGoalsWriteRevision {
+            // A response started before a goal write may still carry older goals.
+            updated.readingGoals = serverPreferences?.readingGoals
+        } else {
+            serverSupportsReadingGoals = updated.readingGoals != nil
+        }
+        serverPreferences = updated
+        let currentGoals = readingGoals
+        if currentGoals != previousGoals {
+            scheduleWidgetSnapshotSync(immediate: true)
+            if currentGoals.activeYearlyBooks != nil,
+               previousGoals.activeYearlyBooks == nil || yearFinishedBooksYear != Self.currentYearRange().year {
+                Task { await refreshYearFinishedBooks() }
+            }
+        }
+    }
+
+    func updateReadingGoals(_ goals: ReadingGoalsConfig) async throws {
+        let previous = readingGoals
+        guard let connection = server else {
+            appPreferences.readingGoals = goals
+            if goals.activeYearlyBooks != nil, previous.activeYearlyBooks == nil {
+                Task { await refreshYearFinishedBooks() }
+            }
+            return
+        }
+        guard let account = connection.account else { throw ServerError.status(401) }
+        if serverSupportsReadingGoals == false {
+            appPreferences.readingGoals = goals
+            if goals.activeYearlyBooks != nil, previous.activeYearlyBooks == nil {
+                Task { await refreshYearFinishedBooks() }
+            }
+            return
+        }
+        let result = try await connection.updateReadingGoals(goals)
+        guard server === connection, connection.account == account else { throw CancellationError() }
+        readingGoalsWriteRevision += 1
+        if result.readingGoals != nil {
+            applyServerPreferences(result)
+        } else {
+            // Older server stripped unknown `readingGoals` from PUT /settings and returned 200 without it.
+            serverSupportsReadingGoals = false
+            serverPreferences = result
+            appPreferences.readingGoals = goals
+            if goals.activeYearlyBooks != nil, previous.activeYearlyBooks == nil {
+                Task { await refreshYearFinishedBooks() }
+            }
+        }
     }
 
     var trashAutoCleanDays: Int {
@@ -913,8 +997,11 @@ final class AppModel {
     func setTrashAutoCleanDays(_ days: Int) async throws {
         guard let connection = server else { appPreferences.trashAutoCleanDays = days; return }
         guard let account = connection.account else { throw ServerError.status(401) }
+        let goalsRevision = readingGoalsWriteRevision
         let result = try await connection.setTrashAutoCleanDays(days)
-        if server === connection, connection.account == account { serverPreferences = result }
+        if server === connection, connection.account == account {
+            applyServerPreferences(result, readingGoalsRevision: goalsRevision)
+        }
     }
 
     var usesDeviceDirectory: Bool { activeLibrary == nil && (server == nil || sourceFilter == .all || sourceFilter == .device) }
@@ -1484,14 +1571,18 @@ final class AppModel {
         let showHidden = showsHiddenBooks
         let currentSortBy = sortBy
         let currentSortOrder = sortOrder
+        let goalsRevision = readingGoalsWriteRevision
         if activeLibrary == nil, !viewingRecentlyDeleted,
-           let home = try? await server.catalogHome(showHidden: showHidden, sortBy: currentSortBy, sortOrder: currentSortOrder) {
+           let home = try? await server.catalogHome(
+               showHidden: showHidden, sortBy: currentSortBy, sortOrder: currentSortOrder,
+               settingsRevision: goalsRevision
+           ) {
             guard self.server === server, catalogHomeRequest == homeRequest,
                   !Task.isCancelled, activeLibrary == nil, !viewingRecentlyDeleted else { return }
             try server.acceptAccount(home.session)
             activeAccount = home.session
             instance = home.instance
-            serverPreferences = home.settings
+            applyServerPreferences(home.settings, readingGoalsRevision: goalsRevision)
             let homes = home.libraries
             if let fetched = homes.first(where: { $0.type == "private" }), let current = privateLibrary,
                current.id == fetched.id, (current.updatedAt ?? 0) > (fetched.updatedAt ?? 0) {

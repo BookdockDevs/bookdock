@@ -90,48 +90,82 @@ private struct WidgetGoalMetric: Identifiable {
     let targetText: String
     let statusText: String
     let ratio: Double
+    let hasProgress: Bool
     let isCompleted: Bool
 
     var id: String { kind.rawValue }
     var clampedRatio: Double { min(max(ratio, 0), 1) }
+    var percent: Int { min(999, Int((ratio * 100).rounded())) }
+    var isOverflow: Bool { percent > 100 }
+    var overflowTargetFraction: CGFloat {
+        isOverflow ? min(0.86, max(0.16, CGFloat(1.0 / ratio))) : 1
+    }
+
+    private static func roundedRemainingSeconds(_ remaining: Int) -> Int {
+        remaining > 0 ? Int(ceil(Double(remaining) / 60.0)) * 60 : 0
+    }
 
     static func activeMetrics(from snapshot: WidgetGoalSnapshot) -> [WidgetGoalMetric] {
         var result: [WidgetGoalMetric] = []
 
         if let target = snapshot.goals.dailySeconds {
             let hero = WidgetFormatters.compactHero(snapshot.todaySeconds)
-            let remaining = max(0, target - snapshot.todaySeconds)
+            let remaining = roundedRemainingSeconds(max(0, target - snapshot.todaySeconds))
+            let ratio = Double(snapshot.todaySeconds) / Double(target)
+            let percent = min(999, Int((ratio * 100).rounded()))
+            let hasProgress = snapshot.todaySeconds > 0
             let completed = snapshot.todaySeconds >= target
+            let targetText = WidgetFormatters.durationShort(target)
+            let statusText: String = if !hasProgress {
+                String(format: widgetText("目标 %@"), targetText)
+            } else if percent > 100 {
+                "\(widgetText("已达标")) · \(percent)%"
+            } else if completed {
+                widgetText("已达标")
+            } else {
+                String(format: widgetText("还差 %@"), WidgetFormatters.durationShort(remaining))
+            }
             result.append(WidgetGoalMetric(
                 kind: .daily,
                 label: widgetText("今日"),
                 heroTitle: widgetText("今日阅读"),
                 heroValue: hero.value,
                 heroUnit: hero.unit,
-                targetText: WidgetFormatters.durationShort(target),
-                statusText: completed
-                    ? widgetText("已达标")
-                    : String(format: widgetText("还差 %@"), WidgetFormatters.durationShort(remaining)),
-                ratio: Double(snapshot.todaySeconds) / Double(target),
+                targetText: targetText,
+                statusText: statusText,
+                ratio: ratio,
+                hasProgress: hasProgress,
                 isCompleted: completed
             ))
         }
 
         if let target = snapshot.goals.weeklySeconds {
             let hero = WidgetFormatters.compactHero(snapshot.weekSeconds)
-            let remaining = max(0, target - snapshot.weekSeconds)
+            let remaining = roundedRemainingSeconds(max(0, target - snapshot.weekSeconds))
+            let ratio = Double(snapshot.weekSeconds) / Double(target)
+            let percent = min(999, Int((ratio * 100).rounded()))
+            let hasProgress = snapshot.weekSeconds > 0
             let completed = snapshot.weekSeconds >= target
+            let targetText = WidgetFormatters.durationShort(target)
+            let statusText: String = if !hasProgress {
+                String(format: widgetText("目标 %@"), targetText)
+            } else if percent > 100 {
+                "\(widgetText("已达标")) · \(percent)%"
+            } else if completed {
+                widgetText("已达标")
+            } else {
+                String(format: widgetText("还差 %@"), WidgetFormatters.durationShort(remaining))
+            }
             result.append(WidgetGoalMetric(
                 kind: .weekly,
                 label: widgetText("本周"),
                 heroTitle: widgetText("本周阅读"),
                 heroValue: hero.value,
                 heroUnit: hero.unit,
-                targetText: WidgetFormatters.durationShort(target),
-                statusText: completed
-                    ? widgetText("已达标")
-                    : String(format: widgetText("还差 %@"), WidgetFormatters.durationShort(remaining)),
-                ratio: Double(snapshot.weekSeconds) / Double(target),
+                targetText: targetText,
+                statusText: statusText,
+                ratio: ratio,
+                hasProgress: hasProgress,
                 isCompleted: completed
             ))
         }
@@ -139,23 +173,48 @@ private struct WidgetGoalMetric: Identifiable {
         if let target = snapshot.goals.activeYearlyBooks {
             let finished = snapshot.yearlyFinishedBooks ?? 0
             let remaining = max(0, target - finished)
+            let ratio = Double(finished) / Double(target)
+            let percent = min(999, Int((ratio * 100).rounded()))
+            let hasProgress = finished > 0
             let completed = finished >= target
+            let targetText = String(format: widgetText("%lld本"), target)
+            let statusText: String = if !hasProgress {
+                String(format: widgetText("目标 %@"), targetText)
+            } else if percent > 100 {
+                "\(widgetText("已达成")) · \(percent)%"
+            } else if completed {
+                widgetText("已达成")
+            } else {
+                String(format: widgetText("还差 %lld 本"), remaining)
+            }
             result.append(WidgetGoalMetric(
                 kind: .yearly,
                 label: widgetText("年度"),
                 heroTitle: widgetText("年度完读"),
                 heroValue: "\(finished)",
                 heroUnit: widgetText("本"),
-                targetText: String(format: widgetText("%lld本"), target),
-                statusText: completed
-                    ? widgetText("已达成")
-                    : String(format: widgetText("还差 %lld 本"), remaining),
-                ratio: Double(finished) / Double(target),
+                targetText: targetText,
+                statusText: statusText,
+                ratio: ratio,
+                hasProgress: hasProgress,
                 isCompleted: completed
             ))
         }
 
         return result
+    }
+}
+
+private struct WidgetArcTerminalDot: Shape {
+    let inset: CGFloat
+    let isLeading: Bool
+
+    func path(in rect: CGRect) -> Path {
+        let radius = max(0, min(rect.width / 2 - inset, rect.height - inset))
+        let center = CGPoint(x: rect.midX, y: rect.maxY - inset)
+        let x = isLeading ? center.x - radius : center.x + radius
+        let dotRect = CGRect(x: x - inset, y: center.y - inset, width: inset * 2, height: inset * 2)
+        return Path(ellipseIn: dotRect)
     }
 }
 
@@ -244,12 +303,7 @@ private struct ReadingGoalsWidgetView: View {
 
             arcGauge(metric: metric, width: 124, height: 68, strokeWidth: 7, valueFontSize: 28)
 
-            Text(metric.statusText)
-                .font(.caption2.weight(metric.isCompleted ? .semibold : .regular).monospacedDigit())
-                .foregroundStyle(metric.isCompleted ? WidgetTheme.accent : .secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .widgetAccentable(metric.isCompleted)
+            goalStatusLabel(metric)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -266,12 +320,7 @@ private struct ReadingGoalsWidgetView: View {
 
                 arcGauge(primary: primary)
 
-                Text(primary.statusText)
-                    .font(.caption2.weight(primary.isCompleted ? .semibold : .regular).monospacedDigit())
-                    .foregroundStyle(primary.isCompleted ? WidgetTheme.accent : .secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .widgetAccentable(primary.isCompleted)
+                goalStatusLabel(primary)
             }
             .frame(maxWidth: .infinity)
 
@@ -320,6 +369,22 @@ private struct ReadingGoalsWidgetView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private func goalStatusLabel(_ metric: WidgetGoalMetric) -> some View {
+        HStack(spacing: 3) {
+            if metric.isCompleted {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(WidgetTheme.accent)
+            }
+            Text(metric.statusText)
+                .font(.caption2.weight(metric.isCompleted ? .semibold : .regular).monospacedDigit())
+                .foregroundStyle(metric.isCompleted ? WidgetTheme.accent : .secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+        }
+        .widgetAccentable(metric.isCompleted)
+    }
+
     private func arcGauge(primary: WidgetGoalMetric) -> some View {
         arcGauge(metric: primary, width: 128, height: 70, strokeWidth: 7, valueFontSize: 28)
     }
@@ -333,21 +398,53 @@ private struct ReadingGoalsWidgetView: View {
     ) -> some View {
         let inset = strokeWidth / 2
         let visibleTrim = max(0.015, metric.clampedRatio)
+        let gapFraction: CGFloat = 0.024
+        let targetFraction = metric.overflowTargetFraction
+        let baseEnd = max(0.02, targetFraction - gapFraction / 2)
+        let overStart = min(0.98, targetFraction + gapFraction / 2)
 
         return ZStack(alignment: .bottom) {
-            WidgetArcGaugeShape(inset: inset)
-                .stroke(
-                    WidgetTheme.accent.opacity(0.15),
-                    style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round)
-                )
-
-            WidgetArcGaugeShape(inset: inset)
-                .trim(from: 0, to: visibleTrim)
-                .stroke(
-                    WidgetTheme.accent,
-                    style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round)
-                )
+            if metric.isOverflow {
+                ZStack {
+                    WidgetArcTerminalDot(inset: inset, isLeading: true)
+                        .fill(WidgetTheme.accent)
+                    WidgetArcGaugeShape(inset: inset)
+                        .trim(from: 0, to: baseEnd)
+                        .stroke(
+                            WidgetTheme.accent,
+                            style: StrokeStyle(lineWidth: strokeWidth, lineCap: .butt)
+                        )
+                }
+                .compositingGroup()
+                .opacity(0.42)
                 .widgetAccentable()
+
+                ZStack {
+                    WidgetArcGaugeShape(inset: inset)
+                        .trim(from: overStart, to: 1)
+                        .stroke(
+                            WidgetTheme.accent,
+                            style: StrokeStyle(lineWidth: strokeWidth, lineCap: .butt)
+                        )
+                    WidgetArcTerminalDot(inset: inset, isLeading: false)
+                        .fill(WidgetTheme.accent)
+                }
+                .widgetAccentable()
+            } else {
+                WidgetArcGaugeShape(inset: inset)
+                    .stroke(
+                        WidgetTheme.accent.opacity(0.15),
+                        style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round)
+                    )
+
+                WidgetArcGaugeShape(inset: inset)
+                    .trim(from: 0, to: visibleTrim)
+                    .stroke(
+                        WidgetTheme.accent,
+                        style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round)
+                    )
+                    .widgetAccentable()
+            }
 
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text(metric.heroValue)
@@ -379,13 +476,29 @@ private struct ReadingGoalsWidgetView: View {
             }
 
             GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(WidgetTheme.accent.opacity(0.15))
-                    Capsule()
-                        .fill(WidgetTheme.accent)
-                        .frame(width: max(4, proxy.size.width * item.clampedRatio))
-                        .widgetAccentable()
+                if item.isOverflow {
+                    let gap: CGFloat = 2
+                    let available = max(0, proxy.size.width - gap)
+                    let baseWidth = max(4, available * item.overflowTargetFraction)
+                    HStack(spacing: gap) {
+                        Rectangle()
+                            .fill(WidgetTheme.accent.opacity(0.42))
+                            .frame(width: baseWidth)
+                        Rectangle()
+                            .fill(WidgetTheme.accent)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .clipShape(Capsule())
+                    .widgetAccentable()
+                } else {
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(WidgetTheme.accent.opacity(0.15))
+                        Capsule()
+                            .fill(WidgetTheme.accent)
+                            .frame(width: max(4, proxy.size.width * item.clampedRatio))
+                            .widgetAccentable()
+                    }
                 }
             }
             .frame(height: 4)
@@ -423,8 +536,8 @@ private struct ReadingGoalsWidgetView: View {
             ZStack(alignment: .bottom) {
                 WidgetArcGaugeShape(inset: 3.5)
                     .stroke(
-                        WidgetTheme.accent.opacity(0.14),
-                        style: StrokeStyle(lineWidth: 6, lineCap: .round, dash: [4, 5])
+                        WidgetTheme.accent.opacity(0.16),
+                        style: StrokeStyle(lineWidth: 6, lineCap: .round)
                     )
                 HStack(alignment: .firstTextBaseline, spacing: 2) {
                     Text(hero.value)

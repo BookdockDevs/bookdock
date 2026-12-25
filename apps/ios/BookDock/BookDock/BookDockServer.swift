@@ -33,7 +33,10 @@ final class BookDockServer {
         let recent: [ServerBook]
     }
 
-    func catalogHome(showHidden: Bool, sortBy: BookSortField = .lastReadAt, sortOrder: BookSortOrder = .desc) async throws -> CatalogHome {
+    func catalogHome(
+        showHidden: Bool, sortBy: BookSortField = .lastReadAt, sortOrder: BookSortOrder = .desc,
+        settingsRevision: UInt64 = 0
+    ) async throws -> CatalogHome {
         guard let account else { throw ServerError.status(401) }
         if let until = catalogHomeUnavailableUntil, until > .now { throw ServerError.status(404) }
         do {
@@ -44,7 +47,7 @@ final class BookDockServer {
                 URLQueryItem(name: "sortOrder", value: sortOrder.rawValue),
                 URLQueryItem(name: "pageSize", value: "50"),
                 URLQueryItem(name: "expectedUserId", value: account.id),
-            ], priority: .foreground)
+            ], priority: .foreground, readRevision: settingsRevision)
             guard self.account == account, home.session.id == account.id else { throw CancellationError() }
             catalogHomeUnavailableUntil = nil
             return home
@@ -71,6 +74,7 @@ final class BookDockServer {
         let library: LibraryPreferences?
         let trash: TrashPreferences?
         let profile: ProfilePreferences?
+        var readingGoals: ReadingGoalsConfig? = nil
         let uploadMaxBytes: Int?
         var ttsEngine: InstanceSpeechConfiguration.Engine? = nil
         var ttsServiceId: String? = nil
@@ -218,6 +222,11 @@ final class BookDockServer {
             var waiters: Int
         }
 
+        private struct ReadKey: Hashable {
+            let url: URL
+            let revision: UInt64
+        }
+
         private let maxConcurrent = 6
         private let maxBackground = 2
         private var sequence: UInt64 = 0
@@ -225,7 +234,7 @@ final class BookDockServer {
         private var activeForeground = 0
         private var activeBackground = 0
         private var slotQueue: [SlotWaiter] = []
-        private var inflightReads: [String: InflightRead] = [:]
+        private var inflightReads: [ReadKey: InflightRead] = [:]
 
         func cancelAll() {
             let pending = slotQueue
@@ -240,9 +249,11 @@ final class BookDockServer {
             }
         }
 
-        func data(for request: URLRequest, priority: RequestPriority, using session: URLSession) async throws -> (Data, URLResponse) {
+        func data(
+            for request: URLRequest, priority: RequestPriority, using session: URLSession, readRevision: UInt64 = 0
+        ) async throws -> (Data, URLResponse) {
             let isGet = (request.httpMethod ?? "GET").uppercased() == "GET"
-            let dedupeKey = isGet ? request.url?.absoluteString : nil
+            let dedupeKey = isGet ? request.url.map { ReadKey(url: $0, revision: readRevision) } : nil
             while true {
                 try Task.checkCancellation()
                 if let dedupeKey, var existing = inflightReads[dedupeKey] {
@@ -325,7 +336,7 @@ final class BookDockServer {
             }
         }
 
-        private func completeTask(dedupeKey: String, entryID: UUID, priority: RequestPriority) {
+        private func completeTask(dedupeKey: ReadKey, entryID: UUID, priority: RequestPriority) {
             if inflightReads[dedupeKey]?.id == entryID {
                 inflightReads[dedupeKey] = nil
             }
@@ -339,7 +350,7 @@ final class BookDockServer {
             drain()
         }
 
-        private func awaitShared(dedupeKey: String, entryID: UUID, task: Task<(Data, URLResponse), Error>) async throws -> (Data, URLResponse) {
+        private func awaitShared(dedupeKey: ReadKey, entryID: UUID, task: Task<(Data, URLResponse), Error>) async throws -> (Data, URLResponse) {
             let waiter = SharedWaiter()
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
@@ -360,7 +371,7 @@ final class BookDockServer {
             }
         }
 
-        private func releaseWaiter(for dedupeKey: String, id: UUID) {
+        private func releaseWaiter(for dedupeKey: ReadKey, id: UUID) {
             guard var entry = inflightReads[dedupeKey], entry.id == id else { return }
             entry.waiters -= 1
             if entry.waiters <= 0 {
@@ -529,7 +540,9 @@ final class BookDockServer {
 
     func instanceInfo() async throws -> Instance { try await get(["auth", "instance"]) }
     func versionInfo() async throws -> Information { try await get(["system", "info"]) }
-    func preferences() async throws -> Preferences { try await get(["settings"]) }
+    func preferences(settingsRevision: UInt64 = 0) async throws -> Preferences {
+        try await get(["settings"], readRevision: settingsRevision)
+    }
 
     func saveSpeechPreferences(_ config: InstanceSpeechConfiguration, follow: Bool) async throws -> Preferences {
         try await readingMutation("PUT", ["settings"], [
@@ -544,6 +557,18 @@ final class BookDockServer {
 
     func setTrashAutoCleanDays(_ days: Int) async throws -> Preferences {
         try await readingMutation("PUT", ["settings"], ["trash": ["autoCleanDays": days]])
+    }
+
+    static func readingGoalsPayload(_ goals: ReadingGoalsConfig) -> [String: Any] {
+        [
+            "dailyMinutes": goals.dailyMinutes as Any? ?? NSNull(),
+            "weeklyMinutes": goals.weeklyMinutes as Any? ?? NSNull(),
+            "yearlyBooks": goals.yearlyBooks as Any? ?? NSNull(),
+        ]
+    }
+
+    func updateReadingGoals(_ goals: ReadingGoalsConfig) async throws -> Preferences {
+        try await readingMutation("PUT", ["settings"], ["readingGoals": Self.readingGoalsPayload(goals)])
     }
 
     func updateProfilePreferences(
@@ -684,12 +709,17 @@ final class BookDockServer {
         return URLRequest(url: endpoint)
     }
 
-    func get<Value: Decodable>(_ route: [String], query: [URLQueryItem] = [], priority: RequestPriority = .interactive) async throws -> Value {
-        try await decode(Envelope<Value>.self, request(route, query: query), priority: priority).data
+    func get<Value: Decodable>(
+        _ route: [String], query: [URLQueryItem] = [], priority: RequestPriority = .interactive,
+        readRevision: UInt64 = 0
+    ) async throws -> Value {
+        try await decode(Envelope<Value>.self, request(route, query: query), priority: priority, readRevision: readRevision).data
     }
 
-    func decode<Value: Decodable>(_ type: Value.Type, _ request: URLRequest, priority: RequestPriority = .interactive) async throws -> Value {
-        let (data, response) = try await requestScheduler.data(for: request, priority: priority, using: session)
+    func decode<Value: Decodable>(
+        _ type: Value.Type, _ request: URLRequest, priority: RequestPriority = .interactive, readRevision: UInt64 = 0
+    ) async throws -> Value {
+        let (data, response) = try await requestScheduler.data(for: request, priority: priority, using: session, readRevision: readRevision)
         try check(response, data: data)
         return try JSONDecoder().decode(type, from: data)
     }

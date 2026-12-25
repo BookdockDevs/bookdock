@@ -250,7 +250,7 @@ function GoalRow({
 
 export default function ReadingGoalsDialog({ initialGoals, onClose }: ReadingGoalsDialogProps) {
   const _ = useTranslation()
-  const updateGoals = useUpdateReadingGoals()
+  const updateGoals = useUpdateReadingGoals(onClose)
 
   const [dailyEnabled, setDailyEnabled] = useState(() => typeof initialGoals.dailyMinutes === 'number' && initialGoals.dailyMinutes > 0)
   const [dailyMinutes, setDailyMinutes] = useState(() =>
@@ -288,26 +288,26 @@ export default function ReadingGoalsDialog({ initialGoals, onClose }: ReadingGoa
       weeklyMinutes: weeklyEnabled ? weeklyMinutes : null,
       yearlyBooks: yearlyEnabled ? yearlyBooks : null,
     })
-    onClose()
   }
 
   return (
     <Modal
       title={_('readingGoals.title')}
-      onClose={onClose}
+      onClose={updateGoals.isPending ? () => {} : onClose}
+      hideClose={updateGoals.isPending}
       size="default"
       footer={(
         <div className="flex w-full items-center justify-end gap-2">
-          <Button type="button" variant="secondary" size="sm" onClick={onClose}>
+          <Button type="button" variant="secondary" size="sm" onClick={onClose} disabled={updateGoals.isPending}>
             {_('library.cancel')}
           </Button>
-          <Button type="button" variant="primary" size="sm" onClick={handleSave}>
-            {_('readingGoals.save')}
+          <Button type="button" variant="primary" size="sm" onClick={handleSave} disabled={updateGoals.isPending} aria-busy={updateGoals.isPending}>
+            {_(updateGoals.isPending ? 'readingGoals.saving' : 'readingGoals.save')}
           </Button>
         </div>
       )}
     >
-      <div>
+      <fieldset disabled={updateGoals.isPending} className="min-w-0">
         <div className="divide-y divide-stone-200/70 overflow-hidden rounded-xl border border-stone-200/80 bg-stone-50/50 dark:divide-stone-800 dark:border-stone-800 dark:bg-stone-800/30">
           <GoalRow
             title={_('readingGoals.dailySetting')}
@@ -359,7 +359,7 @@ export default function ReadingGoalsDialog({ initialGoals, onClose }: ReadingGoa
         <p className="mt-2.5 px-1 text-[11px] leading-relaxed text-stone-400 dark:text-stone-500">
           {_('readingGoals.yearlyHint')}
         </p>
-      </div>
+      </fieldset>
     </Modal>
   )
 }

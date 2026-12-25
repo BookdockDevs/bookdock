@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 
 import type { ReadingGoalsConfig, ReadingRecordDailyItem } from '@bookdock/shared'
 
@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/Button'
 import { SlidersIcon } from '@/features/settings/components/row-icons'
 import { periodRange } from '@/features/stats/date-utils'
 import { useTranslation } from '@/hooks/useTranslation'
+import { getSessionEpoch, onSessionScopeChange } from '@/lib/session-scope'
 import { cn } from '@/lib/utils'
 
 import { useReadingGoals } from '../hooks'
@@ -379,7 +380,8 @@ function WeeklyRhythmStrip({
 
 export default function ReadingGoalsCard() {
   const _ = useTranslation()
-  const [dialogOpen, setDialogOpen] = useState(false)
+  const epoch = useSyncExternalStore(onSessionScopeChange, getSessionEpoch)
+  const [dialogEpoch, setDialogEpoch] = useState<number | null>(null)
   const { goals, isReady: goalsReady } = useReadingGoals()
 
   const dailyTargetSeconds = typeof goals.dailyMinutes === 'number' && goals.dailyMinutes > 0 ? goals.dailyMinutes * 60 : null
@@ -390,7 +392,32 @@ export default function ReadingGoalsCard() {
   const hasAnyGoal = hasDailyOrWeekly || hasYearly
 
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
-  const now = useMemo(() => new Date(), [])
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    let timer: number
+    function updateDate() {
+      window.clearTimeout(timer)
+      const current = new Date()
+      setNow(current)
+      const midnight = new Date(current)
+      midnight.setHours(24, 0, 0, 0)
+      timer = window.setTimeout(updateDate, midnight.getTime() - current.getTime())
+    }
+
+    updateDate()
+    window.addEventListener('focus', updateDate)
+    window.addEventListener('pageshow', updateDate)
+    function onVisibilityChange() {
+      if (!document.hidden) updateDate()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('focus', updateDate)
+      window.removeEventListener('pageshow', updateDate)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [])
   const today = localDateString(now)
   const yearFrom = `${today.slice(0, 4)}-01-01`
   const weekRange = useMemo(() => periodRange('week', now), [now])
@@ -438,7 +465,7 @@ export default function ReadingGoalsCard() {
             </div>
           </div>
 
-          <Button type="button" variant="secondary" size="sm" onClick={() => setDialogOpen(true)}>
+          <Button type="button" variant="secondary" size="sm" onClick={() => setDialogEpoch(epoch)}>
             {_('readingGoals.setupAction')}
           </Button>
         </div>
@@ -507,7 +534,7 @@ export default function ReadingGoalsCard() {
 
             <button
               type="button"
-              onClick={() => setDialogOpen(true)}
+              onClick={() => setDialogEpoch(epoch)}
               aria-label={_('readingGoals.configure')}
               title={_('readingGoals.configure')}
               className="absolute right-2.5 top-2.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-stone-400 transition-colors hover:bg-stone-100 hover:text-stone-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-400/60 sm:static dark:text-stone-500 dark:hover:bg-stone-800 dark:hover:text-stone-200"
@@ -518,10 +545,10 @@ export default function ReadingGoalsCard() {
         </div>
       ) : null}
 
-      {dialogOpen && (
+      {dialogEpoch === epoch && (
         <ReadingGoalsDialog
           initialGoals={goals}
-          onClose={() => setDialogOpen(false)}
+          onClose={() => setDialogEpoch(null)}
         />
       )}
     </section>

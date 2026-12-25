@@ -310,6 +310,18 @@ describe('Settings routes - Library preferences', () => {
     })
   })
 
+  it('rejects reading goals written under a different authenticated account', async () => {
+    const app = createApp()
+    const res = await app.request('http://test/api/v1/settings?expectedUserId=u2', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ readingGoals: { dailyMinutes: 30 } }),
+    })
+
+    expect(res.status).toBe(403)
+    expect(settingsService.updateReadingGoalsSettings).not.toHaveBeenCalled()
+  })
+
   it('rejects out-of-range reading goals', async () => {
     const app = createApp()
     const res = await app.request('http://test/api/v1/settings', {

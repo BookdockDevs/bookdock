@@ -36,6 +36,10 @@ settingsRoutes.get('/', async (c) => {
 settingsRoutes.put('/', async (c) => {
   const user = c.get('user')
   if (!user) return c.json({ error: { code: 'UNAUTHORIZED', message: 'Login required' } }, 401)
+  const expectedUserId = c.req.query('expectedUserId')
+  if (expectedUserId !== undefined && expectedUserId !== user.id) {
+    throw new AppError('FORBIDDEN', 'Settings update belongs to another account')
+  }
   const body = await c.req.json()
   const parsed = settingsUpdateSchema.safeParse(body)
   if (!parsed.success) {

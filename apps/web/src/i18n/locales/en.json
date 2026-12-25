@@ -3331,6 +3331,7 @@
     "weekdayShort": "M,T,W,T,F,S,S",
     "decrease": "Decrease",
     "increase": "Increase",
-    "save": "Save"
+    "save": "Save",
+    "saving": "Saving…"
   }
 }

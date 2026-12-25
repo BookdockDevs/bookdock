@@ -88,6 +88,7 @@ extension AppModel {
         guard let connection = server, let account = connection.account else {
             throw ServerError.status(401)
         }
+        let goalsRevision = readingGoalsWriteRevision
         let updated = try await connection.updateProfilePreferences(
             isPublic: isPublic,
             showPublicStats: showPublicStats,
@@ -95,7 +96,7 @@ extension AppModel {
             showPublicActivity: showPublicActivity
         )
         if server === connection, connection.account == account {
-            serverPreferences = updated
+            applyServerPreferences(updated, readingGoalsRevision: goalsRevision)
         }
     }
 
@@ -241,6 +242,7 @@ extension AppModel {
         self.unreadNotificationCount = 0
         self.instance = nil
         self.instanceVersion = nil
+        self.serverSupportsReadingGoals = nil
         self.serverPreferences = nil
         self.serverRecentBooks = []
         self.recentReadingRequest = nil
@@ -935,9 +937,19 @@ extension AppModel {
         remoteStore = readingStore
         server = connection
         if let key = serverSettingsKey, let data = UserDefaults.standard.data(forKey: key) {
-            serverPreferences = try? JSONDecoder().decode(BookDockServer.Preferences.self, from: data)
+            let cached = try? JSONDecoder().decode(BookDockServer.Preferences.self, from: data)
+            let cachedSupport = serverReadingGoalsSupportKey.flatMap { UserDefaults.standard.object(forKey: $0) as? Bool }
+            if cached?.readingGoals != nil {
+                serverSupportsReadingGoals = true
+            } else if cached != nil, cachedSupport == false {
+                serverSupportsReadingGoals = false
+            } else {
+                serverSupportsReadingGoals = nil
+            }
+            serverPreferences = cached
         } else {
             serverPreferences = nil
+            serverSupportsReadingGoals = nil
         }
         if let key = instanceCacheKey, let data = UserDefaults.standard.data(forKey: key) {
             instance = try? JSONDecoder().decode(BookDockServer.Instance.self, from: data)

@@ -66,7 +66,8 @@ struct ArchiveView: View {
                     case .goals:
                         ArchiveGoalsCard(
                             snapshot: model.readingGoalSnapshot,
-                            isLoading: isInitialArchiveLoading && model.readingSummary == nil,
+                            isLoading: (isInitialArchiveLoading && model.readingSummary == nil)
+                                || (model.isReadingGoalsPending && !model.archiveOfflineFallback && model.archiveLoadError == nil),
                             onTapSettings: { showGoalSettings = true }
                         )
                     case .readingNow:
@@ -361,7 +362,7 @@ struct ArchiveView: View {
         let weekStart = AppModel.currentWeekRange().start
         let todayStr = AppModel.dayString(daysOffset: 0)
         let dailyMap = Dictionary(uniqueKeysWithValues: model.recentDailyReading.map { ($0.date, $0.durationSeconds) })
-        let dailyTarget = model.appPreferences.readingGoals.dailySeconds
+        let dailyTarget = model.readingGoals.dailySeconds
         let barHeight: CGFloat = 46
         let barWidth: CGFloat = 7
         let columnWidth: CGFloat = 14

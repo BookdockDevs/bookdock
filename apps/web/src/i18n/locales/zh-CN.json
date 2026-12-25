@@ -3325,6 +3325,7 @@
     "weekdayShort": "一,二,三,四,五,六,日",
     "decrease": "减少",
     "increase": "增加",
-    "save": "保存"
+    "save": "保存",
+    "saving": "保存中…"
   }
 }

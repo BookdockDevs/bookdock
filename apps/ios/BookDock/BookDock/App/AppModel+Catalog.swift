@@ -10,15 +10,16 @@ extension AppModel {
 
     func refreshSettingsData() async throws {
         guard let connection = server else { return }
+        let goalsRevision = readingGoalsWriteRevision
         async let account = connection.currentAccount()
         async let policy = connection.instanceInfo()
-        async let preferences = connection.preferences()
+        async let preferences = connection.preferences(settingsRevision: goalsRevision)
         async let version = try? connection.versionInfo()
         let result = try await (account, policy, preferences, version)
         guard server === connection else { return }
         activeAccount = result.0
         instance = result.1
-        serverPreferences = result.2
+        applyServerPreferences(result.2, readingGoalsRevision: goalsRevision)
         instanceVersion = result.3?.version
     }
 

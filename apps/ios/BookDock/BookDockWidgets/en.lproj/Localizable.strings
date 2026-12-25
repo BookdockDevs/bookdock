@@ -21,6 +21,7 @@
 "年度完读" = "Finished This Year";
 "已达标" = "Goal met";
 "已达成" = "Completed";
+"目标 %@" = "Goal %@";
 "还差 %@" = "%@ to go";
 "还差 %lld 本" = "%lld books to go";
 "本周累计" = "This Week Total";

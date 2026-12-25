@@ -352,7 +352,9 @@ extension AppModel {
                 && connection.account == account && showsHiddenBooks == includeHidden
         }
 
+        let goalsRevision = readingGoalsWriteRevision
         async let home: Void? = try? refreshReadingHome(includeRecentReading: includeRecentReading)
+        async let preferences: BookDockServer.Preferences? = try? connection.preferences(settingsRevision: goalsRevision)
         async let yearlyFinished: Void = refreshYearFinishedBooks()
         async let books = connection.archiveBooks(showHidden: includeHidden)
         async let daily = connection.readingDaily(from: weekRange.from, to: weekRange.to, showHidden: includeHidden)
@@ -411,6 +413,9 @@ extension AppModel {
         archiveLoadError = loadFailure.map { BookDockServer.userFacingMessage(for: $0) }
         if userInitiated, let failure = loadFailure ?? transportFailure {
             showError(failure)
+        }
+        if let fetchedPreferences = await preferences, isCurrent() {
+            applyServerPreferences(fetchedPreferences, readingGoalsRevision: goalsRevision)
         }
         _ = await home
         await yearlyFinished
@@ -792,13 +797,13 @@ extension AppModel {
             weekSeconds: weekSeconds,
             yearlyFinishedBooks: yearFinishedBooksYear == currentYear ? yearFinishedBooks : nil,
             currentStreak: readingSummary?.currentStreak ?? 0,
-            goals: appPreferences.readingGoals,
+            goals: readingGoals,
             updatedAt: .now
         )
     }
 
     func refreshYearFinishedBooks() async {
-        guard appPreferences.readingGoals.activeYearlyBooks != nil else { return }
+        guard readingGoals.activeYearlyBooks != nil else { return }
         let year = Self.currentYearRange()
         let connection = server
         let account = connection?.account
