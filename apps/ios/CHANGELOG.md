@@ -1,5 +1,15 @@
 # BookDock iOS Changelog
 
+## [Unreleased]
+
+### English
+
+- Selecting the exact range of an existing highlight now opens its editing controls, so you can change its style or color, or delete it.
+
+### 中文
+
+- 重新选中一条已有划线的完整范围时，会直接打开划线编辑气泡，可以改样式、换颜色或删除划线。
+
 ## [1.0.0]
 
 ### English

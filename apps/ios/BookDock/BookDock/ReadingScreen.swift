@@ -575,8 +575,11 @@ struct ReadingScreen: View {
 
             if let selection = controls.selection, dictionaryDraft == nil, translationDraft == nil {
                 let selectedSearchText = (selection.text ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
-                let existingMark = controls.selectedMarkID.flatMap { id in
+                let revision = publication.content.revisionID
+                let existingMark = if let id = controls.selectedMarkID {
                     records.marks.first { $0.id == id }
+                } else {
+                    records.marks.first { $0.type == .highlight && $0.navigation(in: revision) == selection.cfi }
                 }
                 ReaderSelectionBubble(
                     rect: controls.selectionRect,
@@ -600,7 +603,6 @@ struct ReadingScreen: View {
                         }
                     },
                     onNote: {
-                        let revision = publication.content.revisionID
                         let anchorRect = controls.selectionRect
                         let highlightHits: [ReaderControls.AnnotationHit] = if let existingMark, existingMark.type == .highlight {
                             [ReaderControls.AnnotationHit(

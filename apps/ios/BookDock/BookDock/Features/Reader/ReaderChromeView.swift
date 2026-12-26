@@ -575,7 +575,7 @@ struct ReaderSelectionBubble: View {
         self.onReplace = onReplace
         self.onShare = onShare
         let loaded = ReaderPreferencesStore.loadHighlightMemory()
-        _showStyleBar = State(initialValue: initialShowStyleBar || existingMark != nil)
+        _showStyleBar = State(initialValue: initialShowStyleBar)
         _memory = State(initialValue: loaded)
         _draftStyle = State(initialValue: loaded.style)
         _draftColor = State(initialValue: loaded.color(for: loaded.style))
