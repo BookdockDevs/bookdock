@@ -4,6 +4,8 @@ All notable changes to Bookdock are documented here.
 
 ## [Unreleased]
 
+## [0.8.20] - 2026-12-27
+
 ### Changed
 
 - The Web reader shows the reading theme immediately when opening a book. If the first page takes longer than 350 ms, the loading indicator fades in. The background overlay fades away once the page is ready, and screen readers can identify book and chapter loading separately.
@@ -1761,6 +1763,8 @@ All notable changes to Bookdock are documented here.
 ## 中文
 
 ### [未发布]
+
+### [0.8.20] - 2026-12-27
 
 #### 优化
 
