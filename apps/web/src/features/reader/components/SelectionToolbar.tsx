@@ -22,6 +22,7 @@ import { useViewSettings } from '../view-settings-context'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import { IdeaOverlay } from './IdeaOverlay'
 import type { IdeaEntry } from './IdeaOverlay'
+import { IdeaPopover } from './IdeaPopover'
 import { NoteEditorPopup } from './NoteEditorPopup'
 import {
   COLOR_LABEL_KEYS,
@@ -102,6 +103,7 @@ export function SelectionToolbar({ bookId, revisionId, fontStack, fontCss }: Sel
   // A brand-new idea stays local until published — nothing hits the server
   // before the user commits, so cancels leave no placeholder row behind
   const [noteDraft, setNoteDraft] = useState(false)
+  const [ideaDetailId, setIdeaDetailId] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<IdeaEntry | null>(null)
   const authorName = getUserDisplayName(user, _('auth.guest'))
   const avatarKey = useAuthStore((s) => s.user?.avatarKey)
@@ -119,6 +121,7 @@ export function SelectionToolbar({ bookId, revisionId, fontStack, fontCss }: Sel
     setCreatedLocal(null)
     setNoteEditing(false)
     setNoteDraft(false)
+    setIdeaDetailId(null)
     setNoteEditorRange(null)
     setAiMenuAnchor(null)
   }, [selection?.cfiRange, setNoteEditorRange])
@@ -142,15 +145,24 @@ export function SelectionToolbar({ bookId, revisionId, fontStack, fontCss }: Sel
   }, [aiMenuAnchor])
 
   const created = annotations?.data?.find((a) => a.id === createdLocal?.id) ?? createdLocal
-  // A range can hold a highlight and an idea at once; the highlight wins when
-  // both are clicked — the idea stays reachable from the notes side panel
+  // Clicking an idea marker (isIdea / initialDetailId) opens the idea popover
+  // or overlay. Drag-selecting text always opens the selection / highlight
+  // toolbar so users can restyle or delete a highlight even when ideas exist
+  // on the same range.
   const allReaderIdeas = publicIdeas.data?.data ?? []
   const publicAtRange = !showFriendIdeas || publicIdeas.isError ? [] : allReaderIdeas.filter((idea) => !idea.own && idea.locationAvailable)
-  const existing = !createdLocal && selection
-    ? (annotations?.data?.find((a) => a.cfiRange === selection.cfiRange && a.type === 'highlight')
-      ?? annotations?.data?.find((a) => a.cfiRange === selection.cfiRange && a.type === 'note')
+  const existingHighlight = selection
+    ? (annotations?.data?.find((a) => a.cfiRange === selection.cfiRange && a.type === 'highlight') ?? null)
+    : null
+  const existingNote = selection
+    ? (annotations?.data?.find((a) => a.cfiRange === selection.cfiRange && a.type === 'note')
       ?? publicAtRange.find((idea) => idea.annotation.cfiRange === selection.cfiRange)?.annotation
       ?? null)
+    : null
+  const existing = !createdLocal && selection
+    ? (selection.isIdea || selection.initialDetailId != null
+      ? (existingNote ?? existingHighlight)
+      : existingHighlight)
     : null
   const target = created ?? existing
   const hasStyleBar = Boolean(target)
@@ -480,9 +492,9 @@ export function SelectionToolbar({ bookId, revisionId, fontStack, fontCss }: Sel
     )
   }
 
-  // Ideas open the floating overlay (quote card + one entry card per idea,
-  // multiple entries are the seam for future circles); selections and
-  // highlights get the dark action bubble.
+  // Ideas open the lightweight anchored popover for 1-3 entries in popover
+  // mode (escalating to detail/list on demand, or directly for 4+ entries),
+  // while desktop sidebar mode opens the side drawer directly.
   if (target?.type === 'note') {
     const atRange = annotations?.data?.filter((a) => a.cfiRange === target.cfiRange && a.type === 'note') ?? []
     const entries: IdeaEntry[] = atRange.map((a) => {
@@ -512,58 +524,84 @@ export function SelectionToolbar({ bookId, revisionId, fontStack, fontCss }: Sel
       commentCount: idea.commentCount,
       locationAvailable: idea.locationAvailable && !orphanedKeys.includes(`${idea.annotation.cfiRange}|note`),
     })))
+    // Only use the anchored popover for a single idea clicked inline in the
+    // reading text. Multiple ideas or entries opened from NotesPanel (no inline
+    // anchor) open the full IdeaOverlay directly.
+    const showPopover =
+      !ideaDetailId &&
+      !selection.initialDetailId &&
+      Boolean(selection.rect || selection.geometry) &&
+      entries.length === 1
+    const editEntry = (entry: IdeaEntry) => {
+      editingVersion.current = entry.annotation.clientVersion
+      setCreatedLocal(entry.annotation)
+      setNoteEditorRange(entry.annotation.cfiRange)
+      setNoteEditing(true)
+    }
     return (
-      <><IdeaOverlay
-        bookId={bookId}
-        entries={entries}
-        quoteText={selection.text}
-        initialDetailId={selection.initialDetailId}
-        fontStack={fontStack}
-        fontCss={fontCss}
-        onCopyQuote={() => void copyQuoteText()}
-        onHighlight={() => void highlight()}
-        onWriteNote={() => void createNote()}
-        onSaveIdea={async (note, visibility, files) => {
-          if (!selection) return
-          await create.mutateAsync({
-            cfiRange: selection.cfiRange,
-            cfiAnchor: selection.cfiRange,
-            type: 'note',
-            visibility,
-            ...files,
-            revisionId,
-            color: DEFAULT_IDEA_COLOR,
-            style: 'underline',
-            text: selection.rawText ?? selection.text,
-            chapter: currentChapter ?? undefined,
-            ...(currentChapterHref ? { chapterHref: currentChapterHref } : {}),
-            note: note || undefined,
-          })
-        }}
-        defaultVisibility={composer.data?.data.defaultVisibility ?? 'private'}
-        visibilityEligible={composer.data?.data.eligible}
-        sourceReadable={composer.data?.data.sourceReadable}
-        onAiChat={openAiChat}
-        onShareQuote={() => shareExcerpt(true)}
-        onSearch={searchSelection}
-        onCopyNote={(entry) => void copyNote(entry)}
-        onShareNote={shareIdea}
-        onEdit={(entry) => {
-          editingVersion.current = entry.annotation.clientVersion
-          setCreatedLocal(entry.annotation)
-          setNoteEditorRange(entry.annotation.cfiRange)
-          setNoteEditing(true)
-        }}
-        onDelete={(entry) => setDeleteTarget(entry)}
-        onToggleLike={local ? undefined : (entry) => {
-          toggleIdeaLike.mutate({ ideaId: entry.annotation.id, liked: !entry.liked })
-        }}
-        onJump={(entry) => { if (entry.locationAvailable !== false && entry.annotation.cfiRange) { void renderer?.display(entry.annotation.cfiRange); close() } }}
-        onClose={close}
-      />
-      {deleteTarget && <ConfirmDialog title={_('archive.deleteIdeaTitle')} message={_('archive.deleteIdeaMessage')} confirmLabel={_('reader.delete')} confirmVariant="danger" confirmDisabled={del.isPending} onClose={() => { if (!del.isPending) setDeleteTarget(null) }} onConfirm={async () => {
-        if (await removeAnnotation(deleteTarget.annotation.id)) setDeleteTarget(null)
-      }} />}</>
+      <>
+        {showPopover ? (
+          <IdeaPopover
+            target={selection}
+            entry={entries[0]}
+            local={Boolean(local)}
+            onEdit={editEntry}
+            onCopy={(entry) => void copyNote(entry)}
+            onShare={shareIdea}
+            onDelete={(entry) => setDeleteTarget(entry)}
+            onWriteOwnIdea={() => void createNote()}
+            onOpenDetail={(entry) => setIdeaDetailId(entry.annotation.id)}
+            onClose={close}
+          />
+        ) : (
+          <IdeaOverlay
+            bookId={bookId}
+            entries={entries}
+            quoteText={selection.text}
+            initialDetailId={ideaDetailId ?? selection.initialDetailId}
+            fontStack={fontStack}
+            fontCss={fontCss}
+            onCopyQuote={() => void copyQuoteText()}
+            onHighlight={() => void highlight()}
+            onWriteNote={() => void createNote()}
+            onSaveIdea={async (note, visibility, files) => {
+              if (!selection) return
+              await create.mutateAsync({
+                cfiRange: selection.cfiRange,
+                cfiAnchor: selection.cfiRange,
+                type: 'note',
+                visibility,
+                ...files,
+                revisionId,
+                color: DEFAULT_IDEA_COLOR,
+                style: 'underline',
+                text: selection.rawText ?? selection.text,
+                chapter: currentChapter ?? undefined,
+                ...(currentChapterHref ? { chapterHref: currentChapterHref } : {}),
+                note: note || undefined,
+              })
+            }}
+            defaultVisibility={composer.data?.data.defaultVisibility ?? 'private'}
+            visibilityEligible={composer.data?.data.eligible}
+            sourceReadable={composer.data?.data.sourceReadable}
+            onAiChat={openAiChat}
+            onShareQuote={() => shareExcerpt(true)}
+            onSearch={searchSelection}
+            onCopyNote={(entry) => void copyNote(entry)}
+            onShareNote={shareIdea}
+            onEdit={editEntry}
+            onDelete={(entry) => setDeleteTarget(entry)}
+            onToggleLike={local ? undefined : (entry) => {
+              toggleIdeaLike.mutate({ ideaId: entry.annotation.id, liked: !entry.liked })
+            }}
+            onJump={(entry) => { if (entry.locationAvailable !== false && entry.annotation.cfiRange) { void renderer?.display(entry.annotation.cfiRange); close() } }}
+            onClose={close}
+          />
+        )}
+        {deleteTarget && <ConfirmDialog title={_('archive.deleteIdeaTitle')} message={_('archive.deleteIdeaMessage')} confirmLabel={_('reader.delete')} confirmVariant="danger" confirmDisabled={del.isPending} onClose={() => { if (!del.isPending) setDeleteTarget(null) }} onConfirm={async () => {
+          if (await removeAnnotation(deleteTarget.annotation.id)) setDeleteTarget(null)
+        }} />}
+      </>
     )
   }
 

@@ -4664,8 +4664,11 @@ export class FoliateReader implements BookReader {
     this.refreshSelectionPosition()
   }
 
-  followSelectionScroll(callback: (deltaY: number, visible: boolean) => void) {
-    const range = (this.selectionActive ? this.activeSelectionRange : this.lastClickedAnnotation?.range) ?? this.selectionScrollRange
+  followSelectionScroll(callback: (deltaY: number, visible: boolean) => void, cfiRange?: string) {
+    const range =
+      (this.selectionActive ? this.activeSelectionRange : this.lastClickedAnnotation?.range)
+      ?? this.selectionScrollRange
+      ?? (cfiRange ? this.rangeForTtsCfi(cfiRange) : null)
     const doc = range?.startContainer.ownerDocument
     const initial = range && doc ? this.popupRect(doc, range) : undefined
     if (!range || !doc || !initial) return () => {}

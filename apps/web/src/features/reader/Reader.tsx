@@ -89,7 +89,7 @@ import { readingThemeSelectionStateSchema } from '@bookdock/shared'
 import { findThemeCombination, materializeTheme } from '@/features/reading-theme/theme-library'
 import { resolveAppearance, themeApplication, toggleAppearanceHighlight } from '@/features/reading-theme/appearance'
 import type { ReaderBookSettings, ReaderBookThemeSettings } from '@bookdock/shared'
-import type { AnnotationRes, BookDetailRes, ClientLibraryBookView, ClientLibraryDetailView, ClientLibraryListView, ClientPreferenceOwner, HighlightRuleDef, ReadingProgressRes, ReadingProgressUpdateReq } from '@bookdock/shared'
+import type { BookDetailRes, ClientLibraryBookView, ClientLibraryDetailView, ClientLibraryListView, ClientPreferenceOwner, HighlightRuleDef, ReadingProgressRes, ReadingProgressUpdateReq } from '@bookdock/shared'
 
 // Reader chrome geometry (desktop hover). The summon bands match the visible
 // chrome rows exactly — the header is h-12 and the progress strip is 3rem — so
@@ -131,15 +131,10 @@ function isRecentlyReadQueryKey(queryKey: readonly unknown[]): boolean {
 function isSelectionIdea(
   currentSelection: SelectionInfo | null,
   activeNoteEditor: string | null,
-  annotationsList?: AnnotationRes[],
-  markersList?: { annotation: { cfiRange: string | null } }[],
 ): boolean {
   if (activeNoteEditor) return true
   if (!currentSelection) return false
-  if (currentSelection.isIdea || currentSelection.initialDetailId != null) return true
-  if (annotationsList?.some((a) => a.cfiRange === currentSelection.cfiRange && a.type === 'note')) return true
-  if (markersList?.some((p) => p.annotation.cfiRange === currentSelection.cfiRange)) return true
-  return false
+  return Boolean(currentSelection.isIdea || currentSelection.initialDetailId != null)
 }
 
 export default function Reader() {
@@ -779,13 +774,7 @@ export default function Reader() {
   }, [bookFontKey, saveGroups, guestThemeKey])
 
   const readingMode = effectiveSettings.readingMode
-  const ideaDisplayMode = effectiveSettings.ideaDisplayMode
-  const isIdeaSidebarOpen = Boolean(
-    selection &&
-    !isTouch &&
-    ideaDisplayMode === 'sidebar' &&
-    isSelectionIdea(selection, null, annotations?.data, publicMarkers),
-  )
+  const isIdeaSidebarOpen = useReaderState((s) => s.ideaSidebarOpen)
 
   // --- Appearance (theme group + global layers) ---------------------------
   const themeLibrary = useUiStore((s) => s.themeLibrary)
@@ -1681,13 +1670,13 @@ export default function Reader() {
       }, 400)
 
       const current = useReaderState.getState().selection
-      // A range can hold both a highlight and ideas; the highlight wins the
-      // click (same rule as SelectionToolbar), ideas stay reachable from the
-      // notes side panel
+      // When a range holds both a highlight and ideas, prefer the idea when
+      // clicked; drag-selecting the text opens the highlight toolbar.
       const currentRevisionAnnotations = annotations?.data?.filter((a) => a.revisionId == null || a.revisionId === displayedRevisionId)
-      const annotation = currentRevisionAnnotations?.find((a) => a.cfiRange === e.cfiRange && a.type === 'highlight')
-        ?? currentRevisionAnnotations?.find((a) => a.cfiRange === e.cfiRange)
+      const annotation = currentRevisionAnnotations?.find((a) => a.cfiRange === e.cfiRange && a.type === 'note')
         ?? publicMarkers.find((idea) => idea.annotation.cfiRange === e.cfiRange)?.annotation
+        ?? currentRevisionAnnotations?.find((a) => a.cfiRange === e.cfiRange && a.type === 'highlight')
+        ?? currentRevisionAnnotations?.find((a) => a.cfiRange === e.cfiRange)
       const isSameSelection = current?.cfiRange === e.cfiRange && Boolean(current?.isIdea) === (annotation?.type === 'note')
       if (!annotation || isSameSelection) {
         clearReaderSelection(rendererRef.current)
@@ -2049,9 +2038,8 @@ export default function Reader() {
       setSettingsOpen(false)
       setTtsOpen(false)
       setAutoReadingOpen(false)
-      const currentSelection = useReaderState.getState().selection
       const activeNoteEditor = useReaderState.getState().noteEditorRange
-      if (isSelectionIdea(currentSelection, activeNoteEditor, annotations?.data, publicMarkers)) {
+      if (useReaderState.getState().ideaSidebarOpen || Boolean(activeNoteEditor)) {
         return
       }
       clearReaderSelection(rendererRef.current)
@@ -2112,7 +2100,7 @@ export default function Reader() {
       height = containerEl.clientHeight
       const currentSelection = useReaderState.getState().selection
       const activeNoteEditor = useReaderState.getState().noteEditorRange
-      if (isSelectionIdea(currentSelection, activeNoteEditor, annotations?.data, publicMarkers)) return
+      if (isSelectionIdea(currentSelection, activeNoteEditor)) return
       rendererRef.current?.refreshSelectionPositionNow?.()
     })
     ro.observe(containerEl)

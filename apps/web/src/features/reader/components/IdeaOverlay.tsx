@@ -22,6 +22,7 @@ import IdeaDiscussionPanel from './IdeaDiscussionPanel'
 import IdeaVisibilityControl from './IdeaVisibilityControl'
 import { markEscConsumed } from '../lib/esc-consumed'
 import { useIdeaDiscussion } from '../hooks/useIdeas'
+import { useReaderState } from '../state/reader-state'
 import { useLocalReader } from '../../reading-data/reader-source-context'
 import { useIsTouch } from '../hooks/useIsTouch'
 
@@ -118,6 +119,13 @@ export function IdeaOverlay({
   const readingTone = useUiStore(selectReadingTone)
   // Sidebar mode is for non-touch desktop viewports; touch always falls back to modal
   const effectiveMode = isTouch ? 'modal' : ideaDisplayMode
+  const setIdeaSidebarOpen = useReaderState((s) => s.setIdeaSidebarOpen)
+
+  useEffect(() => {
+    if (effectiveMode !== 'sidebar') return
+    setIdeaSidebarOpen(true)
+    return () => setIdeaSidebarOpen(false)
+  }, [effectiveMode, setIdeaSidebarOpen])
 
   const isAutoExpandable = useCallback((id: string | null | undefined) => {
     if (!id) return false

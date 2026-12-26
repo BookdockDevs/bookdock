@@ -18,6 +18,7 @@ All notable changes to Bookdock are documented here.
 - The Web reading archive and reading statistics follow the Show Hidden setting. Owners can still open a hidden book's archive directly.
 - Web reading statistics, archives, and reading goals now use one consistent minute-and-hour duration format (showing "< 1m" under a minute, whole hours without trailing zero minutes, and cumulative hours instead of days). Reading goal percentages and progress arcs align with displayed whole minutes and never round incomplete targets up to 100%.
 - The Web reader updates the current chapter’s colors in place when switching reading themes.
+- Clicking a single idea in the Web reader opens a compact preview near the passage. Passages with multiple ideas open the full list directly.
 
 ### Fixed
 
@@ -1759,6 +1760,7 @@ All notable changes to Bookdock are documented here.
 - Web 阅读档案和阅读统计遵循「显示隐藏」设置。所有者仍可直接打开隐藏书籍的档案。
 - Web 阅读统计、阅读档案和阅读目标统一使用分钟与小时的时长格式（不足 1 分钟显示「< 1 分钟」，整小时与 100 小时以上省略分钟，累计超过 24 小时继续按小时展示）。阅读目标的百分比与进度弧与显示的整分钟保持一致，未达标时不再四舍五入显示为 100%。
 - Web 阅读器切换阅读主题时，会直接更新当前章节的配色。
+- 在 Web 阅读器正文中点击单条想法时，可在原文附近查看简洁预览；同一处原文有多条想法时直接打开完整列表。
 
 #### 修复
 

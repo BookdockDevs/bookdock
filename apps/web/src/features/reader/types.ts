@@ -325,7 +325,7 @@ export interface BookReader {
   clearSelection(): void
   refreshSelectionPositionNow?(): void
   /** Follow an open toolbar without publishing per-frame selection state. */
-  followSelectionScroll?(callback: (deltaY: number, visible: boolean) => void): () => void
+  followSelectionScroll?(callback: (deltaY: number, visible: boolean) => void, cfiRange?: string): () => void
   /** Remove all search result highlights from the page */
   clearSearch(): void
   /** Hide (or restore) drawn search highlights without discarding cached matches */

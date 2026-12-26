@@ -139,6 +139,8 @@ interface ReaderState {
   /** Quick-command invocation handed off by the selection toolbar; consumed by AiPanel. */
   aiPendingCommand: AiPendingQuickCommand | null
   sidebarOpen: boolean
+  /** True while IdeaOverlay is actually mounted in desktop sidebar mode (reserves right margin). */
+  ideaSidebarOpen: boolean
   /** Set by "search selection" actions; NavigationPanel consumes and clears it */
   pendingSearchQuery: string | null
   /** TOC jump clicked before the renderer mounted; Reader applies it once ready */
@@ -170,6 +172,7 @@ interface ReaderState {
   setAiContext: (context: SelectionInfo | null) => void
   setAiPendingCommand: (command: AiPendingQuickCommand | null) => void
   setSidebarOpen: (open: boolean) => void
+  setIdeaSidebarOpen: (open: boolean) => void
   setPendingSearchQuery: (query: string | null) => void
   setPendingTocHref: (href: string | null) => void
   setPendingNavigationHref: (href: string | null) => void
@@ -195,6 +198,7 @@ export const useReaderState = create<ReaderState>((set) => ({
   aiContext: null,
   aiPendingCommand: null,
   sidebarOpen: false,
+  ideaSidebarOpen: false,
   pendingSearchQuery: null,
   pendingTocHref: null,
   pendingNavigationHref: null,
@@ -238,6 +242,7 @@ export const useReaderState = create<ReaderState>((set) => ({
   setAiContext: (aiContext) => set({ aiContext }),
   setAiPendingCommand: (aiPendingCommand) => set({ aiPendingCommand }),
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
+  setIdeaSidebarOpen: (ideaSidebarOpen) => set({ ideaSidebarOpen }),
   setPendingSearchQuery: (pendingSearchQuery) => set({ pendingSearchQuery }),
   setPendingTocHref: (pendingTocHref) => set({ pendingTocHref }),
   setPendingNavigationHref: (pendingNavigationHref) => set({ pendingNavigationHref }),
@@ -263,6 +268,7 @@ export const useReaderState = create<ReaderState>((set) => ({
       aiContext: null,
       aiPendingCommand: null,
       sidebarOpen: initialSidebarOpen,
+      ideaSidebarOpen: false,
       pendingSearchQuery: null,
       pendingTocHref: null,
       pendingNavigationHref: null,

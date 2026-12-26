@@ -64,6 +64,10 @@ function setSelection(cfiRange = 'epubcfi(/6/4!/2)') {
   act(() => useReaderState.setState({ selection: { cfiRange, text: '划线文本', rect: RECT } }))
 }
 
+function setIdeaSelection(cfiRange = 'epubcfi(/6/4!/2)') {
+  act(() => useReaderState.setState({ selection: { cfiRange, text: '划线文本', rect: RECT, isIdea: true } }))
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   window.localStorage.clear()
@@ -289,9 +293,12 @@ describe('SelectionToolbar', () => {
     await waitFor(() => expect(useReaderState.getState().selection).toBeNull())
   })
 
-  it('creates a highlight alongside the idea instead of converting it', async () => {
-    annotationsData = [{ ...ANNOTATION, type: 'note', note: '我的想法内容' }]
-    setSelection(ANNOTATION.cfiRange)
+  it('creates a highlight alongside the idea from the multi-idea overlay instead of converting it', async () => {
+    annotationsData = [
+      { ...ANNOTATION, id: 'n1', type: 'note', note: '想法一' },
+      { ...ANNOTATION, id: 'n2', type: 'note', note: '想法二' },
+    ]
+    setIdeaSelection(ANNOTATION.cfiRange)
     render(<SelectionToolbar bookId="b1" />)
     fireEvent.click(screen.getByTitle('annotation.drawHighlight'))
     await waitFor(() => expect(createMutate).toHaveBeenCalledTimes(1))
@@ -299,15 +306,29 @@ describe('SelectionToolbar', () => {
     expect(updateMutate).not.toHaveBeenCalled()
   })
 
-  it('prefers the highlight bubble when a range has both a highlight and an idea', () => {
+  it('opens the idea popover when clicking an idea marker even if a highlight exists on the same range', () => {
     annotationsData = [
       ANNOTATION,
       { ...ANNOTATION, id: 'a2', type: 'note', note: '我的想法内容' },
     ]
+    setIdeaSelection(ANNOTATION.cfiRange)
+    render(<SelectionToolbar bookId="b1" />)
+    expect(screen.getByText('我的想法内容')).toBeInTheDocument()
+    expect(screen.queryByTitle('annotation.deleteHighlight')).toBeNull()
+  })
+
+  it('opens the highlight toolbar when drag-selecting text that overlaps 4+ ideas and a highlight', () => {
+    annotationsData = [
+      ANNOTATION,
+      { ...ANNOTATION, id: 'n1', type: 'note', note: '想法一' },
+      { ...ANNOTATION, id: 'n2', type: 'note', note: '想法二' },
+      { ...ANNOTATION, id: 'n3', type: 'note', note: '想法三' },
+      { ...ANNOTATION, id: 'n4', type: 'note', note: '想法四' },
+    ]
     setSelection(ANNOTATION.cfiRange)
     render(<SelectionToolbar bookId="b1" />)
     expect(screen.getByTitle('annotation.deleteHighlight')).toBeInTheDocument()
-    expect(screen.queryByText('我的想法内容')).toBeNull()
+    expect(screen.queryByText('想法一')).toBeNull()
   })
 
   it('creates a separate idea annotation from the highlight bubble only on publish', async () => {
@@ -329,9 +350,12 @@ describe('SelectionToolbar', () => {
     expect(useReaderState.getState().noteEditorRange).toBeNull()
   })
 
-  it('creates a new idea from the idea overlay instead of editing the existing one', async () => {
-    annotationsData = [{ ...ANNOTATION, type: 'note', note: '我的想法内容' }]
-    setSelection(ANNOTATION.cfiRange)
+  it('creates a new idea from the multi-idea overlay instead of editing the existing one', async () => {
+    annotationsData = [
+      { ...ANNOTATION, id: 'n1', type: 'note', note: '想法一' },
+      { ...ANNOTATION, id: 'n2', type: 'note', note: '想法二' },
+    ]
+    setIdeaSelection(ANNOTATION.cfiRange)
     render(<SelectionToolbar bookId="b1" />)
     fireEvent.click(screen.getByTitle('annotation.writeNote'))
     await waitFor(() => expect(screen.getByPlaceholderText('annotation.notePlaceholder')).toBeInTheDocument())
@@ -342,15 +366,59 @@ describe('SelectionToolbar', () => {
     expect(updateMutate).not.toHaveBeenCalled()
   })
 
-  it('keeps the idea overlay open after copying the quote', async () => {
+  it('keeps the idea popover open after copying the note', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.assign(navigator, { clipboard: { writeText } })
     annotationsData = [{ ...ANNOTATION, type: 'note', note: '我的想法内容' }]
-    setSelection(ANNOTATION.cfiRange)
+    setIdeaSelection(ANNOTATION.cfiRange)
     render(<SelectionToolbar bookId="b1" />)
     fireEvent.click(screen.getByTitle('annotation.copy'))
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('划线文本'))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('我的想法内容'))
     expect(screen.getByText('我的想法内容')).toBeInTheDocument()
+  })
+
+  it('opens the popover for a single idea and opens the full list directly for 2+ ideas', () => {
+    annotationsData = [{ ...ANNOTATION, id: 'n1', type: 'note', note: '想法一' }]
+    setIdeaSelection(ANNOTATION.cfiRange)
+    const { rerender } = render(<SelectionToolbar bookId="b1" />)
+    expect(document.querySelector('[data-reader-idea]')).not.toBeNull()
+    expect(screen.getByText('想法一')).toBeInTheDocument()
+
+    // 2+ ideas open the full overlay list directly
+    annotationsData = [
+      { ...ANNOTATION, id: 'n1', type: 'note', note: '想法一' },
+      { ...ANNOTATION, id: 'n2', type: 'note', note: '想法二' },
+    ]
+    rerender(<SelectionToolbar bookId="b1" />)
+    expect(screen.getByText('想法一')).toBeInTheDocument()
+    expect(screen.getByText('想法二')).toBeInTheDocument()
+    expect(document.querySelector('[data-reader-idea]')).toBeNull()
+  })
+
+  it('opens the popover first for a single idea in sidebar mode and reserves sidebar space only after escalating', () => {
+    useUiStore.setState({ ideaDisplayMode: 'sidebar' })
+    annotationsData = [{ ...ANNOTATION, id: 'n1', type: 'note', note: '想法一' }]
+    setIdeaSelection(ANNOTATION.cfiRange)
+    const { unmount } = render(<SelectionToolbar bookId="b1" />)
+    expect(document.querySelector('[data-reader-idea]')).not.toBeNull()
+    expect(useReaderState.getState().ideaSidebarOpen).toBe(false)
+
+    fireEvent.click(screen.getByLabelText('annotation.openIdeaDetail'))
+    expect(document.querySelector('[data-reader-idea]')).toBeNull()
+    expect(useReaderState.getState().ideaSidebarOpen).toBe(true)
+
+    unmount()
+    expect(useReaderState.getState().ideaSidebarOpen).toBe(false)
+  })
+
+  it('opens IdeaOverlay directly when an idea is opened without an inline anchor (e.g. from NotesPanel)', () => {
+    annotationsData = [{ ...ANNOTATION, id: 'n1', type: 'note', note: '来自笔记面板的想法' }]
+    act(() => useReaderState.setState({
+      selection: { cfiRange: ANNOTATION.cfiRange, text: '划线文本', isIdea: true },
+    }))
+    render(<SelectionToolbar bookId="b1" />)
+    expect(document.querySelector('[data-reader-idea]')).toBeNull()
+    expect(screen.getByText('来自笔记面板的想法')).toBeInTheDocument()
   })
 
   it('discards a brand-new idea on cancel without persisting anything', async () => {
@@ -368,11 +436,10 @@ describe('SelectionToolbar', () => {
     expect(useReaderState.getState().noteEditorRange).toBeNull()
   })
 
-  it('keeps an existing idea when its editor is cancelled', async () => {
+  it('keeps an existing idea when its editor is cancelled from the popover', async () => {
     annotationsData = [{ ...ANNOTATION, type: 'note', note: '已有想法' }]
-    setSelection(ANNOTATION.cfiRange)
+    setIdeaSelection(ANNOTATION.cfiRange)
     render(<SelectionToolbar bookId="b1" />)
-    fireEvent.click(screen.getByLabelText('annotation.openIdeaDetail'))
     fireEvent.click(screen.getByTitle('annotation.editNote'))
     await waitFor(() => expect(screen.getByPlaceholderText('annotation.notePlaceholder')).toBeInTheDocument())
     expect(useReaderState.getState().noteEditorRange).toBe('epubcfi(/6/4!/2)')
@@ -383,30 +450,28 @@ describe('SelectionToolbar', () => {
     expect(useReaderState.getState().noteEditorRange).toBeNull()
   })
 
-  it('drops back to the idea list when other ideas remain at the range after deletion', async () => {
+  it('stays open on the remaining idea when other ideas remain at the range after deletion', async () => {
     const note1 = { ...ANNOTATION, id: 'n1', type: 'note' as const, note: '想法一' }
     const note2 = { ...ANNOTATION, id: 'n2', type: 'note' as const, note: '想法二' }
     annotationsData = [note1, note2]
-    setSelection(ANNOTATION.cfiRange)
+    setIdeaSelection(ANNOTATION.cfiRange)
     const { rerender } = render(<SelectionToolbar bookId="b1" />)
     fireEvent.click(screen.getAllByLabelText('annotation.openIdeaDetail')[0])
     expect(screen.getByTitle('annotation.editNote')).toBeInTheDocument()
     fireEvent.click(screen.getByTitle('reader.delete'))
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'reader.delete' }))
     await waitFor(() => expect(deleteMutate).toHaveBeenCalledWith('n1'))
-    // Simulate the annotations refetch after deletion: the detail entry is gone
+    // Simulate the annotations refetch after deletion: only note2 remains
     annotationsData = [note2]
     rerender(<SelectionToolbar bookId="b1" />)
-    await waitFor(() => expect(screen.queryByTitle('annotation.editNote')).toBeNull())
     expect(screen.getByText('想法二')).toBeInTheDocument()
     expect(useReaderState.getState().selection).not.toBeNull()
   })
 
-  it('closes the overlay when the last idea at the range is deleted', async () => {
+  it('closes the popover when the last idea at the range is deleted', async () => {
     annotationsData = [{ ...ANNOTATION, type: 'note', note: '唯一想法' }]
-    setSelection(ANNOTATION.cfiRange)
+    setIdeaSelection(ANNOTATION.cfiRange)
     render(<SelectionToolbar bookId="b1" />)
-    fireEvent.click(screen.getByLabelText('annotation.openIdeaDetail'))
     fireEvent.click(screen.getByTitle('reader.delete'))
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'reader.delete' }))
     await waitFor(() => expect(deleteMutate).toHaveBeenCalledWith('a1'))
