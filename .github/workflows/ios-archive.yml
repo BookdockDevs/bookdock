@@ -1,23 +1,63 @@
-name: iOS Release Archive
+name: Release BookDock iOS
 
 on:
-  workflow_dispatch:
-  pull_request:
-    branches: [main]
-    paths:
-      - .github/workflows/ios-archive.yml
+  push:
+    tags: ['ios-v*']
+
+concurrency:
+  group: ios-release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      sha: ${{ steps.release.outputs.sha }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.23.4
+      - name: Verify the tag, changelog, and successful main CI
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/ios-release-notes.mjs "$GITHUB_REF_NAME" > /dev/null
+          release_sha="$(git rev-parse HEAD)"
+          if ! git merge-base --is-ancestor "$release_sha" origin/main; then
+            echo "::error::The tagged commit must be in main before the iOS release"
+            exit 1
+          fi
+          ci_sha="$(gh run list --workflow ci.yml --branch main --event push --commit "$release_sha" \
+            --status success --limit 1 --json headSha --jq '.[0].headSha // empty')"
+          if [[ "$ci_sha" != "$release_sha" ]]; then
+            echo "::error::The exact tagged commit must pass Linux CI on main before the iOS release"
+            exit 1
+          fi
+          echo "sha=$release_sha" >> "$GITHUB_OUTPUT"
+          echo "version=${GITHUB_REF_NAME#ios-v}" >> "$GITHUB_OUTPUT"
+
   archive:
+    needs: prepare
     runs-on: macos-26
     timeout-minutes: 30
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
@@ -38,8 +78,27 @@ jobs:
             -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/BookDock.xcarchive" \
             -resultBundlePath "$RUNNER_TEMP/BookDock.xcresult" \
-            CODE_SIGNING_ALLOWED=NO archive
-          test -x "$RUNNER_TEMP/BookDock.xcarchive/Products/Applications/BookDock.app/BookDock"
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_ENTITLEMENTS= BOOKDOCK_APP_GROUP= \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" archive
+
+      - name: Package the unsigned IPA and checksum
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          package_dir="$RUNNER_TEMP/ios-package"
+          ipa="BookDock-iOS-$RELEASE_VERSION.ipa"
+          python3 scripts/package-ios-release.py "$RUNNER_TEMP/BookDock.xcarchive" \
+            "$package_dir/$ipa" "$RELEASE_VERSION" "$GITHUB_RUN_NUMBER"
+          cd "$package_dir"
+          shasum -a 256 "$ipa" > "$ipa.sha256"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: BookDock-iOS-package
+          path: ${{ runner.temp }}/ios-package
+          if-no-files-found: error
+          retention-days: 7
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
@@ -47,3 +106,68 @@ jobs:
           name: BookDock-archive-result
           path: ${{ runner.temp }}/BookDock.xcresult
           retention-days: 7
+
+  publish:
+    needs: [prepare, archive]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.23.4
+      - uses: actions/download-artifact@v8
+        with:
+          name: BookDock-iOS-package
+          path: ${{ runner.temp }}/ios-package
+      - name: Publish the iOS release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$(git rev-parse HEAD)" != "$RELEASE_SHA" ]]; then
+            echo "::error::The tag changed after the iOS package was built"
+            exit 1
+          fi
+          notes="$RUNNER_TEMP/bookdock-ios-release-notes.md"
+          node scripts/ios-release-notes.mjs "$GITHUB_REF_NAME" > "$notes"
+
+          cd "$RUNNER_TEMP/ios-package"
+          ipa="BookDock-iOS-$RELEASE_VERSION.ipa"
+          sha256sum --check "$ipa.sha256"
+
+          releases_api="repos/$GITHUB_REPOSITORY/releases"
+          release="$(gh api --paginate "$releases_api?per_page=100" | jq -cs --arg tag "$GITHUB_REF_NAME" \
+            '[.[][] | select(.tag_name == $tag)] | if length > 1 then error("Multiple releases for the iOS tag") else .[0] end')"
+          if [[ "$release" == null ]]; then
+            release="$(gh api --method POST "$releases_api" \
+              -f tag_name="$GITHUB_REF_NAME" -f target_commitish="$RELEASE_SHA" \
+              -f name="BookDock iOS $RELEASE_VERSION" -F body=@"$notes" -F draft=true -f make_latest=false)"
+          fi
+          release_id="$(jq -er '.id' <<< "$release")"
+          draft="$(jq -r '.draft' <<< "$release")"
+
+          for asset in "$ipa" "$ipa.sha256"; do
+            digest="sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)"
+            existing="$(gh api "$releases_api/$release_id/assets" --jq ".[] | select(.name == \"$asset\") | .digest // \"unknown\"")"
+            if [[ -z "$existing" && "$draft" == true ]]; then
+              existing="$(curl --fail-with-body --silent --show-error \
+                --header "Authorization: Bearer $GH_TOKEN" --header 'Content-Type: application/octet-stream' \
+                --data-binary "@$asset" "https://uploads.github.com/$releases_api/$release_id/assets?name=$asset" \
+                | jq -er .digest)"
+            fi
+            if [[ "$existing" != "$digest" ]]; then
+              echo "::error::GitHub asset $asset is missing or differs from the verified package"
+              exit 1
+            fi
+          done
+
+          if [[ "$draft" == true ]]; then
+            gh api --method PATCH "$releases_api/$release_id" -F draft=false -f make_latest=false --jq .html_url
+          fi

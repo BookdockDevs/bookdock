@@ -250,7 +250,7 @@
 "有 %lld 条记录需要处理" = "%lld changes require attention";
 "有 %lld 条记录待同步" = "%lld changes pending";
 "版本" = "Version";
-"服务器版本" = "Server version";
+"服务端版本" = "Server version";
 "复制诊断信息" = "Copy diagnostics";
 "已复制诊断信息" = "Diagnostics copied";
 "导入书籍" = "Import book";

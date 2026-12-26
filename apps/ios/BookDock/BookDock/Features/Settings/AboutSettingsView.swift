@@ -34,7 +34,7 @@ struct AboutSettingsView: View {
 
             if let instanceVersion = info.instanceVersion, !instanceVersion.isEmpty {
                 Section {
-                    LabeledContent(bookDockText("服务器版本")) {
+                    LabeledContent(bookDockText("服务端版本")) {
                         let normalized = instanceVersion.hasPrefix("v") ? instanceVersion : "v\(instanceVersion)"
                         Text(normalized)
                             .font(.subheadline.monospacedDigit())

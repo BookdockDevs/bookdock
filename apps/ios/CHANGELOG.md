@@ -1,0 +1,51 @@
+# BookDock iOS Changelog
+
+## [1.0.0]
+
+### English
+
+BookDock for iPhone and iPad can be used as a standalone offline reader or connected to a self-hosted BookDock library.
+
+#### Device library and reading
+
+- Start reading without an account or server. Import EPUB and TXT from Files, organize books with shelves, categories, and tags, edit covers and metadata, and recover books from Recently Deleted.
+- Resume where you left off, jump through the table of contents, search the full text, and follow EPUB footnotes. Read by page or in continuous scroll, with optional automatic page turning and a paper curl effect on supported devices.
+- Set fonts, margins, line spacing, and day and night themes. Save reusable presets or customize an individual book. The reader also supports Simplified and Traditional Chinese conversion, system read-aloud voices, and local MDX dictionaries.
+
+#### Reading archive and migration
+
+- Keep bookmarks, highlights, and notes with each book. Track reading time automatically or add it manually, and review reading statistics and finished books in the archive.
+- Import reading history from a Legado backup and highlights and thoughts from WeRead. Link imported records to books in the library and export reading records as structured files.
+
+#### Self-hosted libraries
+
+- Connect to your BookDock server to browse libraries you can access, collect books, and download complete copies for offline reading. On compatible servers, progress and supported reading records made offline can sync back to the original account after reconnecting.
+- Device books stay on the device when you connect. Use the book's transfer action when you want to move a device book and its reading records into your private server library.
+
+#### Installation
+
+The unsigned IPA contains the main app for self-signing on iOS 17 or later. Import books from within the app. The share extension, widgets, and Live Activities require the corresponding signed Xcode build.
+
+### 中文
+
+书坞 iPhone 和 iPad 客户端首次公开发布。可以把它当作独立的离线阅读器，也可以连接自托管的书坞服务端。
+
+#### 本机书库与阅读
+
+- 无需账号或服务端即可开始阅读。在 App 内从「文件」导入 EPUB 和 TXT，按书架、分类和标签整理书籍，编辑封面与书籍信息，也可以从「最近删除」找回误删的书。
+- 打开书籍接着上次的位置读，用目录和全文搜索跳转，查看 EPUB 脚注。可选分页或连续滚动，支持自动翻页，兼容设备上还可以使用仿真翻页。
+- 调整字体、边距、行距和日夜主题，可保存排版预设，也可只调整某一本书。阅读器支持简繁转换、系统语音朗读和本机 MDX 词典。
+
+#### 阅读档案与迁移
+
+- 按书保存书签、划线和笔记，自动记录或手动补记阅读时长，在档案里查看阅读统计和读完的书。
+- 从「阅读」备份导入阅读档案，从微信读书导入划线和想法。导入的记录可以关联到书库里的书，阅读记录也可以导出为结构化文件。
+
+#### 连接自托管书库
+
+- 连接书坞服务端后，可以浏览有权访问的书库、收藏书籍，并下载整本书供离线阅读。在兼容实例上，离线产生的进度和受支持的阅读记录会在恢复连接后回传到原账号。
+- 连接服务端后，设备书籍仍保存在本机。想把书籍和阅读记录一并移入服务端的私人书库时，可以从书籍操作中主动发起迁移。
+
+#### 安装
+
+首发提供适用于 iOS 17 或更新版本的无签名主 App IPA，由用户自行签名安装。书籍从 App 内导入。分享扩展、小组件和实时活动需要具备相应签名配置的 Xcode 构建。
