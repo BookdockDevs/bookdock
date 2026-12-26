@@ -13,7 +13,7 @@ xcodebuild -project apps/ios/BookDock/BookDock.xcodeproj -scheme BookDock \
   -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 ```
 
-Debug builds install separately as BookDock Dev and omit the App Group to support free developer accounts. Use Files to import books in Debug. To test imports through the share extension, use a Release build on a device with the app and extension signed for the same App Group.
+Debug builds install separately as BookDock Dev and omit the App Group to support free developer accounts. Use Files to import books in Debug. To build a full signed IPA (or install to a device) with the share extension, widgets, and Live Activities, configure your signing team and a shared App Group for the app and extensions, then use a Release build (**Product → Archive**) in Xcode.
 
 iOS signing and distribution are separate from the Docker, Linux update bundle, and browser extension releases.
 

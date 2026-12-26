@@ -14,7 +14,7 @@
   </p>
 </div>
 
-Organize EPUB and TXT books, read them online, and keep your highlights, notes, and reading progress. Maintain a personal library or create shared libraries to share books and discuss what you read with others.
+Organize EPUB and TXT books, read them in the browser or on iOS, and keep your highlights, notes, and reading progress. Maintain a personal library or create shared libraries to share books and discuss what you read with others.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/screenshots/library-dark.jpg" />
@@ -23,12 +23,24 @@ Organize EPUB and TXT books, read them online, and keep your highlights, notes, 
 
 ## Highlights
 
-- **Dual-library offline reading**: Read local device books directly without uploading, or cache server books in the browser to keep reading and taking notes offline with automatic sync on reconnect.
+- **Dual-library offline reading**: Read local device books directly without uploading, or cache server books locally to keep reading and taking notes offline with automatic sync on reconnect.
 - **Deep reader customization**: Build shareable day/night themes with custom fonts, wallpapers, and book CSS, paired with MDict and online dictionaries, AI selection translation, and an AI reading assistant.
 - **Built-in e-book editor**: Organize and update TXT chapters with rule previews, and edit EPUB navigation or XHTML side by side, complete with diff review and local draft recovery.
-- **Multi-device ecosystem**: Includes a lightweight e-ink interface, Legado book sources, a drag-and-drop browser extension, WeChat Read / Legado archive imports, and WebDAV / S3 external storage.
+- **Multi-device ecosystem**: Includes a native iOS app, a lightweight e-ink interface, Legado book sources, a drag-and-drop browser extension, WeChat Read / Legado archive imports, and WebDAV / S3 external storage.
 
-## Reader Preview
+## Platforms
+
+![Web](https://img.shields.io/badge/Web-4285F4?style=flat-square&logo=googlechrome&logoColor=white) ![Browser Extension](https://img.shields.io/badge/Extension-Chrome%20%7C%20Edge%20%7C%20Firefox-FF7139?style=flat-square&logo=firefox&logoColor=white) ![Android](https://img.shields.io/badge/Android-3DDC84?style=flat-square&logo=android&logoColor=white) ![iOS](https://img.shields.io/badge/iOS-000000?style=flat-square&logo=apple&logoColor=white) ![Kindle](https://img.shields.io/badge/Kindle-555555?style=flat-square)
+
+- **Web**: Use Bookdock in a browser on a computer, phone, or tablet, with offline device books and removable full-book caches of server books for offline reading and writing.
+- **Browser extension**: Install the standalone Chrome, Edge, or Firefox extension to drag and drop or pick EPUB/TXT files from any web page straight into your self-hosted library (see [the extension guide](./apps/extension/README.md)).
+- **Android**: Access your library with a reader that supports Legado book sources.
+- **iOS**: Native app for iPhone and iPad (iOS 17+), usable offline or with a self-hosted library. Download the unsigned IPA from [iOS Releases](https://github.com/BookdockDevs/bookdock/releases?q=%22BookDock+iOS%22&expanded=true); Legado book sources are also supported.
+- **Kindle and other e-ink devices**: Use a lightweight reading interface designed for e-ink screens.
+
+## Preview
+
+### Web
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/screenshots/reader-layout-dark.jpg" />
@@ -44,15 +56,24 @@ Organize EPUB and TXT books, read them online, and keep your highlights, notes, 
   </picture>
 </details>
 
-## Platforms
+### iOS
 
-![Web](https://img.shields.io/badge/Web-4285F4?style=flat-square&logo=googlechrome&logoColor=white) ![Browser Extension](https://img.shields.io/badge/Extension-Chrome%20%7C%20Edge%20%7C%20Firefox-FF7139?style=flat-square&logo=firefox&logoColor=white) ![Android](https://img.shields.io/badge/Android-3DDC84?style=flat-square&logo=android&logoColor=white) ![iOS](https://img.shields.io/badge/iOS-000000?style=flat-square&logo=apple&logoColor=white) ![Kindle](https://img.shields.io/badge/Kindle-555555?style=flat-square)
-
-- **Web**: Use Bookdock in a browser on a computer, phone, or tablet, with offline device books and removable full-book caches of server books for offline reading and writing.
-- **Browser extension**: Install the standalone Chrome, Edge, or Firefox extension to drag and drop or pick EPUB/TXT files from any web page straight into your self-hosted library (see [the extension guide](./apps/extension/README.md)).
-- **Android**: Access your library with a reader that supports Legado book sources.
-- **iOS**: Native app in development; for now you can also access your library with a reader that supports Legado book sources.
-- **Kindle and other e-ink devices**: Use a lightweight reading interface designed for e-ink screens.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/screenshots/ios-library-dark.jpg" />
+    <img src="./docs/assets/screenshots/ios-library-light.jpg" alt="Bookdock iOS library cover view" width="31%" />
+  </picture>
+  &nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/screenshots/ios-reader-dark.jpg" />
+    <img src="./docs/assets/screenshots/ios-reader-light.jpg" alt="Bookdock iOS reader with selection toolbar" width="31%" />
+  </picture>
+  &nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/screenshots/ios-appearance-dark.jpg" />
+    <img src="./docs/assets/screenshots/ios-appearance-light.jpg" alt="Bookdock iOS typography and theme settings" width="31%" />
+  </picture>
+</p>
 
 ## Features
 
@@ -61,8 +82,8 @@ Organize EPUB and TXT books, read them online, and keep your highlights, notes, 
 | Feature | Description |
 | :--- | :--- |
 | **Library management** | Upload EPUB and TXT books, organize them with shelves, categories, and tags, filter by source, search your collection, and manage books in batches. |
-| **Device books** | Save and read EPUB and TXT books locally in your browser without uploading to the server, while signed in or when guest access is enabled. Once the offline shell is installed, read offline. Inspect device storage or choose **Upload** to migrate a book to your private server library. |
-| **Offline full-book cache** | Cache a readable server book in the browser to keep reading and recording progress, annotations and reading time offline; queued writes sync on reconnect, with explicit cache update and clear actions. |
+| **Device books** | Save and read EPUB and TXT books locally without uploading to the server. On Web, access the device library while signed in or when guest access is enabled and read offline once cached; on iOS, use it standalone without a server. Inspect device storage or choose **Upload** to migrate a book to your private server library. |
+| **Offline full-book cache** | Cache a readable server book locally to keep reading and recording progress, annotations and reading time offline; queued writes sync on reconnect, with explicit cache update and clear actions. |
 | **Browser extension** | Deliver EPUB and TXT files from any ordinary web page or upload tab via standalone Chrome/Edge and Firefox release packages. |
 | **Book metadata** | Search built-in or personally installed sources to update book information and covers. Configure source settings in Settings, or build your own with the [metadata source template](https://github.com/BookdockDevs/metadata-source-template). |
 | **Legado book source** | Generate a book source to browse, search, and read your library in readers that support it. |
@@ -139,7 +160,7 @@ Open [http://localhost:18423](http://localhost:18423) and follow the setup scree
 
 ## Documentation & Development
 
-- [Docs index](./docs/README.md) · [Architecture](./docs/architecture.md) · [Changelog](./CHANGELOG.md)
+- [Docs index](./docs/README.md) · [Architecture](./docs/architecture.md) · [Capability matrix](./docs/capabilities.md) · [Changelog](./CHANGELOG.md)
 
 Use the Node.js and pnpm versions specified in [package.json](./package.json):
 
@@ -147,6 +168,10 @@ Use the Node.js and pnpm versions specified in [package.json](./package.json):
 pnpm install
 pnpm dev # server on :18423, web dev server on :5173
 ```
+
+### Client builds
+
+- **iOS**: The published unsigned IPA contains the main app only. For a full build with the share extension, widgets, and Live Activities, run `pnpm install` on macOS and archive a signed Release build in Xcode; see the [iOS build guide](./apps/ios/README.md).
 
 ## License
 

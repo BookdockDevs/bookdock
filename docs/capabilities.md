@@ -1,6 +1,6 @@
 # Bookdock capability matrix
 
-Use this page to compare what a reader can do with the same book or data on different clients. It covers the current source tree, including the iOS app under development. Evidence is **static code review** unless specified. A supported path here carries no claim of a shipped build, device test or live provider check. See [releases](../CHANGELOG.md) for published changes.
+Use this page to compare what a reader can do with the same book or data on different clients. It covers the current source tree across Web and iOS. Evidence is **static code review** unless specified. A supported path here carries no claim of a shipped build, device test or live provider check. See [releases](../CHANGELOG.md) and the [iOS changelog](../apps/ios/CHANGELOG.md) for published changes.
 
 - [Books and reading](#books-and-reading) · [Editing and export](#editing-and-export) · [Reading history](#reading-history)
 - [Reader services](#reader-services) · [Connected workflows](#connected-workflows) · [Specialized clients](#specialized-clients)

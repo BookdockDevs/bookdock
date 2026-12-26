@@ -14,7 +14,7 @@
   </p>
 </div>
 
-整理 EPUB 和 TXT 电子书，在浏览器中阅读，保存划线、想法和阅读进度。你可以维护自己的个人书库，也可以创建共享书库，与其他读者分享书籍、交流阅读感受。
+整理 EPUB 和 TXT 电子书，在浏览器或 iOS 客户端中阅读，保存划线、想法和阅读进度。你可以维护自己的个人书库，也可以创建共享书库，与其他读者分享书籍、交流阅读感受。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/screenshots/library-dark.jpg" />
@@ -23,12 +23,24 @@
 
 ## 核心亮点
 
-- **双书库与真离线**：本机书籍免上传即开即读；服务端书籍支持浏览器全本缓存，离线也能继续阅读并记录进度与笔记，重连后自动同步。
+- **双书库与真离线**：本机书籍免上传即开即读；服务端书籍支持全本离线缓存，离线也能继续阅读并记录进度与笔记，重连后自动同步。
 - **深度阅读定制**：支持自定义字体、正文 CSS、壁纸与可分享的日夜主题包，集成 MDict 与在线词典、划词 AI 翻译与 AI 阅读助手。
 - **内置电子书编辑**：支持整理与更新 TXT 章节、预览分章规则，以及 EPUB 目录与 XHTML 源码分栏编辑，保存前可查看差异并恢复本地草稿。
-- **多端与生态打通**：提供墨水屏轻量界面、「阅读」书源、浏览器拖拽扩展，支持微信读书/「阅读」历史档案导入与 WebDAV / S3 外部存储。
+- **多端与生态打通**：提供 iOS 原生客户端、墨水屏轻量界面、「阅读」书源与浏览器拖拽扩展，支持微信读书/「阅读」历史档案导入与 WebDAV / S3 外部存储。
 
-## 阅读器预览
+## 支持平台
+
+![Web](https://img.shields.io/badge/Web-4285F4?style=flat-square&logo=googlechrome&logoColor=white) ![Browser Extension](https://img.shields.io/badge/Extension-Chrome%20%7C%20Edge%20%7C%20Firefox-FF7139?style=flat-square&logo=firefox&logoColor=white) ![Android](https://img.shields.io/badge/Android-3DDC84?style=flat-square&logo=android&logoColor=white) ![iOS](https://img.shields.io/badge/iOS-000000?style=flat-square&logo=apple&logoColor=white) ![Kindle](https://img.shields.io/badge/Kindle-555555?style=flat-square)
+
+- **Web**：在电脑、手机和平板的浏览器中使用，支持离线阅读本机书籍，也可缓存服务端书籍后离线阅读与记录。
+- **浏览器扩展**：在 Chrome、Edge 和 Firefox 中安装后，可从任意网页拖拽或选取 EPUB / TXT 一键推送到自建书坞（详见 [扩展说明](./apps/extension/README.md)）。
+- **Android**：通过支持「阅读」书源的阅读器访问书库。
+- **iOS**：支持 iPhone 与 iPad（iOS 17+），可离线使用或连接自托管书库。前往 [iOS Releases](https://github.com/BookdockDevs/bookdock/releases?q=%22BookDock+iOS%22&expanded=true) 下载无签名 IPA 自签安装，也支持「阅读」书源。
+- **Kindle 等墨水屏设备**：使用专为墨水屏优化的轻量阅读界面。
+
+## 界面预览
+
+### Web
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/screenshots/reader-layout-dark.jpg" />
@@ -44,15 +56,24 @@
   </picture>
 </details>
 
-## 支持平台
+### iOS
 
-![Web](https://img.shields.io/badge/Web-4285F4?style=flat-square&logo=googlechrome&logoColor=white) ![Browser Extension](https://img.shields.io/badge/Extension-Chrome%20%7C%20Edge%20%7C%20Firefox-FF7139?style=flat-square&logo=firefox&logoColor=white) ![Android](https://img.shields.io/badge/Android-3DDC84?style=flat-square&logo=android&logoColor=white) ![iOS](https://img.shields.io/badge/iOS-000000?style=flat-square&logo=apple&logoColor=white) ![Kindle](https://img.shields.io/badge/Kindle-555555?style=flat-square)
-
-- **Web**：在电脑、手机和平板的浏览器中使用，支持离线阅读本机书籍，也可缓存服务端书籍后离线阅读与记录。
-- **浏览器扩展**：在 Chrome、Edge 和 Firefox 中安装后，可从任意网页拖拽或选取 EPUB / TXT 一键推送到自建书坞（详见 [扩展说明](./apps/extension/README.md)）。
-- **Android**：通过支持「阅读」书源的阅读器访问书库。
-- **iOS**：原生 App 开发中，敬请期待；当前也可通过支持「阅读」书源的阅读器访问书库。
-- **Kindle 等墨水屏设备**：使用专为墨水屏优化的轻量阅读界面。
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/screenshots/ios-library-dark.jpg" />
+    <img src="./docs/assets/screenshots/ios-library-light.jpg" alt="书坞 iOS 书库封面视图" width="31%" />
+  </picture>
+  &nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/screenshots/ios-reader-dark.jpg" />
+    <img src="./docs/assets/screenshots/ios-reader-light.jpg" alt="书坞 iOS 阅读器与划词工具栏" width="31%" />
+  </picture>
+  &nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/screenshots/ios-appearance-dark.jpg" />
+    <img src="./docs/assets/screenshots/ios-appearance-light.jpg" alt="书坞 iOS 排版与主题设置" width="31%" />
+  </picture>
+</p>
 
 ## 主要功能
 
@@ -61,8 +82,8 @@
 | 功能 | 说明 |
 | :--- | :--- |
 | **书库管理** | 上传 EPUB 和 TXT，通过书架、分类和标签整理藏书，按来源筛选，搜索书籍并批量管理。 |
-| **本机书籍** | 在浏览器本地保存和阅读 EPUB / TXT 而不上传服务器，已登录或实例允许游客访问时可进入设备库，首次加载应用后可离线阅读，支持统一书架、存储空间查看，以及一键「上传」迁移到服务端私人书库。 |
-| **离线全本缓存** | 为可读的服务端书籍建立浏览器全本缓存，离线继续阅读并记录进度、笔记与阅读时长，重连后自动同步；支持更新缓存与清除缓存。 |
+| **本机书籍** | 在本地保存和阅读 EPUB / TXT 而不上传服务器。Web 端在已登录或允许游客访问时可进入设备库，首次加载后可离线阅读；iOS 端无需服务端即可直接使用。支持统一书架、存储空间查看，以及一键「上传」迁移到服务端私人书库。 |
+| **离线全本缓存** | 为可读的服务端书籍建立本地全本缓存，离线继续阅读并记录进度、笔记与阅读时长，重连后自动同步；支持更新缓存与清除缓存。 |
 | **浏览器扩展** | 通过独立发布的 Chrome / Edge / Firefox 扩展，在网页上拖拽投送或批量上传书籍到私人书库。 |
 | **书籍信息** | 从内置或个人安装的元数据来源搜索并更新书籍信息和封面，支持在设置中配置来源参数，或基于 [元数据来源模板](https://github.com/BookdockDevs/metadata-source-template) 自行扩展。 |
 | **阅读书源** | 生成「阅读」书源，在支持书源的阅读器中浏览、搜索和阅读书库。 |
@@ -139,7 +160,7 @@ docker compose up -d
 
 ## 文档与本地开发
 
-- [文档索引](./docs/README.md) · [架构设计](./docs/architecture.md) · [更新日志](./CHANGELOG.md)
+- [文档索引](./docs/README.md) · [架构设计](./docs/architecture.md) · [功能矩阵](./docs/capabilities.md) · [更新日志](./CHANGELOG.md)
 
 本地开发请使用 [package.json](./package.json) 指定的 Node.js 和 pnpm 版本：
 
@@ -147,6 +168,10 @@ docker compose up -d
 pnpm install
 pnpm dev # 服务端运行在 :18423，前端开发服务器运行在 :5173
 ```
+
+### 客户端构建
+
+- **iOS**：公开发布的无签名 IPA 仅含主 App；如需包含分享扩展、小组件和实时活动的完整版本，可在 macOS 上执行 `pnpm install` 后通过 Xcode 以 Release 配置签名归档，详见 [iOS 构建说明](./apps/ios/README.md)。
 
 ## 开源协议
 
