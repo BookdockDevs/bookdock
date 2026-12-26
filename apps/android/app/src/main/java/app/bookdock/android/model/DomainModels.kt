@@ -1,0 +1,625 @@
+package app.bookdock.android.model
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.Locale
+
+data class ServerAccount(
+    val instanceUrl: String,
+    val userId: String,
+) {
+    val scopeKey: String
+        get() = sha256Hex("$instanceUrl\u0000$userId")
+}
+
+data class ServerSession(
+    val account: ServerAccount,
+    val token: String,
+    val expiresAtMs: Long? = null,
+)
+
+data class AccountProfile(
+    val id: String,
+    val username: String,
+    val displayName: String? = null,
+    val role: String? = null,
+    val avatarUrl: String? = null,
+) {
+    val title: String
+        get() = displayName?.takeIf { it.isNotBlank() } ?: username
+}
+
+data class ServerLibrary(
+    val id: String,
+    val name: String,
+    val type: String, // "private" | "shared"
+    val visibility: String? = null,
+    val relation: String? = null, // "owner" | "admin" | "member"
+    val workCount: Int = 0,
+    val ownerUsername: String? = null,
+) {
+    val isPrivate: Boolean get() = type == "private"
+    val isShared: Boolean get() = type == "shared"
+    val isJoined: Boolean get() = relation == "owner" || relation == "admin" || relation == "member"
+}
+
+data class DeviceBookMetadata(
+    val title: String? = null,
+    val authors: List<String> = emptyList(),
+    val description: String? = null,
+    val language: String? = null,
+    val publisher: String? = null,
+    val published: String? = null,
+    val isbn: String? = null,
+    val series: String? = null,
+    val seriesIndex: Double? = null,
+)
+
+data class DeviceBook(
+    val id: String, // UUID string, never a server ID
+    val title: String,
+    val authors: List<String> = emptyList(),
+    val format: String, // "epub" | "txt"
+    val fileName: String,
+    val fileSize: Long = 0L,
+    val contentRevision: String = "initial",
+    val hasCover: Boolean = false,
+    val addedAtMs: Long = System.currentTimeMillis(),
+    val lastReadAtMs: Long? = null,
+    val deletedAtMs: Long? = null,
+    val progressPercent: Double = 0.0,
+    val pinned: Boolean = false,
+    val hidden: Boolean = false,
+    val fileMetadata: DeviceBookMetadata? = null,
+) {
+    val displayAuthor: String?
+        get() {
+            val list = authors.ifEmpty { fileMetadata?.authors.orEmpty() }
+            return list.takeIf { it.isNotEmpty() }?.joinToString(" / ")
+        }
+}
+
+data class ServerBook(
+    val id: String,
+    val title: String,
+    val authors: List<String> = emptyList(),
+    val format: String, // "epub" | "txt"
+    val kind: String = "personal", // "personal" | "local" | "shared"
+    val revisionId: String? = null,
+    val versionId: String? = null,
+    val sharedLibraryId: String? = null,
+    val libraryVersionLinkId: String? = null,
+    val coverUrl: String? = null,
+    val coverPaletteKey: String? = null,
+    val coverPaletteId: String? = null,
+    val progressPercent: Double = 0.0,
+    val readStatus: String? = null,
+    val lastReadAtMs: Long? = null,
+    val createdAtMs: Long? = null,
+    val updatedAtMs: Long? = null,
+    val deletedAtMs: Long? = null,
+    val pinned: Boolean = false,
+    val hidden: Boolean = false,
+    val fileSize: Long = 0L,
+    val wordCount: Int? = null,
+    val description: String? = null,
+    val publisher: String? = null,
+    val language: String? = null,
+    val published: String? = null,
+    val isbn: String? = null,
+    val series: String? = null,
+    val seriesIndex: Double? = null,
+) {
+    val isOwned: Boolean get() = kind == "personal" || kind == "local"
+    val displayAuthor: String?
+        get() = authors.takeIf { it.isNotEmpty() }?.joinToString(" / ")
+}
+
+sealed interface LibraryBookItem {
+    val stableId: String
+    val title: String
+    val displayAuthor: String?
+    val format: String
+    val progressPercent: Double
+    val lastReadAtMs: Long?
+    val addedAtMs: Long
+    val deletedAtMs: Long?
+    val fileSize: Long
+    val pinned: Boolean
+    val hidden: Boolean
+    val paletteSeed: String
+    val customPaletteId: String?
+    val isDevice: Boolean
+
+    data class Device(val book: DeviceBook) : LibraryBookItem {
+        override val stableId: String get() = "device:${book.id}"
+        override val title: String get() = book.title
+        override val displayAuthor: String? get() = book.displayAuthor
+        override val format: String get() = book.format
+        override val progressPercent: Double get() = book.progressPercent
+        override val lastReadAtMs: Long? get() = book.lastReadAtMs
+        override val addedAtMs: Long get() = book.addedAtMs
+        override val deletedAtMs: Long? get() = book.deletedAtMs
+        override val fileSize: Long get() = book.fileSize
+        override val pinned: Boolean get() = book.pinned
+        override val hidden: Boolean get() = book.hidden
+        override val paletteSeed: String get() = book.id
+        override val customPaletteId: String? get() = null
+        override val isDevice: Boolean get() = true
+    }
+
+    data class Server(
+        val book: ServerBook,
+        val isDownloaded: Boolean = false,
+        val isAutoCached: Boolean = false,
+    ) : LibraryBookItem {
+        override val stableId: String get() = "server:${book.id}"
+        override val title: String get() = book.title
+        override val displayAuthor: String? get() = book.displayAuthor
+        override val format: String get() = book.format
+        override val progressPercent: Double get() = book.progressPercent
+        override val lastReadAtMs: Long? get() = book.lastReadAtMs
+        override val addedAtMs: Long get() = book.createdAtMs ?: book.updatedAtMs ?: 0L
+        override val deletedAtMs: Long? get() = book.deletedAtMs
+        override val fileSize: Long get() = book.fileSize
+        override val pinned: Boolean get() = book.pinned
+        override val hidden: Boolean get() = book.hidden
+        override val paletteSeed: String get() = book.coverPaletteKey ?: book.id
+        override val customPaletteId: String? get() = book.coverPaletteId
+        override val isDevice: Boolean get() = false
+    }
+}
+
+sealed interface ReadingContent {
+    val bookKey: String
+    val positionKey: String
+    val format: String
+    val revisionId: String
+
+    data class Device(
+        val bookId: String,
+        override val revisionId: String,
+        override val format: String,
+    ) : ReadingContent {
+        override val bookKey: String get() = "reader.device.$bookId"
+        override val positionKey: String get() = "reader.device.$bookId.$revisionId"
+    }
+
+    data class Server(
+        val account: ServerAccount,
+        val bookId: String,
+        val versionId: String?,
+        override val revisionId: String,
+        val kind: String,
+        override val format: String,
+    ) : ReadingContent {
+        override val bookKey: String get() = "reader.server.${account.scopeKey}.$bookId"
+        override val positionKey: String get() = "reader.server.${account.scopeKey}.$bookId.$revisionId"
+        val isOwned: Boolean get() = kind == "personal" || kind == "local"
+    }
+
+    data object BundledSample : ReadingContent {
+        override val bookKey: String get() = "bookdock-ios-sample-v1"
+        override val positionKey: String get() = "bookdock-ios-sample-v1"
+        override val format: String get() = "epub"
+        override val revisionId: String get() = "sample-v1"
+    }
+}
+
+data class ReadingPositionAnchor(val revisionId: String, val cfi: String?)
+
+data class ReadingProgress(
+    val cfi: String? = null,
+    val contentCfi: String? = null,
+    val fraction: Double? = null,
+    val percent: Double? = null,
+    val chapter: String? = null,
+    val chapterHref: String? = null,
+    val updatedAtMs: Long? = null,
+    val revisionId: String? = null,
+    val locationAvailable: Boolean = true,
+    val positionAnchor: ReadingPositionAnchor? = null,
+    val positionFallback: ReadingPositionAnchor? = null,
+) {
+    val effectiveCfi: String?
+        get() = contentCfi?.takeIf { it.isNotBlank() } ?: cfi?.takeIf { it.isNotBlank() }
+
+    fun toRestoreJson(): JSONObject = JSONObject().apply {
+        put("cfi", cfi)
+        put("contentCfi", contentCfi)
+        put("fraction", fraction ?: percent?.div(100.0))
+        put("percent", percent ?: fraction?.times(100.0))
+        put("progressRevisionId", revisionId)
+        put("locationAvailable", locationAvailable)
+        positionAnchor?.let { put("positionAnchor", JSONObject().put("revisionId", it.revisionId).put("cfi", it.cfi)) }
+        positionFallback?.let { put("positionFallback", JSONObject().put("revisionId", it.revisionId).put("cfi", it.cfi)) }
+    }
+}
+
+data class ReaderChapter(
+    val title: String,
+    val href: String,
+    val depth: Int,
+)
+
+enum class ThemeMode(val id: String) {
+    SYSTEM("system"),
+    LIGHT("light"),
+    DARK("dark"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): ThemeMode = entries.firstOrNull { it.id == id } ?: SYSTEM
+    }
+}
+
+enum class ReaderThemePalette(
+    val id: String,
+    val backgroundHex: String,
+    val foregroundHex: String,
+    val accentHex: String,
+    val isDark: Boolean,
+) {
+    PAPER("paper", "#F4F4F4", "#1C1917", "#57534E", false),
+    CREAM("cream", "#F4ECE4", "#2C2622", "#8A7A5F", false),
+    SEPIA("sepia", "#DFECE4", "#3C342F", "#5F7D5F", false),
+    NIGHT("night", "#111111", "#D6D6D6", "#8A8A8A", true),
+    ;
+
+    companion object {
+        fun fromId(id: String?): ReaderThemePalette? = entries.firstOrNull { it.id == id }
+    }
+}
+
+enum class PageTurnStyle(val id: String) {
+    SLIDE("slide"),
+    FAST("fast"),
+    SCROLL("scroll"),
+    ;
+
+    val isScrolled: Boolean get() = this == SCROLL
+    val isAnimated: Boolean get() = this == SLIDE
+
+    companion object {
+        fun fromId(id: String?): PageTurnStyle = entries.firstOrNull { it.id == id } ?: SLIDE
+    }
+}
+
+enum class CoverDisplayMode(val id: String) {
+    FULL_BOTTOM("fullBottom"),
+    CROP_2X3("crop2x3"),
+    CROP_3X4("crop3x4"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): CoverDisplayMode = entries.firstOrNull { it.id == id } ?: FULL_BOTTOM
+    }
+}
+
+enum class GridColumnsMode(val id: String) {
+    AUTO("auto"),
+    TWO("grid2"),
+    THREE("grid3"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): GridColumnsMode = entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
+enum class LibrarySourceFilter(val id: String) {
+    ALL("all"),
+    DEVICE("device"),
+    SERVER("server"),
+    DOWNLOADED("downloaded"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): LibrarySourceFilter = entries.firstOrNull { it.id == id } ?: ALL
+    }
+}
+
+enum class BookSortField(val id: String, val defaultOrder: BookSortOrder) {
+    LAST_READ("lastReadAt", BookSortOrder.DESC),
+    TITLE("title", BookSortOrder.ASC),
+    AUTHOR("author", BookSortOrder.ASC),
+    CREATED_AT("createdAt", BookSortOrder.DESC),
+    ;
+
+    companion object {
+        fun fromId(id: String?): BookSortField = entries.firstOrNull { it.id == id } ?: LAST_READ
+    }
+}
+
+enum class BookSortOrder(val id: String) {
+    DESC("desc"),
+    ASC("asc"),
+    ;
+
+    fun toggled(): BookSortOrder = if (this == DESC) ASC else DESC
+
+    companion object {
+        fun fromId(id: String?): BookSortOrder = entries.firstOrNull { it.id == id } ?: DESC
+    }
+}
+
+/**
+ * Canonical native reading theme source mirroring iOS `ReaderTheme` and
+ * `reader-core/native-appearance.ts` (`NativeReadingThemeInput`).
+ * Every field is passed through to `resolveNativeReadingTheme` even when not yet exposed in UI.
+ */
+data class ReaderThemeSource(
+    val readingConfig: String? = null,
+    val deviceConfig: String? = null,
+    val trial: String? = null,
+    val customThemes: String? = null,
+    val deviceThemes: String? = null,
+    val instanceThemes: String? = null,
+    val bookSettings: String? = null,
+    val activePresetId: String? = null,
+    val availableFonts: List<String> = emptyList(),
+    val hiddenFontIDs: Set<String> = emptySet(),
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("readingConfig", readingConfig)
+        put("deviceConfig", deviceConfig)
+        put("trial", trial)
+        put("customThemes", customThemes)
+        put("deviceThemes", deviceThemes)
+        put("instanceThemes", instanceThemes)
+        put("bookSettings", bookSettings)
+        put("activePresetId", activePresetId)
+        put("availableFonts", JSONArray(availableFonts))
+        put("hiddenFontIDs", JSONArray(hiddenFontIDs.toList()))
+    }
+
+    val presets: Map<String, String>
+        get() = presetNames(deviceConfig) + presetNames(readingConfig)
+
+    fun isAccountPreset(id: String): Boolean = presetNames(readingConfig).containsKey(id)
+
+    companion object {
+        private fun presetNames(config: String?): Map<String, String> = buildMap {
+            val presets = config?.let { runCatching { JSONObject(it).optJSONArray("presets") }.getOrNull() }
+                ?: return@buildMap
+            for (index in 0 until presets.length()) {
+                val preset = presets.optJSONObject(index) ?: continue
+                val id = preset.optString("id")
+                val name = preset.optString("name")
+                if (id.isNotBlank() && name.isNotBlank()) put(id, name)
+            }
+        }
+
+        fun addPreset(config: JSONObject, preset: JSONObject) {
+            val presets = config.optJSONArray("presets") ?: JSONArray()
+            presets.put(preset)
+            config.put("presets", presets)
+        }
+
+        fun removePreset(config: JSONObject, id: String) {
+            val presets = config.optJSONArray("presets") ?: return
+            for (index in 0 until presets.length()) {
+                if (presets.optJSONObject(index)?.optString("id") != id) continue
+                presets.remove(index)
+                return
+            }
+        }
+
+        fun fromJson(json: JSONObject): ReaderThemeSource {
+            fun string(key: String) = if (json.isNull(key)) null else json.optString(key).takeIf { it.isNotBlank() }
+            fun strings(key: String) = json.optJSONArray(key)?.let { array ->
+                (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
+            }.orEmpty()
+            return ReaderThemeSource(
+                readingConfig = string("readingConfig"),
+                customThemes = string("customThemes"),
+                instanceThemes = string("instanceThemes"),
+                availableFonts = strings("availableFonts"),
+                hiddenFontIDs = strings("hiddenFontIDs").toSet(),
+            )
+        }
+
+        fun applyPresetPatch(config: JSONObject, presetId: String, patch: JSONObject): Boolean {
+            val presets = config.optJSONArray("presets") ?: return false
+            for (index in 0 until presets.length()) {
+                val preset = presets.optJSONObject(index) ?: continue
+                if (preset.optString("id") != presetId) continue
+                val snapshot = preset.optJSONObject("snapshot") ?: JSONObject()
+                patch.keys().forEach { key -> snapshot.put(key, patch.get(key)) }
+                preset.put("snapshot", snapshot)
+                return true
+            }
+            return false
+        }
+    }
+}
+
+enum class ReaderOverrideGroup(val key: String) {
+    FONT("font"),
+    LAYOUT("layout"),
+    DISPLAY("display"),
+    THEME("theme");
+
+    companion object {
+        fun forField(key: String) = when (key) {
+            "fontFamily", "fontSize", "fontWeight", "overrideBookFont" -> FONT
+            "readingMode", "pageAnimation", "pageCurlEnabled", "chineseConversion", "cleanReading",
+            "showHeader", "headerLeft", "headerCenter", "headerRight",
+            "showFooter", "footerLeft", "footerCenter", "footerRight" -> DISPLAY
+            "lightReadingThemeId", "darkReadingThemeId", "readingThemeMode" -> THEME
+            else -> LAYOUT
+        }
+    }
+}
+
+/**
+ * Full canonical device reader configuration mirroring `NATIVE_READING_DEFAULTS` in
+ * `apps/web/src/reader-core/native-appearance.ts` and iOS `ReaderTheme`.
+ */
+data class ReaderAppearanceConfig(
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val lightThemeId: String = ReaderThemePalette.PAPER.id,
+    val darkThemeId: String = ReaderThemePalette.NIGHT.id,
+    val fontSize: Int = 20,
+    val lineHeight: Double = 1.6,
+    val fontFamily: String = "system",
+    val fontWeight: Int = 400,
+    val overrideBookFont: Boolean = false,
+    val paragraphSpacing: Double = 0.5,
+    val letterSpacing: Double = 0.0,
+    val indent: Double = 2.0,
+    val textAlignJustify: Boolean = true,
+    val horizontalPadding: Int = 24,
+    val scrollHorizontalPadding: Int = 24,
+    val verticalPadding: Int = 0,
+    val scrollVerticalPadding: Int = 0,
+    val pageWidth: Int = 0,
+    val scrollPageWidth: Int = 0,
+    val overrideBookLayout: Boolean = false,
+    val pageTurnStyle: PageTurnStyle = PageTurnStyle.SLIDE,
+    val pageAnimationWhenPaged: Boolean = true,
+    val showHeader: Boolean = false,
+    val showFooter: Boolean = true,
+    val headerLeft: String = "none",
+    val headerCenter: String = "none",
+    val headerRight: String = "none",
+    val footerLeft: String = "none",
+    val footerCenter: String = "chapter",
+    val footerRight: String = "none",
+    val chapterTitleAlign: String = "start",
+    val chapterTitleSize: Double = 1.4,
+    val chapterTitleTopSpacing: Double = 1.0,
+    val chapterTitleBottomSpacing: Double = 0.8,
+    val chineseConversion: String = "off",
+    val cleanReading: Boolean = false,
+) {
+    companion object {
+        fun fromSettings(g: JSONObject): ReaderAppearanceConfig {
+            val readingMode = g.optString("readingMode", "page")
+            val pageAnim = g.optBoolean("pageAnimation", true)
+            val style = when {
+                readingMode == "scroll" -> PageTurnStyle.SCROLL
+                pageAnim -> PageTurnStyle.SLIDE
+                else -> PageTurnStyle.FAST
+            }
+            return ReaderAppearanceConfig(
+                themeMode = ThemeMode.fromId(g.optString("readingThemeMode", ThemeMode.SYSTEM.id)),
+                lightThemeId = g.optString("lightReadingThemeId", ReaderThemePalette.PAPER.id),
+                darkThemeId = g.optString("darkReadingThemeId", ReaderThemePalette.NIGHT.id),
+                fontSize = g.optInt("fontSize", 20).coerceIn(12, 64),
+                lineHeight = g.optDouble("lineHeight", 1.6).coerceIn(1.0, 3.0),
+                fontFamily = g.optString("fontFamily", "system"),
+                fontWeight = g.optInt("fontWeight", 400),
+                overrideBookFont = g.optBoolean("overrideBookFont", false),
+                paragraphSpacing = g.optDouble("paragraphSpacing", 0.5),
+                letterSpacing = g.optDouble("letterSpacing", 0.0),
+                indent = g.optDouble("indent", 2.0),
+                textAlignJustify = g.optBoolean("textAlignJustify", true),
+                horizontalPadding = g.optInt("pageHorizontalPadding", 24).coerceIn(0, 120),
+                scrollHorizontalPadding = g.optInt("scrollHorizontalPadding", 24).coerceIn(0, 120),
+                verticalPadding = g.optInt("pageVerticalPadding", 0).coerceIn(0, 120),
+                scrollVerticalPadding = g.optInt("scrollVerticalPadding", 0).coerceIn(0, 120),
+                pageWidth = g.optInt("pagePageWidth", 0),
+                scrollPageWidth = g.optInt("scrollPageWidth", 0),
+                overrideBookLayout = g.optBoolean("overrideBookLayout", false),
+                pageTurnStyle = style,
+                pageAnimationWhenPaged = pageAnim,
+                showHeader = g.optBoolean("showHeader", false),
+                showFooter = g.optBoolean("showFooter", true),
+                headerLeft = g.optString("headerLeft", "none"),
+                headerCenter = g.optString("headerCenter", "none"),
+                headerRight = g.optString("headerRight", "none"),
+                footerLeft = g.optString("footerLeft", "none"),
+                footerCenter = g.optString("footerCenter", "chapter"),
+                footerRight = g.optString("footerRight", "none"),
+                chapterTitleAlign = g.optString("chapterTitleAlign", "start"),
+                chapterTitleSize = g.optDouble("chapterTitleSize", 1.4),
+                chapterTitleTopSpacing = g.optDouble("chapterTitleTopSpacing", 1.0),
+                chapterTitleBottomSpacing = g.optDouble("chapterTitleBottomSpacing", 0.8),
+                chineseConversion = g.optString("chineseConversion", "off"),
+                cleanReading = g.optBoolean("cleanReading", false),
+            )
+        }
+    }
+
+    fun resolvedPalette(systemDark: Boolean): ReaderThemePalette {
+        val useDark = when (themeMode) {
+            ThemeMode.SYSTEM -> systemDark
+            ThemeMode.LIGHT -> false
+            ThemeMode.DARK -> true
+        }
+        val id = if (useDark) darkThemeId else lightThemeId
+        return ReaderThemePalette.fromId(id) ?: if (useDark) ReaderThemePalette.NIGHT else ReaderThemePalette.PAPER
+    }
+
+    fun toCanonicalDeviceConfigJson(storedConfig: String? = null): String {
+        val root = storedConfig?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
+        val global = (root.optJSONObject("global") ?: JSONObject()).apply {
+            put("readingThemeMode", themeMode.id)
+            put("lightReadingThemeId", lightThemeId)
+            put("darkReadingThemeId", darkThemeId)
+            put("fontSize", fontSize.coerceIn(12, 64))
+            put("lineHeight", lineHeight.coerceIn(1.0, 3.0))
+            put("fontFamily", fontFamily)
+            put("fontWeight", fontWeight)
+            put("overrideBookFont", overrideBookFont)
+            put("paragraphSpacing", paragraphSpacing)
+            put("letterSpacing", letterSpacing)
+            put("indent", indent)
+            put("textAlignJustify", textAlignJustify)
+            put("pageHorizontalPadding", horizontalPadding.coerceIn(0, 120))
+            put("scrollHorizontalPadding", scrollHorizontalPadding.coerceIn(0, 120))
+            put("pageVerticalPadding", verticalPadding.coerceIn(0, 120))
+            put("scrollVerticalPadding", scrollVerticalPadding.coerceIn(0, 120))
+            put("pagePageWidth", pageWidth)
+            put("scrollPageWidth", scrollPageWidth)
+            put("overrideBookLayout", overrideBookLayout)
+            put("readingMode", if (pageTurnStyle.isScrolled) "scroll" else "page")
+            put("pageAnimation", if (pageTurnStyle.isScrolled) pageAnimationWhenPaged else pageTurnStyle.isAnimated)
+            put("showHeader", showHeader)
+            put("showFooter", showFooter)
+            put("headerLeft", headerLeft)
+            put("headerCenter", headerCenter)
+            put("headerRight", headerRight)
+            put("footerLeft", footerLeft)
+            put("footerCenter", footerCenter)
+            put("footerRight", footerRight)
+            put("chapterTitleAlign", when (chapterTitleAlign) {
+                "center" -> "center"
+                "end", "right" -> "end"
+                else -> "start"
+            })
+            put("chapterTitleSize", chapterTitleSize)
+            put("chapterTitleTopSpacing", chapterTitleTopSpacing)
+            put("chapterTitleBottomSpacing", chapterTitleBottomSpacing)
+            put("chineseConversion", when (chineseConversion) {
+                "simplified", "traditional" -> chineseConversion
+                else -> "off"
+            })
+            put("cleanReading", cleanReading)
+        }
+        root.put("global", global)
+        if (!root.has("presets")) root.put("presets", JSONArray())
+        return root.toString()
+    }
+}
+
+enum class ReadingSyncFailureKind {
+    PROGRESS_CONFLICT,
+    REVISION_CHANGED,
+    PERMISSION,
+    REJECTED,
+    TRANSIENT,
+}
+
+data class SyncStatusSummary(
+    val pendingCount: Int = 0,
+    val rejectedCount: Int = 0,
+    val lastSyncedAtMs: Long? = null,
+)
+
+fun sha256Hex(input: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(Locale.US, it) }
+}

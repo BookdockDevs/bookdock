@@ -1,0 +1,641 @@
+package app.bookdock.android.reader
+
+import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.core.graphics.Insets
+import androidx.core.net.toUri
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import app.bookdock.android.R
+import app.bookdock.android.data.server.BookDockServer
+import app.bookdock.android.data.server.PublicationEntryBytes
+import app.bookdock.android.data.server.RemoteReadingStore
+import app.bookdock.android.model.ReaderAppearanceConfig
+import app.bookdock.android.model.ReaderChapter
+import app.bookdock.android.model.ReaderThemeSource
+import app.bookdock.android.model.ReadingProgress
+import app.bookdock.android.model.ResolvedReaderThemeState
+import app.bookdock.android.model.ServerAccount
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.RandomAccessFile
+
+sealed interface PublicationSource {
+    val format: String
+    val revisionId: String
+
+    data object BundledSample : PublicationSource {
+        override val format: String = "epub"
+        override val revisionId: String = "sample-v1"
+    }
+
+    data class LocalFile(
+        val file: File,
+        override val format: String,
+        override val revisionId: String,
+    ) : PublicationSource
+
+    data class ManifestStream(
+        val server: BookDockServer,
+        val account: ServerAccount,
+        val bookId: String,
+        override val format: String,
+        override val revisionId: String,
+        val manifestJson: String,
+    ) : PublicationSource
+}
+
+enum class TapZone { LEFT, CENTER, RIGHT }
+
+enum class PageDirection(val command: String) { PREVIOUS("prev"), NEXT("next") }
+
+sealed interface ReaderBridgeEvent {
+    data class Ready(
+        val chapters: List<ReaderChapter>,
+        val fixedLayout: Boolean,
+        val rtl: Boolean,
+    ) : ReaderBridgeEvent
+
+    data class Relocate(
+        val cfi: String,
+        val fraction: Double?,
+        val chapter: String,
+        val chapterHref: String,
+        val activity: String, // "initial" | "continuous" | "jump" | "sync" | "passive"
+    ) : ReaderBridgeEvent
+
+    data class SectionLoading(val loading: Boolean, val jumping: Boolean, val cover: Boolean) : ReaderBridgeEvent
+    data class Tap(val zone: TapZone, val scrolling: Boolean) : ReaderBridgeEvent
+    data class SyncRestored(val updatedAtMs: Long) : ReaderBridgeEvent
+    data class AppearanceResolved(
+        val layout: JSONObject,
+        val presetSnapshot: JSONObject?,
+        val themeState: ResolvedReaderThemeState?,
+    ) : ReaderBridgeEvent
+    data class AppearancePatchResolved(val forBook: Boolean, val fields: JSONObject) : ReaderBridgeEvent
+    data object ReopenForAppearance : ReaderBridgeEvent
+    data class NavigationHistory(val canGoBack: Boolean, val canGoForward: Boolean) : ReaderBridgeEvent
+    data class FootnoteState(val open: Boolean) : ReaderBridgeEvent
+    data object Navigated : ReaderBridgeEvent
+    data object NavigationFailed : ReaderBridgeEvent
+    data class OpenFailed(val reason: String?) : ReaderBridgeEvent
+    data object Unsupported : ReaderBridgeEvent
+    data object RenderProcessGone : ReaderBridgeEvent
+}
+
+/**
+ * Full-featured Foliate WebView host mirroring iOS PublicationReader.swift.
+ * - Serves bundled reader assets + local/manifest publication bytes from a trusted local HTTPS origin.
+ * - Enforces session isolation via [sessionGeneration] so stale callbacks from a previous book
+ *   never leak into the newly opened book.
+ * - Handles WebView renderer process termination (`onRenderProcessGone`) cleanly.
+ */
+@SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
+class PublicationWebView(
+    context: Context,
+    private val sessionGeneration: Long,
+    private val title: String,
+    private val source: PublicationSource,
+    private val remoteStore: RemoteReadingStore?,
+    private val loadThemeResource: suspend (String, String, Boolean) -> PublicationEntryBytes?,
+    private val initialProgress: ReadingProgress?,
+    private val initialAppearance: ReaderAppearanceConfig,
+    private val initialThemeSource: ReaderThemeSource,
+    private val systemDark: Boolean,
+    private val onEvent: (Long, ReaderBridgeEvent) -> Unit,
+) : WebView(context) {
+
+    private var documentStarted = false
+    private var publicationInsets = Insets.NONE
+    private val publicationInsetTypes = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+    private var fixedLayout = false
+    private var zoomScale = 1f
+    private var zoomStarted = false
+    private var touchCancelled = false
+    private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+            zoomScale = 1f
+            zoomStarted = true
+            parent?.requestDisallowInterceptTouchEvent(true)
+            return true
+        }
+
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            zoomScale = (zoomScale * detector.scaleFactor).coerceIn(0.25f, 4f)
+            evaluateJavascript("window.bookdockReader?.fixedLayoutZoom('preview', $zoomScale)", null)
+            return true
+        }
+
+        override fun onScaleEnd(detector: ScaleGestureDetector) {
+            val action = if (touchCancelled) "cancel" else "commit"
+            evaluateJavascript("window.bookdockReader?.fixedLayoutZoom('$action', $zoomScale)", null)
+        }
+    })
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!fixedLayout) return super.onTouchEvent(event)
+        touchCancelled = event.actionMasked == MotionEvent.ACTION_CANCEL
+        val wasZooming = zoomStarted
+        scaleDetector.onTouchEvent(event)
+        if (!wasZooming && zoomStarted) {
+            val cancel = MotionEvent.obtain(event)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            super.onTouchEvent(cancel)
+            cancel.recycle()
+        }
+        if (!zoomStarted) return super.onTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP || touchCancelled) zoomStarted = false
+        return true
+    }
+
+    private val manifestEntryPaths: List<String> = when (source) {
+        is PublicationSource.ManifestStream -> parseManifestEntryPaths(source.manifestJson)
+        else -> emptyList()
+    }
+
+    init {
+        layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        )
+        val assets = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
+            .build()
+
+        ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
+            updatePublicationInsets(insets)
+            // JavaScript owns the stable safe area. Prevent system bar visibility from resizing the WebView's viewport.
+            val remaining = WindowInsetsCompat.Builder(insets)
+                .setInsets(publicationInsetTypes, Insets.NONE)
+                .setInsetsIgnoringVisibility(publicationInsetTypes, Insets.NONE)
+                .build()
+            ViewCompat.onApplyWindowInsets(view, remaining)
+        }
+        settings.javaScriptEnabled = true
+        settings.allowFileAccess = false
+        settings.allowContentAccess = false
+        settings.domStorageEnabled = false
+        settings.builtInZoomControls = false
+        settings.displayZoomControls = false
+
+        webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest,
+            ): WebResourceResponse {
+                val uri = request.url
+                if (uri.scheme == "https" && uri.host == HOST) {
+                    interceptPublicationRequest(uri)?.let { return it }
+                }
+                return assets.shouldInterceptRequest(uri)
+                    ?: WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), null)
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                request.isForMainFrame || request.url.scheme !in setOf("blob", "about")
+
+            override fun onReceivedError(
+                view: WebView,
+                request: WebResourceRequest,
+                error: WebResourceError,
+            ) {
+                if (request.isForMainFrame) {
+                    emit(ReaderBridgeEvent.OpenFailed(error.description?.toString()))
+                }
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                emit(ReaderBridgeEvent.RenderProcessGone)
+                return true
+            }
+        }
+
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(this, "bookdockHost", setOf(ORIGIN)) {
+                    _, message, sourceOrigin, isMainFrame, reply ->
+                if (!isMainFrame || sourceOrigin != ORIGIN_URI) return@addWebMessageListener
+                val data = try {
+                    JSONObject(message.data ?: return@addWebMessageListener)
+                } catch (_: JSONException) {
+                    return@addWebMessageListener
+                }
+                when (data.optString("type")) {
+                    "start" -> {
+                        ViewCompat.getRootWindowInsets(this@PublicationWebView)?.let(::updatePublicationInsets)
+                        val init = buildStartPayload()
+                        reply.postMessage(init.toString())
+                        documentStarted = true
+                    }
+                    "ready" -> {
+                        val arr = data.optJSONArray("chapters")
+                        val chapters = buildList {
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    val obj = arr.optJSONObject(i) ?: continue
+                                    add(
+                                        ReaderChapter(
+                                            title = obj.optString("title", ""),
+                                            href = obj.optString("href", ""),
+                                            depth = obj.optInt("depth", 0),
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        fixedLayout = data.optBoolean("fixedLayout", false)
+                        emit(
+                            ReaderBridgeEvent.Ready(
+                                chapters = chapters,
+                                fixedLayout = data.optBoolean("fixedLayout", false),
+                                rtl = data.optBoolean("rtl", false),
+                            )
+                        )
+                    }
+                    "relocate" -> {
+                        val cfi = data.optString("cfi")
+                        if (cfi.length <= 8192 && cfi.startsWith("epubcfi(") && cfi.endsWith(")")) {
+                            val fraction = if (data.has("fraction") && !data.isNull("fraction")) {
+                                data.optDouble("fraction").coerceIn(0.0, 1.0)
+                            } else {
+                                null
+                            }
+                            emit(
+                                ReaderBridgeEvent.Relocate(
+                                    cfi = cfi,
+                                    fraction = fraction,
+                                    chapter = data.optString("chapter", ""),
+                                    chapterHref = data.optString("chapterHref", ""),
+                                    activity = data.optString("activity", "continuous"),
+                                )
+                            )
+                        }
+                    }
+                    "section-loading" -> emit(
+                        ReaderBridgeEvent.SectionLoading(
+                            data.optBoolean("loading"), data.optBoolean("jumping"), data.optBoolean("cover"),
+                        )
+                    )
+                    "tap" -> {
+                        val zone = when (data.optString("zone")) {
+                            "left" -> TapZone.LEFT
+                            "right" -> TapZone.RIGHT
+                            else -> TapZone.CENTER
+                        }
+                        emit(ReaderBridgeEvent.Tap(zone, data.optBoolean("scrolling")))
+                    }
+                    "navigation-history" -> emit(
+                        ReaderBridgeEvent.NavigationHistory(
+                            canGoBack = data.optBoolean("canGoBack", false),
+                            canGoForward = data.optBoolean("canGoForward", false),
+                        )
+                    )
+                    "footnote-state" -> emit(ReaderBridgeEvent.FootnoteState(data.optBoolean("open", false)))
+                    "copy-text" -> {
+                        val text = data.optString("text")
+                        if (text.isNotEmpty()) {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("Bookdock", text))
+                        }
+                    }
+                    "external-link" -> {
+                        val href = data.optString("href")
+                        if (Uri.parse(href).scheme?.lowercase() in setOf("http", "https", "mailto")) {
+                            runCatching {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(href)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            }
+                        }
+                    }
+                    "appearance-resolved" -> data.optJSONObject("layout")?.let {
+                        emit(
+                            ReaderBridgeEvent.AppearanceResolved(
+                                layout = it,
+                                presetSnapshot = data.optJSONObject("presetSnapshot"),
+                                themeState = ResolvedReaderThemeState.fromJson(data.optJSONObject("themeState")),
+                            )
+                        )
+                    }
+                    "appearance-patch" -> data.optJSONObject("fields")?.let {
+                        emit(
+                            ReaderBridgeEvent.AppearancePatchResolved(
+                                forBook = data.optBoolean("forBook", false),
+                                fields = it,
+                            )
+                        )
+                    }
+                    "reopen-for-appearance" -> emit(ReaderBridgeEvent.ReopenForAppearance)
+                    "sync-restored" -> {
+                        if (data.has("updatedAt")) emit(ReaderBridgeEvent.SyncRestored(data.getLong("updatedAt")))
+                    }
+                    "navigated" -> emit(ReaderBridgeEvent.Navigated)
+                    "navigation-error" -> emit(ReaderBridgeEvent.NavigationFailed)
+                    "error" -> emit(ReaderBridgeEvent.OpenFailed(data.optString("reason").takeIf { it.isNotBlank() }))
+                }
+            }
+            loadUrl("$ORIGIN/assets/reader/index.html")
+        } else {
+            emit(ReaderBridgeEvent.Unsupported)
+        }
+    }
+
+    private fun emit(event: ReaderBridgeEvent) {
+        post { onEvent(sessionGeneration, event) }
+    }
+
+    private fun updatePublicationInsets(insets: WindowInsetsCompat) {
+        val stable = insets.getInsetsIgnoringVisibility(publicationInsetTypes)
+        if (stable == publicationInsets) return
+        publicationInsets = stable
+        if (documentStarted) evaluateJavascript("window.bookdockReader?.setSafeArea(${publicationSafeArea()})", null)
+    }
+
+    private fun publicationSafeArea(): JSONObject = JSONObject().apply {
+        val density = resources.displayMetrics.density
+        put("top", publicationInsets.top / density)
+        put("right", publicationInsets.right / density)
+        put("bottom", publicationInsets.bottom / density)
+        put("left", publicationInsets.left / density)
+    }
+
+    private fun buildStartPayload(): JSONObject = JSONObject().apply {
+        put("safeArea", publicationSafeArea())
+        put("mode", "read")
+        put(
+            "source",
+            when (source) {
+                PublicationSource.BundledSample -> "sample"
+                is PublicationSource.LocalFile -> "local"
+                is PublicationSource.ManifestStream -> "manifest"
+            }
+        )
+        put("format", source.format)
+        put("title", title)
+        put("revisionId", source.revisionId)
+        put("systemDark", systemDark)
+        put("chineseConversion", initialAppearance.chineseConversion)
+        put("cleanReading", initialAppearance.cleanReading)
+        put("chapterRemainingTimeTemplate", context.getString(R.string.chapter_remaining_time_template))
+        put("progress", initialProgress?.toRestoreJson())
+        if (source is PublicationSource.LocalFile) {
+            put("localArchiveSize", source.file.length())
+        }
+        put("themeSource", initialThemeSource.toJson())
+        put(
+            "labels",
+            JSONObject().apply {
+                put("note", context.getString(R.string.footnote_note))
+                put("footnote", context.getString(R.string.footnote_footnote))
+                put("endnote", context.getString(R.string.footnote_endnote))
+                put("biblioentry", context.getString(R.string.footnote_reference))
+                put("definition", context.getString(R.string.footnote_definition))
+                put("copy", context.getString(R.string.action_copy))
+                put("copied", context.getString(R.string.state_copied))
+                put("jump", context.getString(R.string.action_jump))
+                put("back", context.getString(R.string.action_back))
+                put("close", context.getString(R.string.action_close))
+            }
+        )
+    }
+
+    private fun interceptPublicationRequest(uri: Uri): WebResourceResponse? {
+        return when (uri.path) {
+            "/theme-resource" -> {
+                val kind = uri.getQueryParameter("kind") ?: return null
+                val id = uri.getQueryParameter("id") ?: return null
+                val resource = runBlocking {
+                    loadThemeResource(kind, id, uri.getQueryParameter("cacheOnly") == "1")
+                } ?: return null
+                WebResourceResponse(resource.mime, null, ByteArrayInputStream(resource.bytes))
+            }
+            "/publication" -> {
+                val local = source as? PublicationSource.LocalFile ?: return null
+                WebResourceResponse(
+                    "application/epub+zip",
+                    null,
+                    200,
+                    "OK",
+                    mapOf("Cache-Control" to "no-store", "Content-Length" to local.file.length().toString()),
+                    FileInputStream(local.file),
+                )
+            }
+            "/publication-range" -> {
+                val offset = uri.getQueryParameter("offset")?.toLongOrNull() ?: 0L
+                val length = uri.getQueryParameter("length")?.toIntOrNull()?.coerceIn(1, 1024 * 1024) ?: 0
+                when (source) {
+                    is PublicationSource.LocalFile -> {
+                        val bytes = readLocalRange(source.file, offset, length)
+                        WebResourceResponse(
+                            "application/octet-stream",
+                            null,
+                            200,
+                            "OK",
+                            mapOf("Cache-Control" to "no-store", "Content-Length" to bytes.size.toString()),
+                            ByteArrayInputStream(bytes),
+                        )
+                    }
+                    is PublicationSource.ManifestStream -> {
+                        val manifestSource = source
+                        val bytes: ByteArray = runCatching {
+                            runBlocking {
+                                manifestSource.server.downloadBookRange(
+                                    manifestSource.bookId,
+                                    manifestSource.revisionId,
+                                    offset,
+                                    length,
+                                    requestTag = sessionGeneration,
+                                )
+                            }
+                        }.getOrNull() ?: return WebResourceResponse("text/plain", "UTF-8", 501, "Not Implemented", emptyMap(), null)
+                        WebResourceResponse(
+                            "application/octet-stream",
+                            null,
+                            200,
+                            "OK",
+                            mapOf("Cache-Control" to "no-store", "Content-Length" to bytes.size.toString()),
+                            ByteArrayInputStream(bytes),
+                        )
+                    }
+                    PublicationSource.BundledSample -> null
+                }
+            }
+            "/publication-manifest" -> {
+                val manifest = source as? PublicationSource.ManifestStream ?: return null
+                // openNativeReaderContent expects `{ "data": <manifest> }`
+                val wrapped = """{"data":${manifest.manifestJson}}""".toByteArray(Charsets.UTF_8)
+                WebResourceResponse(
+                    "application/json",
+                    "UTF-8",
+                    200,
+                    "OK",
+                    mapOf("Cache-Control" to "no-store", "Content-Length" to wrapped.size.toString()),
+                    ByteArrayInputStream(wrapped),
+                )
+            }
+            "/publication-entry" -> {
+                val manifest = source as? PublicationSource.ManifestStream ?: return null
+                val index = uri.getQueryParameter("index")?.toIntOrNull()
+                val entryPath = if (index != null && index in manifestEntryPaths.indices) {
+                    manifestEntryPaths[index]
+                } else {
+                    uri.getQueryParameter("path")
+                } ?: return WebResourceResponse("application/json", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream("""{"code":"READER_ENTRY_NOT_FOUND"}""".toByteArray()))
+
+                val entry = runCatching {
+                    runBlocking {
+                        if (remoteStore != null) {
+                            remoteStore.readManifestEntry(
+                                manifest.server,
+                                manifest.account,
+                                manifest.bookId,
+                                manifest.revisionId,
+                                entryPath,
+                                requestTag = sessionGeneration,
+                            )
+                        } else {
+                            manifest.server.readerEntry(
+                                manifest.bookId,
+                                manifest.revisionId,
+                                entryPath,
+                                requestTag = sessionGeneration,
+                            )
+                        }
+                    }
+                }.getOrNull() ?: return WebResourceResponse(
+                    "application/json",
+                    "UTF-8",
+                    502,
+                    "Bad Gateway",
+                    emptyMap(),
+                    ByteArrayInputStream("""{"code":"READER_ENTRY_FAILED"}""".toByteArray()),
+                )
+
+                WebResourceResponse(
+                    entry.mime,
+                    if (entry.mime.startsWith("text/") || entry.mime.contains("xml") || entry.mime.contains("json")) "UTF-8" else null,
+                    200,
+                    "OK",
+                    mapOf("Cache-Control" to "no-store", "Content-Length" to entry.bytes.size.toString()),
+                    ByteArrayInputStream(entry.bytes),
+                )
+            }
+            else -> null
+        }
+    }
+
+    fun cancelPendingNetworkRequests() {
+        if (source is PublicationSource.ManifestStream) {
+            source.server.cancelRequests(sessionGeneration)
+        }
+    }
+
+    fun turn(direction: PageDirection) {
+        evaluateJavascript("window.bookdockReader?.turn('${direction.command}')", null)
+    }
+
+    fun goToChapter(href: String) {
+        val escaped = JSONObject.quote(href)
+        evaluateJavascript("window.bookdockReader?.chapter($escaped)", null)
+    }
+
+    fun navigateBack() {
+        evaluateJavascript("window.bookdockReader?.goBack()", null)
+    }
+
+    fun navigateForward() {
+        evaluateJavascript("window.bookdockReader?.goForward()", null)
+    }
+
+    fun retryNavigation() {
+        evaluateJavascript("window.bookdockReader?.retryNavigation()", null)
+    }
+
+    fun restoreSyncedPosition(progress: ReadingProgress) {
+        val updatedAt = progress.updatedAtMs ?: return
+        evaluateJavascript("window.bookdockReader?.restoreSyncedPosition(${progress.toRestoreJson()}, $updatedAt)", null)
+    }
+
+    fun applyAppearance(themeSource: ReaderThemeSource, systemDark: Boolean) {
+        val json = themeSource.toJson().toString()
+        evaluateJavascript("window.bookdockReader?.applyAppearance($json, $systemDark)", null)
+    }
+
+    fun resolveAppearancePatch(
+        themeSource: ReaderThemeSource,
+        systemDark: Boolean,
+        kind: String,
+        id: String?,
+        forBook: Boolean,
+    ) {
+        val sourceJson = themeSource.toJson().toString()
+        val actionJson = JSONObject().put("kind", kind).put("id", id ?: JSONObject.NULL).toString()
+        evaluateJavascript(
+            "window.bookdockReader?.resolveAppearancePatch($sourceJson, $systemDark, $actionJson, $forBook)",
+            null,
+        )
+    }
+
+    fun closeFootnote() {
+        evaluateJavascript("window.bookdockReader?.closeFootnote()", null)
+    }
+
+    fun clearSelection() {
+        evaluateJavascript("window.bookdockReader?.clearSelection()", null)
+    }
+
+    private fun readLocalRange(file: File, offset: Long, length: Int): ByteArray {
+        val fileLen = file.length()
+        if (offset < 0 || offset >= fileLen || length <= 0) return ByteArray(0)
+        val toRead = minOf(length.toLong(), fileLen - offset).toInt()
+        val buf = ByteArray(toRead)
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(offset)
+            raf.readFully(buf)
+        }
+        return buf
+    }
+
+    private companion object {
+        const val HOST = "appassets.androidplatform.net"
+        const val ORIGIN = "https://$HOST"
+        val ORIGIN_URI = ORIGIN.toUri()
+
+        fun parseManifestEntryPaths(manifestJson: String): List<String> = try {
+            val obj = JSONObject(manifestJson)
+            val entries = obj.optJSONArray("entries")
+            buildList {
+                if (entries != null) {
+                    for (i in 0 until entries.length()) {
+                        val entry = entries.optJSONObject(i) ?: continue
+                        add(entry.optString("path", ""))
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+}

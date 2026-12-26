@@ -1,0 +1,51 @@
+package app.bookdock.android.data.device
+
+import java.io.File
+import java.nio.file.Files
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DeviceImportRecoveryTest {
+    @Test
+    fun `orphan cleanup protects both another in-flight import and a pending vault row`() {
+        val root = Files.createTempDirectory("bookdock-import-stages").toFile()
+        try {
+            val active = File(root, ".import-active").apply { mkdir() }
+            val pending = File(root, ".import-pending").apply { mkdir() }
+            val orphan = File(root, ".import-orphan").apply { mkdir() }
+            val published = File(root, "published").apply { mkdir() }
+            removeOrphanedImportStages(root, setOf("active")) { it == "pending" }
+            assertTrue(active.isDirectory)
+            assertTrue(pending.isDirectory)
+            assertFalse(orphan.exists())
+            assertTrue(published.isDirectory)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `failed move preserves staging so a later recovery can publish it`() {
+        val root = Files.createTempDirectory("bookdock-import-recovery").toFile()
+        try {
+            val stage = File(root, ".import-book").apply { mkdir() }
+            File(stage, "book.epub").writeText("staged bytes")
+            val parent = File(root, "vault").apply { writeText("blocks directory creation") }
+            val destination = File(parent, "book")
+
+            assertEquals(ImportFileRecovery.RETRY, recoverImportFiles(stage, destination))
+            assertTrue(stage.isDirectory)
+            assertTrue(parent.delete())
+            assertTrue(parent.mkdir())
+            assertEquals(ImportFileRecovery.READY, recoverImportFiles(stage, destination))
+            assertEquals("staged bytes", File(destination, "book.epub").readText())
+            assertEquals(ImportFileRecovery.READY, recoverImportFiles(stage, destination))
+            assertEquals(ImportFileRecovery.MISSING, recoverImportFiles(stage, File(parent, "missing")))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+}

@@ -1,0 +1,186 @@
+package app.bookdock.android.ui.theme
+
+import android.app.Activity
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import app.bookdock.android.model.ThemeMode
+
+@Immutable
+data class BookdockColors(
+    val isDark: Boolean,
+    val canvas: Color,
+    val groupedCanvas: Color,
+    val surface: Color,
+    val surfaceMuted: Color,
+    val glassSurface: Color,
+    val ink: Color,
+    val inkSecondary: Color,
+    val inkTertiary: Color,
+    val hairline: Color,
+    val cardBorder: Color,
+    val destructive: Color,
+)
+
+private val LightBookdockColors = BookdockColors(
+    isDark = false,
+    canvas = Color(0xFFFBFBFB),
+    groupedCanvas = Color(0xFFF2F2F5),
+    surface = Color(0xFFFFFFFF),
+    surfaceMuted = Color(0xFFECECEF),
+    glassSurface = Color(0xEBFFFFFF),
+    ink = Color(0xFF1C1C1E),
+    inkSecondary = Color(0xFF6E6E73),
+    inkTertiary = Color(0xFF9A9AA0),
+    hairline = Color(0x1E000000),
+    cardBorder = Color(0x12000000),
+    destructive = Color(0xFFD93830),
+)
+
+private val DarkBookdockColors = BookdockColors(
+    isDark = true,
+    canvas = Color(0xFF121214),
+    groupedCanvas = Color(0xFF101012),
+    surface = Color(0xFF1C1C1F),
+    surfaceMuted = Color(0xFF2A2A2E),
+    glassSurface = Color(0xE3222226),
+    ink = Color(0xFFF2F2F5),
+    inkSecondary = Color(0xFF98989F),
+    inkTertiary = Color(0xFF68686F),
+    hairline = Color(0x1FFFFFFF),
+    cardBorder = Color(0x1AFFFFFF),
+    destructive = Color(0xFFFF5A52),
+)
+
+val LocalBookdockColors = staticCompositionLocalOf { LightBookdockColors }
+
+object BookdockTheme {
+    val colors: BookdockColors
+        @Composable
+        get() = LocalBookdockColors.current
+}
+
+private val BookdockLightColorScheme = lightColorScheme(
+    primary = Color(0xFF1C1C1E),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFE5E5EA),
+    onPrimaryContainer = Color(0xFF1C1C1E),
+    inversePrimary = Color(0xFFE5E5EA),
+    secondary = Color(0xFF6E6E73),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFECECEF),
+    onSecondaryContainer = Color(0xFF1C1C1E),
+    tertiary = Color(0xFF565656),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFECECEF),
+    onTertiaryContainer = Color(0xFF1C1C1E),
+    background = Color(0xFFFBFBFB),
+    onBackground = Color(0xFF1C1C1E),
+    surface = Color(0xFFFBFBFB),
+    onSurface = Color(0xFF1C1C1E),
+    surfaceVariant = Color(0xFFECECEF),
+    onSurfaceVariant = Color(0xFF6E6E73),
+    surfaceTint = Color.Transparent,
+    inverseSurface = Color(0xFF2C2C2E),
+    inverseOnSurface = Color(0xFFF5F5F7),
+    outline = Color(0xFF8E8E93),
+    outlineVariant = Color(0xFFDCDCE0),
+    surfaceBright = Color(0xFFFFFFFF),
+    surfaceDim = Color(0xFFE5E5EA),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF7F7F9),
+    surfaceContainer = Color(0xFFF2F2F5),
+    surfaceContainerHigh = Color(0xFFECECEF),
+    surfaceContainerHighest = Color(0xFFE5E5EA),
+    error = Color(0xFFD93830),
+    onError = Color(0xFFFFFFFF),
+)
+
+private val BookdockDarkColorScheme = darkColorScheme(
+    primary = Color(0xFFF2F2F5),
+    onPrimary = Color(0xFF121214),
+    primaryContainer = Color(0xFF2C2C30),
+    onPrimaryContainer = Color(0xFFF2F2F5),
+    inversePrimary = Color(0xFF1C1C1E),
+    secondary = Color(0xFF98989F),
+    onSecondary = Color(0xFF121214),
+    secondaryContainer = Color(0xFF2A2A2E),
+    onSecondaryContainer = Color(0xFFF2F2F5),
+    tertiary = Color(0xFF98989F),
+    onTertiary = Color(0xFF121214),
+    tertiaryContainer = Color(0xFF2A2A2E),
+    onTertiaryContainer = Color(0xFFF2F2F5),
+    background = Color(0xFF121214),
+    onBackground = Color(0xFFF2F2F5),
+    surface = Color(0xFF121214),
+    onSurface = Color(0xFFF2F2F5),
+    surfaceVariant = Color(0xFF2A2A2E),
+    onSurfaceVariant = Color(0xFF98989F),
+    surfaceTint = Color.Transparent,
+    inverseSurface = Color(0xFFE5E5EA),
+    inverseOnSurface = Color(0xFF1C1C1E),
+    outline = Color(0xFF68686F),
+    outlineVariant = Color(0xFF333338),
+    surfaceBright = Color(0xFF1C1C1F),
+    surfaceDim = Color(0xFF101012),
+    surfaceContainerLowest = Color(0xFF0C0C0E),
+    surfaceContainerLow = Color(0xFF161619),
+    surfaceContainer = Color(0xFF1C1C1F),
+    surfaceContainerHigh = Color(0xFF242428),
+    surfaceContainerHighest = Color(0xFF2C2C31),
+    error = Color(0xFFFF5A52),
+    onError = Color(0xFF1C1C1E),
+)
+
+private val BookdockShapes = Shapes(
+    extraSmall = RoundedCornerShape(6.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(24.dp),
+)
+
+@Composable
+fun BookdockTheme(
+    themeMode: ThemeMode,
+    content: @Composable () -> Unit,
+) {
+    val dark = themeMode.isDarkTheme()
+    val colors = if (dark) DarkBookdockColors else LightBookdockColors
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !dark
+            controller.isAppearanceLightNavigationBars = !dark
+        }
+    }
+
+    CompositionLocalProvider(LocalBookdockColors provides colors) {
+        MaterialTheme(
+            colorScheme = if (dark) BookdockDarkColorScheme else BookdockLightColorScheme,
+            shapes = BookdockShapes,
+            content = content,
+        )
+    }
+}
+
+@Composable
+internal fun ThemeMode.isDarkTheme(): Boolean = when (this) {
+    ThemeMode.SYSTEM -> isSystemInDarkTheme()
+    ThemeMode.LIGHT -> false
+    ThemeMode.DARK -> true
+}

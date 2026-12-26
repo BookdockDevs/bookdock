@@ -1,0 +1,92 @@
+plugins {
+    id("com.android.application") version "9.2.0"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
+}
+
+val repositoryRoot = rootProject.layout.projectDirectory.dir("../..")
+val readerOutput = layout.buildDirectory.dir("nativeReader")
+val readerAssets = layout.buildDirectory.dir("generated/readerAssets")
+val generateNativeReader by tasks.registering(Exec::class) {
+    val script = repositoryRoot.file("apps/web/scripts/build-native-reader.mjs")
+    val bundle = readerOutput.map { it.file("reader-core.js") }
+    inputs.file(script)
+    inputs.file(repositoryRoot.file("pnpm-lock.yaml"))
+    inputs.file(repositoryRoot.file("LICENSE"))
+    inputs.dir(repositoryRoot.dir("apps/web/src"))
+    inputs.dir(repositoryRoot.dir("apps/web/public/foliate-js"))
+    inputs.dir(repositoryRoot.dir("apps/server/src"))
+    inputs.dir(repositoryRoot.dir("packages/shared/src"))
+    outputs.dir(readerOutput)
+    workingDir(repositoryRoot)
+    commandLine("node", script.asFile.absolutePath, bundle.get().asFile.absolutePath)
+}
+
+val stageReaderAssets by tasks.registering(Sync::class) {
+    dependsOn(generateNativeReader)
+    into(readerAssets)
+    into("reader") {
+        from(readerOutput) {
+            include("reader-core.js", "reader-highlight-worker.js", "BookDock-LICENSE.txt")
+        }
+        from(repositoryRoot.file("apps/ios/BookDock/BookDock/epub-sample.epub"))
+        into("foliate-js") {
+            from(repositoryRoot.dir("apps/web/public/foliate-js"))
+        }
+    }
+}
+
+android {
+    namespace = "app.bookdock.android"
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = "app.bookdock.android"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
+    }
+
+    buildFeatures {
+        compose = true
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    sourceSets.named("main") {
+        assets.directories.add(readerAssets.get().asFile.absolutePath)
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(stageReaderAssets)
+}
+
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    implementation("androidx.activity:activity-compose:1.12.4")
+    implementation("androidx.appcompat:appcompat:1.7.1")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.0")
+    implementation("androidx.webkit:webkit:1.15.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+
+    debugImplementation("androidx.compose.ui:ui-tooling-preview")
+    debugImplementation("androidx.compose.ui:ui-tooling")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation("org.json:json:20240303")
+}

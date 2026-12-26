@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' blob:; img-src blob: data:; font-src blob: data:; media-src blob:; frame-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Bookdock</title>
+  <link rel="stylesheet" href="./reader.css">
+  <script type="module" src="./reader.js"></script>
+</head>
+<body>
+  <foliate-view></foliate-view>
+  <div id="bd-footnote-backdrop" class="bd-footnote-backdrop" hidden>
+    <div id="bd-footnote-card" class="bd-footnote-card" role="dialog" aria-modal="true">
+      <div class="bd-footnote-header">
+        <div class="bd-footnote-header-left">
+          <button id="bd-footnote-back" type="button" class="bd-footnote-btn" hidden>‹</button>
+          <span id="bd-footnote-title" class="bd-footnote-title"></span>
+        </div>
+        <div class="bd-footnote-header-actions">
+          <button id="bd-footnote-copy" type="button" class="bd-footnote-btn"></button>
+          <button id="bd-footnote-jump" type="button" class="bd-footnote-btn" hidden></button>
+          <button id="bd-footnote-close" type="button" class="bd-footnote-btn">✕</button>
+        </div>
+      </div>
+      <div id="bd-footnote-body" class="bd-footnote-body"></div>
+    </div>
+  </div>
+</body>
+</html>

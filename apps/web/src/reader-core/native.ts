@@ -23,6 +23,7 @@ export {
 export { applyReplacementsWithWorker, applyTitleReplacementsWithWorker, countPatternMatches, textContentRangeNearOffset } from '../features/reader/lib/text-replacements'
 export { builtInReadingThemes } from './reading-palettes'
 export { resolveNativeAppearancePatch, resolveNativeReadingTheme } from './native-appearance'
+export { createReaderAppearance } from './native-reader-appearance'
 export { collectCssAssetRefs, collectThemeFontRefs, rewriteThemeFontRefs, validateContentCss } from '../lib/theme-css-guard'
 export { HighlightEngine } from './highlight-engine'
 export { applyDocHighlights, collectHighlightParagraphs, collectYieldIntervals, createDocHighlightLayer } from '../features/reader/lib/highlight-render'

@@ -1,0 +1,577 @@
+package app.bookdock.android.ui.components
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.UnfoldMore
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import app.bookdock.android.ui.theme.BookdockTheme
+
+/**
+ * Translucent floating surface mirroring iOS Bookdock's `readerGlass` treatment:
+ * light/dark frosted fill, 0.5dp hairline stroke, and restrained elevation shadow.
+ */
+@Composable
+fun BookdockGlassSurface(
+    shape: Shape = CircleShape,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val colors = BookdockTheme.colors
+    Surface(
+        modifier = modifier.shadow(
+            elevation = if (colors.isDark) 10.dp else 8.dp,
+            shape = shape,
+            ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.45f else 0.14f),
+            spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.45f else 0.14f),
+        ),
+        shape = shape,
+        color = colors.glassSurface,
+        contentColor = colors.ink,
+        border = BorderStroke(0.5.dp, colors.cardBorder),
+        content = content,
+    )
+}
+
+/**
+ * Refined 32dp circular close button with a 44dp touch target,
+ * matching iOS Bookdock's muted-circle `xmark` sheet dismiss control.
+ */
+@Composable
+fun BookdockCloseButton(
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = BookdockTheme.colors
+    Box(
+        modifier = modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(colors.surfaceMuted),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Close,
+                contentDescription = null,
+                tint = colors.inkSecondary,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+    }
+}
+
+@Composable
+fun BookdockDragHandle(modifier: Modifier = Modifier) {
+    val colors = BookdockTheme.colors
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp, bottom = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(34.dp)
+                .height(3.5.dp)
+                .clip(CircleShape)
+                .background(colors.inkTertiary.copy(alpha = 0.42f)),
+        )
+    }
+}
+
+/**
+ * Custom Bookdock bottom sheet wrapping Compose's ModalBottomSheet for gesture/IME handling
+ * while stripping M3's default container tint, scrim weight, and oversized corner chrome.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BookdockSheet(
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    containerColor: Color = BookdockTheme.colors.groupedCanvas,
+    showDragHandle: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        modifier = modifier,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        containerColor = containerColor,
+        contentColor = BookdockTheme.colors.ink,
+        tonalElevation = 0.dp,
+        scrimColor = Color.Black.copy(alpha = 0.34f),
+        dragHandle = if (showDragHandle) {
+            { BookdockDragHandle() }
+        } else {
+            null
+        },
+        content = content,
+    )
+}
+
+/**
+ * Custom Bookdock popup menu replacing bulky M3 DropdownMenu styling with a crisp
+ * 14dp rounded card, 0.5dp hairline border, and compact 42dp tactile rows.
+ */
+@Composable
+fun BookdockPopupMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = BookdockTheme.colors
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        modifier = modifier.widthIn(min = 180.dp, max = 260.dp),
+        shape = RoundedCornerShape(14.dp),
+        containerColor = colors.surface,
+        tonalElevation = 0.dp,
+        shadowElevation = 10.dp,
+        border = BorderStroke(0.5.dp, colors.cardBorder),
+        content = content,
+    )
+}
+
+@Composable
+fun BookdockMenuSection(text: String) {
+    Text(
+        text = text,
+        fontSize = 11.5.sp,
+        fontWeight = FontWeight.Medium,
+        color = BookdockTheme.colors.inkTertiary,
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+    )
+}
+
+@Composable
+fun BookdockMenuDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(vertical = 4.dp),
+        thickness = 0.5.dp,
+        color = BookdockTheme.colors.hairline,
+    )
+}
+
+@Composable
+fun BookdockMenuItem(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIcon: (@Composable () -> Unit)? = null,
+    selected: Boolean = false,
+    destructive: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val colors = BookdockTheme.colors
+    val contentColor = when {
+        !enabled -> colors.inkTertiary
+        destructive -> colors.destructive
+        else -> colors.ink
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 38.dp)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { this.selected = selected }
+            .padding(horizontal = 13.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        if (leadingIcon != null) {
+            Box(
+                modifier = Modifier.size(17.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                leadingIcon()
+            }
+        }
+        Text(
+            text = text,
+            fontSize = 14.sp,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (selected) {
+            Icon(
+                imageVector = Icons.Outlined.Check,
+                contentDescription = null,
+                tint = colors.ink,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Refined grouped card mirroring iOS `insetGrouped` sections:
+ * pure surface card over `groupedCanvas`, 14dp corners, ultra-faint 0.5dp border.
+ */
+@Composable
+fun BookdockGroupedCard(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(14.dp),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = BookdockTheme.colors
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = shape,
+        color = colors.surface,
+        contentColor = colors.ink,
+        border = BorderStroke(0.5.dp, colors.cardBorder),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth(), content = content)
+    }
+}
+
+@Composable
+fun BookdockInsetDivider(startIndent: Dp = 16.dp) {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = startIndent),
+        thickness = 0.5.dp,
+        color = BookdockTheme.colors.hairline,
+    )
+}
+
+@Composable
+fun BookdockPickerChevron(modifier: Modifier = Modifier) {
+    Icon(
+        imageVector = Icons.Outlined.UnfoldMore,
+        contentDescription = null,
+        tint = BookdockTheme.colors.inkTertiary,
+        modifier = modifier.size(16.dp),
+    )
+}
+
+/**
+ * Floating translucent capsule toast mirroring iOS Bookdock's `ToastBanner`.
+ */
+@Composable
+fun BookdockToastBanner(
+    message: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    BookdockGlassSurface(
+        shape = CircleShape,
+        modifier = modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = onDismiss,
+        ),
+    ) {
+        Text(
+            text = message,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = BookdockTheme.colors.ink,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+        )
+    }
+}
+
+/**
+ * Restrained Bookdock primary button (ink-filled pill/rounded-12dp) without M3 tint bloat.
+ */
+@Composable
+fun BookdockPrimaryButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    shape: Shape = RoundedCornerShape(12.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+    content: @Composable RowScope.() -> Unit,
+) {
+    val colors = BookdockTheme.colors
+    val container = if (enabled) colors.ink else colors.surfaceMuted
+    val contentColor = if (enabled) colors.surface else colors.inkTertiary
+    Surface(
+        modifier = modifier
+            .defaultMinSize(minHeight = 44.dp)
+            .clip(shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        shape = shape,
+        color = container,
+        contentColor = contentColor,
+    ) {
+        Row(
+            modifier = Modifier.padding(contentPadding),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+            content = content,
+        )
+    }
+}
+
+@Composable
+fun BookdockSecondaryButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    shape: Shape = RoundedCornerShape(12.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+    content: @Composable RowScope.() -> Unit,
+) {
+    val colors = BookdockTheme.colors
+    Surface(
+        modifier = modifier
+            .defaultMinSize(minHeight = 44.dp)
+            .clip(shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        shape = shape,
+        color = colors.surfaceMuted,
+        contentColor = if (enabled) colors.ink else colors.inkTertiary,
+    ) {
+        Row(
+            modifier = Modifier.padding(contentPadding),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+            content = content,
+        )
+    }
+}
+
+/**
+ * Custom Bookdock modal dialog replacing raw M3 AlertDialog.
+ */
+@Composable
+fun BookdockDialog(
+    onDismissRequest: () -> Unit,
+    title: String? = null,
+    message: String? = null,
+    body: (@Composable ColumnScope.() -> Unit)? = null,
+    actions: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = BookdockTheme.colors
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(usePlatformDefaultWidth = true),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = colors.surface,
+            contentColor = colors.ink,
+            border = BorderStroke(0.5.dp, colors.cardBorder),
+            shadowElevation = 16.dp,
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 22.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!title.isNullOrBlank()) {
+                        Text(
+                            text = title,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.ink,
+                        )
+                    }
+                    if (!message.isNullOrBlank()) {
+                        Text(
+                            text = message,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            color = colors.inkSecondary,
+                        )
+                    }
+                    if (body != null) {
+                        Spacer(Modifier.height(4.dp))
+                        body()
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+                Column(modifier = Modifier.fillMaxWidth(), content = actions)
+            }
+        }
+    }
+}
+
+@Composable
+fun BookdockDialogAction(
+    text: String,
+    onClick: () -> Unit,
+    destructive: Boolean = false,
+    emphasized: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val colors = BookdockTheme.colors
+    val textColor = when {
+        !enabled -> colors.inkTertiary
+        destructive -> colors.destructive
+        emphasized -> colors.ink
+        else -> colors.inkSecondary
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            fontSize = 15.sp,
+            fontWeight = if (emphasized || destructive) FontWeight.SemiBold else FontWeight.Normal,
+            color = textColor,
+        )
+    }
+}
+
+/**
+ * Clean icon button with a compact visual footprint and comfortable 40dp touch target.
+ */
+@Composable
+fun BookdockIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    tint: Color = BookdockTheme.colors.ink,
+    iconSize: Dp = 21.dp,
+) {
+    Box(
+        modifier = modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (enabled) tint else BookdockTheme.colors.inkTertiary.copy(alpha = 0.5f),
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+/**
+ * Sleek 44x26dp tactile switch replacing bulky M3 Switch.
+ */
+@Composable
+fun BookdockSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val colors = BookdockTheme.colors
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) colors.ink else colors.surfaceMuted,
+        animationSpec = tween(180),
+        label = "switchTrack",
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 19.dp else 2.dp,
+        animationSpec = tween(180),
+        label = "switchThumb",
+    )
+    val thumbColor = if (checked) colors.surface else Color(0xFFFFFFFF)
+
+    Box(
+        modifier = modifier
+            .size(width = 40.dp, height = 23.dp)
+            .clip(CircleShape)
+            .background(if (enabled) trackColor else colors.surfaceMuted.copy(alpha = 0.6f))
+            .clickable(
+                enabled = enabled,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Switch,
+                onClick = { onCheckedChange(!checked) },
+            ),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .size(19.dp)
+                .shadow(2.dp, CircleShape)
+                .clip(CircleShape)
+                .background(thumbColor),
+        )
+    }
+}

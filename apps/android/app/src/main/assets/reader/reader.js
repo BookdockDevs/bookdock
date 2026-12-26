@@ -1,0 +1,795 @@
+import './foliate-js/reader-entry.js'
+import {
+  buildTxtFileMetadataSource,
+  cacheLocalArchiveRanges,
+  convertPublicationText,
+  createEpubChapterMetrics,
+  createHistoryAutoHide,
+  createJumpHistory,
+  createReaderAppearance,
+  createTextCache,
+  getChineseConverter,
+  getProgressRestoreTarget,
+  indexEpubEntries,
+  markEpubChapterTitle,
+  openNativeReaderContent,
+  prepareLocalTxt,
+  publicationMetadata,
+  resolveNativeAppearancePatch,
+  resolveNativeReadingTheme,
+  sanitizeCleanReadingMarkup,
+  securePublicationMarkup,
+  shouldSkipCleanReadingResource,
+  transformEpubMarkup,
+  transformEpubStylesheet,
+} from './reader-core.js'
+
+const { BlobReader, BlobWriter, configure, EPUB, FootnoteHandler, TextWriter, ZipReader } = globalThis.FoliateReader
+const host = globalThis.bookdockHost
+const view = document.querySelector('foliate-view')
+
+const send = (type, fields = {}) => host.postMessage(JSON.stringify({ type, ...fields }))
+
+const LOCAL_FULL_READ_LIMIT = 1024 * 1024 // 1 MiB, matching iOS native boundary
+const MAX_COVER_BYTES = 20 * 1024 * 1024
+const CHUNK_BYTE_SIZE = 256 * 1024
+
+let archive = null
+let activeBook = null
+let appearanceController = null
+let ready = false
+let navigating = false
+let isFixedLayout = false
+let bookFormat = 'epub'
+let currentActivity = 'initial'
+let lastNavigationTarget = null
+let sectionLoadFailed = false
+let sectionLoad = null
+let deferredSync = null
+let deferredAppearance = null
+let fixedScale = 1
+let pendingFootnote = null
+const footnoteStack = []
+const footnoteHandler = new FootnoteHandler()
+let labels = {
+  note: 'Note',
+  footnote: 'Footnote',
+  endnote: 'Endnote',
+  biblioentry: 'Reference',
+  definition: 'Definition',
+  copy: 'Copy',
+  copied: 'Copied',
+  jump: 'Jump',
+  back: 'Back',
+  close: 'Close',
+}
+
+const jumpHistory = createJumpHistory()
+const historyAutoHide = createHistoryAutoHide(() => {
+  jumpHistory.clear()
+  emitNavigationHistory()
+})
+
+function emitNavigationHistory() {
+  send('navigation-history', {
+    canGoBack: jumpHistory.canGoBack(),
+    canGoForward: jumpHistory.canGoForward(),
+  })
+}
+
+// --- Binary helpers for import chunk streaming ---
+
+function uint8ToBase64(bytes) {
+  let binary = ''
+  const step = 0x8000
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + step))
+  }
+  return btoa(binary)
+}
+
+async function streamBlobChunks(kind, blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  for (let offset = 0; offset < bytes.length; offset += CHUNK_BYTE_SIZE) {
+    const slice = bytes.subarray(offset, Math.min(bytes.length, offset + CHUNK_BYTE_SIZE))
+    send('chunk', { kind, offset, base64: uint8ToBase64(slice) })
+  }
+}
+
+// --- Archive readers ---
+
+function createRangeZipReader(size, urlPath = '/publication-range') {
+  const readRange = cacheLocalArchiveRanges(size, async (offset, length) => {
+    const res = await fetch(`${urlPath}?offset=${offset}&length=${length}`)
+    if (!res.ok) throw new Error(`Range read failed (${res.status})`)
+    return new Uint8Array(await res.arrayBuffer())
+  })
+  const reader = {
+    size,
+    async init() {},
+    async readUint8Array(index, length) {
+      return readRange(index, length)
+    },
+  }
+  return new ZipReader(reader)
+}
+
+async function openZipEpub(zipReader) {
+  archive = zipReader
+  const entries = indexEpubEntries(await archive.getEntries())
+  const textCache = createTextCache()
+  async function read(name, writer, signal) {
+    return (await entries.get(name)?.getData(writer, { signal, checkSignature: true })) ?? null
+  }
+  const book = await new EPUB({
+    entries: [...entries.values()],
+    async loadText(name, signal) {
+      const cached = textCache.get(name)
+      if (cached !== undefined) return cached
+      const text = await read(name, new TextWriter(), signal)
+      if (text !== null) textCache.set(name, text)
+      return text
+    },
+    loadBlob: (name, type, signal) => read(name, new BlobWriter(type), signal),
+    getSize: name => entries.get(name)?.uncompressedSize ?? 0,
+  }).init()
+  return book
+}
+
+async function openPublicationSource(init) {
+  configure({ useWebWorkers: false })
+  if (init.source === 'sample') {
+    const response = await fetch('./epub-sample.epub')
+    if (!response.ok) throw new Error('Sample publication is unavailable')
+    return openZipEpub(new ZipReader(new BlobReader(await response.blob())))
+  }
+  if (init.source === 'manifest') {
+    const request = (path, opts) => fetch(`/${path}`, opts)
+    const openOversized = async size => {
+      const zip = createRangeZipReader(size, '/publication-range')
+      const entries = indexEpubEntries(await zip.getEntries())
+      const read = (name, writer) => entries.get(name)?.getData(writer, { checkSignature: true }) ?? Promise.resolve(null)
+      return {
+        loadText: name => read(name, new TextWriter()),
+        loadBlob: (name, type) => read(name, new BlobWriter(type)),
+      }
+    }
+    const content = await openNativeReaderContent(request, openOversized)
+    return await new EPUB(content).init()
+  }
+  const size = Number(init.localArchiveSize || 0)
+  if (size > LOCAL_FULL_READ_LIMIT) {
+    return openZipEpub(createRangeZipReader(size, '/publication-range'))
+  }
+  const response = await fetch('/publication')
+  if (!response.ok) throw new Error(`Local publication unavailable (${response.status})`)
+  return openZipEpub(new ZipReader(new BlobReader(await response.blob())))
+}
+
+async function attachBookTransforms(book, options = {}) {
+  const reflowable = book.rendition?.layout !== 'pre-paginated'
+  const cleanReading = Boolean(options.cleanReading) && bookFormat === 'epub' && reflowable
+  const mode = options.chineseConversion
+  const convert = mode === 'simplified' || mode === 'traditional' ? await getChineseConverter(mode) : null
+
+  if (cleanReading) {
+    book.transformTarget.addEventListener('load', ({ detail }) => {
+      if (!shouldSkipCleanReadingResource(detail.type, detail.href)) return
+      detail.allow = true
+      detail.url = 'data:text/plain,'
+    })
+  }
+  if (convert) {
+    const convertToc = items => items?.map(item => ({
+      ...item,
+      label: typeof item.label === 'string' ? convert(item.label) : item.label,
+      subitems: convertToc(item.subitems),
+    }))
+    book.toc = convertToc(book.toc)
+    for (const section of book.sections) {
+      const createDocument = section.createDocument
+      if (createDocument) section.createDocument = async () => {
+        const doc = await createDocument.call(section)
+        return doc ? convertPublicationText(doc, convert) : doc
+      }
+    }
+  }
+
+  book.transformTarget.addEventListener('data', ({ detail }) => {
+    const { type } = detail
+    const markup = type === 'application/xhtml+xml' || type === 'text/html'
+    if (!markup && type !== 'image/svg+xml' && !(reflowable && type === 'text/css')) return
+    detail.data = Promise.resolve(detail.data).then(source => {
+      if (typeof source !== 'string') return source
+      const styleOptions = {
+        responsiveWidth: true,
+        verticalWriting: /(?:-epub-)?writing-mode\s*:\s*vertical-(?:rl|lr)\b/i.test(source),
+      }
+      if (type === 'text/css') return cleanReading ? '' : transformEpubStylesheet(source, 0, 0, 1, styleOptions)
+      let out = securePublicationMarkup(source, type)
+      if (reflowable && markup) {
+        out = cleanReading
+          ? sanitizeCleanReadingMarkup(out, type)
+          : transformEpubMarkup(out, 0, 0, 1, styleOptions)
+      }
+      if (!convert || !markup) return out
+      const doc = new DOMParser().parseFromString(out, type)
+      return doc.querySelector('parsererror') ? out : new XMLSerializer().serializeToString(convertPublicationText(doc, convert))
+    })
+  })
+}
+
+function flattenToc(items, depth = 0, out = []) {
+  if (!Array.isArray(items)) return out
+  for (const item of items) {
+    if (!item) continue
+    const subitems = Array.isArray(item.subitems) ? item.subitems : []
+    const href = typeof item.href === 'string' ? item.href : ''
+    if (!href && subitems.length === 0) continue
+    const title = typeof item.label === 'string' ? item.label.trim() : ''
+    out.push({ title: title || href || 'Untitled', href, depth })
+    if (subitems.length > 0) flattenToc(subitems, depth + 1, out)
+  }
+  return out
+}
+
+// --- Footnote overlay ---
+
+const footnoteBackdrop = document.getElementById('bd-footnote-backdrop')
+const footnoteTitleEl = document.getElementById('bd-footnote-title')
+const footnoteBodyEl = document.getElementById('bd-footnote-body')
+const footnoteBackBtn = document.getElementById('bd-footnote-back')
+const footnoteCopyBtn = document.getElementById('bd-footnote-copy')
+const footnoteJumpBtn = document.getElementById('bd-footnote-jump')
+const footnoteCloseBtn = document.getElementById('bd-footnote-close')
+
+function renderFootnoteOverlay() {
+  if (footnoteStack.length === 0) {
+    footnoteBackdrop.hidden = true
+    send('footnote-state', { open: false })
+    return
+  }
+  const top = footnoteStack[footnoteStack.length - 1]
+  footnoteTitleEl.textContent = labels[top.type] || labels.note
+  for (const entry of footnoteStack) entry.content.hidden = entry !== top
+  footnoteBackBtn.hidden = footnoteStack.length <= 1
+  footnoteCopyBtn.textContent = labels.copy
+  footnoteJumpBtn.textContent = labels.jump
+  footnoteJumpBtn.hidden = !top.href
+  footnoteBackdrop.hidden = false
+  send('footnote-state', { open: true })
+}
+
+function cancelPendingFootnote() {
+  if (pendingFootnote?.id) footnoteHandler.cancel(pendingFootnote.id)
+  pendingFootnote?.content.remove()
+  pendingFootnote = null
+}
+
+function popFootnote() {
+  cancelPendingFootnote()
+  const entry = footnoteStack.pop()
+  if (entry?.view) footnoteHandler.dispose(entry.view)
+  entry?.content.remove()
+  renderFootnoteOverlay()
+}
+
+function closeFootnoteOverlay() {
+  cancelPendingFootnote()
+  while (footnoteStack.length) {
+    const entry = footnoteStack.pop()
+    if (entry.view) footnoteHandler.dispose(entry.view)
+    entry.content.remove()
+  }
+  renderFootnoteOverlay()
+}
+
+footnoteBackdrop.addEventListener('click', e => {
+  if (e.target === footnoteBackdrop) closeFootnoteOverlay()
+})
+footnoteCloseBtn.addEventListener('click', closeFootnoteOverlay)
+footnoteBackBtn.addEventListener('click', () => {
+  if (footnoteStack.length > 1) {
+    popFootnote()
+  }
+})
+footnoteCopyBtn.addEventListener('click', () => {
+  const top = footnoteStack[footnoteStack.length - 1]
+  if (!top) return
+  const text = top.view?.renderer?.getContents?.()?.[0]?.doc?.body?.textContent ?? top.content.textContent
+  if (text?.trim()) send('copy-text', { text: text.trim() })
+  footnoteCopyBtn.textContent = labels.copied
+  setTimeout(() => { footnoteCopyBtn.textContent = labels.copy }, 1200)
+})
+footnoteJumpBtn.addEventListener('click', () => {
+  const top = footnoteStack[footnoteStack.length - 1]
+  if (!top?.href) return
+  const href = top.href
+  closeFootnoteOverlay()
+  void jumpToHref(href)
+})
+
+// --- Section document styling ---
+
+function bindSectionDocument(doc, index) {
+  if (!doc) return
+  appearanceController?.applyDocumentColors(doc)
+  try {
+    if (!isFixedLayout) markEpubChapterTitle(doc, activeBook?.sections?.[index])
+  } catch {
+    // Non-fatal if section lacks recognizable heading.
+  }
+}
+
+function sendTapZone(x) {
+  // Foliate has already mapped the chapter's click to the outer reader viewport.
+  const width = window.innerWidth || 1
+  const ratio = (Number.isFinite(x) ? x : width * 0.5) / width
+  const zone = ratio < 0.28 ? 'left' : ratio > 0.72 ? 'right' : 'center'
+  send('tap', { zone, scrolling: Boolean(view.renderer?.scrolled) })
+}
+
+view.addEventListener('click-view', ({ detail }) => sendTapZone(detail?.x))
+view.addEventListener('open-media', ({ detail }) => sendTapZone(detail?.x))
+
+async function navigate(target, operation, activity = 'jump') {
+  if (!ready || navigating) return false
+  navigating = true
+  sectionLoadFailed = false
+  currentActivity = activity
+  lastNavigationTarget = target
+  reportSectionLoading()
+  try {
+    await operation()
+    if (sectionLoadFailed) throw new Error('Section load failed')
+    lastNavigationTarget = null
+    send('navigated')
+    return true
+  } catch (error) {
+    console.error(error)
+    send('navigation-error')
+    return false
+  } finally {
+    currentActivity = 'continuous'
+    navigating = false
+    reportSectionLoading()
+    if (deferredSync) {
+      const queued = deferredSync
+      deferredSync = null
+      queueMicrotask(() => void restoreSyncedPosition(queued.progress, queued.updatedAt))
+    } else if (deferredAppearance) {
+      const queued = deferredAppearance
+      deferredAppearance = null
+      queueMicrotask(() => void globalThis.bookdockReader.applyAppearance(queued.themeSource, queued.systemDark))
+    }
+  }
+}
+
+function reportSectionLoading() {
+  send('section-loading', {
+    loading: navigating || sectionLoad !== null,
+    jumping: navigating && (currentActivity === 'jump' || currentActivity === 'sync'),
+    cover: sectionLoad?.cover === true,
+  })
+}
+
+function setSafeArea(insets) {
+  for (const edge of ['top', 'right', 'bottom', 'left']) {
+    document.documentElement.style.setProperty(`--bd-safe-area-${edge}`, `${insets?.[edge] ?? 0}px`)
+  }
+  view.renderer?.render?.()
+}
+
+async function goTo(target) {
+  if (!await view.goTo(target) || sectionLoadFailed) throw new Error('Navigation target unavailable')
+}
+
+async function jumpToHref(href) {
+  if (!href) return
+  const departure = view.lastLocation?.cfi
+  if (await navigate({ kind: 'href', value: href }, () => goTo(href))) {
+    if (departure && view.lastLocation?.cfi && view.lastLocation.cfi !== departure) {
+      jumpHistory.push(departure)
+      emitNavigationHistory()
+    }
+  }
+}
+
+async function navigateHistory(direction) {
+  if (!ready || navigating) return
+  const departure = view.lastLocation?.cfi
+  if (!departure) return
+  const target = jumpHistory[direction](departure)
+  if (!target) return
+  if (!await navigate({ kind: 'history', value: direction }, () => goTo(target))) {
+    jumpHistory[direction === 'back' ? 'forward' : 'back'](target)
+  }
+  emitNavigationHistory()
+}
+
+function turn(direction) {
+  if (direction !== 'next' && direction !== 'prev') return
+  return navigate({ kind: 'turn', value: direction }, () => view[direction](), 'continuous')
+}
+
+async function restoreSyncedPosition(progress, updatedAt) {
+  if (!ready || navigating) {
+    if (!deferredSync || updatedAt >= deferredSync.updatedAt) deferredSync = { progress, updatedAt }
+    return
+  }
+  const target = getProgressRestoreTarget(progress, window.publicationInput.revisionId)
+  const restored = await navigate({ kind: 'sync', progress, updatedAt }, async () => {
+    if (target.contentCfi) await goTo(target.contentCfi)
+    else if (typeof target.fraction === 'number') await view.goToFraction(target.fraction)
+    else throw new Error('Remote position is unavailable for this revision')
+  }, 'sync')
+  if (restored) send('sync-restored', { updatedAt })
+}
+
+// --- Headless Import Validation Mode ---
+
+async function runImportValidation(init) {
+  try {
+    configure({ useWebWorkers: false })
+    const fileName = init.fileName || 'book.epub'
+    const normalizeTitle = init.normalizeTitle !== false
+
+    if (init.format === 'txt') {
+      const response = await fetch('/publication')
+      if (!response.ok) throw new Error('TXT source unavailable')
+      const txtBlob = await response.blob()
+      const fileMeta = buildTxtFileMetadataSource(fileName, normalizeTitle, true).values
+      const title = fileMeta.title || fileName.replace(/\.[^.]+$/, '') || fileName
+      const contentId = `urn:bookdock:txt:${Date.now()}`
+      const prepared = await prepareLocalTxt(txtBlob, fileName, title, contentId)
+      await streamBlobChunks('epub', prepared.publication)
+      await streamBlobChunks('text', prepared.normalizedText)
+      const factsBlob = new Blob([JSON.stringify(prepared.source)], { type: 'application/json' })
+      await streamBlobChunks('facts', factsBlob)
+      send('validated', {
+        metadata: {
+          title,
+          authors: fileMeta.authors || [],
+        },
+      })
+      return
+    }
+
+    const book = await openPublicationSource({ source: 'local', localArchiveSize: init.localArchiveSize })
+    await attachBookTransforms(book)
+    await view.open(book)
+    view.renderer?.setAttribute('max-column-count', '1')
+    await view.init({ showTextStart: true })
+    if (!view.lastLocation?.cfi) {
+      throw new Error('No readable page')
+    }
+    const meta = publicationMetadata(book.metadata ?? {}, fileName, normalizeTitle).values
+    try {
+      const coverBlob = await book.getCover?.()
+      if (coverBlob && coverBlob.size > 0 && coverBlob.size <= MAX_COVER_BYTES) {
+        await streamBlobChunks('cover', coverBlob)
+      }
+    } catch {
+      // Non-fatal; Morandi placeholder will be shown.
+    }
+    send('validated', {
+      metadata: {
+        title: meta?.title || '',
+        authors: Array.isArray(meta?.authors) ? meta.authors : [],
+        description: meta?.description || '',
+        language: meta?.language || '',
+        publisher: meta?.publisher || '',
+      },
+    })
+  } catch (error) {
+    console.error(error)
+    send('error', { reason: error?.message || 'validation_failed' })
+  }
+}
+
+// --- Normal Reading Mode ---
+
+function publishAppearance(layout, resolved) {
+  send('appearance-resolved', {
+    layout: {
+      ...layout,
+      readingThemeMode: resolved.mode,
+      lightReadingThemeId: resolved.lightThemeId,
+      darkReadingThemeId: resolved.darkThemeId,
+    },
+    presetSnapshot: resolved.presetSnapshot,
+    themeState: {
+      themes: resolved.themes,
+      palettes: resolved.palettes,
+      selectedThemeId: resolved.selectedThemeId,
+      lightThemeId: resolved.lightThemeId,
+      darkThemeId: resolved.darkThemeId,
+      effectivePaletteId: resolved.effectivePaletteId,
+      slot: resolved.slot,
+      pageBackground: resolved.pageBackground,
+    },
+  })
+}
+
+async function startReading(init) {
+  try {
+    bookFormat = init.format || 'epub'
+    if (init.labels) labels = { ...labels, ...init.labels }
+    setSafeArea(init.safeArea)
+
+    const themeSource = init.themeSource || {}
+    const resolvedAppearance = resolveNativeReadingTheme(themeSource, Boolean(init.systemDark))
+    const chineseConversion = resolvedAppearance.layout.chineseConversion ?? init.chineseConversion ?? 'off'
+    const cleanReading = Boolean(resolvedAppearance.layout.cleanReading ?? init.cleanReading)
+    window.publicationInput = {
+      title: init.title || '',
+      format: bookFormat,
+      revisionId: init.revisionId || '',
+      chapterRemainingTimeTemplate: init.chapterRemainingTimeTemplate || '{minutes} min left',
+      wordsPerMinute: init.wordsPerMinute ?? null,
+      chineseConversion,
+      cleanReading,
+    }
+
+    appearanceController = createReaderAppearance(view, null, themeSource, ({ bg, fg }) => {
+      document.documentElement.style.setProperty('--bd-bg', bg)
+      document.documentElement.style.setProperty('--bd-fg', fg)
+    }, { hideMarginalsAtEnd: false })
+
+    const book = await openPublicationSource(init)
+    activeBook = book
+    isFixedLayout = book.rendition?.layout === 'pre-paginated'
+    await attachBookTransforms(book, { cleanReading, chineseConversion })
+
+    await view.open(book)
+    if (!isFixedLayout && typeof createEpubChapterMetrics === 'function') {
+      try {
+        appearanceController.setEpubChapterMetrics(createEpubChapterMetrics(book))
+      } catch {
+        // Fallback to per-section word counting inside reader-appearance.js.
+      }
+    }
+
+    const applied = await appearanceController.apply(
+      { source: themeSource, systemDark: Boolean(init.systemDark), reduceMotion: matchMedia('(prefers-reduced-motion: reduce)').matches },
+      false,
+    )
+    if (applied?.layout) publishAppearance(applied.layout, resolvedAppearance)
+
+    view.addEventListener('load', ({ detail }) => {
+      if (detail?.doc) bindSectionDocument(detail.doc, detail.index)
+    })
+
+    view.addEventListener('external-link', openExternalLink)
+    view.addEventListener('link', event => handleBookLink(book, event))
+    view.renderer.addEventListener('cover-load', ({ detail: { state, index, generation, cover } }) => {
+      if (state === 'loading') {
+        sectionLoad = { generation, cover }
+      } else if (sectionLoad?.generation === generation) {
+        if (state === 'failed') {
+          sectionLoadFailed = true
+          if (ready && !navigating) {
+            lastNavigationTarget = { kind: 'section', value: index }
+            send('navigation-error')
+          }
+        }
+        if (state === 'finished') sectionLoad = null
+      }
+      reportSectionLoading()
+    })
+
+    view.addEventListener('relocate', ({ detail }) => {
+      if (!detail?.cfi) return
+      const activity = currentActivity === 'continuous' && detail.reason === 'anchor' ? 'passive' : currentActivity
+      if (activity === 'continuous') {
+        historyAutoHide.onRead?.()
+      }
+      appearanceController?.updateMarginals()
+      send('relocate', {
+        cfi: detail.cfi,
+        fraction: typeof detail.fraction === 'number' ? detail.fraction : null,
+        chapter: detail.tocItem?.label || '',
+        chapterHref: detail.tocItem?.href || '',
+        activity,
+      })
+    })
+
+    const restore = getProgressRestoreTarget(init.progress, init.revisionId || undefined)
+    currentActivity = 'initial'
+    const resolved = restore.contentCfi && view.resolveNavigation(restore.contentCfi)
+    if (resolved) {
+      await view.init({ lastLocation: restore.contentCfi, showTextStart: true })
+    } else if (typeof restore.fraction === 'number' && restore.fraction > 0) {
+      await view.goToFraction(restore.fraction)
+    } else {
+      await view.init({ showTextStart: true })
+    }
+
+    if (!view.lastLocation?.cfi || view.getBoundingClientRect().height === 0) {
+      throw new Error('No readable page')
+    }
+
+    appearanceController.updateMarginals()
+
+    const chapters = flattenToc(book.toc || [])
+    ready = true
+    send('ready', {
+      chapters,
+      fixedLayout: isFixedLayout,
+      rtl: book.dir === 'rtl',
+    })
+    send('relocate', {
+      cfi: view.lastLocation.cfi,
+      fraction: typeof view.lastLocation.fraction === 'number' ? view.lastLocation.fraction : null,
+      chapter: view.lastLocation.tocItem?.label || '',
+      chapterHref: view.lastLocation.tocItem?.href || '',
+      activity: 'initial',
+    })
+    currentActivity = 'continuous'
+  } catch (error) {
+    console.error(error)
+    send('error', { reason: error?.message || 'open_failed' })
+  }
+}
+
+function openExternalLink(event) {
+  event.preventDefault()
+  const href = event.detail?.href
+  if (/^(?:https?:\/\/|mailto:)/i.test(href ?? '')) send('external-link', { href })
+}
+
+function handleBookLink(book, event, parent) {
+  const { href, index, a } = event.detail
+  if (parent?.reference && href &&
+      footnoteHandler.isReturnLink(book, href, parent.reference.index, parent.reference.a)) {
+    event.preventDefault()
+    popFootnote()
+    return
+  }
+  cancelPendingFootnote()
+  const content = document.createElement('div')
+  const reference = { a, index }
+  const request = footnoteHandler.handle(book, event, noteView => {
+    appearanceController?.applyFootnoteStyles(noteView)
+    noteView.classList.add('bd-footnote-view')
+    noteView.addEventListener('external-link', openExternalLink)
+    noteView.addEventListener('link', nested => handleBookLink(book, nested, { reference }))
+    content.append(noteView)
+    footnoteBodyEl.append(content)
+    footnoteBackdrop.hidden = false
+  })
+  if (!request) {
+    event.preventDefault()
+    if (href) {
+      closeFootnoteOverlay()
+      void jumpToHref(href)
+    }
+    return
+  }
+  const pending = { id: request.requestId, content }
+  pendingFootnote = pending
+  send('footnote-state', { open: true })
+  void request.then(result => {
+    if (pendingFootnote !== pending) {
+      if (result.view) footnoteHandler.dispose(result.view)
+      return
+    }
+    pendingFootnote = null
+    if (result.kind === 'inline') {
+      content.textContent = result.text
+      footnoteBodyEl.append(content)
+    } else if (result.kind !== 'open') {
+      content.remove()
+      if (result.kind === 'fallback' && result.href) {
+        closeFootnoteOverlay()
+        void jumpToHref(result.href)
+      } else {
+        renderFootnoteOverlay()
+      }
+      return
+    }
+    footnoteStack.push({ type: result.type, href: result.href, view: result.view, reference, content })
+    renderFootnoteOverlay()
+  })
+}
+
+globalThis.bookdockReader = {
+  turn,
+  chapter: jumpToHref,
+  goBack: () => navigateHistory('back'),
+  goForward: () => navigateHistory('forward'),
+  async retryNavigation() {
+    const target = lastNavigationTarget
+    if (!target) return
+    switch (target.kind) {
+      case 'href': return jumpToHref(target.value)
+      case 'history': return navigateHistory(target.value)
+      case 'turn': return turn(target.value)
+      case 'section': return navigate(target, () => goTo(target.value), 'continuous')
+      case 'sync': return restoreSyncedPosition(target.progress, target.updatedAt)
+    }
+  },
+  restoreSyncedPosition,
+  setSafeArea,
+  fixedLayoutZoom(action, scale) {
+    if (!isFixedLayout || pendingFootnote || footnoteStack.length || !Number.isFinite(scale)) return
+    const next = Math.max(1, Math.min(4, fixedScale * scale))
+    if (action === 'preview') view.renderer.pinchZoom(next / fixedScale)
+    else {
+      view.renderer.pinchEnd()
+      if (action === 'commit') fixedScale = next
+      view.renderer.setAttribute('scale-factor', String(fixedScale * 100))
+    }
+  },
+  async applyAppearance(themeSource, systemDark) {
+    if (!appearanceController) return
+    if (navigating) {
+      deferredAppearance = { themeSource, systemDark }
+      return
+    }
+    const resolved = resolveNativeReadingTheme(themeSource, Boolean(systemDark))
+    if ((resolved.layout.chineseConversion ?? 'off') !== window.publicationInput.chineseConversion ||
+        Boolean(resolved.layout.cleanReading) !== window.publicationInput.cleanReading) {
+      send('reopen-for-appearance')
+      return
+    }
+    const anchorCfi = view.lastLocation?.cfi || null
+    const previousActivity = currentActivity
+    currentActivity = 'passive'
+    try {
+      const applied = await appearanceController.apply({
+        source: themeSource, systemDark: Boolean(systemDark),
+        reduceMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
+      }, true)
+      if (!applied?.layout) return
+      publishAppearance(applied.layout, resolved)
+      for (const entry of footnoteStack) {
+        if (entry.view) appearanceController.applyFootnoteStyles(entry.view)
+      }
+      if (ready && anchorCfi && !isFixedLayout && !navigating) await view.goTo(anchorCfi)
+    } finally {
+      if (!navigating && currentActivity === 'passive') currentActivity = previousActivity
+    }
+  },
+  resolveAppearancePatch(themeSource, systemDark, action, forBook) {
+    const fields = resolveNativeAppearancePatch(themeSource, Boolean(systemDark), action, Boolean(forBook))
+    if (fields) {
+      send('appearance-patch', { forBook: Boolean(forBook), fields })
+    }
+  },
+  closeFootnote() {
+    if (footnoteStack.length > 1) popFootnote()
+    else closeFootnoteOverlay()
+  },
+  clearSelection() {
+    try {
+      window.getSelection?.()?.removeAllRanges?.()
+      const contents = view.renderer?.getContents?.() || []
+      for (const item of contents) {
+        item?.doc?.getSelection?.()?.removeAllRanges?.()
+      }
+    } catch {
+      // Ignore cross-frame selection errors.
+    }
+  },
+}
+
+window.addEventListener('pagehide', () => {
+  closeFootnoteOverlay()
+  footnoteHandler.disposeAll()
+  appearanceController?.dispose()
+  view.close?.()
+  void archive?.close?.()
+}, { once: true })
+
+host.onmessage = ({ data }) => {
+  host.onmessage = null
+  const init = JSON.parse(data)
+  if (init.mode === 'validate-import') {
+    void runImportValidation(init)
+  } else {
+    void startReading(init)
+  }
+}
+
+send('start')

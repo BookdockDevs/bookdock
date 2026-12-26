@@ -4,6 +4,8 @@ dist-ssr/
 apps/web/node_modules/.tmp/
 *.tsbuildinfo
 data/
+!/apps/android/app/src/main/java/app/bookdock/android/data/
+!/apps/android/app/src/test/java/app/bookdock/android/data/
 .env
 .env.local
 .env.*

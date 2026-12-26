@@ -1,0 +1,96 @@
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+  background: var(--bd-bg, #F4F4F4);
+  color: var(--bd-fg, #1C1917);
+}
+
+foliate-view {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.bd-footnote-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.36);
+  box-sizing: border-box;
+}
+
+.bd-footnote-backdrop[hidden] {
+  display: none;
+}
+
+.bd-footnote-card {
+  width: 100%;
+  max-width: 460px;
+  max-height: 68vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  background: var(--bd-bg, #F4F4F4);
+  color: var(--bd-fg, #1C1917);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  overflow: hidden;
+}
+
+.bd-footnote-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.18);
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 14px;
+}
+
+.bd-footnote-header-left,
+.bd-footnote-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bd-footnote-title {
+  font-weight: 600;
+}
+
+.bd-footnote-btn {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 4px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.bd-footnote-btn:active {
+  background: rgba(128, 128, 128, 0.18);
+}
+
+.bd-footnote-body {
+  padding: 14px 16px 18px;
+  overflow-y: auto;
+  font-size: 15px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.bd-footnote-view {
+  display: block;
+  width: 100%;
+  height: 45vh;
+}
