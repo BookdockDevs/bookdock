@@ -4,27 +4,35 @@ All notable changes to Bookdock are documented here.
 
 ## [Unreleased]
 
+## [0.8.19] - 2026-12-26
+
+### Highlights
+
+- Bookdock for iPhone and iPad has reached 1.0.0. Use it as a standalone offline reader or connect it to your self-hosted library. An unsigned IPA is available for self-signing on iOS 17 or later. [iOS 1.0.0 release](https://github.com/BookdockDevs/bookdock/releases/tag/ios-v1.0.0)
+- Set daily and weekly reading-time goals and an annual target for books finished. Your goals sync between Web and compatible iOS clients on the same account.
+- Pick up a server book in the Web reader from a newer position saved on another device.
+- Search the Web library by title, author, or series, with an option to include more book details.
+
 ### Added
 
-- Replaced the Web library home reading statistics banner with a Reading Goals card (controlled by the Home reading goals setting). Signed-in readers can configure account-synced daily reading time, weekly reading time, and yearly finished-book targets, track progress and overflow beyond 100%, and view the current week's daily reading trend and streak on wide screens.
+- The Reading Goals card replaces the reading statistics banner on the Web library home. Signed-in readers can see progress beyond 100%, and on wide screens the card also shows reading time by day for the current week and the current streak. Use the Home reading goals setting to show or hide the card.
+- The external books API accepts an optional `searchScope` parameter. Legado book search uses the full metadata scope.
 
 ### Changed
 
-- The Web bookshelf combines cover ratio and fit into one Cover Display setting with Fit Full Cover, 2:3 Crop, and 3:4 Crop. Fit Full Cover shows the entire image at its original proportions, aligned to the bottom of a 2:3 slot.
-- Web bookshelf grid covers use an inset outline and shadow without the light outer border.
-- The Web reader keeps cached text visible while checking for a newer position saved by another device, then resumes there automatically. An open reader checks again when you return to its tab, reconnect, or move the pointer after a period of inactivity.
-- Recently Read and library views sorted by last read refresh when you return to the Web library or switch back to its tab, reflecting reading activity on other devices.
-- Web library search defaults to title, author, and series. Switch to All Info from the search scope popover to include descriptions, publishers, ISBNs, subjects, categories, and tags; your choice is remembered locally.
+- The Web reader keeps cached text visible while checking for a newer saved position and resumes there automatically when it finds one. It checks again when you return to the reader tab, reconnect, or move the pointer after a period of inactivity. Recently Read and library views sorted by last read refresh when you return to the library or switch back to its tab.
+- Switch the Web library search scope to All Info to include descriptions, publishers, ISBNs, subjects, categories, and tags. The browser remembers your choice.
+- The Web bookshelf combines cover ratio and fit into one Cover Display setting with Fit Full Cover, 2:3 Crop, and 3:4 Crop. Fit Full Cover preserves the image's proportions and aligns it to the bottom of a 2:3 slot. Grid covers use an inset outline and shadow.
 - The Web reading archive and reading statistics follow the Show Hidden setting. Owners can still open a hidden book's archive directly.
-- Web reading statistics, archives, and reading goals now use one consistent minute-and-hour duration format (showing "< 1m" under a minute, whole hours without trailing zero minutes, and cumulative hours instead of days). Reading goal percentages and progress arcs align with displayed whole minutes and never round incomplete targets up to 100%.
-- The Web reader updates the current chapter’s colors in place when switching reading themes.
-- Clicking a single idea in the Web reader opens a compact preview near the passage. Passages with multiple ideas open the full list directly.
+- Web reading statistics, archives, and goals use the same duration format. Positive durations under a minute show as “< 1m”, and cumulative time stays in hours, with minutes omitted for whole hours and totals of 100 hours or more. Goal percentages and progress arcs use displayed whole minutes and reach 100% only when the target is met.
+- When you switch themes, the Web reader updates the current chapter's colors in place.
+- Clicking a single idea opens a compact preview beside the passage. Passages with multiple ideas open the full list. In scroll mode, the selection toolbar and idea, dictionary, and translation popups follow their source text.
 
 ### Fixed
 
-- The Web editor workbench's Import Chapters dialog opens the file picker when clicking anywhere in the file drop zone, not only on the centered icon and label.
-- Cover borders no longer show the placeholder palette color through their translucent edge, removing the tinted ring around artwork covers in dark mode.
-- Web notifications and settings for AI, dictionaries, text replacements, and TOC rules keep their last loaded data visible if a background refresh fails.
+- Clicking anywhere in the Web editor's Import Chapters drop zone opens the file picker.
+- Fixed the tinted ring around Web book covers in dark mode.
+- Web notifications and settings for AI, dictionaries, text replacements, and TOC rules keep the last loaded data visible if a background refresh fails.
 
 ## [0.8.18] - 2026-12-24
 
@@ -1746,27 +1754,35 @@ All notable changes to Bookdock are documented here.
 
 ### [未发布]
 
+### [0.8.19] - 2026-12-26
+
+#### 亮点
+
+- 书坞原生 iOS 客户端 1.0.0 正式发布，支持 iPhone 和 iPad。可作为独立的离线阅读器使用，也可连接自托管书库。适用于 iOS 17 及以上版本，提供无签名 IPA 供自行签名安装。[iOS 1.0.0 发布页](https://github.com/BookdockDevs/bookdock/releases/tag/ios-v1.0.0)
+- 可设置每日和每周阅读时长目标，以及年度读完本数目标。同一账号的目标可在 Web 和兼容版本的 iOS 客户端之间同步。
+- 在 Web 打开服务端书籍时，可以接着其他设备保存的最新位置读。
+- Web 书库默认按书名、作者和系列搜索，也可切换范围来查找更多书籍信息。
+
 #### 新增
 
-- Web 书库首页的阅读统计横条替换为「阅读目标」卡片（通过设置中的「首页阅读目标」开关控制）。已登录用户可配置账号同步的每日阅读时长、每周阅读时长与年度读完本数目标，查看进度及超额完成情况，并在宽屏下查看本周每日阅读趋势与连续阅读天数。
+- Web 书库首页用「阅读目标」卡片取代原有的阅读统计横条。登录后可查看进度及超额完成情况，宽屏下还会显示本周每天的阅读时长和当前连续阅读天数。可在设置中通过「首页阅读目标」开关控制显示。
+- 外部书籍 API 支持可选的 `searchScope` 参数。「阅读」（Legado）书源搜索采用完整的书籍信息范围。
 
 #### 优化
 
-- Web 书架将封面比例和展示方式合并为「封面显示」，提供「完整显示」「2:3 裁剪」和「3:4 裁剪」。「完整显示」保留原图比例，在 2:3 格子内贴底显示整张封面。
-- Web 书架网格移除了封面的浅色外描边，保留内描边和阴影。
-- Web 阅读器在显示缓存正文的同时检查其他设备保存的最新进度，发现更新后自动续读。切回已打开的阅读标签页、恢复网络连接，或闲置后首次移动鼠标时，会再次检查。
-- 返回 Web 书库或切回书库标签页时，「最近阅读」区域和按最近阅读排序的书籍列表会刷新，反映其他设备上的最新阅读时间和进度。
-- Web 书库默认按书名、作者和系列搜索。聚焦搜索框后可切换到「全部信息」，以包含简介、出版社、ISBN、主题、分类和标签，选择会在本地记住。
+- Web 阅读器显示缓存正文时会同时检查更新的阅读进度，找到后自动跳转。切回阅读标签页、恢复网络连接，或闲置后移动鼠标时会再次检查。返回书库或切回书库标签页时，「最近阅读」和按最近阅读排序的书籍列表也会刷新。
+- Web 书库搜索可切换到「全部信息」，同时匹配简介、出版社、ISBN、主题、分类和标签。浏览器会记住所选范围。
+- Web 书架将封面比例和展示方式合并为「封面显示」，提供「完整显示」「2:3 裁剪」和「3:4 裁剪」。「完整显示」保留原图比例，在 2:3 格子里贴底显示整张封面。网格封面使用内描边和阴影。
 - Web 阅读档案和阅读统计遵循「显示隐藏」设置。所有者仍可直接打开隐藏书籍的档案。
-- Web 阅读统计、阅读档案和阅读目标统一使用分钟与小时的时长格式（不足 1 分钟显示「< 1 分钟」，整小时与 100 小时以上省略分钟，累计超过 24 小时继续按小时展示）。阅读目标的百分比与进度弧与显示的整分钟保持一致，未达标时不再四舍五入显示为 100%。
-- Web 阅读器切换阅读主题时，会直接更新当前章节的配色。
-- 在 Web 阅读器正文中点击单条想法时，可在原文附近查看简洁预览；同一处原文有多条想法时直接打开完整列表。
+- Web 阅读统计、阅读档案和阅读目标统一使用分钟和小时显示时长。非零时长不足 1 分钟时显示「< 1 分钟」，累计时长继续以小时计，整小时或达到 100 小时时省略分钟。阅读目标的百分比和进度弧按显示的整分钟计算，达标时才显示为 100% 或以上。
+- Web 阅读器切换主题时直接更新当前章节的配色。
+- Web 阅读器中，点击单条想法会在原文附近打开预览，同一处有多条想法时直接打开完整列表。滚动阅读时，选区工具栏和想法、查词、翻译弹窗会跟随对应的正文位置。
 
 #### 修复
 
-- Web 编辑工作台的「导入章节」弹窗中，点击文件拖拽区域的任意位置都可以选择文件，不再局限于中间的图标和文字。
-- 封面边框不再透出占位配色的颜色，移除深色模式下真实封面外沿的彩色描边。
-- 后台刷新失败时，Web 通知以及 AI、词典、文本替换和目录规则设置会继续显示上次加载的数据。
+- 点击 Web 编辑器「导入章节」弹窗中文件拖拽区域的任意位置，即可打开文件选择器。
+- 修复深色模式下 Web 书籍封面边缘出现彩色描边的问题。
+- 后台刷新失败时，Web 通知及 AI、词典、文本替换和目录规则设置会继续显示上次加载的数据。
 
 ### [0.8.18] - 2026-12-24
 
