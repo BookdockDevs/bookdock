@@ -87,6 +87,12 @@ Follow the affected module's conventions for style choices. Keep changes local a
 - Class order: layout → sizing → spacing → background/border → typography → interaction (hover/focus/active).
 - Avoid unnecessary secondary labels and descriptions. Prefer clear labels, layout, and interaction; keep help text only for non-obvious constraints or consequences, and preserve accessible names.
 
+### Android UI
+
+- When porting an existing feature to Android, follow the [Android porting completion criteria](apps/android/README.md#porting-and-verification).
+- Treat Bookdock's design language as the primary visual requirement. Use the equivalent iOS Bookdock screen as the benchmark for visual quality, hierarchy, density, typography, and interaction feedback. Implement Android UI natively in Jetpack Compose. Use Material 3 components where their behavior or styling supports the design. Visual conformance to Material 3 is optional. Follow the [native design and parity rules](docs/architecture/native.md#cross-client-porting-ui-philosophy-and-parity-rules).
+- Preserve platform integration, accessibility and existing workflows. Compare the same implemented screen and representative states side by side before calling a visual redesign aligned. Use Compose Preview for static comparisons and the existing device workflow for interaction acceptance.
+
 ## Testing and verification
 
 ### Coverage

@@ -1258,7 +1258,7 @@ struct PublicationReader: UIViewRepresentable {
             let mime: String
             switch path {
             case "reader.html": asset = file; mime = "text/html"
-            case "reader.js", "reader-core.js", "reader-appearance.js", "reader-highlight-worker.js", "reader-replacement-worker.js":
+            case "reader.js", "reader-core.js", "reader-highlight-worker.js", "reader-replacement-worker.js":
                 asset = file; mime = "text/javascript"
             case "publication":
                 guard let input = reader.publication.input else {

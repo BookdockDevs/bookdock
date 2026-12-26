@@ -1,6 +1,6 @@
 # Bookdock Android development
 
-The current prototype opens the bundled EPUB in the shared Foliate reader and restores its saved location. The [capability matrix](../../docs/capabilities.md#specialized-clients) tracks available workflows.
+The Android development app imports and reads device EPUB and TXT books, opens authorized books from a connected instance, and supports full-book downloads for offline reading. It uses the shared Foliate reader and includes a bundled EPUB for smoke testing. The [capability matrix](../../docs/capabilities.md#specialized-clients) tracks available workflows.
 
 ## Build and run
 
@@ -31,4 +31,4 @@ Carry applicable settings and parameters through the Android host, persistence, 
 
 Use the corresponding iOS screen as the UI reference. Match the information hierarchy, control placement and order, entry points, action sequence, feedback, and state restoration. Reuse the iOS Simplified Chinese and English copy and align terminology with Web. Use Android controls for system interactions such as file picking, the back gesture, and accessibility. Verify any resulting difference against the same user task, including dismissal, cancellation, and retry. Compare the running Android screen and flow with the iOS reference before handoff.
 
-Report build and lint, portable contract tests, emulator interactions, real-instance integration, and physical-device observations separately. Use disposable files and accounts. For the prototype, open the sample, advance to the second chapter, force-stop the app, and reopen the sample. Confirm the same position is rendered.
+Report build and lint, portable contract tests, emulator interactions, real-instance integration, and physical-device observations separately. Use disposable files and accounts. For a reader smoke check, open the sample, advance to the second chapter, force-stop the app, and reopen the sample. Confirm the same position is rendered.

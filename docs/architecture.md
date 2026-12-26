@@ -10,9 +10,10 @@ Bookdock is a reading client with an optional self-hosted library. iOS supports 
 | [Server](../apps/server/src) | Hono routes, authorization, SQLite transactions, files and remote service calls | A device vault or its pending changes |
 | [Web](../apps/web/src) | React views, local storage, request lifetimes and publication host | Server authorization decisions |
 | [iOS](../apps/ios/README.md) | Native storage, credentials, lifecycle and the embedded reader | A separate server API or Web UI state |
+| [Android development app](../apps/android) | Compose navigation, the WebView host, device books and progress, and account-scoped caches and pending writes | A separate publication engine or server API |
 | [Extension](../apps/extension/README.md) | Independently released upload client and temporary job state | A permanent library or a Web login session |
 
-Server and Web ship in [one container](deployment.md). The extension builds independently in the pnpm workspace. The Swift application and share extension build outside it. Keep storage and format implementations inside the server behind their interfaces until another consumer actually requires extraction.
+Server and Web ship in [one container](deployment.md). The extension builds independently in the pnpm workspace. The Swift application and share extension build outside it. The Android Gradle project also builds outside the workspace and invokes the shared reader bundle build. Keep storage and format implementations inside the server behind their interfaces until another consumer actually requires extraction.
 
 ## Follow a book through the system
 

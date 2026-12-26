@@ -466,7 +466,7 @@ export function createReaderAppearance(
       body { color: var(--bd-theme-text) !important; font-size: ${fontSize}px !important; font-weight: ${layout.fontWeight};
         -webkit-text-size-adjust: none; text-size-adjust: none; }
       body { line-height: ${lineHeight}; ${fontFamily ? `font-family: ${fontFamily};` : ''} }
-      ${isText ? `html, body { background: ${background} !important; }` : ''}
+      ${isText && !wallpaper ? `html, body { background: ${background} !important; }` : ''}
       ::selection { background-color: color-mix(in srgb, var(--bd-theme-primary) 30%, transparent); color: inherit; }
       .bd-native-video { position: relative; display: grid; break-inside: avoid; }
       .bd-native-video video { display: block; width: 100%; height: auto; object-fit: contain; }
