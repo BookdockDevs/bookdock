@@ -4,6 +4,14 @@ All notable changes to Bookdock are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- The Web reader shows the reading theme immediately when opening a book. If the first page takes longer than 350 ms, the loading indicator fades in. The background overlay fades away once the page is ready, and screen readers can identify book and chapter loading separately.
+
+### Fixed
+
+- Fixed a Web reader hang when reopening a server book from the library with cached reading progress.
+
 ## [0.8.19] - 2026-12-26
 
 ### Highlights
@@ -1753,6 +1761,14 @@ All notable changes to Bookdock are documented here.
 ## 中文
 
 ### [未发布]
+
+#### 优化
+
+- Web 打开书籍时先显示阅读主题背景。首屏加载超过 350 毫秒时，转圈才会淡入。正文就绪后遮罩淡出，读屏软件可区分正在打开书籍和正在加载章节。
+
+#### 修复
+
+- 修复 Web 从书库重新打开已有缓存进度的服务端书籍时，正文可能一直加载的问题。
 
 ### [0.8.19] - 2026-12-26
 

@@ -3,8 +3,11 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { ReadingProgressRes } from '@bookdock/shared'
+
 import { ApiError, apiGet } from '@/api/client'
 import Reader from '@/features/reader/Reader'
+import ReaderPending, { ReaderOpeningIndicatorProvider } from '@/features/reader/components/ReaderPending'
 import { useReaderState } from '@/features/reader/state/reader-state'
 import { remoteBookCache } from '@/features/remote-cache/remote-book-cache'
 import { useAuthStore } from '@/stores/auth.store'
@@ -131,6 +134,7 @@ describe('Reader loading shell', () => {
     useUiStore.setState(initialUi)
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+    vi.useRealTimers()
   })
 
   it('keeps ReaderSidebar mounted and open on first paint while bookQuery is still loading', async () => {
@@ -147,6 +151,31 @@ describe('Reader loading shell', () => {
     expect(sidebar).toHaveAttribute('data-open', 'true')
     expect(sidebar).toHaveAttribute('data-tab', 'toc')
     expect(screen.getByTestId('reader-loading-surface')).toBeInTheDocument()
+  })
+
+  it('uses the same opening indicator delay across the route fallback and the reader', () => {
+    vi.useFakeTimers()
+    vi.mocked(apiGet).mockImplementation(() => new Promise(() => {}))
+    const opening = (routePending: boolean) => (
+      <QueryClientProvider client={client}>
+        <ReaderOpeningIndicatorProvider>
+          {routePending ? <ReaderPending /> : <Reader />}
+        </ReaderOpeningIndicatorProvider>
+      </QueryClientProvider>
+    )
+    const { rerender } = render(opening(true))
+    expect(screen.getByRole('status', { name: 'Opening book…' }).querySelector('.animate-spin')).toBeNull()
+    act(() => vi.advanceTimersByTime(200))
+
+    rerender(opening(false))
+    const surface = screen.getByTestId('reader-loading-surface')
+    const status = screen.getByRole('status', { name: 'Opening book…' })
+    act(() => vi.advanceTimersByTime(149))
+    expect(surface.querySelector('.animate-spin')).toBeNull()
+    expect(status).toHaveClass('opacity-0')
+    act(() => vi.advanceTimersByTime(1))
+    expect(surface.querySelector('.animate-spin')).toBeInTheDocument()
+    expect(status).toHaveClass('opacity-100')
   })
 
   it('prepares the current book after checking its scoped offline cache record', async () => {
@@ -168,6 +197,35 @@ describe('Reader loading shell', () => {
       url: expect.stringContaining('/books/book-b/file'),
     })))
     expect(readRecord).toHaveBeenCalledWith('user:reader', 'book-b')
+  })
+
+  it('restores saved progress when reopening a server book with a fresh query cache', async () => {
+    client.setDefaultOptions({ queries: { retry: false, staleTime: Infinity } })
+    const book = { id: 'book-b', title: 'Book B', revisionId: 'rev-1', format: 'epub', cfi: null }
+    const progress: ReadingProgressRes = {
+      id: 'progress-b', bookId: book.id, progressRevisionId: book.revisionId,
+      cfi: 'epubcfi(/6/4)', chapter: null, percent: 40, readFraction: 0, updatedAt: 1,
+    }
+    vi.mocked(apiGet).mockImplementation(async (path) => path.startsWith('/books/book-b/reader/open?')
+      ? { data: { book, details: book, progress, fonts: [], replacements: [], publication: { mode: 'file' } } } as never
+      : { data: null } as never)
+
+    const reader = <QueryClientProvider client={client}><Reader /></QueryClientProvider>
+    const first = render(reader)
+    await waitFor(() => expect(rendererPropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({ initialCfi: progress.cfi })))
+    first.unmount()
+    expect(client.getQueryState(['progress', book.id, 'user'])).toMatchObject({
+      data: { data: progress },
+      isInvalidated: false,
+    })
+
+    rendererPropsSpy.mockClear()
+    render(reader)
+    await waitFor(() => expect(rendererPropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+      ready: true,
+      url: expect.stringContaining('/books/book-b/file'),
+      initialCfi: progress.cfi,
+    })))
   })
 
   it('keeps ReaderSidebar mounted and open on first paint when toolbar is unlocked (floating) and remembered open', async () => {

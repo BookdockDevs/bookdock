@@ -53,7 +53,8 @@ import { takeWarmReaderBook } from '../reading-data/reader-entry-prefetch'
 import { useCreateAnnotation, useAnnotations, useDeleteAnnotation } from './hooks/useAnnotations'
 import { ReaderHeader } from './components/ReaderHeader'
 import { ReaderSidebar } from './components/ReaderSidebar'
-import { ReaderLoadingBadge } from './components/ReaderPending'
+import { useReaderOpeningIndicator } from './components/reader-opening-indicator-context'
+import { ReaderLoadingBadge, ReaderOpeningStatus } from './components/ReaderPending'
 import ReaderKeyboardShortcuts from './components/ReaderKeyboardShortcuts'
 import { Ribbon } from './components/Ribbon'
 import { SelectionToolbar } from './components/SelectionToolbar'
@@ -138,6 +139,7 @@ function isSelectionIdea(
 }
 
 export default function Reader() {
+  const showOpeningIndicator = useReaderOpeningIndicator()
   const _ = useTranslation()
   const { id } = useParams({ strict: false }) as { id: string }
   const local = useLocalReader()
@@ -886,6 +888,9 @@ export default function Reader() {
     networkMode: local || cachedRevisionId !== undefined || localOpeningUserId ? 'always' : 'online',
     queryFn: ({ signal }) => local ? local.getProgress() : remote.getProgress(signal),
     enabled: !!id && !awaitingCacheForOnlineQuery,
+    // Signed-in startup waits for this mount's progress read, which can resolve
+    // from a validated local opening even when the query already holds data.
+    staleTime: local || isGuest ? Infinity : 0,
     refetchOnWindowFocus: false,
     refetchOnReconnect: !local,
   })
@@ -2653,7 +2658,7 @@ export default function Reader() {
               endOfBookMount
             )}
             {navPending && (
-              <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
+              <div role="status" aria-label={_('reader.loadingChapter')} className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
                 <ReaderLoadingBadge />
               </div>
             )}
@@ -2682,11 +2687,17 @@ export default function Reader() {
                 </div>
               </div>
             )}
+            {/* Cover the default iframe canvas until the styled, restored page is ready. */}
+            <div
+              aria-hidden="true"
+              data-testid="reader-loading-backdrop"
+              className={cn(
+                'pointer-events-none absolute inset-0 z-30 bg-[var(--bd-read-bg)]',
+                readerReady ? 'opacity-0 transition-opacity duration-200 ease-out motion-reduce:transition-none' : 'opacity-100',
+              )}
+            />
             {!readerReady && (
-              // Solid theme background: the foliate iframe behind is blank
-              // white until its theme styles are injected — without this the
-              // loading overlay would flash white on every reader open
-              <div data-testid="reader-loading-surface" className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-[var(--bd-read-bg)] text-sm text-[var(--bd-read-sub)]">
+              <div data-testid="reader-loading-surface" className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 text-sm text-[var(--bd-read-sub)]">
                 {settingsFailed || preparationFailed ? (
                   <div className="pointer-events-auto flex flex-col items-center gap-3">
                     <span>{_('errors.loadFailed')}</span>
@@ -2766,14 +2777,16 @@ export default function Reader() {
                     </div>
                   </div>
                 ) : (
-                  <div className="flex flex-col items-center gap-3">
-                    <ReaderLoadingBadge />
+                  <ReaderOpeningStatus
+                    visible={showOpeningIndicator || lastRenderedContentUrlRef.current !== null}
+                    label={_('reader.openingBook')}
+                  >
                     {slowLoad && (
                       <span className="text-xs text-[var(--bd-read-sub)] opacity-70 transition-opacity">
                         {_('reader.bookLoadSlow')}
                       </span>
                     )}
-                  </div>
+                  </ReaderOpeningStatus>
                 )}
               </div>
             )}

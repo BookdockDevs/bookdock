@@ -1,7 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { useParams } from '@tanstack/react-router'
 
-import ReaderPending from '@/features/reader/components/ReaderPending'
+import ReaderPending, { ReaderOpeningIndicatorProvider } from '@/features/reader/components/ReaderPending'
 import ContentEditorPending from '@/features/content-editor/components/ContentEditorPending'
 import { useRouteBookIsLocal } from './reader-repository'
 
@@ -19,10 +19,15 @@ export function BookReaderDispatch() {
   const { id } = useParams({ strict: false }) as { id: string }
   const accountPinned = new URLSearchParams(window.location.search).has('account')
   const { data: isLocal, isPending } = useRouteBookIsLocal(accountPinned ? undefined : id)
-  if (!accountPinned && isPending) return <ReaderPending />
-  return isLocal
-    ? <Suspense fallback={<ReaderPending />}><LocalReaderRoute /></Suspense>
-    : <Suspense fallback={<ReaderPending />}><Reader /></Suspense>
+  return (
+    <ReaderOpeningIndicatorProvider key={id}>
+      {!accountPinned && isPending ? <ReaderPending /> : (
+        <Suspense fallback={<ReaderPending />}>
+          {isLocal ? <LocalReaderRoute /> : <Reader />}
+        </Suspense>
+      )}
+    </ReaderOpeningIndicatorProvider>
+  )
 }
 
 export function BookEditorDispatch() {

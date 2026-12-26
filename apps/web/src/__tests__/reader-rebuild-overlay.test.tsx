@@ -99,14 +99,24 @@ describe('reader loading surface', () => {
   it('covers the reading area again while the view is rebuilt', async () => {
     render(<QueryClientProvider client={client}><Reader /></QueryClientProvider>)
     await waitFor(() => expect(client.getQueryData(['book', 'reader-book'])).toEqual({ data: book }))
+    const backdrop = screen.getByTestId('reader-loading-backdrop')
+    expect(backdrop).toHaveClass('opacity-100')
 
     await act(async () => { lastRendererOptions().onRendered?.(lastRendererOptions().url) })
     expect(screen.queryByTestId('reader-loading-surface')).not.toBeInTheDocument()
+    expect(backdrop).toBeInTheDocument()
+    expect(backdrop).toHaveClass('opacity-0', 'transition-opacity')
+
+    await act(async () => { lastRendererOptions().onNavigatePending?.({ pending: true }) })
+    expect(screen.getByRole('status', { name: 'Loading chapter…' })).toBeInTheDocument()
+    await act(async () => { lastRendererOptions().onNavigatePending?.({ pending: false }) })
+    expect(screen.queryByRole('status', { name: 'Loading chapter…' })).not.toBeInTheDocument()
 
     // Content replacements and Chinese conversion tear the view down and
     // build it again: the empty reading area must be covered meanwhile.
     await act(async () => { lastRendererOptions().onViewRebuilding?.(true) })
     expect(screen.getByTestId('reader-loading-surface')).toBeInTheDocument()
+    expect(backdrop).toHaveClass('opacity-100')
 
     await act(async () => { lastRendererOptions().onViewRebuilding?.(false) })
     expect(screen.queryByTestId('reader-loading-surface')).not.toBeInTheDocument()
