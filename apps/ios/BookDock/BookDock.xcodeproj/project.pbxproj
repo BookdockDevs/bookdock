@@ -56,6 +56,7 @@
 
 /* Begin PBXFileReference section */
 		4A65885C30B6F76900261524 /* BookDock.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BookDock.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B0D202261225000000000001 /* ReleaseVersion.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = ReleaseVersion.xcconfig; sourceTree = SOURCE_ROOT; };
 		B0D202061126000000000002 /* BookDockShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = BookDockShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		B0D202061126000000000004 /* BookDock/App/BookDockShareInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookDock/App/BookDockShareInbox.swift; sourceTree = SOURCE_ROOT; };
 		B0D202061225000000000002 /* BookDockWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = BookDockWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -107,6 +108,7 @@
 				B0D202061126000000000005 /* BookDockShare */,
 				B0D202061225000000000005 /* BookDockWidgets */,
 				BD7100000000000000000002 /* BookDockTests */,
+				B0D202261225000000000001 /* ReleaseVersion.xcconfig */,
 				4A65885D30B6F76900261524 /* Products */,
 				4A6589FD30B7689A00261524 /* Recovered References */,
 			);
@@ -436,6 +438,7 @@
 		};
 		4A65886630B6F76B00261524 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = B0D202261225000000000001 /* ReleaseVersion.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
@@ -549,7 +552,6 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = local.bookdock.BookDock;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -596,7 +598,6 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "BookDockShare-Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = local.bookdock.BookDock.Share;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -651,7 +652,6 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = local.bookdock.BookDock.Widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;

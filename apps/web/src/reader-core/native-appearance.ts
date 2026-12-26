@@ -23,7 +23,7 @@ export interface NativeReadingThemeInput {
 
 const NATIVE_READING_DEFAULTS = {
   ...READING_PROFILE_DEFAULTS, fontSize: 20, lineHeight: 1.6, readingMode: 'page' as const,
-  pagePageWidth: 0, scrollPageWidth: 0, pageHorizontalPadding: 8, scrollHorizontalPadding: 8,
+  pagePageWidth: 0, scrollPageWidth: 0, pageHorizontalPadding: 24, scrollHorizontalPadding: 24,
   pageVerticalPadding: 0, scrollVerticalPadding: 0, showHeader: false, showFooter: true,
   headerLeft: 'none' as const, footerLeft: 'none' as const, footerCenter: 'chapter' as const, footerRight: 'none' as const,
 }

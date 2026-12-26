@@ -319,7 +319,7 @@ struct ReaderAppearanceSnapshot {
         letterSpacing = Self.double(values["letterSpacing"]) ?? 0
         indent = Self.double(values["indent"]) ?? 2
         textAlignJustify = values["textAlignJustify"] as? Bool ?? true
-        horizontalPadding = Self.double(values["horizontalPadding"]) ?? 8
+        horizontalPadding = Self.double(values["horizontalPadding"]) ?? 24
         verticalPadding = Self.double(values["verticalPadding"]) ?? 0
         pageWidth = Self.double(values["pageWidth"]) ?? 0
         chapterTitleAlign = (values["chapterTitleAlign"] as? String).flatMap(ReaderChapterTitleAlign.init(rawValue:)) ?? .start
@@ -2403,6 +2403,10 @@ private struct ReaderThemeGalleryCard<Content: View>: UIViewControllerRepresenta
             self.menu = menu
             self.cornerRadius = cornerRadius
         }
+
+        // Work around the Swift optimizer crash in swiftlang/swift#90385.
+        @inline(never)
+        deinit {}
 
         func contextMenuInteraction(
             _ interaction: UIContextMenuInteraction,

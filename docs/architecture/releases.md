@@ -6,12 +6,18 @@ For operator steps, see [deployment](../deployment.md). The launcher owns activa
 
 ## Packaging and health
 
-- **Release version source**: the root `package.json` `version` is the only manually maintained application version. `scripts/sync-version.mjs` derives it into the workspace package manifests and `packages/shared/src/build-info.ts`, which is the runtime source consumed by the server and Web About/update surfaces. Root development and production builds run the sync first; CI and release checks fail on drift.
+- **Server and Web version source**: the root `package.json` `version` drives the server and Web release. `scripts/sync-version.mjs` derives it into the workspace package manifests and `packages/shared/src/build-info.ts`, which is the runtime source consumed by the server and Web About/update surfaces. Root development and production builds run the sync first; CI and release checks fail on drift.
 - **Docker**: multi-stage. The build stage compiles all packages, then deploys the server package alone with production dependencies; the web package is copied as static `dist` output. The final image contains no build toolchain and runs one Node process on one port. The server bundle includes `@bookdock/shared`; `better-sqlite3` is installed in the Linux build stage so its native binary matches the runtime image.
 - **CI and release boundary**: pull requests to `main` and pushes to `main` run lint, typecheck, unit/integration tests, a production Docker build, container health smoke check, and the in-container update/rollback integration test. A `v*` tag selects a release; the release workflow must verify that the exact tagged commit has a successful `main` push CI run before publishing the Docker image and in-panel update artifacts. Release publication checks tag/package version agreement and packages the already-validated source revision; it does not use a source version change as a CI trigger.
 - **docker-compose.yml**: minimal on purpose — defaults to the published `loofffff/bookdock:latest` stable image while retaining the build context for local builds; set `BOOKDOCK_IMAGE` to pin or override the image. It also defines the port mapping, `./data:/data` mount, `restart: unless-stopped`, and no `environment:` block (runtime env comes from image `ENV`s + schema defaults; overrides are added locally). The mutable `latest` tag advances on stable releases only; a version tag remains available for deployments that need a fixed release.
 - **Health**: `GET /api/v1/health` → `{ data: { ok: true } }`; the image `HEALTHCHECK` probes this endpoint (compose does not duplicate it).
 - **Response compression**: the server negotiates gzip/Brotli for eligible JSON and static responses while preserving `HEAD`, range/206, and non-compressible EPUB/image binary semantics required by the reader.
+
+## iOS release
+
+- The [Xcode Release configuration](../../apps/ios/BookDock/ReleaseVersion.xcconfig) owns the iOS version. The [iOS changelog](../../apps/ios/CHANGELOG.md) supplies bilingual release notes. An `ios-v<version>` tag selects the exact `main` commit to publish, after that commit passes the existing Linux CI.
+- Tag, version, changelog, and CI checks run on Linux. One macOS job archives the optimized Release configuration and exports an unsigned, ARM64, main-app IPA with a SHA-256 checksum. The public IPA supports in-app file import and excludes the embedded share and widget extensions, their App Group, and Live Activities. The normal signed Xcode Release build still includes the extensions for device testing.
+- A separate Linux job publishes the verified IPA and checksum to GitHub Releases. iOS releases set `make_latest=false` so the repository's Latest release continues to serve the server update channel. Archive diagnostics and the packaged files are available as workflow artifacts so a failed upload can be retried without rebuilding.
 
 ## In-app self-update (ADR-25)
 
