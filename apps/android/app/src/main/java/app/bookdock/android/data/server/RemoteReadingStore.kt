@@ -3,6 +3,10 @@ package app.bookdock.android.data.server
 import android.content.Context
 import android.os.StatFs
 import android.util.Base64
+import app.bookdock.android.data.device.AnnotationMutations
+import app.bookdock.android.model.CatalogUndoReceipt
+import app.bookdock.android.model.ReaderMark
+import app.bookdock.android.model.ReaderMarkType
 import app.bookdock.android.model.ReadingProgress
 import app.bookdock.android.model.ReadingSyncFailureKind
 import app.bookdock.android.model.ServerAccount
@@ -11,6 +15,8 @@ import app.bookdock.android.model.SyncStatusSummary
 import app.bookdock.android.model.sha256Hex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -57,12 +63,59 @@ data class CachedServerBookEntry(
     val isExplicitDownload: Boolean,
 )
 
+enum class AnnotationOpKind { CREATE, EDIT, DELETE, RESTORE }
+
+data class AnnotationDeletionRecord(
+    val mark: ReaderMark,
+    val receipt: CatalogUndoReceipt,
+    val revisionId: String,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("mark", mark.toJson())
+        put("receipt", receipt.toJson())
+        put("revisionId", revisionId)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): AnnotationDeletionRecord? {
+            val mark = obj.optJSONObject("mark")?.let(ReaderMark::fromJson) ?: return null
+            val receipt = CatalogUndoReceipt.fromJson(obj.optJSONObject("receipt")) ?: return null
+            val rev = obj.optString("revisionId").takeIf { it.isNotBlank() } ?: return null
+            return AnnotationDeletionRecord(mark = mark, receipt = receipt, revisionId = rev)
+        }
+    }
+}
+
+data class PendingAnnotationOp(
+    val id: String,
+    val revisionId: String,
+    val kind: AnnotationOpKind,
+    val mark: ReaderMark? = null,
+    val targetId: String? = null,
+    val deletedMark: ReaderMark? = null,
+    val restoreRecord: AnnotationDeletionRecord? = null,
+    val deletionUndoExpiresAtMs: Long? = null,
+    val undoRequested: Boolean = false,
+    val submitted: Boolean = false,
+    val failureKind: ReadingSyncFailureKind? = null,
+)
+
 data class ServerBookReadingState(
     val bookId: String,
     val observedRevision: String? = null,
     val snapshotProgress: ReadingProgress? = null,
+    val snapshotMarks: List<ReaderMark> = emptyList(),
+    val marksConfirmed: Boolean = false,
     val download: DownloadedEdition? = null,
     val pendingOps: List<PendingProgressOp> = emptyList(),
+    val pendingAnnotations: List<PendingAnnotationOp> = emptyList(),
+    val annotationDeletions: Map<String, AnnotationDeletionRecord> = emptyMap(),
+)
+
+data class ReaderAnnotationSnapshot(
+    val marks: List<ReaderMark>,
+    val confirmed: Boolean,
+    val rejectedCount: Int,
 )
 
 sealed interface OpenedServerPublication {
@@ -119,6 +172,8 @@ class RemoteReadingStore internal constructor(
     }
     private val stateMutex = Mutex()
     private val flushMutex = Mutex()
+    private val _annotationChanges = MutableStateFlow(0L)
+    val annotationChanges = _annotationChanges.asStateFlow()
 
     // In-memory shared opening grants for the current session: key = "scope:bookId:revisionId" -> timestampMs.
     private val sharedGrants = ConcurrentHashMap<String, Long>()
@@ -199,6 +254,13 @@ class RemoteReadingStore internal constructor(
                         else -> rejected++
                     }
                 }
+                for (op in state.pendingAnnotations) {
+                    when (op.failureKind) {
+                        null, ReadingSyncFailureKind.TRANSIENT -> pending++
+                        ReadingSyncFailureKind.PROGRESS_CONFLICT -> Unit
+                        else -> rejected++
+                    }
+                }
             }
         }
         return SyncStatusSummary(pendingCount = pending, rejectedCount = rejected)
@@ -235,11 +297,18 @@ class RemoteReadingStore internal constructor(
             .orEmpty()
         for (bookId in bookIds) {
             updateBookState(account, bookId) { current ->
-                val kept = current.pendingOps.filter { op ->
+                val keptProgress = current.pendingOps.filter { op ->
                     op.failureKind == null || op.failureKind == ReadingSyncFailureKind.TRANSIENT
                 }
-                removed += (current.pendingOps.size - kept.size)
-                if (kept.size == current.pendingOps.size) current else current.copy(pendingOps = kept)
+                val keptAnnotations = current.pendingAnnotations.filter { op ->
+                    op.failureKind == null || op.failureKind == ReadingSyncFailureKind.TRANSIENT
+                }
+                removed += (current.pendingOps.size - keptProgress.size) + (current.pendingAnnotations.size - keptAnnotations.size)
+                if (keptProgress.size == current.pendingOps.size && keptAnnotations.size == current.pendingAnnotations.size) {
+                    current
+                } else {
+                    current.copy(pendingOps = keptProgress, pendingAnnotations = keptAnnotations)
+                }
             }
         }
         removed
@@ -247,6 +316,184 @@ class RemoteReadingStore internal constructor(
 
     fun getLocalSnapshotProgress(account: ServerAccount, bookId: String): ReadingProgress? =
         readBookStateSync(account, bookId)?.snapshotProgress
+
+    fun snapshotMarks(account: ServerAccount, bookId: String, revisionId: String): List<ReaderMark> =
+        annotationSnapshot(account, bookId, revisionId).marks
+
+    fun annotationSnapshot(account: ServerAccount, bookId: String, revisionId: String): ReaderAnnotationSnapshot {
+        val state = readBookStateSync(account, bookId) ?: ServerBookReadingState(bookId)
+        return ReaderAnnotationSnapshot(
+            marks = projectMarks(state, revisionId),
+            confirmed = state.marksConfirmed,
+            rejectedCount = state.pendingAnnotations.count {
+                it.revisionId == revisionId && it.failureKind != null && it.failureKind != ReadingSyncFailureKind.TRANSIENT
+            },
+        )
+    }
+
+    suspend fun refreshMarks(
+        server: BookDockServer,
+        account: ServerAccount,
+        bookId: String,
+    ): List<ReaderMark> = withContext(Dispatchers.IO) {
+        require(server.account == account)
+        val previousMarks = readBookStateSync(account, bookId)?.snapshotMarks.orEmpty()
+        val fetched = server.readingMarks(bookId, background = true)
+        var resulting = fetched
+        updateBookState(account, bookId) { cur ->
+            if (cur.snapshotMarks == previousMarks) {
+                cur.copy(snapshotMarks = preserveClientIds(previousMarks, fetched), marksConfirmed = true)
+            } else {
+                resulting = cur.snapshotMarks
+                cur
+            }
+        }
+        resulting
+    }
+
+    suspend fun enqueueAnnotationCreate(
+        account: ServerAccount,
+        bookId: String,
+        revisionId: String,
+        mark: ReaderMark,
+    ) = withContext(Dispatchers.IO) {
+        val op = PendingAnnotationOp(
+            id = UUID.randomUUID().toString(),
+            revisionId = revisionId,
+            kind = AnnotationOpKind.CREATE,
+            mark = AnnotationMutations.putMark(emptyList(), mark).single(),
+        )
+        updateBookState(account, bookId) { cur ->
+            cur.copy(pendingAnnotations = cur.pendingAnnotations + op)
+        }
+    }
+
+    suspend fun enqueueAnnotationEdit(
+        account: ServerAccount,
+        bookId: String,
+        revisionId: String,
+        mark: ReaderMark,
+    ) = withContext(Dispatchers.IO) {
+        updateBookState(account, bookId) { cur ->
+            val existing = projectMarks(cur, revisionId).firstOrNull { it.id == mark.id || it.clientId == mark.id }
+                ?: error("Annotation is no longer available")
+            val op = PendingAnnotationOp(
+                id = UUID.randomUUID().toString(),
+                revisionId = revisionId,
+                kind = AnnotationOpKind.EDIT,
+                mark = existing.copy(
+                    text = if (existing.type == ReaderMarkType.NOTE) existing.text else mark.text,
+                    note = if (existing.type == ReaderMarkType.NOTE) mark.note else existing.note,
+                    visibility = mark.visibility ?: existing.visibility,
+                    style = mark.style,
+                    color = mark.color,
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
+            cur.copy(pendingAnnotations = cur.pendingAnnotations + op)
+        }
+    }
+
+    suspend fun deleteAnnotation(
+        account: ServerAccount,
+        bookId: String,
+        revisionId: String,
+        markId: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): String = withContext(Dispatchers.IO) {
+        val receiptId = UUID.randomUUID().toString()
+        updateBookState(account, bookId) { cur ->
+            val visible = projectMarks(cur, revisionId)
+            val target = visible.firstOrNull { it.id == markId || it.clientId == markId }
+                ?: throw IllegalStateException("Mark not found: $markId")
+            if (target.revisionId != null && target.revisionId != revisionId) {
+                throw IllegalStateException("Cannot delete annotation from another revision")
+            }
+            val op = PendingAnnotationOp(
+                id = receiptId,
+                revisionId = revisionId,
+                kind = AnnotationOpKind.DELETE,
+                targetId = target.id,
+                deletedMark = target,
+                deletionUndoExpiresAtMs = nowMs + AnnotationMutations.UNDO_WINDOW_MS,
+            )
+            cur.copy(pendingAnnotations = cur.pendingAnnotations + op)
+        }
+        receiptId
+    }
+
+    suspend fun deleteAnnotations(
+        account: ServerAccount,
+        bookId: String,
+        revisionId: String,
+        markIds: Set<String>,
+    ) = withContext(Dispatchers.IO) {
+        updateBookState(account, bookId) { cur ->
+            val visible = projectMarks(cur, revisionId)
+            val targets = markIds.map { id ->
+                visible.firstOrNull { it.id == id || it.clientId == id }?.takeIf {
+                    it.revisionId == null || it.revisionId == revisionId
+                } ?: error("Annotation is no longer available")
+            }
+            cur.copy(pendingAnnotations = cur.pendingAnnotations + targets.distinctBy { it.id }.map { target ->
+                PendingAnnotationOp(
+                    id = UUID.randomUUID().toString(),
+                    revisionId = revisionId,
+                    kind = AnnotationOpKind.DELETE,
+                    targetId = target.id,
+                )
+            })
+        }
+    }
+
+    suspend fun undoAnnotationDeletion(
+        account: ServerAccount,
+        bookId: String,
+        revisionId: String,
+        receiptId: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ) = withContext(Dispatchers.IO) {
+        updateBookState(account, bookId) { cur ->
+            val idx = cur.pendingAnnotations.indexOfFirst {
+                it.id == receiptId && it.revisionId == revisionId && it.deletedMark != null &&
+                    (it.failureKind == null || it.failureKind == ReadingSyncFailureKind.TRANSIENT)
+            }
+            if (idx >= 0) {
+                val op = cur.pendingAnnotations[idx]
+                if ((op.deletionUndoExpiresAtMs ?: Long.MAX_VALUE) <= nowMs) {
+                    throw IllegalStateException("Undo window expired")
+                }
+                val mutable = cur.pendingAnnotations.toMutableList()
+                if (op.submitted) {
+                    if (op.deletedMark?.type == ReaderMarkType.NOTE) {
+                        throw IllegalStateException("Submitted note deletion cannot be undone")
+                    }
+                    mutable[idx] = op.copy(undoRequested = true)
+                } else {
+                    mutable.removeAt(idx)
+                }
+                return@updateBookState cur.copy(pendingAnnotations = mutable)
+            }
+            val deletions = cur.annotationDeletions.toMutableMap()
+            val record = deletions.remove(receiptId)
+                ?: throw IllegalStateException("Undo receipt unavailable")
+            if (record.revisionId != revisionId ||
+                (record.receipt.expiresAtMs ?: Long.MAX_VALUE) <= nowMs
+            ) {
+                throw IllegalStateException("Undo receipt expired")
+            }
+            val restoreOp = PendingAnnotationOp(
+                id = UUID.randomUUID().toString(),
+                revisionId = revisionId,
+                kind = AnnotationOpKind.RESTORE,
+                restoreRecord = record,
+            )
+            cur.copy(
+                annotationDeletions = deletions,
+                pendingAnnotations = cur.pendingAnnotations + restoreOp,
+            )
+        }
+    }
 
     fun acknowledgedProgressVersion(account: ServerAccount, bookId: String, revisionId: String): Long? =
         ownProgressVersions["${account.scopeKey}:$bookId:$revisionId"]
@@ -548,12 +795,14 @@ class RemoteReadingStore internal constructor(
             if (!tempFile.exists() || tempFile.length() <= 0L) {
                 throw ServerException.InvalidResponse("empty_download")
             }
-            // Re-check revision didn't change mid-download.
+            val baselineMarks = readBookStateSync(account, detail.id)?.snapshotMarks.orEmpty()
+            val downloadedMarks = server.readingMarks(detail.id)
+            val remoteProgress = loadOpeningProgress(server, detail.id)
+            // Validate the revision after reading both the publication and its record snapshots.
             val checkDetail = server.bookDetail(detail.id)
             if (checkDetail.revisionId != null && checkDetail.revisionId != rev) {
                 throw ServerException.Api(409, "READER_REVISION_CHANGED", "Book revision changed during download")
             }
-            val remoteProgress = loadOpeningProgress(server, detail.id)
             Files.move(tempFile.toPath(), finalFile.toPath(), StandardCopyOption.ATOMIC_MOVE)
 
             val edition = DownloadedEdition(
@@ -569,6 +818,10 @@ class RemoteReadingStore internal constructor(
                 current.copy(
                     observedRevision = rev,
                     snapshotProgress = mergeServerProgress(current.snapshotProgress, remoteProgress),
+                    snapshotMarks = if (current.snapshotMarks == baselineMarks) {
+                        preserveClientIds(baselineMarks, downloadedMarks)
+                    } else current.snapshotMarks,
+                    marksConfirmed = true,
                     download = edition,
                 )
             }
@@ -671,6 +924,13 @@ class RemoteReadingStore internal constructor(
             )
         },
         loadProgress = { bookId -> server.getProgress(bookId, background = true) },
+        createMark = { bookId, op ->
+            server.createMark(bookId, op.revisionId, requireNotNull(op.mark), requestId = op.id)
+        },
+        editMark = { _, op -> server.editMark(requireNotNull(op.mark)) },
+        deleteMark = { _, op -> server.deleteMark(requireNotNull(op.targetId)) },
+        undoMutation = { token -> server.undoCatalogMutation(token) },
+        loadMarks = { bookId -> server.readingMarks(bookId, background = true) },
     )
 
     internal suspend fun replayPending(
@@ -680,6 +940,11 @@ class RemoteReadingStore internal constructor(
         loadRevision: suspend (bookId: String) -> String?,
         saveProgress: suspend (bookId: String, op: PendingProgressOp) -> ReadingProgress,
         loadProgress: suspend (bookId: String) -> ReadingProgress?,
+        createMark: (suspend (bookId: String, op: PendingAnnotationOp) -> ReaderMark)? = null,
+        editMark: (suspend (bookId: String, op: PendingAnnotationOp) -> ReaderMark)? = null,
+        deleteMark: (suspend (bookId: String, op: PendingAnnotationOp) -> CatalogUndoReceipt?)? = null,
+        undoMutation: (suspend (token: String) -> Unit)? = null,
+        loadMarks: (suspend (bookId: String) -> List<ReaderMark>)? = null,
     ): Map<String, ReadingProgress> = flushMutex.withLock {
         withContext(Dispatchers.IO) {
             val reconciled = mutableMapOf<String, ReadingProgress>()
@@ -690,7 +955,10 @@ class RemoteReadingStore internal constructor(
             val bookIdsWithPending = dir.listFiles()
                 ?.filter { it.name.endsWith(".state.json") }
                 ?.mapNotNull { parseStateFile(it) }
-                ?.filter { state -> state.pendingOps.any { it.failureKind == null || it.failureKind == ReadingSyncFailureKind.TRANSIENT } }
+                ?.filter { state ->
+                    state.pendingOps.any { it.failureKind == null || it.failureKind == ReadingSyncFailureKind.TRANSIENT } ||
+                        state.pendingAnnotations.any { it.failureKind == null || it.failureKind == ReadingSyncFailureKind.TRANSIENT }
+                }
                 ?.map { it.bookId }
                 .orEmpty()
 
@@ -828,8 +1096,220 @@ class RemoteReadingStore internal constructor(
                         }
                     }
                 }
+
+                if (createMark != null && editMark != null && deleteMark != null && undoMutation != null && loadMarks != null) {
+                    replayAnnotationOps(
+                        account = account,
+                        bookId = bookId,
+                        canReplay = canReplay,
+                        createMark = createMark,
+                        editMark = editMark,
+                        deleteMark = deleteMark,
+                        undoMutation = undoMutation,
+                        loadMarks = loadMarks,
+                    )
+                }
             }
             reconciled
+        }
+    }
+
+    private suspend fun replayAnnotationOps(
+        account: ServerAccount,
+        bookId: String,
+        canReplay: () -> Boolean,
+        createMark: suspend (bookId: String, op: PendingAnnotationOp) -> ReaderMark,
+        editMark: suspend (bookId: String, op: PendingAnnotationOp) -> ReaderMark,
+        deleteMark: suspend (bookId: String, op: PendingAnnotationOp) -> CatalogUndoReceipt?,
+        undoMutation: suspend (token: String) -> Unit,
+        loadMarks: suspend (bookId: String) -> List<ReaderMark>,
+    ) {
+        val now = System.currentTimeMillis()
+        while (true) {
+            if (!canReplay()) break
+            var claimed: PendingAnnotationOp? = null
+            updateBookState(account, bookId) { current ->
+                val index = current.pendingAnnotations.indexOfFirst {
+                    it.failureKind == null || it.failureKind == ReadingSyncFailureKind.TRANSIENT
+                }
+                if (index < 0) return@updateBookState current
+                val mutable = current.pendingAnnotations.toMutableList()
+                claimed = mutable[index].copy(submitted = true, failureKind = null)
+                mutable[index] = requireNotNull(claimed)
+                current.copy(pendingAnnotations = mutable)
+            }
+            val op = claimed ?: break
+            if (!canReplay()) break
+
+            try {
+                var savedMark: ReaderMark? = null
+                var deleteReceipt: CatalogUndoReceipt? = null
+                var deletedId: String? = null
+                when (op.kind) {
+                    AnnotationOpKind.CREATE -> {
+                        savedMark = createMark(bookId, op)
+                    }
+                    AnnotationOpKind.EDIT -> {
+                        savedMark = editMark(bookId, op)
+                    }
+                    AnnotationOpKind.DELETE -> {
+                        try {
+                            deleteReceipt = deleteMark(bookId, op)
+                        } catch (e: ServerException.Api) {
+                            if (e.httpStatus == 404 && e.code == "ANNOTATION_NOT_FOUND") {
+                                deleteReceipt = null
+                            } else {
+                                throw e
+                            }
+                        }
+                        deletedId = op.targetId
+                    }
+                    AnnotationOpKind.RESTORE -> {
+                        val entry = requireNotNull(op.restoreRecord)
+                        try {
+                            undoMutation(entry.receipt.token)
+                            val marks = loadMarks(bookId)
+                            savedMark = marks.firstOrNull { it.id == entry.mark.id } ?: marks.firstOrNull {
+                                entry.mark.type != ReaderMarkType.NOTE &&
+                                    it.type == entry.mark.type &&
+                                    it.cfiRange == entry.mark.cfiRange &&
+                                    it.revisionId == entry.mark.revisionId
+                            }
+                        } catch (e: ServerException.Api) {
+                            if (e.code == "UNDO_UNAVAILABLE" || e.code == "UNDO_CONFLICT") {
+                                val marks = loadMarks(bookId)
+                                savedMark = marks.firstOrNull { it.id == entry.mark.id } ?: throw e
+                            } else {
+                                throw e
+                            }
+                        }
+                    }
+                }
+                if (!canReplay()) break
+                updateBookState(account, bookId) { cur ->
+                    val submitted = cur.pendingAnnotations.firstOrNull { it.id == op.id } ?: return@updateBookState cur
+                    var marks = cur.snapshotMarks
+                    val nextOps = cur.pendingAnnotations.toMutableList()
+                    val nextDeletions = cur.annotationDeletions.filterValues {
+                        (it.receipt.expiresAtMs ?: Long.MAX_VALUE) > now
+                    }.toMutableMap()
+
+                    if (savedMark != null) {
+                        val localId = if (op.kind == AnnotationOpKind.CREATE && op.mark?.id != savedMark.id) {
+                            op.mark?.id
+                        } else {
+                            marks.firstOrNull { it.id == savedMark.id }?.clientId ?: op.mark?.clientId
+                        }
+                        marks = AnnotationMutations.putMark(marks, savedMark.copy(clientId = localId), now)
+                        if (op.kind == AnnotationOpKind.CREATE && op.mark != null && op.mark.id != savedMark.id) {
+                            val tempId = op.mark.id
+                            for (i in nextOps.indices) {
+                                val other = nextOps[i]
+                                when {
+                                    other.kind == AnnotationOpKind.EDIT && other.mark?.id == tempId ->
+                                        nextOps[i] = other.copy(mark = other.mark.copy(id = savedMark.id, clientId = tempId))
+                                    other.kind == AnnotationOpKind.DELETE && other.targetId == tempId ->
+                                        nextOps[i] = other.copy(
+                                            targetId = savedMark.id,
+                                            deletedMark = other.deletedMark?.copy(id = savedMark.id),
+                                        )
+                                }
+                            }
+                        }
+                    }
+
+                    var keepFailedDelete = false
+                    if (deletedId != null) {
+                        val original = marks.firstOrNull { it.id == deletedId } ?: submitted.deletedMark
+                        if (original != null && deleteReceipt != null && submitted.deletedMark != null) {
+                            val record = AnnotationDeletionRecord(original, deleteReceipt, op.revisionId)
+                            if (submitted.undoRequested) {
+                                nextOps.add(
+                                    0,
+                                    PendingAnnotationOp(
+                                        id = UUID.randomUUID().toString(),
+                                        revisionId = op.revisionId,
+                                        kind = AnnotationOpKind.RESTORE,
+                                        restoreRecord = record,
+                                    ),
+                                )
+                            } else {
+                                nextDeletions[op.id] = record
+                            }
+                        } else if (submitted.undoRequested) {
+                            keepFailedDelete = true
+                            val idx = nextOps.indexOfFirst { it.id == op.id }
+                            if (idx >= 0) nextOps[idx] = nextOps[idx].copy(failureKind = ReadingSyncFailureKind.REJECTED)
+                        }
+                        marks = marks.filterNot { it.id == deletedId }
+                    }
+
+                    if (!keepFailedDelete) {
+                        nextOps.removeAll { it.id == op.id && it.failureKind != ReadingSyncFailureKind.REJECTED }
+                    }
+                    cur.copy(
+                        snapshotMarks = marks,
+                        pendingAnnotations = nextOps,
+                        annotationDeletions = nextDeletions,
+                    )
+                }
+            } catch (e: ServerException) {
+                if (e.isUnauthorized) throw e
+                if (!canReplay()) break
+                val annotationNotFound = e is ServerException.Api && e.code == "ANNOTATION_NOT_FOUND"
+                val failure = if (annotationNotFound) ReadingSyncFailureKind.REJECTED else classifySyncFailure(e)
+                val missingId = if (annotationNotFound && op.kind == AnnotationOpKind.EDIT) {
+                    try {
+                        op.mark?.id?.takeIf { id -> loadMarks(bookId).none { it.id == id } }
+                    } catch (readError: ServerException) {
+                        if (readError.isUnauthorized) throw readError
+                        null
+                    }
+                } else null
+                if (!canReplay()) break
+                when (failure) {
+                    ReadingSyncFailureKind.TRANSIENT -> {
+                        updateBookState(account, bookId) { cur ->
+                            cur.copy(
+                                pendingAnnotations = cur.pendingAnnotations.map {
+                                    if (it.id == op.id) it.copy(failureKind = ReadingSyncFailureKind.TRANSIENT) else it
+                                },
+                            )
+                        }
+                        break
+                    }
+                    ReadingSyncFailureKind.PERMISSION -> {
+                        removeDownload(account, bookId)
+                        markPendingFailed(account, bookId, null, ReadingSyncFailureKind.PERMISSION)
+                        break
+                    }
+                    ReadingSyncFailureKind.REVISION_CHANGED -> {
+                        markPendingFailed(account, bookId, op.revisionId, ReadingSyncFailureKind.REVISION_CHANGED)
+                        break
+                    }
+                    else -> {
+                        updateBookState(account, bookId) { cur ->
+                            val tempId = if (op.kind == AnnotationOpKind.CREATE) op.mark?.id else null
+                            cur.copy(
+                                snapshotMarks = if (missingId != null) cur.snapshotMarks.filterNot { it.id == missingId } else cur.snapshotMarks,
+                                pendingAnnotations = cur.pendingAnnotations.map { other ->
+                                    if (other.id == op.id || (
+                                            tempId != null &&
+                                                (other.failureKind == null || other.failureKind == ReadingSyncFailureKind.TRANSIENT) &&
+                                                ((other.kind == AnnotationOpKind.EDIT && other.mark?.id == tempId) ||
+                                                    (other.kind == AnnotationOpKind.DELETE && other.targetId == tempId))
+                                            )
+                                    ) {
+                                        other.copy(failureKind = failure)
+                                    } else {
+                                        other
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1016,7 +1496,16 @@ class RemoteReadingStore internal constructor(
                     } else {
                         op
                     }
-                }
+                },
+                pendingAnnotations = cur.pendingAnnotations.map { op ->
+                    if ((onlyRevision == null || op.revisionId == onlyRevision) &&
+                        (op.failureKind == null || op.failureKind == ReadingSyncFailureKind.TRANSIENT)
+                    ) {
+                        op.copy(failureKind = kind)
+                    } else {
+                        op
+                    }
+                },
             )
         }
     }
@@ -1035,7 +1524,14 @@ class RemoteReadingStore internal constructor(
                     } else {
                         op
                     }
-                }
+                },
+                pendingAnnotations = cur.pendingAnnotations.map { op ->
+                    if (op.revisionId != currentRev && (op.failureKind == null || op.failureKind == ReadingSyncFailureKind.TRANSIENT)) {
+                        op.copy(failureKind = ReadingSyncFailureKind.REVISION_CHANGED)
+                    } else {
+                        op
+                    }
+                },
             )
         }
     }
@@ -1186,15 +1682,23 @@ class RemoteReadingStore internal constructor(
         bookId: String,
         transform: (ServerBookReadingState) -> ServerBookReadingState,
     ) = stateMutex.withLock {
-        val current = readBookStateSync(account, bookId) ?: ServerBookReadingState(bookId)
+        val target = stateFile(account, bookId)
+        val current = parseStateFile(target) ?: run {
+            if (target.exists()) throw java.io.IOException("Unreadable reading state")
+            ServerBookReadingState(bookId)
+        }
         val updated = transform(current)
         if (updated == current) return@withLock
         val dir = accountReadingDir(account).apply { mkdirs() }
-        val target = stateFile(account, bookId)
         val tmp = File(dir, "${target.name}.tmp")
         try {
             tmp.writeText(encodeState(updated).toString(), Charsets.UTF_8)
             Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            if (updated.snapshotMarks != current.snapshotMarks || updated.marksConfirmed != current.marksConfirmed ||
+                updated.pendingAnnotations != current.pendingAnnotations
+            ) {
+                _annotationChanges.value++
+            }
         } finally {
             tmp.delete()
         }
@@ -1304,6 +1808,34 @@ class RemoteReadingStore internal constructor(
                 )
             }
             put("pendingOps", opsArr)
+            val marksArr = JSONArray()
+            state.snapshotMarks.forEach { marksArr.put(it.toJson()) }
+            put("snapshotMarks", marksArr)
+            put("marksConfirmed", state.marksConfirmed)
+            val annOpsArr = JSONArray()
+            for (op in state.pendingAnnotations) {
+                annOpsArr.put(
+                    JSONObject().apply {
+                        put("id", op.id)
+                        put("revisionId", op.revisionId)
+                        put("kind", op.kind.name)
+                        op.mark?.let { put("mark", it.toJson()) }
+                        if (op.targetId != null) put("targetId", op.targetId)
+                        op.deletedMark?.let { put("deletedMark", it.toJson()) }
+                        op.restoreRecord?.let { put("restoreRecord", it.toJson()) }
+                        if (op.deletionUndoExpiresAtMs != null) put("deletionUndoExpiresAtMs", op.deletionUndoExpiresAtMs)
+                        put("undoRequested", op.undoRequested)
+                        put("submitted", op.submitted)
+                        if (op.failureKind != null) put("failureKind", op.failureKind.name)
+                    },
+                )
+            }
+            put("pendingAnnotations", annOpsArr)
+            if (state.annotationDeletions.isNotEmpty()) {
+                val deletionsObj = JSONObject()
+                state.annotationDeletions.forEach { (k, v) -> deletionsObj.put(k, v.toJson()) }
+                put("annotationDeletions", deletionsObj)
+            }
         }
 
         private fun parseStateFile(file: File): ServerBookReadingState? {
@@ -1344,16 +1876,85 @@ class RemoteReadingStore internal constructor(
                         )
                     }
                 }
+                val marksArr = obj.optJSONArray("snapshotMarks")
+                val snapshotMarks = if (marksArr != null) {
+                    buildList {
+                        for (i in 0 until marksArr.length()) {
+                            add(requireNotNull(marksArr.optJSONObject(i)?.let(ReaderMark::fromJson)))
+                        }
+                    }
+                } else emptyList()
+                val annOpsArr = obj.optJSONArray("pendingAnnotations")
+                val pendingAnnotations = if (annOpsArr != null) {
+                    buildList {
+                        for (i in 0 until annOpsArr.length()) {
+                            val o = annOpsArr.optJSONObject(i) ?: continue
+                            val kind = runCatching { AnnotationOpKind.valueOf(o.getString("kind")) }.getOrNull() ?: continue
+                            val failureName = if (o.isNull("failureKind")) null else o.optString("failureKind").takeIf { it.isNotBlank() }
+                            add(
+                                PendingAnnotationOp(
+                                    id = o.getString("id"),
+                                    revisionId = o.getString("revisionId"),
+                                    kind = kind,
+                                    mark = o.optJSONObject("mark")?.let(ReaderMark::fromJson),
+                                    targetId = if (o.isNull("targetId")) null else o.optString("targetId").takeIf { it.isNotBlank() },
+                                    deletedMark = o.optJSONObject("deletedMark")?.let(ReaderMark::fromJson),
+                                    restoreRecord = o.optJSONObject("restoreRecord")?.let(AnnotationDeletionRecord::fromJson),
+                                    deletionUndoExpiresAtMs = if (o.has("deletionUndoExpiresAtMs") && !o.isNull("deletionUndoExpiresAtMs")) {
+                                        o.optLong("deletionUndoExpiresAtMs")
+                                    } else null,
+                                    undoRequested = o.optBoolean("undoRequested", false),
+                                    submitted = o.optBoolean("submitted", false),
+                                    failureKind = failureName?.let { runCatching { ReadingSyncFailureKind.valueOf(it) }.getOrNull() },
+                                ),
+                            )
+                        }
+                    }
+                } else emptyList()
+                val deletionsObj = obj.optJSONObject("annotationDeletions")
+                val annotationDeletions = if (deletionsObj != null) {
+                    buildMap {
+                        val keys = deletionsObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            deletionsObj.optJSONObject(k)?.let(AnnotationDeletionRecord::fromJson)?.let { put(k, it) }
+                        }
+                    }
+                } else emptyMap()
                 ServerBookReadingState(
                     bookId = bookId,
                     observedRevision = observedRev,
                     snapshotProgress = progress,
+                    snapshotMarks = snapshotMarks,
+                    marksConfirmed = obj.optBoolean("marksConfirmed", snapshotMarks.isNotEmpty()),
                     download = download,
                     pendingOps = ops,
+                    pendingAnnotations = pendingAnnotations,
+                    annotationDeletions = annotationDeletions,
                 )
             } catch (_: Exception) {
                 null
             }
+        }
+
+        internal fun projectMarks(state: ServerBookReadingState, revisionId: String): List<ReaderMark> {
+            var marks = state.snapshotMarks
+            for (op in state.pendingAnnotations) {
+                if (op.revisionId != revisionId) continue
+                if (op.failureKind != null && op.failureKind != ReadingSyncFailureKind.TRANSIENT) continue
+                when (op.kind) {
+                    AnnotationOpKind.CREATE -> op.mark?.let { marks = AnnotationMutations.putMark(marks, it) }
+                    AnnotationOpKind.EDIT -> op.mark?.let { marks = AnnotationMutations.putMark(marks, it) }
+                    AnnotationOpKind.DELETE -> op.targetId?.let { id -> marks = marks.filterNot { it.id == id } }
+                    AnnotationOpKind.RESTORE -> Unit
+                }
+            }
+            return marks
+        }
+
+        private fun preserveClientIds(previous: List<ReaderMark>, fetched: List<ReaderMark>): List<ReaderMark> {
+            val aliases = previous.associate { it.id to it.clientId }
+            return fetched.map { it.copy(clientId = aliases[it.id]) }
         }
 
         internal fun computeLocalCatalogProgress(state: ServerBookReadingState): LocalCatalogProgress? {

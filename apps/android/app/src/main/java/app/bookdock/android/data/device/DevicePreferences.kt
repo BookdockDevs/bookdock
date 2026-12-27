@@ -2,6 +2,7 @@ package app.bookdock.android.data.device
 
 import android.content.Context
 import androidx.core.content.edit
+import app.bookdock.android.model.BookNoteSort
 import app.bookdock.android.model.BookSortField
 import app.bookdock.android.model.BookSortOrder
 import app.bookdock.android.model.CoverDisplayMode
@@ -9,6 +10,7 @@ import app.bookdock.android.model.GridColumnsMode
 import app.bookdock.android.model.LibrarySourceFilter
 import app.bookdock.android.model.PageTurnStyle
 import app.bookdock.android.model.ReaderAppearanceConfig
+import app.bookdock.android.model.ReaderHighlightMemory
 import app.bookdock.android.model.ReaderThemePalette
 import app.bookdock.android.model.ReaderThemeSource
 import app.bookdock.android.model.ServerAccount
@@ -188,6 +190,20 @@ class DevicePreferences(context: Context) {
         }
     }
 
+    fun loadHighlightMemory(): ReaderHighlightMemory =
+        ReaderHighlightMemory.fromJson(prefs.getString(KEY_HIGHLIGHT_MEMORY, null))
+
+    fun saveHighlightMemory(memory: ReaderHighlightMemory) {
+        prefs.edit { putString(KEY_HIGHLIGHT_MEMORY, memory.toJson().toString()) }
+    }
+
+    fun loadNoteSort(): BookNoteSort =
+        BookNoteSort.fromRaw(prefs.getString(KEY_NOTE_SORT, BookNoteSort.CHAPTER.rawValue))
+
+    fun saveNoteSort(sort: BookNoteSort) {
+        prefs.edit { putString(KEY_NOTE_SORT, sort.rawValue) }
+    }
+
     private companion object {
         const val KEY_DEVICE_CONFIG = "bookdock.reader.deviceConfig"
         const val KEY_THEME_MODE = "reader_theme_mode"
@@ -207,5 +223,7 @@ class DevicePreferences(context: Context) {
         const val KEY_SHARED_SORT_ORDER = "shared_library_sort_order"
         const val KEY_SAMPLE_LOCATION = "bookdock-ios-sample-v1"
         const val KEY_RESTORING_PERSONAL_LIBRARY_NAME = "library_restoring_personal_name"
+        const val KEY_HIGHLIGHT_MEMORY = "bookdock.reader.highlightMemory"
+        const val KEY_NOTE_SORT = "bookdock.notes.sort"
     }
 }

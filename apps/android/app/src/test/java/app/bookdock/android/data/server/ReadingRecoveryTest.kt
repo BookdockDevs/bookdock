@@ -440,6 +440,7 @@ class ReadingRecoveryTest {
             for ((status, code) in listOf(401 to "UNAUTHORIZED", 403 to "FORBIDDEN", 404 to "BOOK_NOT_FOUND")) {
                 val store = RemoteReadingStore(File(root, "reading-$status"), File(root, "cache-$status"))
                 var invalidations = 0
+                var invalidMarks = false
                 val server = BookDockServer(
                     BookDockServer.normalizeBaseUrl(session.account.instanceUrl),
                     saveSession = {}, replaceSession = { _, _ -> }, initialSession = session,
@@ -450,6 +451,11 @@ class ReadingRecoveryTest {
                             "/api/v1/books/book" -> chain.reply(200, """{"data":{"id":"book","revisionId":"rev"}}""")
                             "/api/v1/books/book/file" -> chain.reply(200, "downloaded bytes", mediaType = "application/epub+zip")
                             "/api/v1/progress/book" -> chain.reply(200, """{"data":null}""")
+                            "/api/v1/annotations/book/book" -> chain.reply(
+                                200,
+                                if (invalidMarks) """{"data":[{}]}"""
+                                else """{"data":[{"id":"existing-note","type":"note","note":"Saved on another device","revisionId":"rev"}]}""",
+                            )
                             "/api/v1/books/book/reader/open" -> chain.reply(status, """{"error":{"code":"$code"}}""")
                             else -> error("Unexpected route")
                         }
@@ -458,6 +464,13 @@ class ReadingRecoveryTest {
                 val book = server.bookDetail("book")
                 store.downloadFullBook(server, session.account, book)
                 assertTrue(store.isDownloaded(session.account, "book"))
+                val offlineNotes = store.annotationSnapshot(session.account, "book", "rev")
+                assertTrue(offlineNotes.confirmed)
+                assertEquals(listOf("existing-note"), offlineNotes.marks.map { it.id })
+                invalidMarks = true
+                val badResponse = runCatching { store.refreshMarks(server, session.account, "book") }
+                assertTrue(badResponse.exceptionOrNull() is ServerException.InvalidResponse)
+                assertEquals(offlineNotes, store.annotationSnapshot(session.account, "book", "rev"))
                 store.enqueueProgress(session.account, "book", "rev", "epubcfi(/2)", null, null, null, null, null)
                 val denial = runCatching { store.revalidateOpenBook(server, session.account, "book", "rev") }
                 assertEquals(status, (denial.exceptionOrNull() as? ServerException.Api)?.httpStatus)

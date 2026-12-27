@@ -339,7 +339,10 @@ fun RootScreen(
                         )
                     },
                     themeGeneration = state.readerThemeGeneration,
+                    deviceVault = viewModel.vault,
                     remoteStore = viewModel.remoteStore,
+                    serverForSession = viewModel::currentServer,
+                    onScheduleAnnotationFlush = viewModel::schedulePendingFlush,
                     loadCover = { item -> viewModel.loadCoverBytes(item) },
                     onUpdateAppearance = viewModel::updateAppearance,
                     onApplyThemePatch = viewModel::applyThemePatch,
@@ -355,6 +358,10 @@ fun RootScreen(
                     onConsumeRemoteSync = viewModel::consumePendingRemoteSync,
                     loadSearchHistory = viewModel.prefs::loadReaderSearchHistory,
                     saveSearchHistory = viewModel.prefs::saveReaderSearchHistory,
+                    loadHighlightMemory = viewModel.prefs::loadHighlightMemory,
+                    saveHighlightMemory = viewModel.prefs::saveHighlightMemory,
+                    loadNoteSort = viewModel.prefs::loadNoteSort,
+                    saveNoteSort = viewModel.prefs::saveNoteSort,
                     onRetryOpen = viewModel::retryOpenReader,
                     onClose = viewModel::closeReader,
                 )

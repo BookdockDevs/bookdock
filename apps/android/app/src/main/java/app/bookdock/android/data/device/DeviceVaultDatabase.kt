@@ -4,8 +4,10 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import app.bookdock.android.model.DeletedReaderMark
 import app.bookdock.android.model.DeviceBook
 import app.bookdock.android.model.DeviceBookMetadata
+import app.bookdock.android.model.ReaderMark
 import app.bookdock.android.model.ReadingProgress
 import org.json.JSONArray
 import org.json.JSONObject
@@ -58,9 +60,13 @@ internal fun removeOrphanedImportStages(root: File, activeImports: Set<String>, 
  * - `pending_import = 1` guards crash recovery so half-imported books never appear in the library.
  * - Device books never invent server IDs; progress is keyed by `(book_id, revision_id)`.
  */
-class DeviceVaultDatabase(context: Context) {
+class DeviceVaultDatabase private constructor(
+    context: Context,
+    private val helper: VaultSqliteHelper,
+) {
+    constructor(context: Context) : this(context, VaultSqliteHelper(context.applicationContext, "DeviceVault.sqlite"))
+
     private val appContext = context.applicationContext
-    private val helper = VaultSqliteHelper(appContext)
     private val lock = Any()
     private val activeImports = mutableSetOf<String>()
     private var needsImportRecovery = true
@@ -269,6 +275,8 @@ class DeviceVaultDatabase(context: Context) {
         if (db.update("books", values, "id = ? AND pending_import = 0", arrayOf(bookId)) == 0) return null
         if (clearReadingData) {
             db.delete("device_progress", "book_id = ?", arrayOf(bookId))
+            db.delete("device_marks", "book_id = ?", arrayOf(bookId))
+            db.delete("device_deleted_marks", "book_id = ?", arrayOf(bookId))
         }
         trashed
     }
@@ -294,6 +302,8 @@ class DeviceVaultDatabase(context: Context) {
         db.delete("books", "id = ?", arrayOf(bookId))
         if (clearReadingData) {
             db.delete("device_progress", "book_id = ?", arrayOf(bookId))
+            db.delete("device_marks", "book_id = ?", arrayOf(bookId))
+            db.delete("device_deleted_marks", "book_id = ?", arrayOf(bookId))
         }
         bookDirectory(bookId).deleteRecursively()
         stagingDirectory(bookId).deleteRecursively()
@@ -355,6 +365,99 @@ class DeviceVaultDatabase(context: Context) {
             )
         }
     }
+
+    internal fun <T> mutateMarks(bookId: String, mutation: () -> T): T = synchronized(lock) {
+        checkNotNull(getBook(bookId)) { "Book is no longer available" }
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val result = mutation()
+            db.setTransactionSuccessful()
+            result
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun listMarks(bookId: String): List<ReaderMark> = synchronized(lock) {
+        val db = helper.readableDatabase
+        val result = mutableListOf<ReaderMark>()
+        db.rawQuery(
+            "SELECT payload FROM device_marks WHERE book_id = ? ORDER BY updated_at DESC, rowid DESC",
+            arrayOf(bookId),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(checkNotNull(ReaderMark.fromJson(JSONObject(cursor.getString(0)))) {
+                    "Invalid stored annotation"
+                })
+            }
+        }
+        result
+    }
+
+    fun writeMarks(bookId: String, marks: List<ReaderMark>) = synchronized(lock) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("device_marks", "book_id = ?", arrayOf(bookId))
+            for (mark in marks) {
+                val values = ContentValues().apply {
+                    put("book_id", bookId)
+                    put("id", mark.id)
+                    put("payload", mark.toJson().toString())
+                    put("updated_at", mark.updatedAt ?: mark.createdAt ?: System.currentTimeMillis())
+                }
+                db.insertOrThrow("device_marks", null, values)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun readDeletedMarks(bookId: String, nowMs: Long = System.currentTimeMillis()): Map<String, DeletedReaderMark> =
+        synchronized(lock) {
+            val db = helper.readableDatabase
+            val result = mutableMapOf<String, DeletedReaderMark>()
+            db.rawQuery(
+                "SELECT receipt_id, batch_receipt_id, payload, expires_at FROM device_deleted_marks WHERE book_id = ? AND expires_at > ?",
+                arrayOf(bookId, nowMs.toString()),
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val receiptId = cursor.getString(0)
+                    val batchId = if (cursor.isNull(1)) null else cursor.getString(1)
+                    val payload = cursor.getString(2)
+                    val expiresAt = cursor.getLong(3)
+                    val mark = checkNotNull(ReaderMark.fromJson(JSONObject(payload))) { "Invalid stored annotation receipt" }
+                    result[receiptId] = DeletedReaderMark(mark = mark, expiresAtMs = expiresAt, batchReceiptId = batchId)
+                }
+            }
+            result
+        }
+
+    fun writeDeletedMarks(bookId: String, deleted: Map<String, DeletedReaderMark>) = synchronized(lock) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("device_deleted_marks", "book_id = ?", arrayOf(bookId))
+            for ((receiptId, entry) in deleted) {
+                val values = ContentValues().apply {
+                    put("book_id", bookId)
+                    put("receipt_id", receiptId)
+                    if (entry.batchReceiptId != null) put("batch_receipt_id", entry.batchReceiptId)
+                    else putNull("batch_receipt_id")
+                    put("payload", entry.mark.toJson().toString())
+                    put("expires_at", entry.expiresAtMs)
+                }
+                db.insertOrThrow("device_deleted_marks", null, values)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    internal constructor(context: Context, databaseName: String) : this(context, VaultSqliteHelper(context.applicationContext, databaseName))
 
     companion object {
         fun encodeBook(book: DeviceBook): JSONObject = JSONObject().apply {
@@ -425,8 +528,8 @@ class DeviceVaultDatabase(context: Context) {
     }
 }
 
-private class VaultSqliteHelper(context: Context) :
-    SQLiteOpenHelper(context, "DeviceVault.sqlite", null, 1) {
+internal class VaultSqliteHelper(context: Context, databaseName: String = "DeviceVault.sqlite") :
+    SQLiteOpenHelper(context, databaseName, null, DATABASE_VERSION) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -459,7 +562,42 @@ private class VaultSqliteHelper(context: Context) :
             )
             """.trimIndent()
         )
+        createAnnotationTables(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            createAnnotationTables(db)
+        }
+    }
+
+    private fun createAnnotationTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS device_marks (
+                book_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (book_id, id)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS device_deleted_marks (
+                book_id TEXT NOT NULL,
+                receipt_id TEXT NOT NULL,
+                batch_receipt_id TEXT,
+                payload TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                PRIMARY KEY (book_id, receipt_id)
+            )
+            """.trimIndent()
+        )
+    }
+
+    companion object {
+        const val DATABASE_VERSION = 2
+    }
 }

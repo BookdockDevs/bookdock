@@ -3,5 +3,9 @@
         <item name="android:windowBackground">#121214</item>
         <item name="android:statusBarColor">#121214</item>
         <item name="android:navigationBarColor">#121214</item>
+        <item name="colorAccent">#F2F2F5</item>
+        <item name="colorControlActivated">#F2F2F5</item>
+        <item name="android:colorAccent">#F2F2F5</item>
+        <item name="android:colorControlActivated">#F2F2F5</item>
     </style>
 </resources>

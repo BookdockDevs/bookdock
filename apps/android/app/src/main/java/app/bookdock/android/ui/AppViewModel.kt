@@ -2539,6 +2539,15 @@ class AppViewModel(context: Context) {
                     queueRemotePosition(generation, newer, requestedAt)
                     updateReadingProjection(account)
                 }
+                if (_state.value.activeReader?.generation == generation) {
+                    try {
+                        remoteStore.refreshMarks(server, account, bookId)
+                    } catch (_: ServerException.Transport) {
+                        return true
+                    } catch (e: ServerException.Api) {
+                        return e.httpStatus in 500..599
+                    }
+                }
             }
             return false
         } catch (e: ServerException.Api) {
@@ -2592,6 +2601,13 @@ class AppViewModel(context: Context) {
             pendingSave?.join()
             runCatching { flushPendingWrites(server, account) }
         }
+    }
+
+    fun currentServer(account: ServerAccount): BookDockServer? =
+        activeServer?.takeIf { it.account == account && _state.value.connectedAccount == account }
+
+    fun schedulePendingFlush(account: ServerAccount) {
+        if (currentServer(account) != null) scheduleDebouncedFlush()
     }
 
     private fun scheduleDebouncedFlush() {

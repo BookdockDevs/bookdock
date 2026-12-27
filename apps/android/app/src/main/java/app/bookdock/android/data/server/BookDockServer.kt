@@ -1,7 +1,12 @@
 package app.bookdock.android.data.server
 
 import app.bookdock.android.model.AccountProfile
+import app.bookdock.android.model.CatalogUndoReceipt
 import app.bookdock.android.model.CatalogVisibility
+import app.bookdock.android.model.ReaderMark
+import app.bookdock.android.model.ReaderIdeaSharing
+import app.bookdock.android.model.ReaderMarkType
+import app.bookdock.android.model.ReaderVisibility
 import app.bookdock.android.model.ReaderThemeSource
 import app.bookdock.android.model.ReadingPositionAnchor
 import app.bookdock.android.model.ReadingProgress
@@ -139,6 +144,7 @@ class BookDockServer internal constructor(
     private data class CoverRead(val url: HttpUrl) : ReaderRequestScheduler.Key<ByteArray?>
     private data class DetailRead(val url: HttpUrl) : ReaderRequestScheduler.Key<ServerBook>
     private data class ProgressRead(val url: HttpUrl) : ReaderRequestScheduler.Key<ReadingProgress?>
+    private data class AnnotationsRead(val url: HttpUrl) : ReaderRequestScheduler.Key<List<ReaderMark>>
     private data class EntryRead(val bookId: String, val revisionId: String, val path: String, val cacheGeneration: Long?) :
         ReaderRequestScheduler.Key<PublicationEntryBytes>
 
@@ -779,6 +785,90 @@ class BookDockServer internal constructor(
         }
     }
 
+    suspend fun readingMarks(bookId: String, background: Boolean = false): List<ReaderMark> {
+        val url = apiUrl("annotations", "book", bookId)
+        val priority = if (background) ReaderRequestScheduler.Priority.BACKGROUND else ReaderRequestScheduler.Priority.FOREGROUND
+        return readerRequests.read(AnnotationsRead(url), priority) {
+            val arr = getReaderJson(url).optJSONArray("data") ?: throw ServerException.InvalidResponse()
+            buildList {
+                val ids = mutableSetOf<String>()
+                for (i in 0 until arr.length()) {
+                    val mark = arr.optJSONObject(i)?.let(ReaderMark::fromJson)
+                        ?: throw ServerException.InvalidResponse("invalid_annotation")
+                    if (!ids.add(mark.id)) throw ServerException.InvalidResponse("duplicate_annotation")
+                    add(mark.copy(clientId = null))
+                }
+            }
+        }
+    }
+
+    suspend fun ideaSharing(bookId: String, revisionId: String): ReaderIdeaSharing {
+        val data = getReaderJson(apiUrl("ideas", "book", bookId, "composer")).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        val canShare = data.optBoolean("eligible") && data.optBoolean("sourceReadable") &&
+            data.optString("revisionId") == revisionId
+        val default = ReaderVisibility.fromRaw(data.optString("defaultVisibility"))
+        return ReaderIdeaSharing(canShare, if (canShare) default ?: ReaderVisibility.PRIVATE else ReaderVisibility.PRIVATE)
+    }
+
+    suspend fun createMark(
+        bookId: String,
+        revisionId: String,
+        mark: ReaderMark,
+        requestId: String? = null,
+    ): ReaderMark = withContext(Dispatchers.IO) {
+        val activeUserId = account?.userId ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+        val body = JSONObject().apply {
+            put("expectedUserId", activeUserId)
+            put("type", mark.type.rawValue)
+            put("revisionId", revisionId)
+            put("cfiRange", mark.cfiRange.orEmpty())
+            put("text", mark.text)
+            put("style", mark.style)
+            put("color", mark.color)
+            if (mark.cfiAnchor != null) put("cfiAnchor", mark.cfiAnchor)
+            if (mark.chapter != null) put("chapter", mark.chapter)
+            if (mark.chapterHref != null) put("chapterHref", mark.chapterHref)
+            if (mark.contextText != null) put("contextText", mark.contextText)
+            if (mark.note != null) put("note", mark.note)
+            if (mark.type == ReaderMarkType.NOTE) {
+                if (requestId != null) put("requestId", requestId)
+                put("visibility", mark.visibility?.rawValue ?: "private")
+            }
+        }
+        val data = postJson(apiUrl("annotations", "book", bookId), body.toString())
+            .optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        ReaderMark.fromJson(data) ?: throw ServerException.InvalidResponse("invalid_annotation")
+    }
+
+    suspend fun editMark(mark: ReaderMark): ReaderMark = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            if (mark.type == ReaderMarkType.NOTE) {
+                put("note", mark.note.orEmpty())
+                if (mark.visibility != null) put("visibility", mark.visibility.rawValue)
+            } else {
+                put("text", mark.text)
+            }
+            if (mark.type == ReaderMarkType.HIGHLIGHT) {
+                put("style", mark.style)
+                put("color", mark.color)
+            }
+        }
+        val data = putJson(apiUrl("annotations", mark.id), body.toString())
+            .optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        ReaderMark.fromJson(data) ?: throw ServerException.InvalidResponse("invalid_annotation")
+    }
+
+    suspend fun deleteMark(markId: String): CatalogUndoReceipt? = withContext(Dispatchers.IO) {
+        val root = deleteJson(apiUrl("annotations", markId))
+        CatalogUndoReceipt.fromJson(root.optJSONObject("undo"))
+            ?: CatalogUndoReceipt.fromJson(root.optJSONObject("data")?.optJSONObject("undo"))
+    }
+
+    suspend fun undoCatalogMutation(token: String) {
+        withContext(Dispatchers.IO) { postJson(apiUrl("undo", token), "{}") }
+    }
+
     suspend fun fetchAvatarBytes(avatarKey: String?, avatarUrl: String?): ByteArray? = withContext(Dispatchers.IO) {
         val url = when {
             !avatarKey.isNullOrBlank() -> {
@@ -934,6 +1024,14 @@ class BookDockServer internal constructor(
         val req = Request.Builder()
             .url(url)
             .patch(json.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        return executeJson(req)
+    }
+
+    private fun deleteJson(url: HttpUrl): JSONObject {
+        val req = Request.Builder()
+            .url(url)
+            .delete()
             .build()
         return executeJson(req)
     }

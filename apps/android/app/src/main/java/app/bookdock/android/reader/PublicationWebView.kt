@@ -7,6 +7,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.ViewGroup
@@ -27,19 +30,28 @@ import app.bookdock.android.R
 import app.bookdock.android.data.server.BookDockServer
 import app.bookdock.android.data.server.PublicationEntryBytes
 import app.bookdock.android.data.server.RemoteReadingStore
+import app.bookdock.android.model.BookmarkAction
+import app.bookdock.android.model.BookmarkState
 import app.bookdock.android.model.ReaderAppearanceConfig
 import app.bookdock.android.model.ReaderChapter
+import app.bookdock.android.model.ReaderMark
+import app.bookdock.android.model.ReaderMarkType
+import app.bookdock.android.model.ReaderRect
 import app.bookdock.android.model.ReaderSearchMatch
+import app.bookdock.android.model.ReaderSelectionEvent
+import app.bookdock.android.model.ReaderSelectionGeometry
 import app.bookdock.android.model.ReaderThemeSource
 import app.bookdock.android.model.ReadingProgress
 import app.bookdock.android.model.ResolvedReaderThemeState
 import app.bookdock.android.model.ServerAccount
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -77,6 +89,21 @@ sealed interface PublicationSource {
 enum class TapZone { LEFT, CENTER, RIGHT }
 
 enum class PageDirection(val command: String) { PREVIOUS("prev"), NEXT("next") }
+
+data class ReaderAnnotationHit(
+    val id: String,
+    val cfi: String,
+    val text: String,
+    val rect: ReaderRect?,
+    val spineHref: String?,
+    val textOffset: Int?,
+)
+
+data class ReaderIdeaHitEvent(
+    val ideas: List<ReaderAnnotationHit>,
+    val highlights: List<ReaderAnnotationHit>,
+    val chapter: String?,
+)
 
 sealed interface ReaderBridgeEvent {
     data class Ready(
@@ -118,6 +145,10 @@ sealed interface ReaderBridgeEvent {
         val generation: Int,
     ) : ReaderBridgeEvent
     data class FootnoteState(val open: Boolean) : ReaderBridgeEvent
+    data class SelectionChanged(val selection: ReaderSelectionEvent?) : ReaderBridgeEvent
+    data class IdeaHit(val event: ReaderIdeaHitEvent) : ReaderBridgeEvent
+    data class BookmarkStateChanged(val state: BookmarkState) : ReaderBridgeEvent
+    data class BookmarkActionResult(val requestId: Long, val action: BookmarkAction?) : ReaderBridgeEvent
     data object Navigated : ReaderBridgeEvent
     data object NavigationFailed : ReaderBridgeEvent
     data class OpenFailed(val reason: String?) : ReaderBridgeEvent
@@ -177,6 +208,23 @@ class PublicationWebView(
             evaluateJavascript("window.bookdockReader?.fixedLayoutZoom('$action', $zoomScale)", null)
         }
     })
+
+    override fun startActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? {
+        // Suppress Android's floating text-selection menu while keeping handles and selectionchange alive.
+        val wrapped = object : ActionMode.Callback2() {
+            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                menu.clear()
+                return true
+            }
+            override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+                menu.clear()
+                return false
+            }
+            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean = false
+            override fun onDestroyActionMode(mode: ActionMode) = Unit
+        }
+        return super.startActionMode(wrapped, type)
+    }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!fixedLayout) return super.onTouchEvent(event)
@@ -272,6 +320,12 @@ class PublicationWebView(
                     return@addWebMessageListener
                 }
                 when (data.optString("type")) {
+                    "notes-export" -> {
+                        val (requestId, result) = notesExportRequest ?: return@addWebMessageListener
+                        if (data.optLong("requestId") != requestId) return@addWebMessageListener
+                        if (data.has("text") && !data.isNull("text")) result.complete(data.getString("text"))
+                        else result.completeExceptionally(IllegalStateException("Note export could not be formatted"))
+                    }
                     "start" -> {
                         ViewCompat.getRootWindowInsets(this@PublicationWebView)?.let(::updatePublicationInsets)
                         reply.postMessage(buildStartPayload().toString())
@@ -462,6 +516,81 @@ class PublicationWebView(
                         }
                     }
                     "footnote-state" -> emit(ReaderBridgeEvent.FootnoteState(data.optBoolean("open", false)))
+                    "selection" -> {
+                        val cfi = data.optString("cfi").takeIf { it.isNotBlank() && !data.isNull("cfi") }
+                        val text = data.optString("text").takeIf { it.isNotBlank() && !data.isNull("text") }
+                        if (cfi == null || text == null) {
+                            emit(ReaderBridgeEvent.SelectionChanged(null))
+                        } else {
+                            emit(
+                                ReaderBridgeEvent.SelectionChanged(
+                                    ReaderSelectionEvent(
+                                        cfi = cfi,
+                                        text = text,
+                                        chapter = if (data.isNull("chapter")) null else data.optString("chapter").takeIf { it.isNotBlank() },
+                                        rect = ReaderRect.fromJson(data.optJSONObject("rect")),
+                                        geometry = ReaderSelectionGeometry.fromJson(data.optJSONObject("geometry")),
+                                        spineHref = if (data.isNull("spineHref")) null else data.optString("spineHref").takeIf { it.isNotBlank() },
+                                        textOffset = if (data.has("textOffset") && !data.isNull("textOffset")) data.optInt("textOffset") else null,
+                                        annotationId = if (data.isNull("annotationId")) null else data.optString("annotationId").takeIf { it.isNotBlank() },
+                                        chapterHref = data.optString("chapterHref").takeIf { it.isNotBlank() && !data.isNull("chapterHref") },
+                                    ),
+                                ),
+                            )
+                        }
+                    }
+                    "idea-hit" -> {
+                        fun parseHits(arr: JSONArray?): List<ReaderAnnotationHit> {
+                            if (arr == null) return emptyList()
+                            return buildList {
+                                for (i in 0 until arr.length()) {
+                                    val o = arr.optJSONObject(i) ?: continue
+                                    val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
+                                    val cfi = o.optString("cfi").takeIf { it.isNotBlank() } ?: continue
+                                    add(
+                                        ReaderAnnotationHit(
+                                            id = id,
+                                            cfi = cfi,
+                                            text = o.optString("text", ""),
+                                            rect = ReaderRect.fromJson(o.optJSONObject("rect")),
+                                            spineHref = if (o.isNull("spineHref")) null else o.optString("spineHref").takeIf { it.isNotBlank() },
+                                            textOffset = if (o.has("textOffset") && !o.isNull("textOffset")) o.optInt("textOffset") else null,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                        val ideas = parseHits(data.optJSONArray("ideas"))
+                        if (ideas.isNotEmpty()) {
+                            val highlights = parseHits(data.optJSONArray("highlights"))
+                            val chapter = if (data.isNull("chapter")) null else data.optString("chapter").takeIf { it.isNotBlank() }
+                            emit(ReaderBridgeEvent.IdeaHit(ReaderIdeaHitEvent(ideas, highlights, chapter)))
+                        }
+                    }
+                    "bookmark-state" -> emit(
+                        ReaderBridgeEvent.BookmarkStateChanged(
+                            BookmarkState(
+                                id = if (data.isNull("id")) null else data.optString("id").takeIf { it.isNotBlank() },
+                                cfi = if (data.isNull("cfi")) null else data.optString("cfi").takeIf { it.isNotBlank() },
+                                canToggle = data.optBoolean("canToggle", false),
+                            ),
+                        ),
+                    )
+                    "bookmark-action-result" -> {
+                        val requestId = data.optLong("requestId")
+                        val actionObj = data.optJSONObject("action")
+                        val action = actionObj?.let { a ->
+                            BookmarkAction(
+                                id = if (a.isNull("id")) null else a.optString("id").takeIf { it.isNotBlank() },
+                                cfi = if (a.isNull("cfi")) null else a.optString("cfi").takeIf { it.isNotBlank() },
+                                text = if (a.isNull("text")) null else a.optString("text").takeIf { it.isNotBlank() },
+                                chapter = if (a.isNull("chapter")) null else a.optString("chapter").takeIf { it.isNotBlank() },
+                                chapterHref = if (a.isNull("chapterHref")) null else a.optString("chapterHref").takeIf { it.isNotBlank() },
+                                contextText = if (a.isNull("contextText")) null else a.optString("contextText").takeIf { it.isNotBlank() },
+                            )
+                        }
+                        emit(ReaderBridgeEvent.BookmarkActionResult(requestId, action))
+                    }
                     "copy-text" -> {
                         val text = data.optString("text")
                         if (text.isNotEmpty()) {
@@ -802,8 +931,61 @@ class PublicationWebView(
         evaluateJavascript("window.bookdockReader?.closeFootnote()", null)
     }
 
+    private var nextNotesExportRequest = 0L
+    private var notesExportRequest: Pair<Long, CompletableDeferred<String>>? = null
+
+    suspend fun formatNotesExport(payload: JSONObject, format: String, language: String): String {
+        val requestId = ++nextNotesExportRequest
+        val result = CompletableDeferred<String>()
+        notesExportRequest = requestId to result
+        try {
+            val args = "$requestId, $payload, ${JSONObject.quote(format)}, ${JSONObject.quote(language)}"
+            evaluateJavascript("window.bookdockReader?.exportNotes($args)", null)
+            return withTimeout(15_000L) { result.await() }
+        } finally {
+            if (notesExportRequest?.first == requestId) notesExportRequest = null
+        }
+    }
+
     fun clearSelection() {
         evaluateJavascript("window.bookdockReader?.clearSelection()", null)
+    }
+
+    fun showMarks(marks: List<ReaderMark>, revisionId: String) {
+        val visible = JSONArray()
+        val bookmarksArr = JSONArray()
+        for (mark in marks) {
+            val cfi = mark.navigation(revisionId) ?: continue
+            if (mark.type == ReaderMarkType.BOOKMARK) {
+                bookmarksArr.put(
+                    JSONObject().apply {
+                        put("id", mark.id)
+                        put("cfiRange", cfi)
+                    },
+                )
+            } else {
+                visible.put(
+                    JSONObject().apply {
+                        put("value", "$cfi|${mark.id}")
+                        put("type", mark.type.rawValue)
+                        put("color", mark.color)
+                        put("style", mark.style)
+                    },
+                )
+            }
+        }
+        evaluateJavascript("window.bookdockReader?.marks($visible)", null)
+        evaluateJavascript("window.bookdockReader?.bookmarks($bookmarksArr)", null)
+    }
+
+    fun requestBookmarkAction(requestId: Long, defaultLabel: String) {
+        val escaped = JSONObject.quote(defaultLabel)
+        evaluateJavascript("window.bookdockReader?.bookmarkAction($requestId, $escaped)", null)
+    }
+
+    fun setFocusedAnnotation(cfi: String?) {
+        val arg = if (cfi != null) JSONObject.quote(cfi) else "null"
+        evaluateJavascript("window.bookdockReader?.setFocusedAnnotation($arg)", null)
     }
 
     private fun readLocalRange(file: File, offset: Long, length: Int): ByteArray {

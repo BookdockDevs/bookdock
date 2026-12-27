@@ -1,6 +1,9 @@
 package app.bookdock.android.ui.reader
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -31,6 +34,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Refresh
@@ -49,6 +54,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -70,18 +76,36 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import app.bookdock.android.R
+import app.bookdock.android.data.AnnotationCommands
+import app.bookdock.android.data.device.DeviceVaultDatabase
+import app.bookdock.android.data.server.BookDockServer
 import app.bookdock.android.data.server.PublicationEntryBytes
+import app.bookdock.android.data.server.ReaderAnnotationSnapshot
 import app.bookdock.android.data.server.RemoteReadingStore
+import app.bookdock.android.model.BookNoteSort
+import app.bookdock.android.model.BookmarkState
 import app.bookdock.android.model.LibraryBookItem
 import app.bookdock.android.model.ReaderAppearanceConfig
 import app.bookdock.android.model.ReaderChapter
+import app.bookdock.android.model.ReaderHighlightColor
+import app.bookdock.android.model.ReaderHighlightMemory
+import app.bookdock.android.model.ReaderHighlightStyle
+import app.bookdock.android.model.ReaderIdeaSharing
+import app.bookdock.android.model.ReaderMark
+import app.bookdock.android.model.ReaderMarkType
 import app.bookdock.android.model.ReaderOverrideGroup
+import app.bookdock.android.model.ReaderRect
 import app.bookdock.android.model.ReaderSearchMatch
+import app.bookdock.android.model.ReaderSelectionEvent
 import app.bookdock.android.model.ReaderThemeSource
+import app.bookdock.android.model.ReadingContent
 import app.bookdock.android.model.ResolvedReaderThemeState
+import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.reader.PageDirection
 import app.bookdock.android.reader.PublicationWebView
+import app.bookdock.android.reader.ReaderAnnotationHit
 import app.bookdock.android.reader.ReaderBridgeEvent
+import app.bookdock.android.reader.ReaderIdeaHitEvent
 import app.bookdock.android.reader.TapZone
 import app.bookdock.android.ui.ActiveReaderSession
 import app.bookdock.android.ui.components.BookdockDialog
@@ -92,8 +116,23 @@ import app.bookdock.android.ui.components.BookdockPrimaryButton
 import app.bookdock.android.ui.components.BookdockSecondaryButton
 import app.bookdock.android.ui.components.BookdockToastBanner
 import app.bookdock.android.ui.theme.BookdockTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.UUID
+
+private data class NoteDraft(
+    val selection: ReaderSelectionEvent?,
+    val existing: ReaderMark?,
+    val initialText: String,
+    val popoverRect: ReaderRect? = null,
+    val overlappingHighlights: List<ReaderAnnotationHit> = emptyList(),
+)
 
 @Composable
 fun ReaderScreen(
@@ -101,7 +140,10 @@ fun ReaderScreen(
     appearance: ReaderAppearanceConfig,
     themeSource: ReaderThemeSource,
     themeGeneration: Long,
+    deviceVault: DeviceVaultDatabase,
     remoteStore: RemoteReadingStore,
+    serverForSession: (ServerAccount) -> BookDockServer?,
+    onScheduleAnnotationFlush: (ServerAccount) -> Unit,
     loadCover: suspend (LibraryBookItem) -> ByteArray?,
     onUpdateAppearance: (Long, ReaderAppearanceConfig, ReaderAppearanceConfig) -> Unit,
     onApplyThemePatch: (Long, Boolean, JSONObject) -> Unit,
@@ -115,6 +157,10 @@ fun ReaderScreen(
     onConsumeRemoteSync: (Long, Long?) -> Unit,
     loadSearchHistory: (String) -> List<String>,
     saveSearchHistory: (String, List<String>) -> Unit,
+    loadHighlightMemory: () -> ReaderHighlightMemory,
+    saveHighlightMemory: (ReaderHighlightMemory) -> Unit,
+    loadNoteSort: () -> BookNoteSort,
+    saveNoteSort: (BookNoteSort) -> Unit,
     onRetryOpen: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -160,7 +206,161 @@ fun ReaderScreen(
     var chromeVisible by remember(session.generation) { mutableStateOf(false) }
     var showContentsSheet by remember(session.generation) { mutableStateOf(false) }
     var showAppearanceSheet by remember(session.generation) { mutableStateOf(false) }
+    var showNotesSheet by remember(session.generation) { mutableStateOf(false) }
     var contentsTab by remember(session.generation) { mutableStateOf(ReaderContentsTab.CONTENTS) }
+    val coroutineScope = rememberCoroutineScope()
+    val annotationCommands = remember(session.content, deviceVault, remoteStore) {
+        AnnotationCommands(session.content, deviceVault = deviceVault, remoteStore = remoteStore)
+    }
+    var marks by remember(session.generation, session.content.positionKey) { mutableStateOf(emptyList<ReaderMark>()) }
+    var marksConfirmed by remember(session.generation, session.content.positionKey) { mutableStateOf(false) }
+    var rejectedMarks by remember(session.generation, session.content.positionKey) { mutableIntStateOf(0) }
+    var marksLoadFailed by remember(session.generation, session.content.positionKey) { mutableStateOf(false) }
+    var retryMarks by remember(session.generation, session.content.positionKey) { mutableIntStateOf(0) }
+    var highlightMemory by remember { mutableStateOf(loadHighlightMemory()) }
+    var noteSort by remember { mutableStateOf(loadNoteSort()) }
+    var activeSelection by remember(mountKey) { mutableStateOf<ReaderSelectionEvent?>(null) }
+    var activeIdeaHit by remember(mountKey) { mutableStateOf<ReaderIdeaHitEvent?>(null) }
+    var editingIdeaId by remember(mountKey, activeIdeaHit) { mutableStateOf<String?>(null) }
+    var ideaSharing by remember(session.content.positionKey) { mutableStateOf<ReaderIdeaSharing?>(null) }
+    var viewingIdeaDetail by remember(session.generation) { mutableStateOf<ReaderIdeaPopoverItem?>(null) }
+    var viewingIdeaList by remember(session.generation) { mutableStateOf<List<ReaderIdeaPopoverItem>?>(null) }
+    var bookmarkState by remember(mountKey) { mutableStateOf(BookmarkState()) }
+    var bookmarkRequestSeq by remember(mountKey) { mutableLongStateOf(0L) }
+    var noteDraft by remember(session.generation) { mutableStateOf<NoteDraft?>(null) }
+    var renamingBookmark by remember(session.generation) { mutableStateOf<ReaderMark?>(null) }
+    var bookmarkNameDraft by remember(session.generation) { mutableStateOf("") }
+    var confirmingDeleteIdea by remember(session.generation) { mutableStateOf<ReaderMark?>(null) }
+    var toastMessage by remember(session.generation) { mutableStateOf<String?>(null) }
+    var annotationBusy by remember(session.generation) { mutableStateOf(false) }
+    var editorError by remember(session.generation) { mutableStateOf<String?>(null) }
+    val copiedText = stringResource(R.string.copied_to_clipboard)
+    val deletedText = stringResource(R.string.notes_deleted_toast)
+    val jumpUnavailableText = stringResource(R.string.notes_jump_unavailable)
+    val defaultBookmarkLabel = stringResource(R.string.annotation_bookmark)
+    val writeErrorText = stringResource(R.string.notes_write_failed)
+    val syncErrorText = stringResource(R.string.notes_sync_failed)
+
+    suspend fun reloadMarks() {
+        val content = session.content
+        val snapshot = withContext(Dispatchers.IO) {
+            if (content is ReadingContent.Server) {
+                remoteStore.annotationSnapshot(content.account, content.bookId, content.revisionId)
+            } else {
+                ReaderAnnotationSnapshot(annotationCommands.loadMarks(), confirmed = true, rejectedCount = 0)
+            }
+        }
+        if (snapshot.rejectedCount > rejectedMarks) toastMessage = syncErrorText
+        rejectedMarks = snapshot.rejectedCount
+        marks = snapshot.marks
+        marksConfirmed = snapshot.confirmed
+    }
+
+    LaunchedEffect(ready, marks, session.content.revisionId) {
+        if (ready) webViewRef?.showMarks(marks, session.content.revisionId)
+    }
+
+    LaunchedEffect(annotationCommands, retryMarks) {
+        try {
+            if (session.content is ReadingContent.Server) {
+                remoteStore.annotationChanges.collect { reloadMarks() }
+            } else {
+                reloadMarks()
+                marksLoadFailed = false
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            marksLoadFailed = true
+        }
+    }
+
+    LaunchedEffect(annotationCommands, session.offlineMode, retryMarks) {
+        val serverContent = session.content as? ReadingContent.Server ?: return@LaunchedEffect
+        if (session.offlineMode) {
+            marksLoadFailed = true
+            return@LaunchedEffect
+        }
+        val server = serverForSession(serverContent.account) ?: return@LaunchedEffect
+        marksLoadFailed = false
+        try {
+            remoteStore.refreshMarks(server, serverContent.account, serverContent.bookId)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            marksLoadFailed = true
+        }
+    }
+
+    LaunchedEffect(annotationCommands, session.offlineMode, noteDraft, editingIdeaId) {
+        if (noteDraft == null && editingIdeaId == null) return@LaunchedEffect
+        val content = session.content as? ReadingContent.Server ?: return@LaunchedEffect
+        if (session.offlineMode) {
+            ideaSharing = null
+            return@LaunchedEffect
+        }
+        val server = serverForSession(content.account) ?: return@LaunchedEffect
+        try {
+            ideaSharing = server.ideaSharing(content.bookId, content.revisionId)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            ideaSharing = null
+        }
+    }
+
+    fun mutateAnnotation(
+        editing: Boolean = false,
+        write: suspend () -> Unit,
+        onSaved: () -> Unit = {},
+    ) {
+        if (annotationBusy) return
+        annotationBusy = true
+        editorError = null
+        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                withContext(NonCancellable) {
+                    write()
+                    (session.content as? ReadingContent.Server)?.let { onScheduleAnnotationFlush(it.account) }
+                }
+                onSaved()
+                try {
+                    reloadMarks()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    marksLoadFailed = true
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                if (editing) editorError = writeErrorText else toastMessage = writeErrorText
+            } finally {
+                annotationBusy = false
+            }
+        }
+    }
+
+    val performDeleteMark: (ReaderMark) -> Unit = { target ->
+        mutateAnnotation(editing = showNotesSheet, write = { annotationCommands.delete(target.id) })
+    }
+
+    val requestDeleteMark: (ReaderMark) -> Unit = { target ->
+        if (session.content is ReadingContent.Server && target.type == ReaderMarkType.NOTE) {
+            editorError = null
+            confirmingDeleteIdea = target
+        } else {
+            performDeleteMark(target)
+        }
+    }
+
+    val existingSelectionMark = remember(activeSelection, marks, session.content.revisionId) {
+        val sel = activeSelection ?: return@remember null
+        sel.annotationId?.let { id -> marks.firstOrNull { (it.id == id || it.clientId == id) && it.type == ReaderMarkType.HIGHLIGHT } }
+            ?: marks.firstOrNull {
+                it.type == ReaderMarkType.HIGHLIGHT && it.navigation(session.content.revisionId) == sel.cfi
+            }
+    }
     var searchQuery by remember(session.generation) { mutableStateOf("") }
     var searchGeneration by remember(session.generation) { mutableIntStateOf(0) }
     var lastSubmittedQuery by remember(mountKey) { mutableStateOf("") }
@@ -179,7 +379,6 @@ fun ReaderScreen(
     var searchHistory by remember(session.generation, session.content.bookKey) {
         mutableStateOf(loadSearchHistory(session.content.bookKey))
     }
-    var toastMessage by remember(session.generation) { mutableStateOf<String?>(null) }
     val searchJumpFailedText = stringResource(R.string.reader_search_jump_failed)
 
     val selectedSearchResultIndex = remember(selectedSearchMatchId, searchMatches) {
@@ -266,7 +465,7 @@ fun ReaderScreen(
 
     LaunchedEffect(toastMessage) {
         if (toastMessage != null) {
-            delay(2200L)
+            delay(2600L)
             toastMessage = null
         }
     }
@@ -294,7 +493,7 @@ fun ReaderScreen(
 
     // System bars immersive toggle (matches iOS status bar & home indicator hiding).
     val failureMessage = session.openError ?: localFailure
-    val hideSystemBars = ready && !chromeVisible && !showContentsSheet && !showAppearanceSheet && failureMessage == null
+    val hideSystemBars = ready && !chromeVisible && !showContentsSheet && !showAppearanceSheet && !showNotesSheet && failureMessage == null
     LaunchedEffect(hideSystemBars) {
         val win = activity?.window ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(win, view)
@@ -335,10 +534,25 @@ fun ReaderScreen(
     }
 
     // Android System Back handling priority:
-    // 1. Footnote overlay -> 2. Contents / Appearance sheet -> 3. Close reader
+    // 1. Footnote overlay -> 2. Active text selection -> 3. Sheets -> 4. Close reader
     BackHandler(enabled = true) {
         when {
             footnoteOpen -> webViewRef?.closeFootnote()
+            activeSelection != null -> {
+                activeSelection = null
+                webViewRef?.clearSelection()
+            }
+            editingIdeaId != null -> {
+                if (!annotationBusy) {
+                    editingIdeaId = null
+                    editorError = null
+                }
+            }
+            activeIdeaHit != null -> {
+                activeIdeaHit = null
+                webViewRef?.setFocusedAnnotation(null)
+            }
+            showNotesSheet -> showNotesSheet = false
             showContentsSheet -> showContentsSheet = false
             showAppearanceSheet -> showAppearanceSheet = false
             else -> onClose()
@@ -385,6 +599,14 @@ fun ReaderScreen(
                                         currentChapterTitle = event.chapter.takeIf { it.isNotBlank() }
                                         currentChapterHref = event.chapterHref.takeIf { it.isNotBlank() }
                                         navRetryAvailable = false
+                                        if (activeSelection != null && event.activity != "passive") {
+                                            activeSelection = null
+                                            webViewRef?.clearSelection()
+                                        }
+                                        if (activeIdeaHit != null && editingIdeaId == null && event.activity != "passive") {
+                                            activeIdeaHit = null
+                                            webViewRef?.setFocusedAnnotation(null)
+                                        }
                                         if (ready) onRelocate(
                                             gen,
                                             event.cfi,
@@ -401,6 +623,16 @@ fun ReaderScreen(
                                     }
                                     is ReaderBridgeEvent.Tap -> {
                                         if (footnoteOpen) return@PublicationWebView
+                                        if (activeIdeaHit != null) {
+                                            activeIdeaHit = null
+                                            webViewRef?.setFocusedAnnotation(null)
+                                            return@PublicationWebView
+                                        }
+                                        if (activeSelection != null) {
+                                            activeSelection = null
+                                            webViewRef?.clearSelection()
+                                            return@PublicationWebView
+                                        }
                                         if (event.scrolling || chromeVisible) {
                                             chromeVisible = !chromeVisible
                                         } else {
@@ -451,6 +683,47 @@ fun ReaderScreen(
                                     }
                                     is ReaderBridgeEvent.FootnoteState -> {
                                         footnoteOpen = event.open
+                                    }
+                                    is ReaderBridgeEvent.SelectionChanged -> {
+                                        if (event.selection != null) {
+                                            activeIdeaHit = null
+                                            webViewRef?.setFocusedAnnotation(null)
+                                            chromeVisible = false
+                                        }
+                                        activeSelection = event.selection
+                                    }
+                                    is ReaderBridgeEvent.IdeaHit -> {
+                                        activeSelection = null
+                                        chromeVisible = false
+                                        activeIdeaHit = event.event
+                                    }
+                                    is ReaderBridgeEvent.BookmarkStateChanged -> {
+                                        bookmarkState = event.state
+                                    }
+                                    is ReaderBridgeEvent.BookmarkActionResult -> {
+                                        if (event.requestId != bookmarkRequestSeq) return@PublicationWebView
+                                        val action = event.action ?: return@PublicationWebView
+                                        if (action.id != null) {
+                                            marks.firstOrNull { it.id == action.id && it.type == ReaderMarkType.BOOKMARK }?.let {
+                                                requestDeleteMark(it)
+                                            }
+                                        } else if (action.cfi != null && action.text != null) {
+                                            val newMark = ReaderMark(
+                                                id = UUID.randomUUID().toString(),
+                                                type = ReaderMarkType.BOOKMARK,
+                                                cfiRange = action.cfi,
+                                                cfiAnchor = action.cfi,
+                                                text = action.text,
+                                                chapter = action.chapter,
+                                                chapterHref = action.chapterHref,
+                                                contextText = action.contextText,
+                                                style = ReaderHighlightStyle.UNDERLINE.rawValue,
+                                                color = ReaderHighlightColor.YELLOW.rawValue,
+                                                revisionId = session.content.revisionId,
+                                                locationAvailable = true,
+                                            )
+                                            mutateAnnotation(write = { annotationCommands.saveMark(newMark, creating = true) })
+                                        }
                                     }
                                     is ReaderBridgeEvent.SyncRestored -> onConsumeRemoteSync(gen, event.updatedAtMs)
                                     is ReaderBridgeEvent.AppearanceResolved -> {
@@ -652,15 +925,48 @@ fun ReaderScreen(
                     }
                 }
 
-                if (session.offlineMode) {
-                    BookdockGlassSurface(shape = CircleShape) {
-                        Text(
-                            text = stringResource(R.string.reader_offline_badge),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.inkSecondary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (session.offlineMode) {
+                        BookdockGlassSurface(shape = CircleShape) {
+                            Text(
+                                text = stringResource(R.string.reader_offline_badge),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.inkSecondary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+
+                    if (annotationCommands.isSupported) {
+                        val isBookmarked = bookmarkState.id != null
+                        val bookmarkLabel = stringResource(
+                            if (isBookmarked) R.string.reader_bookmark_remove else R.string.reader_bookmark_add,
                         )
+                        BookdockGlassSurface(shape = CircleShape) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = ready && bookmarkState.canToggle && !annotationBusy, role = Role.Button) {
+                                        val nextReq = bookmarkRequestSeq + 1L
+                                        bookmarkRequestSeq = nextReq
+                                        webViewRef?.requestBookmarkAction(nextReq, defaultBookmarkLabel)
+                                    }
+                                    .semantics { contentDescription = bookmarkLabel },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                                    contentDescription = null,
+                                    tint = if (isBookmarked) colors.ink else if (ready && bookmarkState.canToggle) colors.ink else colors.inkTertiary.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -891,6 +1197,26 @@ fun ReaderScreen(
                             )
                         }
 
+                        if (annotationCommands.isSupported) {
+                            val notesLabel = stringResource(R.string.notes_title)
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 56.dp, height = 42.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) {
+                                        editorError = null
+                                        showNotesSheet = true
+                                    }
+                                    .semantics { contentDescription = notesLabel },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                HighlighterGlyph(
+                                    color = colors.ink,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+
                         Box(
                             modifier = Modifier
                                 .size(width = 56.dp, height = 42.dp)
@@ -912,6 +1238,183 @@ fun ReaderScreen(
                 }
             }
         }
+        val currentIdeaHit = activeIdeaHit
+        if (currentIdeaHit != null && failureMessage == null && !showContentsSheet && !showAppearanceSheet && !showNotesSheet) {
+            val ownNotesById = remember(marks) {
+                buildMap {
+                     for (mark in marks.filter { it.type == ReaderMarkType.NOTE }) {
+                         put(mark.id, mark)
+                         mark.clientId?.let { put(it, mark) }
+                     }
+                 }
+            }
+            val popoverItems = remember(currentIdeaHit, ownNotesById) {
+                currentIdeaHit.ideas.mapNotNull { hit ->
+                    val mark = ownNotesById[hit.id] ?: return@mapNotNull null
+                    ReaderIdeaPopoverItem(
+                        id = mark.id,
+                        mark = mark,
+                        cfi = hit.cfi,
+                        rect = hit.rect,
+                    )
+                }
+            }
+            val overlappingHighlight = remember(currentIdeaHit, marks) {
+                currentIdeaHit.highlights.firstNotNullOfOrNull { hit ->
+                    marks.firstOrNull { it.id == hit.id && it.type == ReaderMarkType.HIGHLIGHT }
+                        ?.let { ReaderOverlappingHighlightShortcut(it, hit) }
+                }
+            }
+            ReaderIdeaPopover(
+                items = popoverItems,
+                overlappingHighlight = overlappingHighlight,
+                onFocusItem = { focused ->
+                    webViewRef?.setFocusedAnnotation(focused.cfi)
+                },
+                onEdit = { mark ->
+                    editorError = null
+                    editingIdeaId = mark.clientId ?: mark.id
+                },
+                editingId = editingIdeaId,
+                sharing = ideaSharing,
+                saving = annotationBusy,
+                editError = editorError,
+                onInlineSave = { mark, text, visibility ->
+                    mutateAnnotation(
+                        editing = true,
+                        write = {
+                            annotationCommands.saveMark(
+                                mark.copy(note = text, visibility = visibility ?: mark.visibility),
+                                creating = false,
+                            )
+                        },
+                        onSaved = { editingIdeaId = null },
+                    )
+                },
+                onCancelEdit = {
+                    editingIdeaId = null
+                    editorError = null
+                },
+                onDelete = { mark ->
+                    activeIdeaHit = null
+                    webViewRef?.setFocusedAnnotation(null)
+                    requestDeleteMark(mark)
+                },
+                onOpenDetail = { item ->
+                    activeIdeaHit = null
+                    viewingIdeaDetail = item
+                },
+                onOpenAllList = { list ->
+                    activeIdeaHit = null
+                    viewingIdeaList = list
+                },
+                onSelectHighlight = { shortcut ->
+                    activeIdeaHit = null
+                    webViewRef?.setFocusedAnnotation(null)
+                    activeSelection = ReaderSelectionEvent(
+                        cfi = shortcut.hit.cfi,
+                        text = shortcut.hit.text,
+                        chapter = currentIdeaHit.chapter,
+                        rect = shortcut.hit.rect,
+                        geometry = null,
+                        spineHref = shortcut.hit.spineHref,
+                        textOffset = shortcut.hit.textOffset,
+                        annotationId = shortcut.mark.id,
+                    )
+                },
+            )
+            LaunchedEffect(popoverItems.size, currentIdeaHit) {
+                if (popoverItems.size >= 4) {
+                    activeIdeaHit = null
+                    viewingIdeaList = popoverItems
+                }
+            }
+        }
+
+        val currentSel = activeSelection
+        if (currentSel != null && failureMessage == null && !showContentsSheet && !showAppearanceSheet && !showNotesSheet) {
+            val selectedSearchTerm = currentSel.text.trim()
+            ReaderSelectionToolbar(
+                selection = currentSel,
+                existingMark = existingSelectionMark,
+                highlightMemory = highlightMemory,
+                canSearch = ready && selectedSearchTerm.isNotEmpty(),
+                onHighlight = { style, color ->
+                    val existing = existingSelectionMark
+                    val mark = existing?.copy(style = style.rawValue, color = color.rawValue) ?: ReaderMark(
+                        id = UUID.randomUUID().toString(),
+                        type = ReaderMarkType.HIGHLIGHT,
+                        cfiRange = currentSel.cfi,
+                        text = currentSel.text,
+                        chapter = currentSel.chapter,
+                        chapterHref = currentSel.chapterHref,
+                        style = style.rawValue,
+                        color = color.rawValue,
+                        revisionId = session.content.revisionId,
+                    )
+                    mutateAnnotation(
+                        write = { annotationCommands.saveMark(mark, creating = existing == null) },
+                        onSaved = {
+                            val nextMemory = highlightMemory.remember(style, color)
+                            highlightMemory = nextMemory
+                            saveHighlightMemory(nextMemory)
+                            if (existing == null) webViewRef?.clearSelection()
+                        },
+                    )
+                },
+                onNote = {
+                    val existingNote = existingSelectionMark?.takeIf { it.type == ReaderMarkType.NOTE }
+                        ?: marks.firstOrNull {
+                            it.type == ReaderMarkType.NOTE && it.navigation(session.content.revisionId) == currentSel.cfi
+                        }
+                    val overlapping = existingSelectionMark?.takeIf { it.type == ReaderMarkType.HIGHLIGHT }?.let { hl ->
+                        listOf(
+                            ReaderAnnotationHit(
+                                id = hl.id,
+                                cfi = currentSel.cfi,
+                                text = currentSel.text,
+                                rect = currentSel.geometry?.focusRect ?: currentSel.rect,
+                                spineHref = currentSel.spineHref,
+                                textOffset = currentSel.textOffset,
+                            ),
+                        )
+                    }.orEmpty()
+                    editorError = null
+                    noteDraft = NoteDraft(
+                        selection = currentSel,
+                        existing = existingNote,
+                        initialText = existingNote?.note.orEmpty(),
+                        popoverRect = currentSel.geometry?.focusRect ?: currentSel.rect,
+                        overlappingHighlights = overlapping,
+                    )
+                    activeSelection = null
+                    webViewRef?.clearSelection()
+                },
+                onCopy = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("Bookdock", currentSel.text))
+                    activeSelection = null
+                    webViewRef?.clearSelection()
+                    toastMessage = copiedText
+                },
+                onSearch = {
+                    activeSelection = null
+                    webViewRef?.clearSelection()
+                    searchQuery = selectedSearchTerm
+                    submitSearch(selectedSearchTerm)
+                    contentsTab = ReaderContentsTab.SEARCH
+                    showContentsSheet = true
+                },
+                onDelete = existingSelectionMark?.let { target ->
+                    {
+                        activeSelection = null
+                        webViewRef?.clearSelection()
+                        requestDeleteMark(target)
+                    }
+                },
+            )
+        }
+
         toastMessage?.let { message ->
             Box(
                 modifier = Modifier
@@ -1030,6 +1533,238 @@ fun ReaderScreen(
             onSetBookOverride = { group, enabled -> onSetBookOverride(session.generation, group, enabled) },
             onDismiss = { showAppearanceSheet = false },
         )
+    }
+
+    if (showNotesSheet) {
+        ReaderNotesSheet(
+            bookTitle = session.title,
+            marks = marks,
+            marksConfirmed = marksConfirmed,
+            loadFailed = marksLoadFailed,
+            onRetryLoad = { retryMarks++ },
+            isServerBook = session.content is ReadingContent.Server,
+            mutationBusy = annotationBusy,
+            mutationError = if (renamingBookmark == null) editorError else null,
+            revisionId = session.content.revisionId,
+            chapters = chapters,
+            initialSort = noteSort,
+            onSortChange = { next ->
+                noteSort = next
+                saveNoteSort(next)
+            },
+            onJump = { cfi ->
+                searchNavigatorVisible = false
+                chromeVisible = false
+                webViewRef?.goToChapter(cfi)
+            },
+            onJumpUnavailable = {
+                editorError = jumpUnavailableText
+            },
+            onEditMark = { mark ->
+                if (mark.type == ReaderMarkType.BOOKMARK) {
+                    editorError = null
+                    bookmarkNameDraft = mark.bookmarkText.title.orEmpty()
+                    renamingBookmark = mark
+                } else if (mark.type == ReaderMarkType.NOTE) {
+                    showNotesSheet = false
+                    editorError = null
+                    noteDraft = NoteDraft(
+                        selection = null,
+                        existing = mark,
+                        initialText = mark.note.orEmpty(),
+                    )
+                }
+            },
+            onDeleteMark = requestDeleteMark,
+            onBatchDelete = { targets, onCommitted ->
+                mutateAnnotation(
+                    editing = true,
+                    write = { annotationCommands.deleteBatch(targets.map { it.id }.toSet()) },
+                    onSaved = {
+                        onCommitted()
+                        toastMessage = deletedText
+                    },
+                )
+            },
+            onCopied = { toastMessage = copiedText },
+            formatExport = { payload, format, language ->
+                if (format == NotesExportFormat.JSON) withContext(Dispatchers.IO) { payload.toString(2) }
+                else checkNotNull(webViewRef).formatNotesExport(payload, format.name.lowercase(), language)
+            },
+            onDismiss = { showNotesSheet = false },
+        )
+    }
+
+    viewingIdeaDetail?.let { item ->
+        ReaderIdeaDetailSheet(
+            item = item,
+            onEdit = { mark ->
+                viewingIdeaDetail = null
+                editorError = null
+                noteDraft = NoteDraft(
+                    selection = null,
+                    existing = mark,
+                    initialText = mark.note.orEmpty(),
+                    popoverRect = item.rect,
+                )
+                webViewRef?.setFocusedAnnotation(mark.navigation(session.content.revisionId))
+            },
+            onDelete = { mark ->
+                viewingIdeaDetail = null
+                webViewRef?.setFocusedAnnotation(null)
+                requestDeleteMark(mark)
+            },
+            onDismiss = {
+                viewingIdeaDetail = null
+                webViewRef?.setFocusedAnnotation(null)
+            },
+        )
+    }
+
+    viewingIdeaList?.let { list ->
+        ReaderIdeaListSheet(
+            items = list,
+            onSelect = { item ->
+                viewingIdeaList = null
+                viewingIdeaDetail = item
+            },
+            onDismiss = {
+                viewingIdeaList = null
+                webViewRef?.setFocusedAnnotation(null)
+            },
+        )
+    }
+
+    noteDraft?.let { draft ->
+        ReaderNoteEditorSheet(
+            initialText = draft.initialText,
+            initialVisibility = draft.existing?.visibility,
+            sharing = ideaSharing,
+            saving = annotationBusy,
+            error = editorError,
+            onSave = saveIdea@{ savedText, visibility ->
+                val selection = draft.selection
+                val existing = draft.existing
+                val mark = existing?.copy(note = savedText, visibility = visibility ?: existing.visibility)
+                    ?: selection?.let {
+                        ReaderMark(
+                            id = UUID.randomUUID().toString(),
+                            type = ReaderMarkType.NOTE,
+                            cfiRange = it.cfi,
+                            text = it.text,
+                            note = savedText,
+                            chapter = it.chapter,
+                            chapterHref = it.chapterHref,
+                            style = ReaderHighlightStyle.UNDERLINE.rawValue,
+                            revisionId = session.content.revisionId,
+                            visibility = visibility,
+                        )
+                    } ?: return@saveIdea
+                mutateAnnotation(
+                    editing = true,
+                    write = { annotationCommands.saveMark(mark, creating = existing == null) },
+                    onSaved = {
+                        noteDraft = null
+                        val rect = draft.popoverRect
+                        val cfi = mark.navigation(session.content.revisionId)
+                        if (rect != null && cfi != null) {
+                            activeIdeaHit = ReaderIdeaHitEvent(
+                                ideas = listOf(ReaderAnnotationHit(mark.id, cfi, mark.text, rect, selection?.spineHref, selection?.textOffset)),
+                                highlights = draft.overlappingHighlights,
+                                chapter = mark.chapter,
+                            )
+                        } else {
+                            webViewRef?.setFocusedAnnotation(null)
+                        }
+                    },
+                )
+            },
+            onDismiss = {
+                editorError = null
+                noteDraft = null
+                webViewRef?.setFocusedAnnotation(null)
+            },
+        )
+    }
+
+    renamingBookmark?.let { target ->
+        BookdockDialog(
+            onDismissRequest = { if (!annotationBusy) { renamingBookmark = null; editorError = null } },
+            title = stringResource(R.string.notes_rename_bookmark),
+            message = editorError,
+            body = {
+                androidx.compose.foundation.text.BasicTextField(
+                    value = bookmarkNameDraft,
+                    onValueChange = { bookmarkNameDraft = it },
+                    singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(
+                        fontSize = 15.sp,
+                        color = colors.ink,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    decorationBox = { inner ->
+                        Box {
+                            if (bookmarkNameDraft.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.notes_rename_bookmark_hint),
+                                    fontSize = 15.sp,
+                                    color = colors.inkTertiary,
+                                )
+                            }
+                            inner()
+                        }
+                    },
+                )
+            },
+        ) {
+            BookdockDialogAction(
+                text = stringResource(R.string.action_save),
+                emphasized = true,
+                enabled = !annotationBusy,
+                onClick = {
+                    mutateAnnotation(
+                        editing = true,
+                        write = { annotationCommands.saveMark(target.copy(text = bookmarkNameDraft.trim()), creating = false) },
+                        onSaved = { renamingBookmark = null },
+                    )
+                },
+            )
+            BookdockMenuDivider()
+            BookdockDialogAction(
+                text = stringResource(R.string.action_cancel),
+                enabled = !annotationBusy,
+                onClick = { renamingBookmark = null; editorError = null },
+            )
+        }
+    }
+
+    confirmingDeleteIdea?.let { target ->
+        BookdockDialog(
+            onDismissRequest = { if (!annotationBusy) { confirmingDeleteIdea = null; editorError = null } },
+            title = stringResource(R.string.notes_delete_idea_confirm_title),
+            message = editorError ?: stringResource(R.string.notes_delete_idea_confirm_message),
+        ) {
+            BookdockDialogAction(
+                text = stringResource(R.string.action_delete),
+                destructive = true,
+                enabled = !annotationBusy,
+                onClick = {
+                    mutateAnnotation(
+                        editing = true,
+                        write = { annotationCommands.delete(target.id) },
+                        onSaved = { confirmingDeleteIdea = null },
+                    )
+                },
+            )
+            BookdockMenuDivider()
+            BookdockDialogAction(
+                text = stringResource(R.string.action_cancel),
+                enabled = !annotationBusy,
+                onClick = { confirmingDeleteIdea = null; editorError = null },
+            )
+        }
     }
 
     if (navFailureDialog) {

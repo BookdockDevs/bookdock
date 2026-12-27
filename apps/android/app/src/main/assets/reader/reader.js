@@ -1,7 +1,10 @@
 import './foliate-js/reader-entry.js'
+import * as CFI from './foliate-js/epubcfi.js'
 import {
   applyReplacementsWithWorker,
   applyTitleReplacementsWithWorker,
+  BOOKMARK_CONTEXT_MAX_LENGTH,
+  bookmarkContext,
   buildTxtFileMetadataSource,
   cacheLocalArchiveRanges,
   convertPublicationText,
@@ -11,11 +14,14 @@ import {
   createJumpHistory,
   createReaderAppearance,
   createTextCache,
+  defaultBookmarkTitle,
+  findCurrentBookmark,
   findMatches,
   findUniqueQuoteRange,
   getChineseConverter,
   getProgressRestoreTarget,
   indexEpubEntries,
+  manualHighlightOptions,
   markEpubChapterTitle,
   openNativeReaderContent,
   prepareLocalTxt,
@@ -58,6 +64,14 @@ let searchHighlightsVisible = false
 let onlineSearchTerminal = false
 let searchTerm = ''
 let searchHistory = []
+let paintedMarks = []
+let bookmarks = []
+let focusedIdeaMark = null
+let marksUpdate = Promise.resolve()
+let darkAnnotationTheme = false
+let selectionTintHex = null
+let nativeSelectionDocument = null
+let lastBookmarkStateKey = ''
 let ready = false
 let navigating = false
 let isFixedLayout = false
@@ -639,13 +653,187 @@ footnoteJumpBtn.addEventListener('click', () => {
 
 // --- Section document styling ---
 
+function selectionTextOffset(doc, range) {
+  const skipped = new Set(['SCRIPT', 'STYLE', 'HEAD'])
+  const isSkipped = node => {
+    let ancestor = node?.parentElement
+    while (ancestor) {
+      if (skipped.has(ancestor.tagName?.toUpperCase?.())) return true
+      ancestor = ancestor.parentElement
+    }
+    return false
+  }
+  let targetNode = null
+  let localOffset = 0
+  if (range.startContainer.nodeType === 3) {
+    targetNode = range.startContainer
+    localOffset = range.startOffset
+  } else {
+    const startChild = range.startContainer.childNodes?.[range.startOffset] ?? range.startContainer
+    const startWalker = doc.createTreeWalker(doc, 4)
+    startWalker.currentNode = startChild
+    let next = startChild.nodeType === 3 ? startChild : startWalker.nextNode()
+    while (next && isSkipped(next)) next = startWalker.nextNode()
+    targetNode = next
+    localOffset = 0
+  }
+  if (!targetNode || isSkipped(targetNode)) return null
+  const walker = doc.createTreeWalker(doc, 4)
+  let offset = 0
+  let node = walker.nextNode()
+  while (node) {
+    if (!isSkipped(node)) {
+      if (node === targetNode) return offset + localOffset
+      offset += node.nodeValue?.length ?? 0
+    }
+    node = walker.nextNode()
+  }
+  return null
+}
+
+function selectionGeometry(doc, range, rawSelection = null) {
+  const frame = doc?.defaultView?.frameElement?.getBoundingClientRect?.()
+  const offsetX = frame ? frame.left : 0
+  const offsetY = frame ? frame.top : 0
+  const clientRects = Array.from(range?.getClientRects?.() ?? [])
+    .filter(r => r.width >= 2 && r.height >= 2)
+    .map(r => ({
+      x: offsetX + r.left,
+      y: offsetY + r.top,
+      width: r.width,
+      height: r.height,
+    }))
+  let rect = null
+  if (clientRects.length > 0) {
+    let minX = clientRects[0].x
+    let minY = clientRects[0].y
+    let maxX = clientRects[0].x + clientRects[0].width
+    let maxY = clientRects[0].y + clientRects[0].height
+    for (let i = 1; i < clientRects.length; i++) {
+      const r = clientRects[i]
+      if (r.x < minX) minX = r.x
+      if (r.y < minY) minY = r.y
+      if (r.x + r.width > maxX) maxX = r.x + r.width
+      if (r.y + r.height > maxY) maxY = r.y + r.height
+    }
+    rect = { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
+  } else {
+    const box = range?.getBoundingClientRect?.()
+    if (box && (box.width > 0 || box.height > 0)) {
+      rect = {
+        x: offsetX + box.left,
+        y: offsetY + box.top,
+        width: box.width,
+        height: box.height,
+      }
+    }
+  }
+  const first = clientRects[0] ?? rect
+  const last = clientRects[clientRects.length - 1] ?? rect
+  const multiline = Boolean(
+    first && last && clientRects.length > 1 &&
+    Math.abs(last.y - first.y) > Math.min(first.height, last.height) * 0.5,
+  )
+  let backward = false
+  if (rawSelection?.focusNode && doc?.createRange) {
+    try {
+      const focus = doc.createRange()
+      focus.setStart(rawSelection.focusNode, rawSelection.focusOffset)
+      focus.collapse(true)
+      backward = focus.compareBoundaryPoints(Range.START_TO_START, range) === 0
+    } catch {}
+  }
+  const preferBelow = Boolean(rawSelection && multiline && !backward)
+  const focusRect = (preferBelow ? last : first) ?? rect
+  const element = range?.startContainer?.nodeType === 1 ? range.startContainer : range?.startContainer?.parentElement
+  const computedStyle = element && doc?.defaultView?.getComputedStyle?.(element)
+  const fontSize = parseFloat(computedStyle?.fontSize) || 18
+  const parsedLineHeight = parseFloat(computedStyle?.lineHeight)
+  const lineHeight = Number.isFinite(parsedLineHeight) ? parsedLineHeight : fontSize * 1.5
+  return { rect, focusRect, lineHeight, fontSize, preferBelow, isNative: Boolean(rawSelection) }
+}
+
+function handleDocumentSelection(doc, index) {
+  const value = doc.getSelection?.()
+  const text = value?.toString?.().trim()
+  if (!value?.rangeCount || value.isCollapsed || !text) {
+    if (doc !== nativeSelectionDocument) return
+    nativeSelectionDocument = null
+    send('selection')
+    return
+  }
+  nativeSelectionDocument = doc
+  const range = value.getRangeAt(0)
+  const cfi = view.getCFI?.(index, range)
+  if (!cfi) return
+  const geometry = selectionGeometry(doc, range, value)
+  const spineHref = typeof activeBook?.sections?.[index]?.id === 'string' ? activeBook.sections[index].id : null
+  const textOffset = selectionTextOffset(doc, range)
+  const tocItem = view.getProgressOf?.(index, range)?.tocItem ?? view.lastLocation?.tocItem
+  send('selection', {
+    cfi,
+    text,
+    chapter: tocItem?.label || '',
+    chapterHref: tocItem?.href?.length <= 2000 ? tocItem.href : null,
+    rect: geometry.rect,
+    geometry,
+    spineHref,
+    textOffset,
+  })
+}
+
+function computeBookmarkState() {
+  const loc = view.lastLocation
+  if (!loc?.cfi) return { id: null, cfi: null, canToggle: false }
+  const current = findCurrentBookmark(bookmarks, loc.cfi, CFI)
+  return { id: current?.id ?? null, cfi: loc.cfi, canToggle: !navigating }
+}
+
+function publishBookmarkState() {
+  const state = computeBookmarkState()
+  const key = `${state.id ?? ''}|${state.cfi ?? ''}|${state.canToggle}`
+  if (key === lastBookmarkStateKey) return
+  lastBookmarkStateKey = key
+  send('bookmark-state', state)
+}
+
+function hexToRgba(hex, alpha) {
+  if (typeof hex !== 'string' || !/^#[\da-f]{6}$/i.test(hex)) return null
+  const r = parseInt(hex.slice(1, 3), 16)
+  const g = parseInt(hex.slice(3, 5), 16)
+  const b = parseInt(hex.slice(5, 7), 16)
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
+
+function applySelectionTint(doc) {
+  const head = doc?.head
+  if (!head) return
+  const existing = head.querySelector('style[data-bd-selection-style]')
+  const bg = hexToRgba(selectionTintHex, darkAnnotationTheme ? 0.34 : 0.24)
+  if (!bg) {
+    existing?.remove()
+    return
+  }
+  const style = existing ?? doc.createElement('style')
+  if (!existing) {
+    style.setAttribute('data-bd-selection-style', '')
+    head.appendChild(style)
+  }
+  style.textContent = `::selection { background-color: ${bg} !important; }`
+}
+
 function bindSectionDocument(doc, index) {
   if (!doc) return
   appearanceController?.applyDocumentColors(doc)
+  applySelectionTint(doc)
   try {
     if (!isFixedLayout) markEpubChapterTitle(doc, activeBook?.sections?.[index])
   } catch {
     // Non-fatal if section lacks recognizable heading.
+  }
+  if (!doc.__bdSelectionBound) {
+    doc.__bdSelectionBound = true
+    doc.addEventListener('selectionchange', () => handleDocumentSelection(doc, index))
   }
 }
 
@@ -663,6 +851,7 @@ view.addEventListener('open-media', ({ detail }) => sendTapZone(detail?.x))
 async function navigate(target, operation, activity = 'jump') {
   if (!ready || navigating) return false
   navigating = true
+  publishBookmarkState()
   sectionLoadFailed = false
   currentActivity = activity
   lastNavigationTarget = target
@@ -680,6 +869,7 @@ async function navigate(target, operation, activity = 'jump') {
   } finally {
     currentActivity = 'continuous'
     navigating = false
+    publishBookmarkState()
     reportSectionLoading()
     if (deferredSync) {
       const queued = deferredSync
@@ -828,7 +1018,27 @@ async function runImportValidation(init) {
 
 // --- Normal Reading Mode ---
 
+function isDarkHex(hex) {
+  if (typeof hex !== 'string' || !/^#[\da-f]{6}$/i.test(hex)) return false
+  const r = parseInt(hex.slice(1, 3), 16)
+  const g = parseInt(hex.slice(3, 5), 16)
+  const b = parseInt(hex.slice(5, 7), 16)
+  return (0.299 * r + 0.587 * g + 0.114 * b) < 128
+}
+
 function publishAppearance(layout, resolved) {
+  const dark = isDarkHex(resolved?.pageBackground)
+  if (dark !== darkAnnotationTheme) {
+    darkAnnotationTheme = dark
+    marksUpdate = marksUpdate.then(async () => {
+      await Promise.allSettled(paintedMarks.map(mark => view.addAnnotation(mark)))
+      if (focusedIdeaMark) await view.addAnnotation(focusedIdeaMark)
+    }).catch(() => {})
+  }
+  selectionTintHex = layout?.primary || layout?.foreground || null
+  for (const content of view.renderer?.getContents?.() ?? []) {
+    if (content?.doc) applySelectionTint(content.doc)
+  }
   send('appearance-resolved', {
     layout: {
       ...layout,
@@ -909,8 +1119,141 @@ async function startReading(init) {
       if (detail?.doc) bindSectionDocument(detail.doc, detail.index)
     })
 
+    view.addEventListener('draw-annotation', ({ detail: { draw, annotation, doc, range } }) => {
+      const colors = { yellow: '#eab308', red: '#ef4444', purple: '#a855f7', blue: '#3b82f6', green: '#22c55e' }
+      const color = /^#[\da-f]{6}$/i.test(annotation.color) ? annotation.color : colors[annotation.color] ?? '#eab308'
+      const { Overlayer } = globalThis.FoliateReader
+      const element = range?.startContainer?.nodeType === 1 ? range.startContainer : range?.startContainer?.parentElement
+      const computedStyle = element && doc?.defaultView?.getComputedStyle?.(element)
+      const writingMode = computedStyle?.writingMode
+      const fontSize = parseFloat(computedStyle?.fontSize) || 18
+      const parsedLineHeight = parseFloat(computedStyle?.lineHeight)
+      const lineGap = Number.isFinite(parsedLineHeight) ? Math.max(0, (parsedLineHeight - fontSize) / 2) : fontSize * 0.25
+      const inkOffset = Math.max(0, Math.min(3, lineGap * 0.45))
+      if (annotation.type === 'idea-focus') {
+        const focusColor = darkAnnotationTheme ? '#facc15' : '#b45309'
+        draw(Overlayer.ink, {
+          color: focusColor,
+          style: 'dashed',
+          writingMode,
+          opacity: 1,
+          offset: inkOffset,
+          thicknessScale: 1.35,
+        })
+        return
+      }
+      if (annotation.type === 'note') {
+        draw(Overlayer.ink, {
+          color,
+          style: 'dashed',
+          writingMode,
+          opacity: darkAnnotationTheme ? 0.85 : 0.68,
+          offset: inkOffset,
+        })
+      } else if (annotation.style === 'highlight') {
+        draw(Overlayer.highlight, manualHighlightOptions(color, darkAnnotationTheme, writingMode))
+      } else {
+        draw(Overlayer.ink, { color, style: annotation.style, writingMode, offset: inkOffset })
+      }
+    })
+
+    view.addEventListener('show-annotation', ({ detail: { value, range, index, rect: hitRect, hits } }) => {
+      const rawHits = Array.isArray(hits) && hits.length ? hits : [{ value, range, rect: hitRect, distance: 0 }]
+      const markByValue = new Map(paintedMarks.map(mark => [mark.value, mark]))
+      const resolvedHits = []
+      const seen = new Set()
+      for (const hit of rawHits) {
+        const mark = markByValue.get(hit?.value)
+        if (!mark || !hit?.range || seen.has(mark.value)) continue
+        seen.add(mark.value)
+        const separator = mark.value.lastIndexOf('|')
+        if (separator <= 0) continue
+        const cfi = mark.value.slice(0, separator)
+        const annotationId = mark.value.slice(separator + 1)
+        const doc = hit.range.startContainer.ownerDocument
+        const hitBox = hit.rect && (hit.rect.width > 0 || hit.rect.height > 0) ? hit.rect : null
+        const rangeBox = hit.range.getBoundingClientRect()
+        const box = (rangeBox && (rangeBox.width > 0 || rangeBox.height > 0)) ? rangeBox : hitBox
+        const frame = doc?.defaultView?.frameElement?.getBoundingClientRect?.()
+        const rect = box ? {
+          x: (frame ? frame.left : 0) + box.left,
+          y: (frame ? frame.top : 0) + box.top,
+          width: box.right - box.left,
+          height: box.bottom - box.top,
+        } : null
+        const text = hit.range.toString().trim()
+        const spineHref = typeof index === 'number' && typeof activeBook?.sections?.[index]?.id === 'string'
+          ? activeBook.sections[index].id
+          : null
+        const textOffset = selectionTextOffset(doc, hit.range)
+        const geometry = selectionGeometry(doc, hit.range, null)
+        resolvedHits.push({
+          annotationId,
+          cfi,
+          type: mark.type,
+          text: text || ' ',
+          textLength: text.length,
+          rect: rect ?? geometry.rect,
+          geometry: { ...geometry, rect: rect ?? geometry.rect, focusRect: geometry.focusRect ?? rect },
+          spineHref,
+          textOffset,
+          distance: typeof hit.distance === 'number' ? hit.distance : 0,
+          tocItem: view.getProgressOf?.(index, hit.range)?.tocItem ?? view.lastLocation?.tocItem,
+          doc,
+        })
+      }
+      if (!resolvedHits.length) return
+      nativeSelectionDocument = null
+      resolvedHits[0].doc?.getSelection?.()?.removeAllRanges?.()
+      const ideaHits = resolvedHits
+        .filter(item => item.type === 'note')
+        .sort((a, b) => {
+          if (a.textLength !== b.textLength) return a.textLength - b.textLength
+          return a.distance - b.distance
+        })
+      const highlightHits = resolvedHits
+        .filter(item => item.type !== 'note')
+        .sort((a, b) => {
+          if (a.textLength !== b.textLength) return a.textLength - b.textLength
+          return a.distance - b.distance
+        })
+
+      if (ideaHits.length > 0) {
+        const serializeHit = item => ({
+          id: item.annotationId,
+          cfi: item.cfi,
+          text: item.text,
+          rect: item.rect,
+          spineHref: item.spineHref,
+          textOffset: item.textOffset,
+        })
+        send('idea-hit', {
+          ideas: ideaHits.map(serializeHit),
+          highlights: highlightHits.map(serializeHit),
+          chapter: ideaHits[0].tocItem?.label || '',
+        })
+        return
+      }
+
+      const primary = highlightHits[0]
+      if (!primary) return
+      send('selection', {
+        cfi: primary.cfi,
+        text: primary.text,
+        chapter: primary.tocItem?.label || '',
+        rect: primary.rect,
+        chapterHref: primary.tocItem?.href?.length <= 2000 ? primary.tocItem.href : null,
+        geometry: primary.geometry,
+        spineHref: primary.spineHref,
+        textOffset: primary.textOffset,
+        annotationId: primary.annotationId,
+      })
+    })
+
     view.addEventListener('create-overlay', ({ detail }) => {
       if (typeof detail?.index === 'number') paintSearchHits(new Set([detail.index]))
+      for (const mark of paintedMarks) void view.addAnnotation?.(mark)?.catch?.(() => {})
+      if (focusedIdeaMark) void view.addAnnotation?.(focusedIdeaMark)?.catch?.(() => {})
     })
 
     view.addEventListener('external-link', openExternalLink)
@@ -945,6 +1288,7 @@ async function startReading(init) {
         chapterHref: detail.tocItem?.href || '',
         activity,
       })
+      publishBookmarkState()
     })
 
     const restore = getProgressRestoreTarget(init.progress, init.revisionId || undefined)
@@ -1047,7 +1391,26 @@ function handleBookLink(book, event, parent) {
   })
 }
 
+let notesFormatter
+
 globalThis.bookdockReader = {
+  async exportNotes(requestId, data, format, language) {
+    try {
+      notesFormatter ??= new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = './native-catalog.js'
+        script.onload = () => resolve(globalThis.BookDockCatalog)
+        script.onerror = reject
+        document.head.append(script)
+      })
+      const catalog = await notesFormatter
+      const { text } = catalog.formatArchive(data, format, language)
+      send('notes-export', { requestId, text })
+    } catch {
+      notesFormatter = undefined
+      send('notes-export', { requestId })
+    }
+  },
   turn,
   chapter: jumpToHref,
   goBack: () => navigateHistory('back'),
@@ -1152,6 +1515,7 @@ globalThis.bookdockReader = {
     else closeFootnoteOverlay()
   },
   clearSelection() {
+    nativeSelectionDocument = null
     try {
       window.getSelection?.()?.removeAllRanges?.()
       const contents = view.renderer?.getContents?.() || []
@@ -1161,6 +1525,60 @@ globalThis.bookdockReader = {
     } catch {
       // Ignore cross-frame selection errors.
     }
+  },
+  marks(values) {
+    const next = Array.isArray(values) ? values : []
+    const update = marksUpdate.then(async () => {
+      const previous = paintedMarks
+      paintedMarks = next
+      await Promise.allSettled(previous.map(mark => view.deleteAnnotation?.(mark)))
+      await Promise.allSettled(next.map(mark => view.addAnnotation?.(mark)))
+    })
+    marksUpdate = update.catch(() => {})
+    return update
+  },
+  bookmarks(values) {
+    bookmarks = Array.isArray(values) ? values : []
+    publishBookmarkState()
+  },
+  bookmarkAction(requestId, label) {
+    const state = computeBookmarkState()
+    if (!state.canToggle) {
+      send('bookmark-action-result', { requestId, action: null })
+      return
+    }
+    if (state.id) {
+      send('bookmark-action-result', { requestId, action: { id: state.id } })
+      return
+    }
+    const { range, tocItem } = view.lastLocation ?? {}
+    let contextText = ''
+    if (range) {
+      try { contextText = bookmarkContext(range, BOOKMARK_CONTEXT_MAX_LENGTH) } catch {}
+    }
+    send('bookmark-action-result', {
+      requestId,
+      action: {
+        cfi: state.cfi,
+        text: defaultBookmarkTitle(contextText, tocItem?.label, label),
+        contextText: contextText || null,
+        chapter: tocItem?.label ?? null,
+        chapterHref: tocItem?.href && tocItem.href.length <= 2000 ? tocItem.href : null,
+      },
+    })
+  },
+  async setFocusedAnnotation(cfi) {
+    const previous = focusedIdeaMark
+    focusedIdeaMark = (typeof cfi === 'string' && cfi.startsWith('epubcfi('))
+      ? { value: `${cfi}|__idea-focus__`, type: 'idea-focus', color: '#b45309', style: 'dashed' }
+      : null
+    if (previous) {
+      for (const content of view.renderer?.getContents?.() ?? []) {
+        content.overlayer?.remove?.(previous.value)
+      }
+      void view.deleteAnnotation?.(previous)?.catch?.(() => {})
+    }
+    if (focusedIdeaMark) await view.addAnnotation?.(focusedIdeaMark)?.catch?.(() => {})
   },
 }
 
