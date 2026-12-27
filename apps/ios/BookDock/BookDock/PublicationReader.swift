@@ -599,7 +599,7 @@ final class ReaderControls: ObservableObject {
         return generation == searchGeneration && (result as? Bool == true)
     }
 
-    func restoreSyncedPosition(_ progress: ReaderProgress, revisionID: String) async -> Bool {
+    func restoreSyncedPosition(_ progress: ReaderProgress, revisionID: String, requestedAt: Double) async -> Bool {
         guard ready, let view else { return false }
         let cfi = progress.positionAnchor?.revisionId == progress.progressRevisionId ? progress.positionAnchor?.cfi : nil
         let candidates = [cfi, progress.cfi, progress.contentCfi]
@@ -609,8 +609,8 @@ final class ReaderControls: ObservableObject {
         let fraction = progress.locationAvailable == false ? nil : (progress.fraction ?? progress.percent.map { $0 / 100 })
         let result: Any? = try? await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Any, Error>) in
             view.callAsyncJavaScript(
-                "return await window.bookdockReader.restoreSyncedPosition(cfi, fraction)",
-                arguments: ["cfi": target, "fraction": fraction as Any? ?? NSNull()],
+                "return await window.bookdockReader.restoreSyncedPosition(cfi, fraction, requestedAt)",
+                arguments: ["cfi": target, "fraction": fraction as Any? ?? NSNull(), "requestedAt": requestedAt],
                 in: nil, in: .page, completionHandler: { continuation.resume(with: $0) }
             )
         }

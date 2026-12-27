@@ -84,9 +84,11 @@ data class ActiveReaderSession(
     val opening: Boolean = false,
     val openError: String? = null,
     val displayedProgressVersion: Long? = null,
-    val pendingRemoteSync: ReadingProgress? = null,
+    val pendingRemoteSync: RemotePositionUpdate? = null,
     val remountKey: Int = 0,
 )
+
+data class RemotePositionUpdate(val progress: ReadingProgress, val requestedAt: Long)
 
 // Confined to the main dispatcher along with the active reader.
 internal class OpenReaderRevalidation(private val result: Deferred<Boolean>) {
@@ -2393,7 +2395,7 @@ class AppViewModel(context: Context) {
     fun consumePendingRemoteSync(generation: Long, updatedAtMs: Long?) {
         _state.update { st ->
             if (st.activeReader?.generation != generation ||
-                st.activeReader.pendingRemoteSync?.updatedAtMs != updatedAtMs
+                st.activeReader.pendingRemoteSync?.progress?.updatedAtMs != updatedAtMs
             ) st
             else st.copy(
                 activeReader = st.activeReader.copy(
@@ -2470,6 +2472,7 @@ class AppViewModel(context: Context) {
         revisionId: String,
     ): Boolean {
         try {
+            val requestedAt = System.currentTimeMillis()
             val newer = remoteStore.revalidateOpenBook(
                 server = server,
                 account = account,
@@ -2482,7 +2485,7 @@ class AppViewModel(context: Context) {
                     else st.copy(activeReader = st.activeReader.copy(offlineMode = false))
                 }
                 if (newer != null) {
-                    queueRemotePosition(generation, newer)
+                    queueRemotePosition(generation, newer, requestedAt)
                     updateReadingProjection(account)
                 }
             }
@@ -2512,16 +2515,16 @@ class AppViewModel(context: Context) {
         }
     }
 
-    private fun queueRemotePosition(generation: Long, progress: ReadingProgress) {
+    private fun queueRemotePosition(generation: Long, progress: ReadingProgress, requestedAt: Long) {
         val updatedAt = progress.updatedAtMs ?: return
         _state.update { state ->
             val reader = state.activeReader?.takeIf { it.generation == generation } ?: return@update state
-            val previous = maxOf(reader.displayedProgressVersion ?: 0L, reader.pendingRemoteSync?.updatedAtMs ?: 0L)
+            val previous = maxOf(reader.displayedProgressVersion ?: 0L, reader.pendingRemoteSync?.progress?.updatedAtMs ?: 0L)
             if (updatedAt <= previous) return@update state
             if (progress.revisionId != null && progress.revisionId != reader.content.revisionId &&
                 progress.positionFallback?.revisionId != reader.content.revisionId
             ) return@update state
-            state.copy(activeReader = reader.copy(pendingRemoteSync = progress))
+            state.copy(activeReader = reader.copy(pendingRemoteSync = RemotePositionUpdate(progress, requestedAt)))
         }
     }
 
@@ -2552,6 +2555,7 @@ class AppViewModel(context: Context) {
 
     private suspend fun flushPendingWrites(server: BookDockServer, account: ServerAccount): SyncStatusSummary? {
         if (activeServer !== server || _state.value.connectedAccount != account) return null
+        val requestedAt = System.currentTimeMillis()
         val reconciled = try {
             remoteStore.flushPending(server, account) {
                 activeServer === server && _state.value.connectedAccount == account
@@ -2569,7 +2573,7 @@ class AppViewModel(context: Context) {
         if (active != null && active.content is ReadingContent.Server && active.content.account == account) {
             val synced = reconciled[active.content.bookId]
             if (synced != null) {
-                queueRemotePosition(active.generation, synced)
+                queueRemotePosition(active.generation, synced, requestedAt)
             } else {
                 val acknowledged = remoteStore.acknowledgedProgressVersion(
                     account, active.content.bookId, active.content.revisionId,

@@ -238,6 +238,8 @@ export class View extends HTMLElement {
     #ttsWordValue
     #cursorAutohider = new CursorAutohider(this, () =>
         this.hasAttribute('autohide-cursor'))
+    #lastViewportActivity = 0
+    #lastScrollPosition
     isFixedLayout = false
     lastLocation
     history = new History()
@@ -280,6 +282,13 @@ export class View extends HTMLElement {
         this.renderer.setAttribute('exportparts', 'head,foot,filter,container')
         this.renderer.addEventListener('load', e => this.#onLoad(e.detail))
         this.renderer.addEventListener('relocate', e => this.#onRelocate(e.detail))
+        this.renderer.addEventListener('scroll', () => {
+            if (this.#lastScrollPosition == null) return
+            const position = this.renderer.containerPosition ?? this.renderer.scrollTop
+            if (position === this.#lastScrollPosition) return
+            this.#lastScrollPosition = position
+            this.markViewportActivity()
+        })
         this.renderer.addEventListener('stabilized', () => this.#emit('stabilized'))
         this.renderer.addEventListener('create-overlayer', e => {
             const { detail } = e
@@ -365,6 +374,7 @@ export class View extends HTMLElement {
         return this.dispatchEvent(new CustomEvent(name, { detail, cancelable }))
     }
     #onRelocate({ reason, range, index, fraction, size }) {
+        if (reason === 'snap' || reason === 'page') this.markViewportActivity()
         const progress = this.#sectionProgress?.getProgress(index, fraction, size) ?? {}
         const tocItem = this.#tocProgress?.getProgress(index, range)
         const pageItem = this.#pageProgress?.getProgress(index, range)
@@ -380,6 +390,8 @@ export class View extends HTMLElement {
         this.#emit('relocate', this.lastLocation)
     }
     #onLoad({ doc, index }) {
+        doc.addEventListener('wheel', this.markViewportActivity, { passive: true })
+        doc.addEventListener('touchmove', this.markViewportActivity, { passive: true })
         // set language and dir if not already set
         doc.documentElement.lang ||= this.language.canonical ?? ''
         if (!this.language.isCJK)
@@ -810,7 +822,26 @@ export class View extends HTMLElement {
             console.error(`Could not resolve target ${target}`)
         }
     }
+    startViewportActivityTracking() {
+        this.#lastScrollPosition = this.renderer.containerPosition ?? this.renderer.scrollTop
+    }
+    markViewportActivity = () => {
+        if (this.#lastScrollPosition != null) this.#lastViewportActivity = Date.now()
+    }
+    keepsSyncedPosition(cfi, requestedAt) {
+        if (requestedAt === 0 || this.#lastViewportActivity > requestedAt) return true
+        if (!cfi) return false
+        if (cfi === this.lastLocation?.cfi) return true
+        try {
+            const target = this.resolveNavigation(cfi)
+            return Boolean(target && this.renderer.isAnchorVisible(target))
+        } catch {
+            // An unresolvable anchor can still fall back to book fraction.
+            return false
+        }
+    }
     async goTo(target) {
+        this.markViewportActivity()
         const resolved = this.resolveNavigation(target)
         try {
             await this.renderer.goTo(resolved)
@@ -822,6 +853,7 @@ export class View extends HTMLElement {
         }
     }
     async goToFraction(frac) {
+        this.markViewportActivity()
         const [index, anchor] = this.#sectionProgress.getSection(frac)
         await this.renderer.goTo({ index, anchor })
         this.history.pushState({ fraction: frac })
@@ -869,9 +901,11 @@ export class View extends HTMLElement {
         }
     }
     async prev(distance) {
+        this.markViewportActivity()
         await this.renderer.prev(distance)
     }
     async next(distance) {
+        this.markViewportActivity()
         await this.renderer.next(distance)
     }
     async pan(dx, dy) {

@@ -110,12 +110,12 @@ export function remoteReaderSession(
       return Boolean(userId && getAuthSessionRevision() === sessionRevision && progress.bookId === bookId
         && progress.updatedAt > (observed?.data?.updatedAt ?? 0))
     },
-    acceptRemoteProgress(progress: ReadingProgressRes) {
+    acceptRemoteProgress(progress: ReadingProgressRes, replacesLocalPosition = true) {
       const userId = currentUserId()
       if (!userId || getAuthSessionRevision() !== sessionRevision || progress.bookId !== bookId
         || progress.updatedAt <= (observed?.data?.updatedAt ?? 0)) return false
       observed = { userId, data: progress }
-      writeGeneration++
+      if (replacesLocalPosition) writeGeneration++
       const scope = remoteCacheScopeKey(userId)
       const revisionId = progress.locationAvailable === false ? progress.positionFallback?.revisionId : progress.progressRevisionId
       void remoteBookCache.updateCachedSnapshot(scope, bookId, (current) =>

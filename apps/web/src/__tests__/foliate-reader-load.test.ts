@@ -195,6 +195,13 @@ describe('Foliate request memo cancellation', () => {
     expect(pending).toHaveBeenLastCalledWith({ pending: false })
     expect(userJump).not.toHaveBeenCalled()
     expect(jumpConfirmed).not.toHaveBeenCalled()
+
+    state.view.keepsSyncedPosition = vi.fn(() => true)
+    pending.mockClear()
+    await expect(reader.restoreSyncedPosition(cfi, 0.6, 100)).resolves.toBe('kept')
+    expect(state.view.keepsSyncedPosition).toHaveBeenCalledWith(cfi, 100)
+    expect(state.view.goTo).toHaveBeenCalledTimes(1)
+    expect(pending).not.toHaveBeenCalled()
   })
 
   it('records a book link jump only when its fragment exists and the reader moves', async () => {

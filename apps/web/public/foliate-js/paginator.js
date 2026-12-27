@@ -5421,6 +5421,30 @@ export class Paginator extends HTMLElement {
         const index = this.sections.findLastIndex(section => section.linear !== 'no')
         return this.goTo({ index })
     }
+    isAnchorVisible({ index, anchor }) {
+        const view = this.#views.get(index)
+        if (!view?.document || !this.size) return false
+        const offset = this.#getViewOffset(index)
+        const start = this.#renderedStart - offset
+        const end = this.#renderedEnd - offset
+        const target = typeof anchor === 'function' ? anchor(view.document) : null
+        if (!target) return anchor == null && start <= 0 && end > 0
+        const point = target.cloneRange?.()
+        point?.collapse(true)
+        const node = point?.startContainer
+        if (node?.nodeType === 3 && node.length) {
+            const offset = Math.min(point.startOffset, node.length - 1)
+            point.setStart(node, offset)
+            point.setEnd(node, offset + 1)
+        }
+        const rects = uncollapse(point ?? target).getClientRects?.()
+        const map = this.#getRectMapper(view)
+        return Array.from(rects ?? []).some(rect => {
+            if (rect.height <= 0 || rect.width <= 0) return false
+            const { left, right } = map(rect)
+            return right > start && left < end
+        })
+    }
     getContents() {
         const contents = []
         for (const [index, view] of this.#sortedViews) {

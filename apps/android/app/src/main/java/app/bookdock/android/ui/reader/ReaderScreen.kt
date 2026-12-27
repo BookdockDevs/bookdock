@@ -220,7 +220,7 @@ fun ReaderScreen(
     LaunchedEffect(session.pendingRemoteSync, ready) {
         val synced = session.pendingRemoteSync ?: return@LaunchedEffect
         if (!ready) return@LaunchedEffect
-        webViewRef?.restoreSyncedPosition(synced)
+        webViewRef?.restoreSyncedPosition(synced.progress, synced.requestedAt)
     }
 
     // Android System Back handling priority:

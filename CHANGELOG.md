@@ -4,6 +4,10 @@ All notable changes to Bookdock are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- The Web reader keeps your view steady when synced progress points to text already on screen or arrives after you have continued reading.
+
 ## [0.8.20] - 2026-12-27
 
 ### Changed
@@ -1763,6 +1767,10 @@ All notable changes to Bookdock are documented here.
 ## 中文
 
 ### [未发布]
+
+#### 修复
+
+- Web 阅读器同步多端进度时，如果目标正文已在屏幕内，或你已继续滚动或翻页，会保留当前阅读位置。
 
 ### [0.8.20] - 2026-12-27
 

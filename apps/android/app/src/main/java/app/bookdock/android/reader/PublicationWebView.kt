@@ -596,9 +596,9 @@ class PublicationWebView(
         evaluateJavascript("window.bookdockReader?.retryNavigation()", null)
     }
 
-    fun restoreSyncedPosition(progress: ReadingProgress) {
+    fun restoreSyncedPosition(progress: ReadingProgress, requestedAt: Long) {
         val updatedAt = progress.updatedAtMs ?: return
-        evaluateJavascript("window.bookdockReader?.restoreSyncedPosition(${progress.toRestoreJson()}, $updatedAt)", null)
+        evaluateJavascript("window.bookdockReader?.restoreSyncedPosition(${progress.toRestoreJson()}, $updatedAt, $requestedAt)", null)
     }
 
     fun applyAppearance(themeSource: ReaderThemeSource, systemDark: Boolean) {

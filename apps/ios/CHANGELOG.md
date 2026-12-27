@@ -7,12 +7,14 @@
 - Selecting the exact range of an existing highlight now opens its editing controls, so you can change its style or color, or delete it.
 - Moved the reader's theme and layout code into the shared native reader module used by iOS and Android.
 - Removed trailing full stops from selected Simplified Chinese empty-state descriptions and short notices.
+- The reader keeps your view steady when synced progress points to text already on screen or arrives after you have continued reading.
 
 ### 中文
 
 - 重新选中一条已有划线的完整范围时，会直接打开划线编辑气泡，可以改样式、换颜色或删除划线。
 - 阅读器的主题与排版改用 iOS 和 Android 共用的原生阅读器模块。
 - 去掉了部分简体中文空态说明和短提示末尾的句号。
+- 同步多端阅读进度时，如果目标正文已在屏幕内，或你已继续滚动或翻页，阅读器会保留当前位置。
 
 ## [1.0.0]
 

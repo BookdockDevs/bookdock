@@ -134,14 +134,10 @@ extension ReadingScreen {
         let revisionID = publication.content.revisionID
         let fallback = latest.fallbackCFI(for: revisionID)
         guard fallback != nil || (latest.locationAvailable != false && latest.progressRevisionId == revisionID) else { return }
-        if let position = controls.position?.cfi,
-           fallback.map({ position == $0 }) ?? (position == latest.cfi || position == latest.contentCfi) {
-            displayedProgressVersion = version
-            return
-        }
         attemptedProgressVersion = version
+        let requestedAt = remoteStore.progressRequestTime(latest, for: publication.content)
         syncedPositionTask = Task {
-            let restored = await controls.restoreSyncedPosition(latest, revisionID: revisionID)
+            let restored = await controls.restoreSyncedPosition(latest, revisionID: revisionID, requestedAt: requestedAt)
             syncedPositionTask = nil
             guard !Task.isCancelled, remoteStore.isActive else { return }
             if restored && version > (displayedProgressVersion ?? 0) { displayedProgressVersion = version }

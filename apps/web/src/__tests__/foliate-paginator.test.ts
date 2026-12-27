@@ -28,6 +28,31 @@ describe('foliate paginator renderer contract', () => {
     ;({ Paginator, getDocumentBackground, continuousScrollTrimBefore, scrolledViewportFloor, snapWheelStep, resolvePaginatedColumnCount, resolveNativeHorizontalLayout, getVisibleRange, paintBookBackground, syncDocumentBackgroundForFlow } = await import('../../public/foliate-js/paginator.js'))
   })
 
+  it('keeps the active viewport for matching, visible, or overtaken sync positions', async () => {
+    const { View } = await import('../../public/foliate-js/view.js')
+    const view = new View()
+    const currentCfi = 'epubcfi(/6/2!/4/2)'
+    const visibleCfi = 'epubcfi(/6/4!/4/2)'
+    const offscreenCfi = 'epubcfi(/6/6!/4/2)'
+    view.lastLocation = { cfi: currentCfi }
+    const isAnchorVisible = vi.fn(({ index }: { index: number }) => index === 1)
+    Object.assign(view, {
+      renderer: { scrollTop: 0, isAnchorVisible },
+      resolveNavigation: (cfi: string) => ({ index: cfi === visibleCfi ? 1 : 2 }),
+    })
+    const requestedAt = Date.now() - 10
+    view.markViewportActivity()
+    view.startViewportActivityTracking()
+
+    expect(view.keepsSyncedPosition(currentCfi, requestedAt)).toBe(true)
+    expect(isAnchorVisible).not.toHaveBeenCalled()
+    expect(view.keepsSyncedPosition(visibleCfi, requestedAt)).toBe(true)
+    expect(view.keepsSyncedPosition(offscreenCfi, requestedAt)).toBe(false)
+    view.markViewportActivity()
+    expect(view.keepsSyncedPosition(offscreenCfi, requestedAt)).toBe(true)
+    expect(view.keepsSyncedPosition('', requestedAt)).toBe(true)
+  })
+
   it('supports preload and continuous-scroll controls', () => {
     expect(Paginator.observedAttributes).toEqual(expect.arrayContaining([
       'no-preload',

@@ -2074,7 +2074,9 @@ async function loadPublication() {
       if (pending) return navigate(pending.kind, pending.operation)
     },
     searchMatch: (href, recordHistory = true) => jumpToBookLink(href, true, recordHistory),
-    restoreSyncedPosition: async (cfi, fraction) => {
+    restoreSyncedPosition: async (cfi, fraction, requestedAt) => {
+      if (curlPreview) await curlPreview.finished
+      if (reader.keepsSyncedPosition(cfi, requestedAt)) return true
       return await navigate('sync', async () => {
         if (cfi && await reader.goTo(cfi)) return true
         if (!Number.isFinite(fraction)) return false
@@ -2487,6 +2489,7 @@ async function loadPublication() {
   publicationReady = true
   void send('auto-reading-state', autoReading.getSnapshot()).catch(() => {})
   void appearance.refresh()
+  reader.startViewportActivityTracking()
   loaded = true
   if (position?.position) await send('position', { ...position, activity: 'initial' })
   schedulePrefetch()

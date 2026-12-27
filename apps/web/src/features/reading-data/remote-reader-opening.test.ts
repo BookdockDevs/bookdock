@@ -376,6 +376,14 @@ describe('remote reader opening', () => {
     vi.mocked(apiPut).mockResolvedValueOnce({ data: { ...latest, ...position, updatedAt: 2001 } })
     await session.saveProgress(position)
     expect(apiPut).toHaveBeenLastCalledWith('/progress/book', expect.objectContaining({ expectedUpdatedAt: 2000 }))
+
+    const queuedGeneration = session.progressWriteGeneration()
+    const kept = { ...latest, updatedAt: 2002 }
+    expect(session.acceptRemoteProgress(kept, false)).toBe(true)
+    expect(session.isNewerProgress(kept)).toBe(false)
+    vi.mocked(apiPut).mockResolvedValueOnce({ data: { ...latest, ...position, updatedAt: 2003 } })
+    await session.saveProgress(position, queuedGeneration)
+    expect(apiPut).toHaveBeenLastCalledWith('/progress/book', expect.objectContaining({ expectedUpdatedAt: 2002 }))
   })
 
   it('isolates personal snapshots across accounts and ignores corrupted or shared snapshots', async () => {

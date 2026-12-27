@@ -897,7 +897,10 @@ export default function Reader() {
   const liveProgressKey = ['reader-live-progress', authUser?.id, id, authRevision]
   const liveProgress = useQuery({
     queryKey: liveProgressKey,
-    queryFn: ({ signal }) => remote.readLatestProgress(signal),
+    queryFn: async ({ signal }) => {
+      const requestedAt = Date.now()
+      return { requestedAt, progress: await remote.readLatestProgress(signal) }
+    },
     enabled: Boolean(id && authUser && !local && !isGuest),
     staleTime: 1_000,
     refetchOnMount: 'always',
@@ -1809,34 +1812,37 @@ export default function Reader() {
   useEffect(() => renderer?.on('userInteraction', markReadingActivity), [renderer, markReadingActivity])
 
   useEffect(() => {
-    const progress = liveProgress.data
-    if (!progress || !renderer || !readerReady || navigationActive || document.visibilityState !== 'visible'
+    const result = liveProgress.data
+    const progress = result?.progress
+    if (!result || !progress || !renderer || !readerReady || navigationActive || document.visibilityState !== 'visible'
       || revisionQuarantinedRef.current || revisionSwitchingRef.current
       || !displayedRevisionId || (progress.locationAvailable !== false && progress.progressRevisionId !== displayedRevisionId)
       || !remote.isNewerProgress(progress)) return
     if (attemptedLiveProgress.current?.session === remote
       && attemptedLiveProgress.current.checkedAt === liveProgress.dataUpdatedAt) return
     const target = getProgressRestoreTarget(progress, displayedRevisionId)
-    const cfi = target.contentCfi || target.cfi
     const fraction = progress.locationAvailable === false ? undefined : target.fraction ?? progress.fraction ?? progress.percent / 100
+    const cfi = target.contentCfi || (fraction === undefined ? target.cfi : '')
     if (!cfi && fraction === undefined && progress.locationAvailable !== false) return
     attemptedLiveProgress.current = { session: remote, checkedAt: liveProgress.dataUpdatedAt }
-    const accept = () => {
+    const accept = (replacesLocalPosition: boolean) => {
       if (authRevision !== getAuthSessionRevision() || renderer !== rendererRef.current
-        || displayedRevisionId !== displayedRevisionIdRef.current || !remote.acceptRemoteProgress(progress)) return
-      if (saveTimer.current) clearTimeout(saveTimer.current)
-      saveTimer.current = null
-      pendingProgress.current = null
+        || displayedRevisionId !== displayedRevisionIdRef.current || !remote.acceptRemoteProgress(progress, replacesLocalPosition)) return
+      if (replacesLocalPosition) {
+        closeSegment(segmentTrackerRef.current)
+        if (saveTimer.current) clearTimeout(saveTimer.current)
+        saveTimer.current = null
+        pendingProgress.current = null
+      }
       queryClient.setQueryData(['progress', cacheId, 'user'], { data: progress })
       void queryClient.invalidateQueries({ queryKey: ['books'], predicate: (query) => isRecentlyReadQueryKey(query.queryKey) })
     }
-    if ((!cfi && fraction === undefined) || (cfi && currentCfiRef.current === cfi)) {
-      accept()
+    if (!cfi && fraction === undefined) {
+      accept(false)
       return
     }
-    closeSegment(segmentTrackerRef.current)
-    void renderer.restoreSyncedPosition(cfi, fraction).then((restored) => {
-      if (restored) accept()
+    void renderer.restoreSyncedPosition(cfi, fraction, result.requestedAt).then((restored) => {
+      if (restored) accept(restored === true)
     })
   }, [authRevision, cacheId, displayedRevisionId, liveProgress.data, liveProgress.dataUpdatedAt, navigationActive, queryClient, readerReady, remote, renderer])
 

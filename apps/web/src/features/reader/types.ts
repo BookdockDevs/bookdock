@@ -236,7 +236,7 @@ export interface BookReader {
   getCurrentPosition?(): { cfi: string | null; fraction: number | null }
   mount(container: HTMLElement, initialTarget?: string, initialFraction?: number): Promise<void>
   display(target?: string, opts?: { internal?: boolean; showPending?: boolean; bookLink?: boolean }): Promise<void>
-  restoreSyncedPosition(cfi: string, fraction?: number): Promise<boolean>
+  restoreSyncedPosition(cfi: string, fraction?: number, requestedAt?: number): Promise<boolean | 'kept'>
   next(): Promise<void>
   prev(): Promise<void>
   applyReadingMode(mode: ReadingMode): void

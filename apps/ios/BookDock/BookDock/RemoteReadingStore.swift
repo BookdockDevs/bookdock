@@ -141,6 +141,7 @@ final class RemoteReadingStore: ObservableObject {
     private var flushing = false
     private var progressFlush: Task<Void, Never>?
     private var ownProgressVersions: [String: Int] = [:]
+    private var progressReads: [String: (version: Int, requestedAt: Double)] = [:]
     private var active = true
     private var writeVersion: UInt64 = 0
     private var dirtyBookIDs: Set<String>?
@@ -188,6 +189,12 @@ final class RemoteReadingStore: ObservableObject {
                   case let .progress(anchor, _) = operation.change else { return false }
             return anchor.cfi == progress.cfi
         }
+    }
+
+    func progressRequestTime(_ progress: ReaderProgress, for content: ReadingContent) -> Double {
+        guard let bookID = try? bookID(for: content), let read = progressReads[bookID],
+              read.version == progress.updatedAt else { return 0 }
+        return read.requestedAt
     }
 
     func catalogState() throws -> (downloads: [ServerBook], progress: [String: CatalogProgress]) {
@@ -469,6 +476,7 @@ final class RemoteReadingStore: ObservableObject {
         var status = publication.readStatus ?? .reading
         do {
             let previousVersion = try state(bookID).snapshot?.progress?.updatedAt
+            let requestedAt = Date().timeIntervalSince1970 * 1000
             let opening = try await server.readerOpening(bookID, metadataOnly: true)
             let latest: ServerBook
             if let opening { latest = opening.book }
@@ -487,7 +495,8 @@ final class RemoteReadingStore: ObservableObject {
             else { progress = try await server.readingProgress(publication.content) }
             try require(server)
             try Task.checkCancellation()
-            try recordOpeningProgress(progress, content: publication.content, status: status, previousVersion: previousVersion)
+            try recordOpeningProgress(progress, content: publication.content, status: status,
+                                      previousVersion: previousVersion, requestedAt: requestedAt)
         } catch let error as ServerError where [401, 403, 404].contains(error.httpStatus ?? 0) {
             server.clearSharedOpeningGrant(bookID: bookID)
             try? await removeDownload(bookID)
@@ -505,13 +514,15 @@ final class RemoteReadingStore: ObservableObject {
         try require(server)
         let bookID = try bookID(for: content)
         let previousVersion = try state(bookID).snapshot?.progress?.updatedAt
+        let requestedAt = Date().timeIntervalSince1970 * 1000
         let progress = try await server.readerOpeningProgress(content)
         try require(server)
-        try recordOpeningProgress(progress, content: content, status: status, previousVersion: previousVersion)
+        try recordOpeningProgress(progress, content: content, status: status,
+                                  previousVersion: previousVersion, requestedAt: requestedAt)
     }
 
     private func recordOpeningProgress(_ progress: ReaderProgress?, content: ReadingContent, status: ReaderReadStatus,
-                                       previousVersion: Int?) throws {
+                                       previousVersion: Int?, requestedAt: Double = 0) throws {
         let bookID = try bookID(for: content)
         var book = try state(bookID)
         let observed = book.snapshot?.progress
@@ -524,6 +535,9 @@ final class RemoteReadingStore: ObservableObject {
         records.status = status
         book.snapshot = Snapshot(progress: preferObserved ? observed : progress, records: records)
         book.observedRevision = content.revisionID
+        if !preferObserved, let version = progress?.updatedAt, progressReads[bookID]?.version != version {
+            progressReads[bookID] = (version, requestedAt)
+        }
         try save(book)
     }
 
@@ -853,12 +867,16 @@ final class RemoteReadingStore: ObservableObject {
                     }
                     try save(rejected)
                     if reason == .progressConflict {
+                        let requestedAt = Date().timeIntervalSince1970 * 1000
                         let latest = try await server.readingProgress(content)
                         try require(server)
                         var current = try state(bookID)
                         var snapshot = current.snapshot ?? Snapshot(progress: nil, records: ReaderDeviceRecords())
                         if let latest, (latest.updatedAt ?? 0) >= (snapshot.progress?.updatedAt ?? 0) {
                             snapshot.progress = latest
+                            if let version = latest.updatedAt, progressReads[bookID]?.version != version {
+                                progressReads[bookID] = (version, requestedAt)
+                            }
                         }
                         current.snapshot = snapshot
                         try save(current)

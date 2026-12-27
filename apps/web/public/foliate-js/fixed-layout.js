@@ -1506,6 +1506,16 @@ export class FixedLayout extends HTMLElement {
         transform(this.#center ?? this.#right ?? {})
         this.#scrollLocked = false
     }
+    isAnchorVisible({ index }) {
+        const element = this.#scrollMode
+            ? this.#scrollPages.find(page => page.index === index)?.el
+            : this.getContents().find(page => page.index === index)?.doc?.defaultView?.frameElement
+        if (!element) return false
+        const viewport = this.getBoundingClientRect()
+        const rect = element.getBoundingClientRect()
+        return rect.width > 0 && rect.height > 0 && rect.bottom > viewport.top
+            && rect.top < viewport.bottom && rect.right > viewport.left && rect.left < viewport.right
+    }
     getContents() {
         if (this.#scrollMode) {
             return this.#scrollPages

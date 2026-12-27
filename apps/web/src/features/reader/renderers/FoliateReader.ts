@@ -2746,6 +2746,7 @@ export class FoliateReader implements BookReader {
       )
       this.syncAnnotations()
       this.scheduleMarginalTick()
+      view.startViewportActivityTracking?.()
       this.emit('rendered')
       this.syncDoc()
     } catch (err) {
@@ -2947,8 +2948,9 @@ export class FoliateReader implements BookReader {
     return this.navigationPending.begin()
   }
 
-  async restoreSyncedPosition(cfi: string, fraction?: number): Promise<boolean> {
+  async restoreSyncedPosition(cfi: string, fraction?: number, requestedAt?: number): Promise<boolean | 'kept'> {
     if (!this.view || this.hasRevisionChanged || this.syncNavigation) return false
+    if (this.view.keepsSyncedPosition?.(cfi, requestedAt)) return 'kept'
     const intent = ++this.navigationIntent
     const generation = this.beginPendingNavigation()
     this.syncNavigation = true

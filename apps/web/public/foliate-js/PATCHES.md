@@ -1,5 +1,10 @@
 # foliate-js 本地差异与重放清单
 
+## Live reading position
+
+- `view.js` tracks viewport activity and decides whether a newer server position requires navigation. The paginator checks the resolved anchor against the current viewport, including adjacent visible sections. Fixed-layout books check the visible page.
+- Replay with the same anchor, another visible line, a line outside the viewport, and movement after the progress request begins.
+
 ## Duokan opening pages
 
 - Baseline: Readest foliate-js `74d8022c3700ea76088afd58c3ae6dabfcaf2cc4`.

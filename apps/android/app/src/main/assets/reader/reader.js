@@ -379,7 +379,7 @@ async function navigate(target, operation, activity = 'jump') {
     if (deferredSync) {
       const queued = deferredSync
       deferredSync = null
-      queueMicrotask(() => void restoreSyncedPosition(queued.progress, queued.updatedAt))
+      queueMicrotask(() => void restoreSyncedPosition(queued.progress, queued.updatedAt, queued.requestedAt))
     } else if (deferredAppearance) {
       const queued = deferredAppearance
       deferredAppearance = null
@@ -435,16 +435,23 @@ function turn(direction) {
   return navigate({ kind: 'turn', value: direction }, () => view[direction](), 'continuous')
 }
 
-async function restoreSyncedPosition(progress, updatedAt) {
+async function restoreSyncedPosition(progress, updatedAt, requestedAt) {
   if (!ready || navigating) {
-    if (!deferredSync || updatedAt >= deferredSync.updatedAt) deferredSync = { progress, updatedAt }
+    if (!deferredSync || updatedAt > deferredSync.updatedAt) deferredSync = { progress, updatedAt, requestedAt }
     return
   }
   const target = getProgressRestoreTarget(progress, window.publicationInput.revisionId)
-  const restored = await navigate({ kind: 'sync', progress, updatedAt }, async () => {
-    if (target.contentCfi) await goTo(target.contentCfi)
-    else if (typeof target.fraction === 'number') await view.goToFraction(target.fraction)
-    else throw new Error('Remote position is unavailable for this revision')
+  const fraction = progress.locationAvailable === false ? undefined
+    : target.fraction ?? progress.fraction ?? (typeof progress.percent === 'number' ? progress.percent / 100 : undefined)
+  if ((!target.contentCfi && progress.locationAvailable === false)
+      || view.keepsSyncedPosition(target.contentCfi, requestedAt)) {
+    send('sync-restored', { updatedAt })
+    return
+  }
+  const restored = await navigate({ kind: 'sync', progress, updatedAt, requestedAt }, async () => {
+    if (target.contentCfi && await view.goTo(target.contentCfi) && !sectionLoadFailed) return
+    if (sectionLoadFailed || !Number.isFinite(fraction)) throw new Error('Remote position is unavailable for this revision')
+    await view.goToFraction(Math.max(0, Math.min(1, fraction)))
   }, 'sync')
   if (restored) send('sync-restored', { updatedAt })
 }
@@ -635,6 +642,7 @@ async function startReading(init) {
     appearanceController.updateMarginals()
 
     const chapters = flattenToc(book.toc || [])
+    view.startViewportActivityTracking()
     ready = true
     send('ready', {
       chapters,
@@ -729,7 +737,7 @@ globalThis.bookdockReader = {
       case 'history': return navigateHistory(target.value)
       case 'turn': return turn(target.value)
       case 'section': return navigate(target, () => goTo(target.value), 'continuous')
-      case 'sync': return restoreSyncedPosition(target.progress, target.updatedAt)
+      case 'sync': return restoreSyncedPosition(target.progress, target.updatedAt, target.requestedAt)
     }
   },
   restoreSyncedPosition,
