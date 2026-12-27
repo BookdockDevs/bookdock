@@ -60,6 +60,7 @@ export interface NativeReaderAppearanceOptions {
   themeResourceBaseUrl?: string
   highlightWorkerUrl?: string
   hideMarginalsAtEnd?: boolean
+  allowSingleLineAtPageBreak?: boolean
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -542,7 +543,8 @@ export function createReaderAppearance(
       ${contentCss}`
 
     const geometryChanged = currentFlow !== flow || geometry !== nextGeometry
-    const stylesChanged = currentStyles !== styles
+    const usePaginationDefaults = hostOptions?.allowSingleLineAtPageBreak === true
+    const stylesChanged = currentStyles !== styles || (usePaginationDefaults && currentFlow !== flow)
     if (geometryChanged) {
       renderer.setAttribute('page-surfaces', '')
       renderer.setAttribute('max-column-count', '1')
@@ -573,10 +575,14 @@ export function createReaderAppearance(
       }
     }
     if (stylesChanged) {
+      // Foliate prepends this fallback before publication CSS. The low-priority layer
+      // lets a book override the default minimum line counts on either side of a break.
+      const beforeStyles = scrolling ? '' : '@layer bookdock-pagination-defaults { :where(:root) { orphans: 1; widows: 1; } }'
+      const sectionStyles = usePaginationDefaults ? [beforeStyles, styles] : styles
       if (typeof renderer.updateSectionStyles === 'function') {
-        renderer.updateSectionStyles(() => renderer.setStyles?.(styles))
+        renderer.updateSectionStyles(() => renderer.setStyles?.(sectionStyles))
       } else {
-        renderer.setStyles?.(styles)
+        renderer.setStyles?.(sectionStyles)
       }
     } else if (wallpaper !== cachedWallpaper || (wallpaperChanged && prevBackground === background)) {
       renderer.refreshContent?.()

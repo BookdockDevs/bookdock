@@ -1,15 +1,19 @@
 package app.bookdock.android.data.server
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
-import android.util.Base64
 import androidx.core.content.edit
 import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.model.ServerSession
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.security.KeyStore
+import java.util.Base64
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -22,8 +26,15 @@ class SessionCorruptException(cause: Throwable? = null) : IOException("session_c
  * an AES-256-GCM key held in the Android Keystore.
  * Mirrors iOS ServerSession.swift Keychain storage (single active session, device-only).
  */
-class SessionStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+class SessionStore internal constructor(
+    private val prefs: SharedPreferences,
+    private val readSecretKey: () -> SecretKey?,
+) {
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+        ::readKeystoreKey,
+    )
+
     private val lock = Any()
 
     fun save(session: ServerSession) = synchronized(lock) {
@@ -35,7 +46,7 @@ class SessionStore(context: Context) {
         }.toString()
 
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+        cipher.init(Cipher.ENCRYPT_MODE, readSecretKey() ?: generateSecretKey())
         val iv = cipher.iv
         val ciphertext = cipher.doFinal(payload.toByteArray(Charsets.UTF_8))
 
@@ -45,7 +56,7 @@ class SessionStore(context: Context) {
         System.arraycopy(ciphertext, 0, combined, 1 + iv.size, ciphertext.size)
 
         prefs.edit {
-            putString(KEY_ACTIVE_SESSION, Base64.encodeToString(combined, Base64.NO_WRAP))
+            putString(KEY_ACTIVE_SESSION, Base64.getEncoder().encodeToString(combined))
         }
     }
 
@@ -55,19 +66,26 @@ class SessionStore(context: Context) {
         if (replacement == null) clear() else save(replacement)
     }
 
-    @Throws(SessionCorruptException::class)
+    @Throws(IOException::class)
     fun load(): ServerSession? = synchronized(lock) {
         val encoded = prefs.getString(KEY_ACTIVE_SESSION, null) ?: return null
         return try {
-            val combined = Base64.decode(encoded, Base64.NO_WRAP)
+            val combined = try {
+                Base64.getDecoder().decode(encoded)
+            } catch (e: IllegalArgumentException) {
+                throw SessionCorruptException(e)
+            }
             if (combined.size < 2) throw SessionCorruptException()
             val ivLen = combined[0].toInt() and 0xFF
-            if (combined.size <= 1 + ivLen) throw SessionCorruptException()
+            if (ivLen == 0 || combined.size <= 1 + ivLen + GCM_TAG_BITS / Byte.SIZE_BITS) {
+                throw SessionCorruptException()
+            }
             val iv = combined.copyOfRange(1, 1 + ivLen)
             val ciphertext = combined.copyOfRange(1 + ivLen, combined.size)
 
             val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+            val key = readSecretKey() ?: throw SessionCorruptException()
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
             val plain = String(cipher.doFinal(ciphertext), Charsets.UTF_8)
             val obj = JSONObject(plain)
             val instanceUrl = obj.getString("instanceUrl")
@@ -80,8 +98,13 @@ class SessionStore(context: Context) {
                 expiresAtMs = expiresAtMs,
             )
         } catch (e: Exception) {
-            prefs.edit { remove(KEY_ACTIVE_SESSION) }
-            throw if (e is SessionCorruptException) e else SessionCorruptException(e)
+            when (e) {
+                is SessionCorruptException, is AEADBadTagException, is KeyPermanentlyInvalidatedException, is JSONException -> {
+                    clear()
+                    throw if (e is SessionCorruptException) e else SessionCorruptException(e)
+                }
+                else -> throw IOException("session_unavailable", e)
+            }
         }
     }
 
@@ -89,11 +112,7 @@ class SessionStore(context: Context) {
         prefs.edit { remove(KEY_ACTIVE_SESSION) }
     }
 
-    private fun getOrCreateSecretKey(): SecretKey {
-        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
-
+    private fun generateSecretKey(): SecretKey {
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
         val spec = KeyGenParameterSpec.Builder(
             KEY_ALIAS,
@@ -108,6 +127,9 @@ class SessionStore(context: Context) {
     }
 
     private companion object {
+        fun readKeystoreKey(): SecretKey? =
+            KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }.getKey(KEY_ALIAS, null) as? SecretKey
+
         const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         const val KEY_ALIAS = "bookdock_server_session_aes_gcm"
         const val TRANSFORMATION = "AES/GCM/NoPadding"

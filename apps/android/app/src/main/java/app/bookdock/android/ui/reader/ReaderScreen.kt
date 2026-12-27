@@ -201,7 +201,7 @@ fun ReaderScreen(
         }
     }
 
-    val isLoading = failureMessage == null && (session.opening || !ready || sectionLoading)
+    val isLoading = failureMessage == null && (session.opening || !ready || sectionLoading || jumping)
     LaunchedEffect(isLoading, ready, jumping) {
         showLoadingIndicator = false
         if (isLoading) {

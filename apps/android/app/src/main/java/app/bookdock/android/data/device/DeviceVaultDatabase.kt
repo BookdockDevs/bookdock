@@ -18,6 +18,24 @@ internal enum class ImportFileRecovery {
     RETRY,
 }
 
+internal fun decodeDeviceBookMetadata(metadata: JSONObject): DeviceBookMetadata {
+    fun text(field: String): String? = (metadata.opt(field) as? String)?.takeIf { it.isNotBlank() }
+    val authors = metadata.optJSONArray("authors")
+    return DeviceBookMetadata(
+        title = text("title"),
+        authors = authors?.let { values ->
+            (0 until values.length()).mapNotNull { (values.opt(it) as? String)?.takeIf(String::isNotBlank) }
+        }.orEmpty(),
+        description = text("description"),
+        language = text("language"),
+        publisher = text("publisher"),
+        published = text("published"),
+        isbn = text("isbn"),
+        series = text("series"),
+        seriesIndex = metadata.optDouble("seriesIndex").takeIf(Double::isFinite),
+    )
+}
+
 internal fun recoverImportFiles(stage: File, destination: File): ImportFileRecovery = when {
     destination.isDirectory -> ImportFileRecovery.READY
     !stage.isDirectory -> ImportFileRecovery.MISSING
@@ -248,7 +266,7 @@ class DeviceVaultDatabase(context: Context) {
             put("payload", encodeBook(trashed).toString())
             put("trashed", 1)
         }
-        db.update("books", values, "id = ? AND pending_import = 0", arrayOf(bookId))
+        if (db.update("books", values, "id = ? AND pending_import = 0", arrayOf(bookId)) == 0) return null
         if (clearReadingData) {
             db.delete("device_progress", "book_id = ?", arrayOf(bookId))
         }
@@ -383,29 +401,7 @@ class DeviceVaultDatabase(context: Context) {
                     }
                 }
             }
-            val metaObj = obj.optJSONObject("fileMetadata")
-            val fileMetadata = metaObj?.let { m ->
-                val mAuthors = buildList {
-                    val arr = m.optJSONArray("authors")
-                    if (arr != null) {
-                        for (i in 0 until arr.length()) {
-                            val value = arr.optString(i)
-                            if (value.isNotBlank()) add(value)
-                        }
-                    }
-                }
-                DeviceBookMetadata(
-                    title = m.optString("title").takeIf { it.isNotBlank() },
-                    authors = mAuthors,
-                    description = m.optString("description").takeIf { it.isNotBlank() },
-                    language = m.optString("language").takeIf { it.isNotBlank() },
-                    publisher = m.optString("publisher").takeIf { it.isNotBlank() },
-                    published = m.optString("published").takeIf { it.isNotBlank() },
-                    isbn = m.optString("isbn").takeIf { it.isNotBlank() },
-                    series = m.optString("series").takeIf { it.isNotBlank() },
-                    seriesIndex = if (m.has("seriesIndex") && !m.isNull("seriesIndex")) m.optDouble("seriesIndex") else null,
-                )
-            }
+            val fileMetadata = obj.optJSONObject("fileMetadata")?.let(::decodeDeviceBookMetadata)
             DeviceBook(
                 id = obj.getString("id"),
                 title = obj.getString("title"),

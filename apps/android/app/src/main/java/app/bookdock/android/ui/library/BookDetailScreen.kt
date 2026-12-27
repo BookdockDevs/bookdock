@@ -1,5 +1,9 @@
 package app.bookdock.android.ui.library
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.BitmapFactory
 import android.text.format.DateFormat
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
@@ -29,9 +33,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -39,6 +45,8 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -54,6 +62,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
@@ -66,6 +76,7 @@ import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
 import app.bookdock.android.model.CoverDisplayMode
 import app.bookdock.android.model.LibraryBookItem
+import app.bookdock.android.model.ServerBook
 import app.bookdock.android.model.MorandiPalette
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
@@ -75,11 +86,13 @@ import app.bookdock.android.ui.components.BookdockInsetDivider
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
-import app.bookdock.android.ui.components.BookdockPrimaryButton
 import app.bookdock.android.ui.theme.BookdockTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+import android.graphics.Color as AndroidColor
 
 private data class DetailMetric(
     val label: String,
@@ -90,21 +103,44 @@ private data class DetailMetric(
 private data class DetailInfoRow(
     val label: String,
     val value: String,
+    val copyable: Boolean = false,
+)
+
+private data class CoverAccent(
+    val ambientLight: Color,
+    val ambientDark: Color,
+    val buttonBgLight: Color,
+    val buttonFgLight: Color,
+    val buttonBgDark: Color,
+    val buttonFgDark: Color,
 )
 
 /**
  * Book detail view mirroring iOS `BookDetailView.swift`:
- * - Ambient Morandi top gradient derived from the book palette.
- * - Centered 184dp cover hero, series badge, title, author, and full-width pill primary button.
- * - Expandable description, horizontal highlight metrics strip, and expandable metadata group.
+ * - Dominant color extraction from the real cover image (falls back to Morandi palette).
+ * - Ambient top gradient, dual-shadow 184dp cover hero, series badge, title, clickable author with chevron,
+ *   and cover-accented capsule read button.
+ * - Real overflow-checked description expansion, horizontal highlight metrics strip, copyable metadata rows,
+ *   and server detail retry affordance.
  */
 @Composable
 fun BookDetailScreen(
     item: LibraryBookItem,
+    coverIdentity: String,
     canOrganize: Boolean,
+    isEffectivelyHidden: Boolean = item.hidden,
+    detailLoadFailed: Boolean = false,
+    sharedVersions: List<ServerBook> = emptyList(),
+    canRead: Boolean = true,
+    onSelectVersion: (String) -> Unit = {},
+    onChangeSharedVisibility: ((Boolean) -> Unit)? = null,
+    peekCover: (LibraryBookItem) -> ByteArray? = { null },
     loadCover: suspend (LibraryBookItem) -> ByteArray?,
+    onRetryLoadDetail: () -> Unit = {},
+    onShowToast: (String) -> Unit = {},
     onOpenBook: () -> Unit,
     onSearchAuthor: (String) -> Unit,
+    onFilterSeries: (String) -> Unit,
     onTogglePin: () -> Unit,
     onToggleHide: () -> Unit,
     onDownload: (() -> Unit)?,
@@ -118,14 +154,25 @@ fun BookDetailScreen(
     val scrollState = rememberScrollState()
     val showNavTitle by remember { derivedStateOf { scrollState.value > 220 } }
 
-    var coverBytes by remember(item.stableId) { mutableStateOf<ByteArray?>(null) }
+    var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(item)) }
+    var coverAccent by remember(coverIdentity) { mutableStateOf<CoverAccent?>(null) }
     var menuExpanded by remember { mutableStateOf(false) }
-    var descriptionExpanded by remember { mutableStateOf(false) }
-    var moreInfoExpanded by remember { mutableStateOf(false) }
+    var versionMenuExpanded by remember { mutableStateOf(false) }
+    var descriptionExpanded by remember(item.stableId) { mutableStateOf(false) }
+    var descriptionTruncated by remember(item.stableId) { mutableStateOf(false) }
+    var moreInfoExpanded by remember(item.stableId) { mutableStateOf(false) }
     var confirmingDelete by remember { mutableStateOf(false) }
+    val selectedLinkId = (item as? LibraryBookItem.Server)?.book?.libraryVersionLinkId
+    var confirmingLastVersion by remember(item.stableId, selectedLinkId) { mutableStateOf(false) }
 
-    LaunchedEffect(item.stableId) {
-        coverBytes = loadCover(item)
+    LaunchedEffect(coverIdentity) {
+        val bytes = coverBytes ?: loadCover(item)
+        coverBytes = bytes
+        coverAccent = if (bytes != null && bytes.isNotEmpty()) {
+            withContext(Dispatchers.Default) { extractCoverAccent(bytes) }
+        } else {
+            null
+        }
     }
 
     BackHandler(enabled = true) { onBack() }
@@ -133,7 +180,22 @@ fun BookDetailScreen(
     val palette = remember(item.paletteSeed, item.customPaletteId) {
         MorandiPalette.palette(item.paletteSeed, item.customPaletteId)
     }
-    val ambientTint = palette.background(colors.isDark)
+    val accent = coverAccent
+    val ambientTint = when {
+        accent != null && colors.isDark -> accent.ambientDark
+        accent != null -> accent.ambientLight
+        else -> palette.background(colors.isDark)
+    }
+    val primaryBtnBg = when {
+        accent != null && colors.isDark -> accent.buttonBgDark
+        accent != null -> accent.buttonBgLight
+        else -> colors.ink
+    }
+    val primaryBtnFg = when {
+        accent != null && colors.isDark -> accent.buttonFgDark
+        accent != null -> accent.buttonFgLight
+        else -> colors.canvas
+    }
 
     val description = when (item) {
         is LibraryBookItem.Device -> item.book.fileMetadata?.description
@@ -197,14 +259,14 @@ fun BookDetailScreen(
             add(DetailInfoRow(stringResource(R.string.detail_info_publisher), publisher))
         }
         if (isbn != null) {
-            add(DetailInfoRow(stringResource(R.string.detail_info_isbn), isbn))
+            add(DetailInfoRow(stringResource(R.string.detail_info_isbn), isbn, copyable = true))
         }
         if (item.addedAtMs > 0L) {
             val formattedDate = DateFormat.getMediumDateFormat(context).format(Date(item.addedAtMs))
             add(DetailInfoRow(stringResource(R.string.detail_info_added_at), formattedDate))
         }
         if (item is LibraryBookItem.Device && item.book.fileName.isNotBlank()) {
-            add(DetailInfoRow(stringResource(R.string.detail_info_filename), item.book.fileName))
+            add(DetailInfoRow(stringResource(R.string.detail_info_filename), item.book.fileName, copyable = true))
         }
         add(
             DetailInfoRow(
@@ -214,16 +276,18 @@ fun BookDetailScreen(
         )
     }
 
+    val copiedToast = stringResource(R.string.copied_to_clipboard)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvas),
     ) {
-        // Ambient Morandi gradient at top (mirrors iOS BookDetailView background).
+        // Ambient gradient at top derived from cover dominant color or Morandi palette.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(440.dp)
+                .height(460.dp)
                 .background(
                     Brush.verticalGradient(
                         0.00f to ambientTint.copy(alpha = if (colors.isDark) 0.62f else 0.72f),
@@ -265,7 +329,7 @@ fun BookDetailScreen(
                             .padding(horizontal = 52.dp),
                     )
                 }
-                val hasMenu = canOrganize || onDownload != null || onRemoveDownload != null
+                val hasMenu = canOrganize || onDownload != null || onRemoveDownload != null || onChangeSharedVisibility != null
                 if (hasMenu) {
                     Box(modifier = Modifier.align(Alignment.CenterEnd)) {
                         BookdockIconButton(
@@ -308,6 +372,26 @@ fun BookDetailScreen(
                                         onToggleHide()
                                     },
                                 )
+                            }
+                            if (item is LibraryBookItem.Server && onChangeSharedVisibility != null) {
+                                BookdockMenuItem(
+                                    text = stringResource(if (item.book.hidden) R.string.shared_work_show else R.string.shared_work_hide),
+                                    onClick = { menuExpanded = false; onChangeSharedVisibility(true) },
+                                )
+                                BookdockMenuItem(
+                                    text = stringResource(if (item.book.versionStatus == "unlisted") R.string.shared_version_list else R.string.shared_version_unlist),
+                                    onClick = {
+                                        menuExpanded = false
+                                        if (item.book.versionStatus != "unlisted" && sharedVersions.none {
+                                            it.libraryVersionLinkId != selectedLinkId && it.versionStatus == "published"
+                                        }) {
+                                            confirmingLastVersion = true
+                                        } else {
+                                            onChangeSharedVisibility(false)
+                                        }
+                                    },
+                                )
+                                BookdockMenuDivider()
                             }
                             if (item is LibraryBookItem.Server) {
                                 if (item.isDownloaded && onRemoveDownload != null) {
@@ -384,8 +468,9 @@ fun BookDetailScreen(
                     .padding(bottom = 36.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // Hero cover
+                // Hero cover with layered ambient shadow and natural aspect ratio mirroring iOS BookDetailView
                 Spacer(Modifier.height(8.dp))
+                val heroShadowColor = if (accent != null) ambientTint else Color.Black
                 BookCoverView(
                     title = item.title,
                     author = item.displayAuthor,
@@ -394,11 +479,14 @@ fun BookDetailScreen(
                     customPaletteId = item.customPaletteId,
                     coverBytes = coverBytes,
                     displayMode = CoverDisplayMode.FULL_BOTTOM,
+                    naturalAspectInFullMode = true,
                     showPinnedBadge = item.pinned,
-                    modifier = Modifier.width(180.dp),
+                    showHiddenBadge = isEffectivelyHidden,
+                    heroShadowColor = heroShadowColor,
+                    modifier = Modifier.width(184.dp),
                 )
 
-                // Title & author
+                // Title & clickable author with chevron
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -406,9 +494,11 @@ fun BookDetailScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    if (seriesText != null) {
+                    val series = item.seriesName
+                    if (seriesText != null && !series.isNullOrBlank()) {
                         Text(
                             text = seriesText,
+                            modifier = Modifier.clickable(role = Role.Button) { onFilterSeries(series) },
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = colors.inkSecondary,
@@ -418,9 +508,9 @@ fun BookDetailScreen(
                     }
                     Text(
                         text = item.title,
-                        fontSize = 23.sp,
+                        fontSize = 24.sp,
                         fontWeight = FontWeight.Bold,
-                        lineHeight = 29.sp,
+                        lineHeight = 30.sp,
                         color = colors.ink,
                         textAlign = TextAlign.Center,
                         maxLines = 3,
@@ -428,34 +518,91 @@ fun BookDetailScreen(
                     )
                     val authorText = item.displayAuthor
                     if (!authorText.isNullOrBlank()) {
-                        Text(
-                            text = authorText,
-                            fontSize = 14.5.sp,
-                            color = colors.inkSecondary,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                        Row(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .clickable(role = Role.Button) {
-                                    val firstAuthor = authorText.substringBefore(" / ").trim()
-                                    if (firstAuthor.isNotEmpty()) onSearchAuthor(firstAuthor)
+                                    item.authorNames.firstOrNull()?.let(onSearchAuthor)
                                 }
                                 .padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = authorText,
+                                fontSize = 14.5.sp,
+                                color = colors.inkSecondary,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = colors.inkTertiary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
                     }
                 }
 
-                // Primary Read CTA button (mirrors iOS heroActionRow 50dp capsule)
-                BookdockPrimaryButton(
+                if (item is LibraryBookItem.Server && sharedVersions.size > 1) {
+                    Box(modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.shared_version_selected, versionTitle(item.book)),
+                            color = colors.inkSecondary,
+                            modifier = Modifier.clickable(role = Role.Button) { versionMenuExpanded = true }.padding(8.dp),
+                        )
+                        BookdockPopupMenu(
+                            expanded = versionMenuExpanded,
+                            onDismissRequest = { versionMenuExpanded = false },
+                        ) {
+                            sharedVersions.forEach { version ->
+                                val linkId = version.libraryVersionLinkId ?: return@forEach
+                                BookdockMenuItem(
+                                    text = versionTitle(version),
+                                    selected = linkId == item.book.libraryVersionLinkId,
+                                    onClick = {
+                                        versionMenuExpanded = false
+                                        onSelectVersion(linkId)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                if (item is LibraryBookItem.Server && item.book.sharedLibraryId != null && item.book.effectiveHidden == true) {
+                    val reason = when {
+                        item.book.versionStatus == "unlisted" -> R.string.shared_version_unlisted
+                        item.book.hidden -> R.string.shared_work_hidden
+                        item.book.hiddenReason == "tag" -> R.string.shared_work_tag_hidden
+                        item.book.hiddenReason == "category" -> R.string.shared_work_category_hidden
+                        else -> R.string.shared_work_inherited_hidden
+                    }
+                    Text(
+                        text = stringResource(reason),
+                        fontSize = 13.sp,
+                        color = colors.inkSecondary,
+                        modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp),
+                    )
+                }
+
+                // Primary Read CTA button tinted with cover accent
+                Button(
                     onClick = onOpenBook,
+                    enabled = canRead,
                     shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = primaryBtnBg,
+                        contentColor = primaryBtnFg,
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
                     contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp)
                         .padding(top = 20.dp)
-                        .height(48.dp),
+                        .height(50.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -483,6 +630,20 @@ fun BookDetailScreen(
                     }
                 }
 
+                if (detailLoadFailed) {
+                    Text(
+                        text = "${stringResource(R.string.detail_load_failed)} · ${stringResource(R.string.action_retry)}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.inkSecondary,
+                        modifier = Modifier
+                            .padding(top = 12.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClick = onRetryLoadDetail)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+
                 // Content sections
                 Column(
                     modifier = Modifier
@@ -506,8 +667,13 @@ fun BookDetailScreen(
                                 color = colors.inkSecondary,
                                 maxLines = if (descriptionExpanded) Int.MAX_VALUE else 4,
                                 overflow = TextOverflow.Ellipsis,
+                                onTextLayout = { layoutResult ->
+                                    if (!descriptionExpanded) {
+                                        descriptionTruncated = layoutResult.hasVisualOverflow
+                                    }
+                                },
                             )
-                            if (description.length > 100 || description.contains('\n')) {
+                            if (descriptionTruncated || descriptionExpanded) {
                                 Text(
                                     text = stringResource(
                                         if (descriptionExpanded) R.string.detail_collapse else R.string.detail_expand
@@ -574,7 +740,7 @@ fun BookDetailScreen(
                         }
                     }
 
-                    // Expandable More Info section
+                    // Expandable More Info section with copyable ISBN / filename
                     if (infoRows.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
@@ -602,13 +768,26 @@ fun BookDetailScreen(
                             AnimatedVisibility(visible = moreInfoExpanded) {
                                 BookdockGroupedCard {
                                     infoRows.forEachIndexed { index, row ->
-                                        Row(
-                                            modifier = Modifier
+                                        val rowModifier = if (row.copyable) {
+                                            Modifier
                                                 .fillMaxWidth()
                                                 .heightIn(min = 44.dp)
-                                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                                                .clickable(role = Role.Button) {
+                                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                    cm?.setPrimaryClip(ClipData.newPlainText(row.label, row.value))
+                                                    onShowToast(copiedToast)
+                                                }
+                                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                        } else {
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 44.dp)
+                                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                        }
+                                        Row(
+                                            modifier = rowModifier,
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
                                             Text(
                                                 text = row.label,
@@ -623,7 +802,16 @@ fun BookDetailScreen(
                                                 textAlign = TextAlign.End,
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
                                             )
+                                            if (row.copyable) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.ContentCopy,
+                                                    contentDescription = null,
+                                                    tint = colors.inkTertiary,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                            }
                                         }
                                         if (index < infoRows.lastIndex) {
                                             BookdockInsetDivider(startIndent = 16.dp)
@@ -635,6 +823,28 @@ fun BookDetailScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (confirmingLastVersion && onChangeSharedVisibility != null) {
+        BookdockDialog(
+            onDismissRequest = { confirmingLastVersion = false },
+            title = stringResource(R.string.shared_version_last_unlist_title),
+            message = stringResource(R.string.shared_version_last_unlist_message),
+        ) {
+            BookdockDialogAction(
+                text = stringResource(R.string.shared_version_unlist),
+                destructive = true,
+                onClick = {
+                    confirmingLastVersion = false
+                    onChangeSharedVisibility(false)
+                },
+            )
+            BookdockMenuDivider()
+            BookdockDialogAction(
+                text = stringResource(R.string.action_cancel),
+                onClick = { confirmingLastVersion = false },
+            )
         }
     }
 
@@ -670,10 +880,77 @@ fun BookDetailScreen(
     }
 }
 
+private fun versionTitle(book: ServerBook): String =
+    book.versionName?.takeIf { it.isNotBlank() } ?: book.format.uppercase()
+
 private fun formatSeries(series: String?, index: Double?): String? {
     val name = series?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     if (index == null) return name
     val intVal = index.toInt()
     val num = if (intVal.toDouble() == index) intVal.toString() else index.toString()
     return "$name · #$num"
+}
+
+private fun extractCoverAccent(bytes: ByteArray): CoverAccent? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sampleSize = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > 48) {
+        sampleSize *= 2
+    }
+    val bmp = BitmapFactory.decodeByteArray(
+        bytes,
+        0,
+        bytes.size,
+        BitmapFactory.Options().apply { inSampleSize = sampleSize },
+    ) ?: return null
+
+    var sumR = 0.0
+    var sumG = 0.0
+    var sumB = 0.0
+    var weightSum = 0.0
+    val hsv = FloatArray(3)
+    for (y in 0 until bmp.height) {
+        for (x in 0 until bmp.width) {
+            val pixel = bmp.getPixel(x, y)
+            if (AndroidColor.alpha(pixel) < 200) continue
+            AndroidColor.colorToHSV(pixel, hsv)
+            val s = hsv[1]
+            val v = hsv[2]
+            if (v < 0.08f || v > 0.96f) continue
+            val weight = (0.25 + s * 1.6) * (1.0 - kotlin.math.abs(v - 0.55) * 0.5)
+            sumR += AndroidColor.red(pixel) * weight
+            sumG += AndroidColor.green(pixel) * weight
+            sumB += AndroidColor.blue(pixel) * weight
+            weightSum += weight
+        }
+    }
+    bmp.recycle()
+    if (weightSum <= 0.0) return null
+
+    val avgColor = AndroidColor.rgb(
+        (sumR / weightSum).roundToInt().coerceIn(0, 255),
+        (sumG / weightSum).roundToInt().coerceIn(0, 255),
+        (sumB / weightSum).roundToInt().coerceIn(0, 255),
+    )
+    AndroidColor.colorToHSV(avgColor, hsv)
+    val hue = hsv[0]
+    val sat = hsv[1]
+
+    val ambientLight = Color(AndroidColor.HSVToColor(floatArrayOf(hue, (sat * 0.45f).coerceIn(0.06f, 0.34f), 0.90f)))
+    val ambientDark = Color(AndroidColor.HSVToColor(floatArrayOf(hue, (sat * 0.55f).coerceIn(0.10f, 0.44f), 0.34f)))
+    val buttonBgLight = Color(AndroidColor.HSVToColor(floatArrayOf(hue, (sat * 0.72f).coerceIn(0.08f, 0.56f), 0.28f)))
+    val buttonBgDark = Color(AndroidColor.HSVToColor(floatArrayOf(hue, (sat * 0.32f).coerceIn(0.05f, 0.26f), 0.88f)))
+    val buttonFgLight = if (buttonBgLight.luminance() > 0.45f) Color(0xFF1C1917) else Color.White
+    val buttonFgDark = if (buttonBgDark.luminance() > 0.45f) Color(0xFF1C1917) else Color.White
+
+    return CoverAccent(
+        ambientLight = ambientLight,
+        ambientDark = ambientDark,
+        buttonBgLight = buttonBgLight,
+        buttonFgLight = buttonFgLight,
+        buttonBgDark = buttonBgDark,
+        buttonFgDark = buttonFgDark,
+    )
 }

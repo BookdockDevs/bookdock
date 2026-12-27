@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -49,7 +50,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
+import app.bookdock.android.model.CoverDisplayMode
 import app.bookdock.android.model.DeviceBook
+import app.bookdock.android.model.LibraryBookItem
+import app.bookdock.android.model.ServerBook
 import app.bookdock.android.ui.AppUiState
 import app.bookdock.android.ui.CachedServerStorageItem
 import app.bookdock.android.ui.components.BookdockDialog
@@ -58,6 +62,7 @@ import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockInsetDivider
 import app.bookdock.android.ui.components.BookdockMenuDivider
+import app.bookdock.android.ui.library.BookCoverView
 import app.bookdock.android.ui.theme.BookdockTheme
 
 private sealed interface StorageSelectionKey {
@@ -67,16 +72,19 @@ private sealed interface StorageSelectionKey {
 
 /**
  * Storage Management screen mirroring iOS `OfflineDownloadsView.swift`:
- * - Server book cache section (explicit downloads + partial auto-caches) with total bytes.
- * - On-device books section with per-book directory sizes.
- * - Single-row removal and multi-select batch cleanup with tailored confirmations.
+ * - Server book cache section (explicit downloads + partial auto-caches) with 44x62dp book covers & total bytes.
+ * - On-device books section with 44x62dp book covers & per-book directory sizes.
+ * - Single-row removal and multi-select batch cleanup: server cache removes local copy only;
+ *   on-device books move to Recently Deleted (trash) matching iOS.
  */
 @Composable
 fun StorageManagementScreen(
     state: AppUiState,
+    peekCover: (LibraryBookItem) -> ByteArray? = { null },
+    loadCover: suspend (LibraryBookItem) -> ByteArray? = { null },
     onRefresh: () -> Unit,
     onClearServerCaches: (List<String>) -> Unit,
-    onDeleteDeviceBooks: (List<DeviceBook>, Boolean) -> Unit,
+    onMoveDeviceBooksToTrash: (List<DeviceBook>) -> Unit,
     onBack: () -> Unit,
 ) {
     val colors = BookdockTheme.colors
@@ -92,17 +100,14 @@ fun StorageManagementScreen(
         onRefresh()
     }
 
-    val allDeviceBooks = remember(state.deviceBooks, state.trashedDeviceBooks) {
-        state.deviceBooks + state.trashedDeviceBooks
-    }
-    val allKeys = remember(state.cachedServerStorage, allDeviceBooks) {
+    val allKeys = remember(state.cachedServerStorage, state.deviceBooks) {
         buildSet {
             state.cachedServerStorage.forEach { add(StorageSelectionKey.Server(it.bookId)) }
-            allDeviceBooks.forEach { add(StorageSelectionKey.Device(it.id)) }
+            state.deviceBooks.forEach { add(StorageSelectionKey.Device(it.id)) }
         }
     }
     val activeSelection = remember(selection, allKeys) { selection.intersect(allKeys) }
-    val hasAnyBooks = state.cachedServerStorage.isNotEmpty() || allDeviceBooks.isNotEmpty()
+    val hasAnyBooks = state.cachedServerStorage.isNotEmpty() || state.deviceBooks.isNotEmpty()
 
     LaunchedEffect(allKeys) {
         if (allKeys.isEmpty() && selecting) {
@@ -121,7 +126,7 @@ fun StorageManagementScreen(
     }
 
     val serverTotalBytes = state.cachedServerStorage.sumOf { it.bytes }
-    val deviceTotalBytes = allDeviceBooks.sumOf { state.deviceBookStorageBytes[it.id] ?: it.fileSize }
+    val deviceTotalBytes = state.deviceBooks.sumOf { state.deviceBookStorageBytes[it.id] ?: it.fileSize }
 
     Column(
         modifier = Modifier
@@ -217,8 +222,8 @@ fun StorageManagementScreen(
                     .fillMaxWidth()
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 if (state.cachedServerStorage.isNotEmpty()) {
                     val header = buildSectionHeader(
@@ -226,7 +231,7 @@ fun StorageManagementScreen(
                         countText = stringResource(R.string.storage_section_count_fmt, state.cachedServerStorage.size),
                         sizeText = if (serverTotalBytes > 0L) Formatter.formatShortFileSize(context, serverTotalBytes) else null,
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(
                             text = header,
                             fontSize = 12.5.sp,
@@ -238,15 +243,31 @@ fun StorageManagementScreen(
                             state.cachedServerStorage.forEachIndexed { index, item ->
                                 val key = StorageSelectionKey.Server(item.bookId)
                                 val checked = key in activeSelection
+                                val coverItem = remember(item) {
+                                    LibraryBookItem.Server(
+                                        book = item.serverBook ?: ServerBook(
+                                            id = item.bookId,
+                                            title = item.title,
+                                            authors = listOfNotNull(item.author),
+                                            format = item.format,
+                                        ),
+                                        isDownloaded = item.isExplicitDownload,
+                                    )
+                                }
                                 StorageEntryRow(
+                                    coverItem = coverItem,
+                                    coverIdentity = coverItem.coverIdentity(state.connectedAccount?.scopeKey),
                                     title = item.title,
-                                    subtitle = listOfNotNull(
+                                    author = item.author,
+                                    detail = listOfNotNull(
                                         stringResource(
                                             if (item.isExplicitDownload) R.string.storage_badge_downloaded
                                             else R.string.storage_badge_auto_cache
                                         ),
                                         Formatter.formatShortFileSize(context, item.bytes),
                                     ).joinToString(" · "),
+                                    peekCover = peekCover,
+                                    loadCover = loadCover,
                                     selecting = selecting,
                                     selected = checked,
                                     onToggleSelect = {
@@ -255,20 +276,20 @@ fun StorageManagementScreen(
                                     onRemoveSingle = { pendingSingleServer = item },
                                 )
                                 if (index < state.cachedServerStorage.lastIndex) {
-                                    BookdockInsetDivider(startIndent = 16.dp)
+                                    BookdockInsetDivider(startIndent = 70.dp)
                                 }
                             }
                         }
                     }
                 }
 
-                if (allDeviceBooks.isNotEmpty()) {
+                if (state.deviceBooks.isNotEmpty()) {
                     val header = buildSectionHeader(
                         title = stringResource(R.string.storage_section_device),
-                        countText = stringResource(R.string.storage_section_count_fmt, allDeviceBooks.size),
+                        countText = stringResource(R.string.storage_section_count_fmt, state.deviceBooks.size),
                         sizeText = if (deviceTotalBytes > 0L) Formatter.formatShortFileSize(context, deviceTotalBytes) else null,
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(
                             text = header,
                             fontSize = 12.5.sp,
@@ -277,17 +298,22 @@ fun StorageManagementScreen(
                             modifier = Modifier.padding(start = 14.dp),
                         )
                         BookdockGroupedCard {
-                            allDeviceBooks.forEachIndexed { index, book ->
+                            state.deviceBooks.forEachIndexed { index, book ->
                                 val key = StorageSelectionKey.Device(book.id)
                                 val checked = key in activeSelection
                                 val sizeBytes = state.deviceBookStorageBytes[book.id] ?: book.fileSize
+                                val coverItem = remember(book) { LibraryBookItem.Device(book) }
                                 StorageEntryRow(
+                                    coverItem = coverItem,
+                                    coverIdentity = coverItem.coverIdentity(state.connectedAccount?.scopeKey),
                                     title = book.title,
-                                    subtitle = listOfNotNull(
-                                        if (book.deletedAtMs != null) stringResource(R.string.storage_badge_trashed) else null,
+                                    author = book.displayAuthor,
+                                    detail = listOfNotNull(
                                         book.format.uppercase(),
                                         if (sizeBytes > 0L) Formatter.formatShortFileSize(context, sizeBytes) else null,
                                     ).joinToString(" · "),
+                                    peekCover = peekCover,
+                                    loadCover = loadCover,
                                     selecting = selecting,
                                     selected = checked,
                                     onToggleSelect = {
@@ -295,8 +321,8 @@ fun StorageManagementScreen(
                                     },
                                     onRemoveSingle = { pendingSingleDevice = book },
                                 )
-                                if (index < allDeviceBooks.lastIndex) {
-                                    BookdockInsetDivider(startIndent = 16.dp)
+                                if (index < state.deviceBooks.lastIndex) {
+                                    BookdockInsetDivider(startIndent = 70.dp)
                                 }
                             }
                         }
@@ -359,7 +385,8 @@ fun StorageManagementScreen(
         }
     }
 
-    pendingSingleServer?.let { target ->
+    val singleServer = pendingSingleServer
+    if (singleServer != null) {
         BookdockDialog(
             onDismissRequest = { pendingSingleServer = null },
             title = stringResource(R.string.storage_remove_cache_title),
@@ -370,7 +397,7 @@ fun StorageManagementScreen(
                 destructive = true,
                 onClick = {
                     pendingSingleServer = null
-                    onClearServerCaches(listOf(target.bookId))
+                    onClearServerCaches(listOf(singleServer.bookId))
                 },
             )
             BookdockMenuDivider()
@@ -381,27 +408,19 @@ fun StorageManagementScreen(
         }
     }
 
-    pendingSingleDevice?.let { target ->
+    val singleDevice = pendingSingleDevice
+    if (singleDevice != null) {
         BookdockDialog(
             onDismissRequest = { pendingSingleDevice = null },
-            title = stringResource(R.string.delete_book_title_fmt, target.title),
-            message = stringResource(R.string.delete_book_message),
+            title = stringResource(R.string.storage_trash_device_title),
+            message = stringResource(R.string.storage_trash_device_single_message_fmt, singleDevice.title),
         ) {
             BookdockDialogAction(
-                text = stringResource(R.string.delete_book_keep_data),
-                emphasized = true,
-                onClick = {
-                    pendingSingleDevice = null
-                    onDeleteDeviceBooks(listOf(target), false)
-                },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.delete_book_clear_data),
+                text = stringResource(R.string.storage_trash_device_action),
                 destructive = true,
                 onClick = {
                     pendingSingleDevice = null
-                    onDeleteDeviceBooks(listOf(target), true)
+                    onMoveDeviceBooksToTrash(listOf(singleDevice))
                 },
             )
             BookdockMenuDivider()
@@ -415,12 +434,12 @@ fun StorageManagementScreen(
     if (confirmingBatch) {
         val selectedServerIds = activeSelection.mapNotNull { (it as? StorageSelectionKey.Server)?.bookId }
         val selectedDeviceIds = activeSelection.mapNotNull { (it as? StorageSelectionKey.Device)?.bookId }.toSet()
-        val selectedDevices = allDeviceBooks.filter { it.id in selectedDeviceIds }
+        val selectedDevices = state.deviceBooks.filter { it.id in selectedDeviceIds }
         val title = when {
             selectedServerIds.isNotEmpty() && selectedDevices.isEmpty() ->
                 stringResource(R.string.storage_remove_cache_batch_title_fmt, selectedServerIds.size)
             selectedServerIds.isEmpty() && selectedDevices.isNotEmpty() ->
-                stringResource(R.string.storage_delete_device_batch_title_fmt, selectedDevices.size)
+                stringResource(R.string.storage_trash_device_title)
             else ->
                 stringResource(R.string.storage_clear_mixed_title_fmt, selectedServerIds.size + selectedDevices.size)
         }
@@ -428,9 +447,17 @@ fun StorageManagementScreen(
             selectedServerIds.isNotEmpty() && selectedDevices.isEmpty() ->
                 stringResource(R.string.storage_remove_cache_message)
             selectedServerIds.isEmpty() && selectedDevices.isNotEmpty() ->
-                stringResource(R.string.storage_delete_device_batch_message)
+                stringResource(R.string.storage_trash_device_batch_message_fmt, selectedDevices.size)
             else ->
-                stringResource(R.string.storage_clear_mixed_message_fmt, selectedServerIds.size, selectedDevices.size)
+                stringResource(R.string.storage_trash_mixed_message_fmt, selectedServerIds.size, selectedDevices.size)
+        }
+        val actionLabel = when {
+            selectedServerIds.isNotEmpty() && selectedDevices.isEmpty() ->
+                stringResource(R.string.remove_offline_copy)
+            selectedServerIds.isEmpty() && selectedDevices.isNotEmpty() ->
+                stringResource(R.string.storage_trash_device_action)
+            else ->
+                stringResource(R.string.storage_confirm_clean)
         }
         BookdockDialog(
             onDismissRequest = { confirmingBatch = false },
@@ -438,14 +465,14 @@ fun StorageManagementScreen(
             message = message,
         ) {
             BookdockDialogAction(
-                text = stringResource(R.string.storage_confirm_clean),
+                text = actionLabel,
                 destructive = true,
                 onClick = {
                     confirmingBatch = false
                     selecting = false
                     selection = emptySet()
                     if (selectedServerIds.isNotEmpty()) onClearServerCaches(selectedServerIds)
-                    if (selectedDevices.isNotEmpty()) onDeleteDeviceBooks(selectedDevices, false)
+                    if (selectedDevices.isNotEmpty()) onMoveDeviceBooksToTrash(selectedDevices)
                 },
             )
             BookdockMenuDivider()
@@ -459,23 +486,35 @@ fun StorageManagementScreen(
 
 @Composable
 private fun StorageEntryRow(
+    coverItem: LibraryBookItem,
+    coverIdentity: String,
     title: String,
-    subtitle: String,
+    author: String?,
+    detail: String,
+    peekCover: (LibraryBookItem) -> ByteArray?,
+    loadCover: suspend (LibraryBookItem) -> ByteArray?,
     selecting: Boolean,
     selected: Boolean,
     onToggleSelect: () -> Unit,
     onRemoveSingle: () -> Unit,
 ) {
     val colors = BookdockTheme.colors
+    var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(coverItem)) }
+    LaunchedEffect(coverIdentity) {
+        if (coverBytes == null) {
+            coverBytes = loadCover(coverItem)
+        }
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 54.dp)
+            .heightIn(min = 68.dp)
             .then(
                 if (selecting) Modifier.clickable(role = Role.Checkbox, onClick = onToggleSelect)
                 else Modifier
             )
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -484,32 +523,67 @@ private fun StorageEntryRow(
                 imageVector = if (selected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
                 contentDescription = null,
                 tint = if (selected) colors.ink else colors.inkTertiary,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(22.dp),
             )
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        BookCoverView(
+            title = coverItem.title,
+            author = coverItem.displayAuthor,
+            format = coverItem.format,
+            paletteSeed = coverItem.paletteSeed,
+            customPaletteId = coverItem.customPaletteId,
+            coverBytes = coverBytes,
+            displayMode = CoverDisplayMode.FULL_BOTTOM,
+            compact = true,
+            modifier = Modifier.width(44.dp),
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             Text(
                 text = title,
-                fontSize = 15.sp,
+                fontSize = 14.5.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
                 color = colors.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!author.isNullOrBlank()) {
+                Text(
+                    text = author,
+                    fontSize = 12.sp,
+                    lineHeight = 15.sp,
+                    color = colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = detail,
+                fontSize = 12.sp,
+                lineHeight = 15.sp,
+                color = colors.inkTertiary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = subtitle,
-                fontSize = 12.5.sp,
-                color = colors.inkSecondary,
-                maxLines = 1,
-            )
         }
         if (!selecting) {
-            BookdockIconButton(
-                icon = Icons.Outlined.DeleteOutline,
-                contentDescription = stringResource(R.string.action_delete),
-                tint = colors.inkTertiary,
-                iconSize = 19.dp,
-                onClick = onRemoveSingle,
-            )
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onRemoveSingle),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.DeleteOutline,
+                    contentDescription = stringResource(R.string.action_delete),
+                    tint = colors.inkTertiary,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
         }
     }
 }

@@ -21,6 +21,10 @@ From `apps/android`, run `gradlew.bat :app:assembleDebug :app:lintDebug` on Wind
 | Generated reader assets | [App build](app/build.gradle.kts), [native reader build](../web/scripts/build-native-reader.mjs), and [reader core](../web/src/reader-core) |
 | Native porting reference | [iOS source map](../ios/README.md#source-entry-points), [native boundaries](../../docs/architecture/native.md#cross-client-parity-and-host-boundaries), and [cross-client verification](../../docs/architecture/client-patterns.md#high-risk-verification-matrix) |
 
+## Dependency and library reuse
+
+Keep the dependency footprint small, but check mature, maintained Android/Compose libraries before hand-rolling complex UI effects or infrastructure that Compose does not provide out of the box (for example, cross-layer backdrop blur with `Haze`, image loading/caching with `Coil`, color extraction with `androidx.palette:palette-ktx`, or drag-and-drop reordering with `Reorderable`). Verify compatibility with the pinned Compose BOM and Kotlin versions before adding a dependency. Prefer lightweight local composables for Bookdock-specific visuals, dialogs, sheets, and tightly coupled gesture coordination where third-party wrappers add rigidity or maintenance risk.
+
 ## Porting and verification
 
 Trace the iOS workflow from its entry point through secondary actions, storage, state restoration, and error recovery. Use the originating Web flow, shared contracts, and server routes to verify semantics, copy, and permissions. For each workflow being ported, enumerate its supported iOS account states, book sources, permissions, and online or offline paths. Implement and verify the applicable combinations together. Record deliberate Android behavior and scope differences with their rationale and verification.

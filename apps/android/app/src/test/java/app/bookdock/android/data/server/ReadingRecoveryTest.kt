@@ -1,32 +1,140 @@
 package app.bookdock.android.data.server
 
+import android.content.SharedPreferences
 import java.io.File
+import java.io.IOException
+import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.KeyGenerator
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import okhttp3.Interceptor
+import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.model.ServerSession
+import app.bookdock.android.ui.OpenReaderRevalidation
 
 class ReadingRecoveryTest {
+    @Test
+    fun `shared visibility saves return a server undo receipt and keep legacy patch support`() = runBlocking {
+        val account = ServerAccount("https://bookdock.example", "account")
+        val save = "/api/v1/libraries/library/books/work/save"
+        var oldServer = false
+        val requests = mutableListOf<String>()
+        val fixture: OkHttpClient.Builder.() -> Unit = {
+            addInterceptor { chain ->
+                val request = chain.request()
+                val path = request.url.encodedPath
+                requests += "${request.method} $path"
+                when {
+                    path == save && oldServer -> chain.reply(404, "Not Found")
+                    path == save -> {
+                        val payload = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+                        if (payload.has("work")) {
+                            assertTrue(payload.getJSONObject("work").getBoolean("hidden"))
+                        } else {
+                            val version = payload.getJSONArray("versions").getJSONObject(0)
+                            assertEquals("link", version.getString("id"))
+                            assertEquals("unlisted", version.getJSONObject("patch").getString("status"))
+                        }
+                        chain.reply(200, """{"data":{},"undo":{"token":"fixture-receipt"}}""")
+                    }
+                    else -> chain.reply(200, """{"data":null}""")
+                }
+            }
+        }
+        val server = BookDockServer(BookDockServer.normalizeBaseUrl(account.instanceUrl), {}, { _, _ -> },
+            ServerSession(account, "fixture-token"), configureHttpClient = fixture)
+        val receipt = server.setSharedWorkHidden("library", "work", true)
+        assertEquals("fixture-receipt", receipt)
+        assertEquals(receipt, server.setSharedVersionListed("library", "work", "link", listed = false))
+        server.undoSharedVisibility(requireNotNull(receipt))
+        oldServer = true
+        assertNull(server.setSharedVersionListed("library", "work", "link", listed = false))
+        assertEquals(listOf("POST $save", "POST $save", "POST /api/v1/undo/fixture-receipt", "POST $save",
+            "PATCH /api/v1/libraries/library/books/work/versions/link"), requests)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `reconnect cancellation preserves revalidation only while another caller needs it`() = runTest {
+        val response = CompletableDeferred<Boolean>()
+        val request = async { response.await() }
+        val revalidation = OpenReaderRevalidation(request)
+        val reconnect = async { revalidation.await() }
+        val openingReader = async { revalidation.await() }
+        runCurrent()
+
+        reconnect.cancelAndJoin()
+        assertTrue(request.isActive)
+
+        openingReader.cancelAndJoin()
+        assertTrue(request.isCancelled)
+    }
+
+    @Test
+    fun `stored session survives a transient key read error and confirmed corruption is removed`() {
+        var stored: String? = null
+        val editor = Proxy.newProxyInstance(
+            SharedPreferences.Editor::class.java.classLoader, arrayOf(SharedPreferences.Editor::class.java),
+        ) { proxy, method, args ->
+            when (method.name) {
+                "putString" -> proxy.also { stored = args[1] as String }
+                "remove" -> proxy.also { stored = null }
+                "apply" -> null
+                else -> error(method.name)
+            }
+        } as SharedPreferences.Editor
+        val prefs = Proxy.newProxyInstance(SharedPreferences::class.java.classLoader, arrayOf(SharedPreferences::class.java)) { _, method, _ ->
+            when (method.name) {
+                "getString" -> stored
+                "edit" -> editor
+                else -> error(method.name)
+            }
+        } as SharedPreferences
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        var available = true
+        val store = SessionStore(prefs) { if (available) key else throw IOException("Keystore unavailable") }
+        val session = ServerSession(ServerAccount("https://bookdock.example", "account"), "fixture-token")
+
+        assertNull(store.load())
+        store.save(session)
+        val saved = stored
+        available = false
+        assertFalse(assertThrows(IOException::class.java) { store.load() } is SessionCorruptException)
+        assertEquals(saved, stored)
+        available = true
+        assertEquals(session, store.load())
+
+        stored = "invalid!"
+        assertThrows(SessionCorruptException::class.java) { store.load() }
+        assertNull(store.load())
+    }
+
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun `reconnect retries after an early failure without another network event and stops on success`() = runTest {
@@ -110,6 +218,162 @@ class ReadingRecoveryTest {
             assertEquals(0, opened.file.parentFile?.listFiles()?.size)
         } finally {
             root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `opening consumes a matching warm result once and seeds structured startup markup`() = runBlocking {
+        val root = Files.createTempDirectory("bookdock-warmed-reader").toFile()
+        val account = ServerAccount("https://bookdock.example", "account")
+        val calls = AtomicInteger()
+        val server = BookDockServer(
+            BookDockServer.normalizeBaseUrl(account.instanceUrl),
+            saveSession = {}, replaceSession = { _, _ -> }, initialSession = ServerSession(account, "token"),
+        ) {
+            addInterceptor { chain ->
+                assertEquals("/api/v1/books/book/reader/open", chain.request().url.encodedPath)
+                calls.incrementAndGet()
+                chain.reply(200, """{"data":{"book":{"id":"book","revisionId":"rev"},"publication":{
+                    "mode":"manifest","manifest":{"bookId":"book","revisionId":"rev","entries":[{"path":"chapter.xhtml"}]},
+                    "initialEntry":{"path":"chapter.xhtml","data":{"text":"<p>Resume</p>","resources":[]}}
+                }}}""")
+            }
+        }
+        try {
+            val store = RemoteReadingStore(File(root, "reading"), File(root, "cache")) { Long.MAX_VALUE }
+            val book = app.bookdock.android.model.ServerBook("book", "Book", format = "epub", revisionId = "rev")
+            store.prefetchOpening(server, account, book)
+            assertTrue(store.open(server, account, book) is OpenedServerPublication.ManifestStream)
+            val seeded = store.readManifestEntry(server, account, "book", "rev", "chapter.xhtml")
+            assertEquals("application/json", seeded.mime)
+            val markup = org.json.JSONObject(seeded.bytes.decodeToString()).getJSONObject("data")
+            assertEquals("<p>Resume</p>", markup.getString("text"))
+            assertEquals(1, calls.get())
+
+            server.readerOpen("book", expectedRevision = "rev")
+            assertEquals(2, calls.get())
+
+            server.prefetchReaderOpen("book", "old-cache", "rev")
+            server.readerOpen("book", cachedRevisionId = "new-cache", expectedRevision = "rev")
+            assertEquals(4, calls.get())
+
+            server.prefetchReaderOpen("book", null, "rev")
+            server.invalidateWarmedOpening("book")
+            server.readerOpen("book", expectedRevision = "rev")
+            assertEquals(6, calls.get())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `opening after a progress write does not join an older in flight prefetch`() = runBlocking {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val account = ServerAccount("https://bookdock.example", "account")
+        val server = BookDockServer(
+            BookDockServer.normalizeBaseUrl(account.instanceUrl),
+            saveSession = {}, replaceSession = { _, _ -> }, initialSession = ServerSession(account, "token"),
+        ) {
+            addInterceptor { chain ->
+                if (chain.request().method == "PUT") {
+                    chain.reply(200, """{"data":{"cfi":"new"}}""")
+                } else {
+                    val position = if (calls.incrementAndGet() == 1) {
+                        started.countDown()
+                        check(release.await(5, TimeUnit.SECONDS))
+                        "old"
+                    } else "new"
+                    chain.reply(200, """{"data":{"book":{"id":"book","revisionId":"rev"},
+                        "progress":{"cfi":"$position"},"publication":{"mode":"file"}}}""")
+                }
+            }
+        }
+        val prefetch = async(Dispatchers.IO) { server.prefetchReaderOpen("book", null, "rev") }
+        try {
+            assertTrue(withContext(Dispatchers.IO) { started.await(5, TimeUnit.SECONDS) })
+            server.putProgress("book", "rev", "new", null, null, null, null, "request")
+            assertEquals("new", server.readerOpen("book", expectedRevision = "rev")?.progress?.cfi)
+            assertEquals(2, calls.get())
+        } finally {
+            release.countDown()
+            prefetch.await()
+        }
+    }
+
+    @Test
+    fun `clearing a cache prevents an old entry from refilling the recreated revision`() = runBlocking {
+        val root = Files.createTempDirectory("bookdock-cache-generation").toFile()
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val account = ServerAccount("https://bookdock.example", "account")
+        val book = app.bookdock.android.model.ServerBook("book", "Book", format = "epub", revisionId = "rev")
+        val store = RemoteReadingStore(File(root, "reading"), File(root, "cache")) { Long.MAX_VALUE }
+        val server = BookDockServer(
+            BookDockServer.normalizeBaseUrl(account.instanceUrl),
+            saveSession = {}, replaceSession = { _, _ -> }, initialSession = ServerSession(account, "token"),
+        ) {
+            addInterceptor { chain ->
+                if (chain.request().url.encodedPath.endsWith("/entry")) {
+                    val body = if (calls.incrementAndGet() == 1) {
+                        started.countDown()
+                        check(release.await(5, TimeUnit.SECONDS))
+                        "old"
+                    } else "new"
+                    chain.reply(200, body)
+                } else {
+                    chain.reply(200, """{"data":{"book":{"id":"book","revisionId":"rev"},"publication":{
+                        "mode":"manifest","manifest":{"bookId":"book","revisionId":"rev","entries":[{"path":"chapter.xhtml"}]}
+                    }}}""")
+                }
+            }
+        }
+        try {
+            store.open(server, account, book)
+            val old = async(Dispatchers.IO) { store.readManifestEntry(server, account, "book", "rev", "chapter.xhtml") }
+            try {
+                assertTrue(withContext(Dispatchers.IO) { started.await(5, TimeUnit.SECONDS) })
+                store.removeDownload(account, "book")
+                store.open(server, account, book)
+            } finally {
+                release.countDown()
+            }
+            old.await()
+            assertEquals("new", store.readManifestEntry(server, account, "book", "rev", "chapter.xhtml").bytes.decodeToString())
+            assertEquals(2, calls.get())
+        } finally {
+            release.countDown()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `closing the final reader consumer cancels its actual OkHttp call`() = runBlocking {
+        val started = CountDownLatch(1)
+        val cancelled = CountDownLatch(1)
+        val account = ServerAccount("https://bookdock.example", "account")
+        val server = BookDockServer(
+            BookDockServer.normalizeBaseUrl(account.instanceUrl),
+            saveSession = {}, replaceSession = { _, _ -> }, initialSession = ServerSession(account, "token"),
+        ) {
+            eventListener(object : okhttp3.EventListener() {
+                override fun canceled(call: okhttp3.Call) { cancelled.countDown() }
+            })
+            addInterceptor {
+                started.countDown()
+                check(cancelled.await(5, TimeUnit.SECONDS))
+                throw java.io.IOException("Cancelled fixture")
+            }
+        }
+        val consumer = async(Dispatchers.IO) { server.readerEntry("book", "rev", "chapter.xhtml") }
+        try {
+            assertTrue(withContext(Dispatchers.IO) { started.await(5, TimeUnit.SECONDS) })
+            consumer.cancel()
+            assertTrue(withContext(Dispatchers.IO) { cancelled.await(5, TimeUnit.SECONDS) })
+        } finally {
+            consumer.cancel()
         }
     }
 

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -54,6 +56,7 @@ import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPickerChevron
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.theme.BookdockTheme
+import coil3.compose.AsyncImage
 
 @Composable
 fun SettingsScreen(
@@ -68,6 +71,8 @@ fun SettingsScreen(
     onOpenSampleBook: () -> Unit,
     onOpenStorageManagement: () -> Unit = {},
     onRefreshStorage: () -> Unit = {},
+    peekAvatar: () -> ByteArray? = { null },
+    loadAvatar: suspend () -> ByteArray? = { null },
     modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
@@ -132,6 +137,14 @@ fun SettingsScreen(
                 }
             } else {
                 val displayName = state.accountProfile?.title ?: account.userId
+                val bio = state.accountProfile?.bio?.trim().orEmpty()
+                val avatarKey = state.accountProfile?.avatarKey ?: state.accountProfile?.avatarUrl
+                var avatarBytes by remember(account.scopeKey, avatarKey) { mutableStateOf(peekAvatar()) }
+                LaunchedEffect(account.scopeKey, avatarKey) {
+                    if (avatarBytes == null) {
+                        avatarBytes = loadAvatar()
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -139,81 +152,90 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(colors.surfaceMuted),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = displayName.take(1).uppercase(),
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.ink,
+                    if (avatarBytes != null && avatarBytes!!.isNotEmpty()) {
+                        AsyncImage(
+                            model = avatarBytes,
+                            contentDescription = displayName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape),
                         )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(colors.surfaceMuted),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = displayName.take(1).uppercase(),
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.inkSecondary,
+                            )
+                        }
                     }
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
                             text = displayName,
-                            fontSize = 16.sp,
+                            fontSize = 18.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            text = account.instanceUrl,
-                            fontSize = 13.sp,
-                            color = colors.inkSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        if (bio.isNotEmpty()) {
+                            Text(
+                                text = bio,
+                                fontSize = 13.5.sp,
+                                color = colors.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
-                BookdockInsetDivider(startIndent = 16.dp)
-                val syncText = when {
-                    state.syncStatus.rejectedCount > 0 -> stringResource(
-                        R.string.sync_attention_fmt,
-                        state.syncStatus.rejectedCount,
-                        state.syncStatus.pendingCount,
-                    )
-                    state.syncStatus.pendingCount > 0 -> stringResource(R.string.sync_pending_fmt, state.syncStatus.pendingCount)
-                    else -> stringResource(R.string.sync_up_to_date)
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = stringResource(R.string.sync_status),
-                            fontSize = 15.sp,
-                            color = colors.ink,
-                        )
-                        Text(
-                            text = syncText,
-                            fontSize = 12.5.sp,
-                            color = colors.inkSecondary,
-                        )
-                    }
-                    Text(
-                        text = stringResource(R.string.sync_now),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.ink,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.surfaceMuted)
-                            .clickable(role = Role.Button, onClick = onSyncNow)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                }
+                // Mirror current iOS SettingsView: hide persistent sync status row; only surface when rejected sync ops need attention.
                 if (state.syncStatus.rejectedCount > 0) {
+                    BookdockInsetDivider(startIndent = 16.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = stringResource(R.string.sync_status),
+                                fontSize = 15.sp,
+                                color = colors.ink,
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.sync_attention_fmt,
+                                    state.syncStatus.rejectedCount,
+                                    state.syncStatus.pendingCount,
+                                ),
+                                fontSize = 12.5.sp,
+                                color = colors.destructive,
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.sync_now),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.ink,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(colors.surfaceMuted)
+                                .clickable(role = Role.Button, onClick = onSyncNow)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
                     BookdockInsetDivider(startIndent = 16.dp)
                     Row(
                         modifier = Modifier
@@ -335,7 +357,11 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(
+            modifier = Modifier
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .height(20.dp + 54.dp),
+        )
     }
 
     if (showClearFailedConfirm) {

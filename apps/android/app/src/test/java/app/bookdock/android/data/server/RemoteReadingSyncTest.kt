@@ -29,6 +29,7 @@ class RemoteReadingSyncTest {
         fraction: Double,
         recordedAtMs: Long,
         failureKind: ReadingSyncFailureKind? = null,
+        expectedUpdatedAtMs: Long? = null,
     ) = PendingProgressOp(
         id = "op-$recordedAtMs",
         revisionId = "rev-1",
@@ -37,7 +38,7 @@ class RemoteReadingSyncTest {
         fraction = fraction,
         chapter = "Chapter 1",
         chapterHref = "ch1.xhtml",
-        expectedUpdatedAtMs = null,
+        expectedUpdatedAtMs = expectedUpdatedAtMs,
         recordedAtMs = recordedAtMs,
         failureKind = failureKind,
     )
@@ -47,7 +48,7 @@ class RemoteReadingSyncTest {
         val state = ServerBookReadingState(
             bookId = "book-1",
             snapshotProgress = ReadingProgress(fraction = 0.20, updatedAtMs = 1000L),
-            pendingOps = listOf(pendingOp(fraction = 0.65, recordedAtMs = 2000L)),
+            pendingOps = listOf(pendingOp(fraction = 0.65, recordedAtMs = 2000L, expectedUpdatedAtMs = 1000L)),
         )
 
         val local = RemoteReadingStore.computeLocalCatalogProgress(state)!!
@@ -76,13 +77,29 @@ class RemoteReadingSyncTest {
             bookId = "book-1",
             snapshotProgress = ReadingProgress(fraction = 0.15, updatedAtMs = 1000L),
             pendingOps = listOf(
-                pendingOp(fraction = 0.48, recordedAtMs = 2500L, failureKind = ReadingSyncFailureKind.TRANSIENT),
+                pendingOp(fraction = 0.48, recordedAtMs = 2500L, failureKind = ReadingSyncFailureKind.TRANSIENT, expectedUpdatedAtMs = 1000L),
             ),
         )
 
         val local = RemoteReadingStore.computeLocalCatalogProgress(state)!!
         assertEquals(48.0, local.progressPercent, 0.001)
         assertEquals(2500L, local.lastReadAtMs)
+    }
+
+    @Test
+    fun `catalog projection keeps the confirmed receipt over obsolete pending positions`() {
+        val receipt = ReadingProgress(fraction = 0.25, updatedAtMs = 2000L, revisionId = "rev-2")
+        val stale = pendingOp(0.9, 3000L, expectedUpdatedAtMs = 1000L)
+        val state = ServerBookReadingState(
+            bookId = "book-1",
+            observedRevision = "rev-2",
+            snapshotProgress = receipt,
+            pendingOps = listOf(stale, stale.copy(revisionId = "rev-2")),
+        )
+        val local = RemoteReadingStore.computeLocalCatalogProgress(state)!!
+        assertEquals("rev-2", local.revisionId)
+        assertEquals(25.0, local.progressPercent, 0.001)
+        assertEquals(2000L, local.lastReadAtMs)
     }
 
     @Test
@@ -330,6 +347,14 @@ class RemoteReadingSyncTest {
                 throw ServerException.Api(404, null, null)
             }, { page -> listOf(book.copy(id = "version-$page")) to (page < lastPage) })
             assertEquals(lastPage, recovered.size)
+            assertEquals(recovered.map { it.id }, catalog.loadCachedBooks(account, "library")?.map { it.id })
+
+            val oldConnectionFailure = runCatching {
+                catalog.refreshCatalog(account, "library", false, { false }, {
+                    throw ServerException.Api(404, "LIBRARY_NOT_FOUND", null)
+                }, { error("A missing library cannot use the legacy fallback") })
+            }
+            assertEquals("LIBRARY_NOT_FOUND", (oldConnectionFailure.exceptionOrNull() as? ServerException.Api)?.code)
             assertEquals(recovered.map { it.id }, catalog.loadCachedBooks(account, "library")?.map { it.id })
 
             val missingLibrary = runCatching {

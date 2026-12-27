@@ -9,6 +9,7 @@ import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.model.ServerBook
 import app.bookdock.android.model.SyncStatusSummary
 import app.bookdock.android.model.sha256Hex
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -46,6 +47,7 @@ data class DownloadedEdition(
 data class LocalCatalogProgress(
     val progressPercent: Double,
     val lastReadAtMs: Long,
+    val revisionId: String?,
 )
 
 data class CachedServerBookEntry(
@@ -104,12 +106,14 @@ sealed interface OpenedServerPublication {
 class RemoteReadingStore internal constructor(
     private val readingRoot: File,
     private val autoCacheRoot: File,
+    private val availableCacheBytes: () -> Long = { StatFs(autoCacheRoot.absolutePath).availableBytes },
 ) {
     constructor(context: Context) : this(
         File(context.applicationContext.filesDir, "ServerReading").apply { mkdirs() },
         File(context.applicationContext.cacheDir, "ReaderContent-v1").apply { mkdirs() },
     )
     private val autoCacheLock = Any()
+    private val cacheGenerations = mutableMapOf<File, Long>()
     private val temporaryReadingFiles by lazy {
         TemporaryReadingFiles(File(autoCacheRoot.parentFile, "TemporaryReadingPublications"))
     }
@@ -260,7 +264,39 @@ class RemoteReadingStore internal constructor(
         server: BookDockServer,
         account: ServerAccount,
         book: ServerBook,
+    ): OpenedServerPublication {
+        var temporary: File? = null
+        try {
+            return withContext(Dispatchers.IO) {
+                openPublication(server, account, book).also { publication ->
+                    temporary = (publication as? OpenedServerPublication.LocalFile)?.takeIf { it.temporary }?.file
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            temporary?.let(temporaryReadingFiles::release)
+            throw cancelled
+        }
+    }
+
+    internal suspend fun prefetchOpening(server: BookDockServer, account: ServerAccount, book: ServerBook) =
+        withContext(Dispatchers.IO) {
+            if (server.account != account || book.revisionId.isNullOrBlank()) return@withContext
+            val state = readBookStateSync(account, book.id) ?: ServerBookReadingState(book.id)
+            val revision = matchingLocalRevision(account, state, book.revisionId)
+            if (book.isOwned && revision != null &&
+                (state.observedRevision == null || state.observedRevision == revision) &&
+                (matchingDownloadFile(account, state, revision) != null ||
+                    (state.download == null && hasAnyCachedEntry(account, book.id, revision)))
+            ) return@withContext
+            server.prefetchReaderOpen(book.id, revision, book.revisionId)
+        }
+
+    private suspend fun openPublication(
+        server: BookDockServer,
+        account: ServerAccount,
+        book: ServerBook,
     ): OpenedServerPublication = withContext(Dispatchers.IO) {
+        val generation = cacheGeneration(account, book.id)
         val state = readBookStateSync(account, book.id) ?: ServerBookReadingState(book.id)
         val expectedRev = book.revisionId
         val hasFreshGrant = expectedRev != null && hasFreshSharedGrant(account, book.id, expectedRev)
@@ -302,7 +338,7 @@ class RemoteReadingStore internal constructor(
             val openResp = server.readerOpen(
                 bookId = book.id,
                 cachedRevisionId = matchingLocalRevision(account, state, expectedRev),
-                metadataOnly = false,
+                expectedRevision = expectedRev,
             )
             if (openResp != null) {
                 val resolvedBook = openResp.book
@@ -339,18 +375,29 @@ class RemoteReadingStore internal constructor(
                     "manifest" -> {
                         val manifestJson = openResp.manifestJson
                         if (!manifestJson.isNullOrBlank()) {
-                            writeCachedManifest(account, resolvedBook.id, rev, manifestJson, isPinnedDownload = state.download != null)
-                            if (!openResp.initialEntryPath.isNullOrBlank() && !openResp.initialEntryBase64.isNullOrBlank()) {
-                                val bytes = Base64.decode(openResp.initialEntryBase64, Base64.DEFAULT)
-                                writeCachedEntry(
-                                    account = account,
-                                    bookId = resolvedBook.id,
-                                    revisionId = rev,
-                                    path = openResp.initialEntryPath,
-                                    mime = openResp.initialEntryMime ?: "application/xhtml+xml",
-                                    bytes = bytes,
-                                    isPinnedDownload = state.download != null,
-                                )
+                            writeCachedManifest(account, resolvedBook.id, rev, manifestJson, state.download != null, generation)
+                            val initialPath = openResp.initialEntryPath
+                            val entries = JSONObject(manifestJson).optJSONArray("entries")
+                            if (initialPath != null && entries != null &&
+                                (0 until entries.length()).any { entries.optJSONObject(it)?.optString("path") == initialPath }
+                            ) {
+                                val markup = openResp.initialEntryMarkup
+                                val bytes = markup?.toByteArray(Charsets.UTF_8) ?: openResp.initialEntryBase64?.let {
+                                    runCatching { Base64.decode(it, Base64.DEFAULT) }.getOrNull()
+                                }
+                                if (bytes != null) {
+                                    writeCachedEntry(
+                                        account = account,
+                                        bookId = resolvedBook.id,
+                                        revisionId = rev,
+                                        path = initialPath,
+                                        mime = if (markup != null) "application/json"
+                                            else openResp.initialEntryMime ?: "application/xhtml+xml",
+                                        bytes = bytes,
+                                        isPinnedDownload = state.download != null,
+                                        generation = generation,
+                                    )
+                                }
                             }
                             return@withContext OpenedServerPublication.ManifestStream(
                                 book = resolvedBook,
@@ -385,7 +432,7 @@ class RemoteReadingStore internal constructor(
                 }
                 val manifest = server.readerManifest(detail.id, rev)
                 if (manifest != null) {
-                    writeCachedManifest(account, detail.id, rev, manifest, isPinnedDownload = state.download != null)
+                    writeCachedManifest(account, detail.id, rev, manifest, state.download != null, generation)
                     return@withContext OpenedServerPublication.ManifestStream(
                         book = detail,
                         revisionId = rev,
@@ -463,13 +510,19 @@ class RemoteReadingStore internal constructor(
         bookId: String,
         revisionId: String,
         path: String,
-        requestTag: Any? = null,
+        background: Boolean = false,
     ): PublicationEntryBytes = withContext(Dispatchers.IO) {
+        val generation = cacheGeneration(account, bookId)
         readCachedEntry(account, bookId, revisionId, path)?.let { return@withContext it }
-        val fetched = server.readerEntry(bookId, revisionId, path, requestTag = requestTag)
-        val isPinnedDownload = readBookStateSync(account, bookId)?.download != null
-        writeCachedEntry(account, bookId, revisionId, path, fetched.mime, fetched.bytes, isPinnedDownload)
-        fetched
+        server.readerEntry(
+            bookId, revisionId, path, background,
+            cacheGeneration = generation,
+            cached = { readCachedEntry(account, bookId, revisionId, path) },
+            store = { entry ->
+                val pinned = readBookStateSync(account, bookId)?.download != null
+                writeCachedEntry(account, bookId, revisionId, path, entry.mime, entry.bytes, pinned, generation)
+            },
+        )
     }
 
     /**
@@ -604,7 +657,7 @@ class RemoteReadingStore internal constructor(
         account = account,
         canReplay = canReplay,
         requireReadingSync = { server.requireReadingSync(minVersion = 1) },
-        loadRevision = { bookId -> server.bookDetail(bookId).revisionId },
+        loadRevision = { bookId -> server.bookDetail(bookId, background = true).revisionId },
         saveProgress = { bookId, op ->
             server.putProgress(
                 bookId = bookId,
@@ -617,7 +670,7 @@ class RemoteReadingStore internal constructor(
                 requestId = op.id,
             )
         },
-        loadProgress = server::getProgress,
+        loadProgress = { bookId -> server.getProgress(bookId, background = true) },
     )
 
     internal suspend fun replayPending(
@@ -792,18 +845,20 @@ class RemoteReadingStore internal constructor(
     ): ReadingProgress? = withContext(Dispatchers.IO) {
         val remoteProgress = try {
             val resp = server.readerOpen(bookId = bookId, cachedRevisionId = openRevisionId, metadataOnly = true)
-            val latestRev = resp?.book?.revisionId ?: server.bookDetail(bookId).revisionId
+            val latestRev = if (resp != null) resp.book.revisionId else server.bookDetail(bookId, background = true).revisionId
             if (latestRev != null && latestRev != openRevisionId) {
+                server.invalidateWarmedOpening(bookId)
                 updateBookState(account, bookId) { it.copy(observedRevision = latestRev) }
                 throw ServerException.Api(409, "READER_REVISION_CHANGED", "Book has a newer revision")
             }
-            if (resp == null) server.getProgress(bookId) else resp.progress
+            if (resp == null) server.getProgress(bookId, background = true) else resp.progress
         } catch (e: ServerException) {
             if (e.isUnauthorized) {
                 clearSharedGrant(account, bookId)
                 throw e
             }
             if (e.isPermissionOrMissing) {
+                server.invalidateWarmedOpening(bookId)
                 clearSharedGrant(account, bookId)
                 removeDownload(account, bookId)
                 throw e
@@ -996,8 +1051,16 @@ class RemoteReadingStore internal constructor(
     private fun autoCacheBookDir(account: ServerAccount, bookId: String, revisionId: String): File =
         File(autoCacheBookRootDir(account, bookId), sha256Hex(revisionId).take(12))
 
+    private fun cacheGeneration(account: ServerAccount, bookId: String): Long = synchronized(autoCacheLock) {
+        cacheGenerations[autoCacheBookRootDir(account, bookId)] ?: 0L
+    }
+
     private fun clearAutoCacheForBook(account: ServerAccount, bookId: String) {
-        synchronized(autoCacheLock) { autoCacheBookRootDir(account, bookId).deleteRecursively() }
+        synchronized(autoCacheLock) {
+            val directory = autoCacheBookRootDir(account, bookId)
+            cacheGenerations[directory] = (cacheGenerations[directory] ?: 0L) + 1
+            directory.deleteRecursively()
+        }
     }
 
     private fun readCachedManifest(account: ServerAccount, bookId: String, revisionId: String): String? = synchronized(autoCacheLock) {
@@ -1016,8 +1079,9 @@ class RemoteReadingStore internal constructor(
         revisionId: String,
         manifestJson: String,
         isPinnedDownload: Boolean,
+        generation: Long,
     ): Unit = synchronized(autoCacheLock) {
-        if (isPinnedDownload) return
+        if (isPinnedDownload || generation != cacheGeneration(account, bookId)) return
         val bytes = manifestJson.toByteArray(Charsets.UTF_8)
         val bookRoot = autoCacheBookRootDir(account, bookId)
         val revDirName = sha256Hex(revisionId).take(12)
@@ -1058,8 +1122,11 @@ class RemoteReadingStore internal constructor(
         mime: String,
         bytes: ByteArray,
         isPinnedDownload: Boolean,
+        generation: Long,
     ): Unit = synchronized(autoCacheLock) {
-        if (isPinnedDownload || bytes.size > MAX_AUTO_CACHE_ENTRY_BYTES) return
+        if (isPinnedDownload || bytes.size > MAX_AUTO_CACHE_ENTRY_BYTES ||
+            generation != cacheGeneration(account, bookId)
+        ) return
         val bookRoot = autoCacheBookRootDir(account, bookId)
         val dir = autoCacheBookDir(account, bookId, revisionId)
         // A late entry cannot recreate an evicted or revoked revision.
@@ -1095,7 +1162,7 @@ class RemoteReadingStore internal constructor(
                 neededBytes = neededBytes,
                 maxTotalBytes = MAX_AUTO_CACHE_TOTAL_BYTES,
                 protectedBookDir = protectedBookDir,
-                availableDiskBytes = { StatFs(autoCacheRoot.absolutePath).availableBytes },
+                availableDiskBytes = availableCacheBytes,
                 minFreeDiskBytes = MIN_FREE_SPACE_BYTES,
             )
         } catch (_: Exception) {
@@ -1244,7 +1311,7 @@ class RemoteReadingStore internal constructor(
             return try {
                 val obj = JSONObject(file.readText(Charsets.UTF_8))
                 val bookId = obj.getString("bookId")
-                val observedRev = obj.optString("observedRevision").takeIf { it.isNotBlank() }
+                val observedRev = if (obj.isNull("observedRevision")) null else obj.optString("observedRevision").takeIf { it.isNotBlank() }
                 val progress = obj.optJSONObject("snapshotProgress")?.let { BookDockServer.parseProgress(it) }
                 val download = obj.optJSONObject("download")?.let { dl ->
                     DownloadedEdition(
@@ -1259,16 +1326,16 @@ class RemoteReadingStore internal constructor(
                 val ops = buildList {
                     for (i in 0 until opsArr.length()) {
                         val o = opsArr.optJSONObject(i) ?: continue
-                        val failureName = o.optString("failureKind").takeIf { it.isNotBlank() }
+                        val failureName = if (o.isNull("failureKind")) null else o.optString("failureKind").takeIf { it.isNotBlank() }
                         add(
                             PendingProgressOp(
                                 id = o.getString("id"),
                                 revisionId = o.getString("revisionId"),
                                 cfi = o.getString("cfi"),
-                                contentCfi = o.optString("contentCfi").takeIf { it.isNotBlank() },
+                                contentCfi = if (o.isNull("contentCfi")) null else o.optString("contentCfi").takeIf { it.isNotBlank() },
                                 fraction = if (o.has("fraction") && !o.isNull("fraction")) o.optDouble("fraction") else null,
-                                chapter = o.optString("chapter").takeIf { it.isNotBlank() },
-                                chapterHref = o.optString("chapterHref").takeIf { it.isNotBlank() },
+                                chapter = if (o.isNull("chapter")) null else o.optString("chapter").takeIf { it.isNotBlank() },
+                                chapterHref = if (o.isNull("chapterHref")) null else o.optString("chapterHref").takeIf { it.isNotBlank() },
                                 expectedUpdatedAtMs = if (o.has("expectedUpdatedAtMs") && !o.isNull("expectedUpdatedAtMs")) o.getLong("expectedUpdatedAtMs") else null,
                                 recordedAtMs = o.optLong("recordedAtMs", 0L),
                                 submitted = o.optBoolean("submitted", false),
@@ -1290,24 +1357,21 @@ class RemoteReadingStore internal constructor(
         }
 
         internal fun computeLocalCatalogProgress(state: ServerBookReadingState): LocalCatalogProgress? {
-            val pending = state.pendingOps
-                .lastOrNull { it.failureKind == null || it.failureKind == ReadingSyncFailureKind.TRANSIENT }
-            val pendingPercent = pending?.fraction?.times(100.0)?.coerceIn(0.0, 100.0)
-            val pendingTime = pending?.recordedAtMs ?: 0L
-
-            val snapshot = state.snapshotProgress
-            val snapshotPercent = (snapshot?.percent ?: snapshot?.fraction?.times(100.0))?.coerceIn(0.0, 100.0)
-            val snapshotTime = snapshot?.updatedAtMs ?: 0L
-
-            return when {
-                pendingPercent != null && pendingTime >= snapshotTime ->
-                    LocalCatalogProgress(progressPercent = pendingPercent, lastReadAtMs = pendingTime)
-                snapshotPercent != null ->
-                    LocalCatalogProgress(progressPercent = snapshotPercent, lastReadAtMs = snapshotTime)
-                pendingPercent != null ->
-                    LocalCatalogProgress(progressPercent = pendingPercent, lastReadAtMs = pendingTime)
-                else -> null
+            val pending = state.pendingOps.lastOrNull {
+                (state.observedRevision == null || it.revisionId == state.observedRevision) &&
+                    (it.failureKind == null || it.failureKind == ReadingSyncFailureKind.TRANSIENT)
             }
+            val revision = state.observedRevision ?: pending?.revisionId ?: state.snapshotProgress?.revisionId
+            val snapshot = state.snapshotProgress?.takeIf { it.revisionId == null || it.revisionId == revision }
+            val snapshotTime = snapshot?.updatedAtMs
+            val pendingPercent = pending?.fraction?.times(100.0)?.coerceIn(0.0, 100.0)
+            if (pending != null && pendingPercent != null &&
+                (snapshotTime == null || pending.expectedUpdatedAtMs == snapshotTime)
+            ) {
+                return LocalCatalogProgress(pendingPercent, maxOf(pending.recordedAtMs, snapshotTime ?: 0L), revision)
+            }
+            val snapshotPercent = (snapshot?.percent ?: snapshot?.fraction?.times(100.0))?.coerceIn(0.0, 100.0)
+            return snapshotPercent?.let { LocalCatalogProgress(it, snapshotTime ?: 0L, revision) }
         }
     }
 }

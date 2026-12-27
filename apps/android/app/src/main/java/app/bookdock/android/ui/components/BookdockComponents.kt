@@ -228,6 +228,7 @@ fun BookdockMenuItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     leadingIcon: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
     selected: Boolean = false,
     destructive: Boolean = false,
     enabled: Boolean = true,
@@ -265,7 +266,14 @@ fun BookdockMenuItem(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        if (selected) {
+        if (trailingIcon != null) {
+            Box(
+                modifier = Modifier.size(17.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                trailingIcon()
+            }
+        } else if (selected) {
             Icon(
                 imageVector = Icons.Outlined.Check,
                 contentDescription = null,
@@ -325,6 +333,8 @@ fun BookdockToastBanner(
     message: String,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: () -> Unit = {},
 ) {
     BookdockGlassSurface(
         shape = CircleShape,
@@ -334,15 +344,28 @@ fun BookdockToastBanner(
             onClick = onDismiss,
         ),
     ) {
-        Text(
-            text = message,
-            fontSize = 13.5.sp,
-            fontWeight = FontWeight.Medium,
-            color = BookdockTheme.colors.ink,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = message,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = BookdockTheme.colors.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false).padding(horizontal = 18.dp, vertical = 10.dp),
+            )
+            if (actionLabel != null) {
+                Text(
+                    text = actionLabel,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = BookdockTheme.colors.ink,
+                    modifier = Modifier
+                        .clickable(role = Role.Button, onClick = onAction)
+                        .padding(start = 4.dp, end = 18.dp, top = 14.dp, bottom = 14.dp),
+                )
+            }
+        }
     }
 }
 

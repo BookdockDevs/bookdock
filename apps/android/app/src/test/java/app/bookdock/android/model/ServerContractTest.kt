@@ -12,6 +12,27 @@ import org.junit.Test
 
 class ServerContractTest {
     @Test
+    fun `shared work versions retain distinct work link and publication identifiers`() {
+        val work = JSONObject(
+            """{"id":"work","title":"Work","categoryPath":["History"],"versions":[
+                {"id":"first-link","bookVersionId":"first-book","format":"epub","status":"published",
+                 "effective":{"title":"Edition A","coverKey":"cover-a","bookmeta":{"series":"Series"}}},
+                {"id":"second-link","bookVersionId":"second-book","format":"txt","status":"unlisted"},
+                {"id":"pdf-link","bookVersionId":"pdf-book","format":"pdf"}]}
+            """.trimIndent(),
+        )
+
+        val versions = BookDockServer.parseSharedVersions(work, "library")
+        assertEquals(listOf("first-book", "second-book"), versions.map { it.id })
+        assertEquals(listOf("first-link", "second-link"), versions.map { it.libraryVersionLinkId })
+        assertEquals(listOf("work", "work"), versions.map { it.libraryBookId })
+        assertEquals("Edition A", versions[0].title)
+        assertEquals("Series", versions[0].series)
+        assertEquals("cover-a", versions[0].coverKey)
+        assertEquals(true, versions[1].effectiveHidden)
+    }
+
+    @Test
     fun `normalizes valid http and https server URLs and rejects invalid ones`() {
         assertEquals("https://books.example.com/", BookDockServer.normalizeBaseUrl("  https://books.example.com  ").toString())
         assertEquals("http://10.0.2.2:18423/", BookDockServer.normalizeBaseUrl("http://10.0.2.2:18423").toString())

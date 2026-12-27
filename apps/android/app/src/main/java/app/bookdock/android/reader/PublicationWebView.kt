@@ -33,6 +33,8 @@ import app.bookdock.android.model.ReaderThemeSource
 import app.bookdock.android.model.ReadingProgress
 import app.bookdock.android.model.ResolvedReaderThemeState
 import app.bookdock.android.model.ServerAccount
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONException
@@ -41,6 +43,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.RandomAccessFile
+import java.util.concurrent.ConcurrentHashMap
 
 sealed interface PublicationSource {
     val format: String
@@ -170,6 +173,9 @@ class PublicationWebView(
         return true
     }
 
+    private val publicationRequests = SupervisorJob()
+    private val entryRequests = ConcurrentHashMap<Long, Job>()
+
     private val manifestEntryPaths: List<String> = when (source) {
         is PublicationSource.ManifestStream -> parseManifestEntryPaths(source.manifestJson)
         else -> emptyList()
@@ -247,6 +253,19 @@ class PublicationWebView(
                         val init = buildStartPayload()
                         reply.postMessage(init.toString())
                         documentStarted = true
+                    }
+                    "prepare-publication-entry" -> {
+                        val id = data.optLong("requestId")
+                        if (source is PublicationSource.ManifestStream && id > 0 && publicationRequests.isActive) {
+                            entryRequests.computeIfAbsent(id) { Job(publicationRequests) }
+                            reply.postMessage(JSONObject().apply {
+                                put("type", "publication-entry-prepared")
+                                put("requestId", id)
+                            }.toString())
+                        }
+                    }
+                    "release-publication-entry" -> {
+                        entryRequests.remove(data.optLong("requestId"))?.cancel()
                     }
                     "ready" -> {
                         val arr = data.optJSONArray("chapters")
@@ -353,7 +372,7 @@ class PublicationWebView(
                     }
                     "navigated" -> emit(ReaderBridgeEvent.Navigated)
                     "navigation-error" -> emit(ReaderBridgeEvent.NavigationFailed)
-                    "error" -> emit(ReaderBridgeEvent.OpenFailed(data.optString("reason").takeIf { it.isNotBlank() }))
+                    "error" -> emit(ReaderBridgeEvent.OpenFailed(if (data.isNull("reason")) null else data.optString("reason").takeIf { it.isNotBlank() }))
                 }
             }
             loadUrl("$ORIGIN/assets/reader/index.html")
@@ -460,13 +479,12 @@ class PublicationWebView(
                     is PublicationSource.ManifestStream -> {
                         val manifestSource = source
                         val bytes: ByteArray = runCatching {
-                            runBlocking {
+                            runBlocking(publicationRequests) {
                                 manifestSource.server.downloadBookRange(
                                     manifestSource.bookId,
                                     manifestSource.revisionId,
                                     offset,
                                     length,
-                                    requestTag = sessionGeneration,
                                 )
                             }
                         }.getOrNull() ?: return WebResourceResponse("text/plain", "UTF-8", 501, "Not Implemented", emptyMap(), null)
@@ -501,11 +519,15 @@ class PublicationWebView(
                 val entryPath = if (index != null && index in manifestEntryPaths.indices) {
                     manifestEntryPaths[index]
                 } else {
-                    uri.getQueryParameter("path")
+                    uri.getQueryParameter("path")?.takeIf { it in manifestEntryPaths }
                 } ?: return WebResourceResponse("application/json", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream("""{"code":"READER_ENTRY_NOT_FOUND"}""".toByteArray()))
 
+                val background = uri.getQueryParameter("prefetch") == "1"
+                val requestId = uri.getQueryParameter("requestId")?.toLongOrNull()
+                val request = if (requestId == null) publicationRequests else entryRequests[requestId]
+                    ?: return WebResourceResponse("text/plain", "UTF-8", 410, "Gone", emptyMap(), null)
                 val entry = runCatching {
-                    runBlocking {
+                    runBlocking(request) {
                         if (remoteStore != null) {
                             remoteStore.readManifestEntry(
                                 manifest.server,
@@ -513,18 +535,20 @@ class PublicationWebView(
                                 manifest.bookId,
                                 manifest.revisionId,
                                 entryPath,
-                                requestTag = sessionGeneration,
+                                background = background,
                             )
                         } else {
                             manifest.server.readerEntry(
                                 manifest.bookId,
                                 manifest.revisionId,
                                 entryPath,
-                                requestTag = sessionGeneration,
+                                background = background,
                             )
                         }
                     }
-                }.getOrNull() ?: return WebResourceResponse(
+                }.getOrNull()
+                if (requestId != null && entryRequests.remove(requestId, request)) request.cancel()
+                if (entry == null) return WebResourceResponse(
                     "application/json",
                     "UTF-8",
                     502,
@@ -547,9 +571,8 @@ class PublicationWebView(
     }
 
     fun cancelPendingNetworkRequests() {
-        if (source is PublicationSource.ManifestStream) {
-            source.server.cancelRequests(sessionGeneration)
-        }
+        publicationRequests.cancel()
+        entryRequests.clear()
     }
 
     fun turn(direction: PageDirection) {

@@ -24,7 +24,9 @@ data class AccountProfile(
     val username: String,
     val displayName: String? = null,
     val role: String? = null,
+    val avatarKey: String? = null,
     val avatarUrl: String? = null,
+    val bio: String? = null,
 ) {
     val title: String
         get() = displayName?.takeIf { it.isNotBlank() } ?: username
@@ -41,7 +43,8 @@ data class ServerLibrary(
 ) {
     val isPrivate: Boolean get() = type == "private"
     val isShared: Boolean get() = type == "shared"
-    val isJoined: Boolean get() = relation == "owner" || relation == "admin" || relation == "member"
+    val canManage: Boolean get() = relation == "owner" || relation == "admin"
+    val isJoined: Boolean get() = canManage || relation == "member"
 }
 
 data class DeviceBookMetadata(
@@ -89,8 +92,15 @@ data class ServerBook(
     val revisionId: String? = null,
     val versionId: String? = null,
     val sharedLibraryId: String? = null,
+    val libraryBookId: String? = null,
+    val defaultVersionLinkId: String? = null,
+    val versionName: String? = null,
+    val versionStatus: String? = null,
+    val hiddenReason: String? = null,
     val libraryVersionLinkId: String? = null,
     val coverUrl: String? = null,
+    val coverKey: String? = null,
+    val coverVersion: String? = null,
     val coverPaletteKey: String? = null,
     val coverPaletteId: String? = null,
     val progressPercent: Double = 0.0,
@@ -101,6 +111,10 @@ data class ServerBook(
     val deletedAtMs: Long? = null,
     val pinned: Boolean = false,
     val hidden: Boolean = false,
+    val effectiveHidden: Boolean? = null,
+    val shelfId: String? = null,
+    val categoryPath: List<String> = emptyList(),
+    val tags: List<String> = emptyList(),
     val fileSize: Long = 0L,
     val wordCount: Int? = null,
     val description: String? = null,
@@ -120,6 +134,16 @@ sealed interface LibraryBookItem {
     val stableId: String
     val title: String
     val displayAuthor: String?
+    val authorNames: List<String>
+        get() = when (this) {
+            is Device -> book.authors.ifEmpty { book.fileMetadata?.authors.orEmpty() }
+            is Server -> book.authors
+        }
+    val seriesName: String?
+        get() = when (this) {
+            is Device -> book.fileMetadata?.series
+            is Server -> book.series
+        }
     val format: String
     val progressPercent: Double
     val lastReadAtMs: Long?
@@ -131,6 +155,14 @@ sealed interface LibraryBookItem {
     val paletteSeed: String
     val customPaletteId: String?
     val isDevice: Boolean
+
+    fun coverIdentity(accountScope: String?): String = when (this) {
+        is Device -> "$stableId:${book.contentRevision}:${book.hasCover}"
+        is Server -> {
+            val revision = book.coverVersion ?: book.coverKey ?: book.coverUrl ?: book.updatedAtMs ?: book.revisionId
+            "$accountScope:$stableId:${book.libraryVersionLinkId}:$revision"
+        }
+    }
 
     data class Device(val book: DeviceBook) : LibraryBookItem {
         override val stableId: String get() = "device:${book.id}"
@@ -165,8 +197,10 @@ sealed interface LibraryBookItem {
         override val fileSize: Long get() = book.fileSize
         override val pinned: Boolean get() = book.pinned
         override val hidden: Boolean get() = book.hidden
-        override val paletteSeed: String get() = book.coverPaletteKey ?: book.id
-        override val customPaletteId: String? get() = book.coverPaletteId
+        override val paletteSeed: String
+            get() = book.coverPaletteKey?.takeIf { it.isNotBlank() && it != "null" } ?: book.id
+        override val customPaletteId: String?
+            get() = book.coverPaletteId?.takeIf { it.isNotBlank() && it != "null" }
         override val isDevice: Boolean get() = false
     }
 }
@@ -322,10 +356,13 @@ enum class LibrarySourceFilter(val id: String) {
 
 enum class BookSortField(val id: String, val defaultOrder: BookSortOrder) {
     LAST_READ("lastReadAt", BookSortOrder.DESC),
+    CREATED_AT("createdAt", BookSortOrder.DESC),
+    PROGRESS("progress", BookSortOrder.DESC),
     TITLE("title", BookSortOrder.ASC),
     AUTHOR("author", BookSortOrder.ASC),
-    CREATED_AT("createdAt", BookSortOrder.DESC),
-    ;
+    SIZE("size", BookSortOrder.DESC);
+
+    val availableInSharedLibrary: Boolean get() = this != LAST_READ && this != PROGRESS
 
     companion object {
         fun fromId(id: String?): BookSortField = entries.firstOrNull { it.id == id } ?: LAST_READ
@@ -341,6 +378,65 @@ enum class BookSortOrder(val id: String) {
 
     companion object {
         fun fromId(id: String?): BookSortOrder = entries.firstOrNull { it.id == id } ?: DESC
+    }
+}
+
+/**
+ * Persisted hidden directory rules per (account, library), mirroring iOS `CatalogVisibility`.
+ */
+data class CatalogVisibility(
+    val hiddenShelfIds: Set<String> = emptySet(),
+    val hiddenCategoryPaths: List<List<String>> = emptyList(),
+    val hiddenTagNames: Set<String> = emptySet(),
+    val shelvesKnown: Boolean = true,
+    val classificationsKnown: Boolean = true,
+) {
+    fun fillingMissingFrom(cached: CatalogVisibility?): CatalogVisibility = copy(
+        hiddenShelfIds = if (shelvesKnown) hiddenShelfIds else cached?.hiddenShelfIds.orEmpty(),
+        hiddenCategoryPaths = if (classificationsKnown) hiddenCategoryPaths else cached?.hiddenCategoryPaths.orEmpty(),
+        hiddenTagNames = if (classificationsKnown) hiddenTagNames else cached?.hiddenTagNames.orEmpty(),
+        shelvesKnown = shelvesKnown || cached?.shelvesKnown == true,
+        classificationsKnown = classificationsKnown || cached?.classificationsKnown == true,
+    )
+}
+
+/**
+ * Effective hidden-book evaluator mirroring iOS `AppModel.HiddenServerLookup`.
+ * Covers direct book hidden flag, hidden shelves, hidden category subtrees, hidden tags,
+ * `effectiveHidden` fallback, and pre-directory privacy leak guard (`needsDirectory`).
+ */
+data class HiddenServerLookup(
+    val hiddenShelfIds: Set<String>,
+    val hiddenCategoryPaths: List<List<String>>,
+    val hiddenTagNames: Set<String>,
+    val fallbackToEffectiveHidden: Boolean,
+    val shelvesKnown: Boolean,
+    val classificationsKnown: Boolean,
+) {
+    fun needsDirectory(book: ServerBook): Boolean {
+        if (book.effectiveHidden != null) return false
+        val needsShelf = !shelvesKnown && book.sharedLibraryId == null && book.shelfId != null
+        val needsClass = !classificationsKnown && (book.categoryPath.isNotEmpty() || book.tags.isNotEmpty())
+        return needsShelf || needsClass
+    }
+
+    fun isHidden(book: ServerBook): Boolean {
+        if (book.hidden || (book.sharedLibraryId != null && book.effectiveHidden == true)) return true
+        if (book.sharedLibraryId == null && book.shelfId != null && book.shelfId in hiddenShelfIds) {
+            return true
+        }
+        if (hiddenCategoryPaths.isNotEmpty() && book.categoryPath.isNotEmpty()) {
+            val matchesHiddenCategory = hiddenCategoryPaths.any { prefix ->
+                prefix.isNotEmpty() &&
+                    book.categoryPath.size >= prefix.size &&
+                    book.categoryPath.subList(0, prefix.size) == prefix
+            }
+            if (matchesHiddenCategory) return true
+        }
+        if (hiddenTagNames.isNotEmpty() && book.tags.isNotEmpty()) {
+            if (book.tags.any { it in hiddenTagNames }) return true
+        }
+        return fallbackToEffectiveHidden && book.effectiveHidden == true
     }
 }
 

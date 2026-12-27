@@ -136,6 +136,30 @@ async function openZipEpub(zipReader) {
   return book
 }
 
+let nextEntryRequestId = 0
+const preparingEntries = new Map()
+
+async function requestManifestSource(path, options) {
+  const signal = options?.signal
+  if (!signal || !path.startsWith('publication-entry?')) return fetch(`/${path}`, options)
+  if (signal.aborted) throw signal.reason
+  const requestId = ++nextEntryRequestId
+  const abortPreparation = () => preparingEntries.get(requestId)?.reject(signal.reason)
+  signal.addEventListener('abort', abortPreparation, { once: true })
+  try {
+    // Registration is acknowledged before fetch can reach shouldInterceptRequest.
+    await new Promise((resolve, reject) => {
+      preparingEntries.set(requestId, { resolve, reject })
+      send('prepare-publication-entry', { requestId })
+    })
+    return await fetch(`/${path}&requestId=${requestId}`, options)
+  } finally {
+    preparingEntries.delete(requestId)
+    signal.removeEventListener('abort', abortPreparation)
+    send('release-publication-entry', { requestId })
+  }
+}
+
 async function openPublicationSource(init) {
   configure({ useWebWorkers: false })
   if (init.source === 'sample') {
@@ -144,7 +168,6 @@ async function openPublicationSource(init) {
     return openZipEpub(new ZipReader(new BlobReader(await response.blob())))
   }
   if (init.source === 'manifest') {
-    const request = (path, opts) => fetch(`/${path}`, opts)
     const openOversized = async size => {
       const zip = createRangeZipReader(size, '/publication-range')
       const entries = indexEpubEntries(await zip.getEntries())
@@ -154,7 +177,7 @@ async function openPublicationSource(init) {
         loadBlob: (name, type) => read(name, new BlobWriter(type)),
       }
     }
-    const content = await openNativeReaderContent(request, openOversized)
+    const content = await openNativeReaderContent(requestManifestSource, openOversized)
     return await new EPUB(content).init()
   }
   const size = Number(init.localArchiveSize || 0)
@@ -367,7 +390,7 @@ async function navigate(target, operation, activity = 'jump') {
 
 function reportSectionLoading() {
   send('section-loading', {
-    loading: navigating || sectionLoad !== null,
+    loading: sectionLoad !== null,
     jumping: navigating && (currentActivity === 'jump' || currentActivity === 'sync'),
     cover: sectionLoad?.cover === true,
   })
@@ -534,7 +557,7 @@ async function startReading(init) {
     appearanceController = createReaderAppearance(view, null, themeSource, ({ bg, fg }) => {
       document.documentElement.style.setProperty('--bd-bg', bg)
       document.documentElement.style.setProperty('--bd-fg', fg)
-    }, { hideMarginalsAtEnd: false })
+    }, { hideMarginalsAtEnd: false, allowSingleLineAtPageBreak: true })
 
     const book = await openPublicationSource(init)
     activeBook = book
@@ -783,8 +806,11 @@ window.addEventListener('pagehide', () => {
 }, { once: true })
 
 host.onmessage = ({ data }) => {
-  host.onmessage = null
   const init = JSON.parse(data)
+  if (init.type === 'publication-entry-prepared') {
+    preparingEntries.get(init.requestId)?.resolve()
+    return
+  }
   if (init.mode === 'validate-import') {
     void runImportValidation(init)
   } else {

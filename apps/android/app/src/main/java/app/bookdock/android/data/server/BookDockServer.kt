@@ -1,6 +1,7 @@
 package app.bookdock.android.data.server
 
 import app.bookdock.android.model.AccountProfile
+import app.bookdock.android.model.CatalogVisibility
 import app.bookdock.android.model.ReaderThemeSource
 import app.bookdock.android.model.ReadingPositionAnchor
 import app.bookdock.android.model.ReadingProgress
@@ -8,8 +9,11 @@ import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.model.ServerBook
 import app.bookdock.android.model.ServerLibrary
 import app.bookdock.android.model.ServerSession
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.Cookie
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -19,6 +23,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -27,6 +32,8 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.resume
 
 sealed class ServerException(message: String) : IOException(message) {
     class InvalidAddress : ServerException("invalid_address")
@@ -87,6 +94,7 @@ data class ReaderOpenResponse(
     val manifestJson: String?,
     val initialEntryPath: String?,
     val initialEntryMime: String?,
+    val initialEntryMarkup: String?,
     val initialEntryBase64: String?,
 )
 
@@ -116,6 +124,25 @@ class BookDockServer internal constructor(
 
     @Volatile
     private var readerOpenUnavailableUntilMs: Long = 0L
+
+    private data class OpeningRead(val url: HttpUrl, val generation: Long) :
+        ReaderRequestScheduler.Key<ReaderOpenResponse?>
+    private class WarmedOpening(val bookId: String, val url: HttpUrl, val expectedRevision: String?) {
+        var response: ReaderOpenResponse? = null
+        var fetchedAtNanos: Long = 0L
+    }
+
+    private val warmOpeningLock = Any()
+    private var warmedOpening: WarmedOpening? = null
+    private val openingGenerations = mutableMapOf<String, Long>()
+    private data class ManifestRead(val url: HttpUrl) : ReaderRequestScheduler.Key<String?>
+    private data class CoverRead(val url: HttpUrl) : ReaderRequestScheduler.Key<ByteArray?>
+    private data class DetailRead(val url: HttpUrl) : ReaderRequestScheduler.Key<ServerBook>
+    private data class ProgressRead(val url: HttpUrl) : ReaderRequestScheduler.Key<ReadingProgress?>
+    private data class EntryRead(val bookId: String, val revisionId: String, val path: String, val cacheGeneration: Long?) :
+        ReaderRequestScheduler.Key<PublicationEntryBytes>
+
+    internal val readerRequests = ReaderRequestScheduler()
 
     private val authLock = Any()
     private var invalidated = false
@@ -209,6 +236,60 @@ class BookDockServer internal constructor(
         }
     }
 
+    suspend fun fetchCatalogVisibility(libraryId: String, isPersonal: Boolean): CatalogVisibility =
+        withContext(Dispatchers.IO) {
+            fun <T> readRules(read: () -> T): T? = try {
+                read()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: ServerException) {
+                if (error.isPermissionOrMissing || (error is ServerException.Api && error.httpStatus == 401)) {
+                    throw error
+                }
+                null
+            }
+
+            fun <T> hiddenValues(vararg segments: String, value: (JSONObject) -> T): List<T> {
+                val url = apiUrl(*segments).newBuilder().addQueryParameter("showHidden", "1").build()
+                return try {
+                    val rows = getJson(url).getJSONArray("data")
+                    buildList {
+                        for (index in 0 until rows.length()) {
+                            val row = rows.getJSONObject(index)
+                            if (row.optBoolean("hidden")) add(value(row))
+                        }
+                    }
+                } catch (_: JSONException) {
+                    throw ServerException.InvalidResponse()
+                }
+            }
+
+            val shelves = if (isPersonal) {
+                readRules { hiddenValues("shelves") { it.getString("id") }.toSet() }
+            } else {
+                emptySet()
+            }
+            val classifications = readRules {
+                val categories = hiddenValues("libraries", libraryId, "categories") { row ->
+                    val path = row.getJSONArray("path")
+                    List(path.length()) { path.getString(it) }
+                }
+                val tags = if (isPersonal) {
+                    hiddenValues("tags") { it.getString("name") }
+                } else {
+                    hiddenValues("libraries", libraryId, "tags") { it.getString("name") }
+                }
+                categories to tags.toSet()
+            }
+            CatalogVisibility(
+                hiddenShelfIds = shelves.orEmpty(),
+                hiddenCategoryPaths = classifications?.first.orEmpty(),
+                hiddenTagNames = classifications?.second.orEmpty(),
+                shelvesKnown = shelves != null,
+                classificationsKnown = classifications != null,
+            )
+        }
+
     suspend fun catalogChanges(libraryId: String, cursor: String? = null, pageSize: Int = 100): CatalogSyncPage =
         withContext(Dispatchers.IO) {
             val url = apiUrl("ext", "books", "changes").newBuilder()
@@ -221,13 +302,24 @@ class BookDockServer internal constructor(
             parseCatalogSyncPage(data)
         }
 
-    suspend fun listPersonalBooks(page: Int = 1, pageSize: Int = 50): Pair<List<ServerBook>, Boolean> =
+    suspend fun listPersonalBooks(
+        page: Int = 1,
+        pageSize: Int = 50,
+        search: String = "",
+        fullSearch: Boolean = false,
+        showHidden: Boolean = false,
+    ): Pair<List<ServerBook>, Boolean> =
         withContext(Dispatchers.IO) {
             val url = apiUrl("books").newBuilder()
                 .addQueryParameter("page", page.toString())
                 .addQueryParameter("pageSize", pageSize.toString())
                 .addQueryParameter("sortBy", "recent")
                 .addQueryParameter("sortOrder", "desc")
+                .apply {
+                    if (showHidden) addQueryParameter("showHidden", "1")
+                    if (search.isNotBlank()) addQueryParameter("search", search)
+                    if (fullSearch) addQueryParameter("searchScope", "full")
+                }
                 .build()
             val root = getJson(url)
             parseBookListPage(root, page, pageSize, sharedLibraryId = null)
@@ -237,21 +329,77 @@ class BookDockServer internal constructor(
         libraryId: String,
         page: Int = 1,
         pageSize: Int = 50,
+        search: String = "",
+        fullSearch: Boolean = false,
+        showHidden: Boolean = false,
     ): Pair<List<ServerBook>, Boolean> = withContext(Dispatchers.IO) {
         val url = apiUrl("libraries", libraryId, "books").newBuilder()
             .addQueryParameter("page", page.toString())
             .addQueryParameter("pageSize", pageSize.toString())
             .addQueryParameter("sortBy", "recent")
             .addQueryParameter("sortOrder", "desc")
+            .apply {
+                if (showHidden) addQueryParameter("showHidden", "1")
+                if (search.isNotBlank()) addQueryParameter("search", search)
+                if (fullSearch) addQueryParameter("searchScope", "full")
+            }
             .build()
         val root = getJson(url)
         parseSharedWorkListPage(root, libraryId, page, pageSize)
     }
 
-    suspend fun bookDetail(bookId: String): ServerBook = withContext(Dispatchers.IO) {
-        val root = getJson(apiUrl("books", bookId))
-        val data = root.optJSONObject("data") ?: throw ServerException.InvalidResponse()
-        parseServerBook(data)
+    suspend fun sharedBookVersions(libraryId: String, workId: String): List<ServerBook> = withContext(Dispatchers.IO) {
+        val data = getJson(apiUrl("libraries", libraryId, "books", workId)).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        parseSharedVersions(data, libraryId)
+    }
+
+    suspend fun setSharedWorkHidden(libraryId: String, workId: String, hidden: Boolean): String? =
+        withContext(Dispatchers.IO) {
+            val patch = JSONObject().put("hidden", hidden)
+            saveSharedVisibility(libraryId, workId, JSONObject().put("work", patch)) {
+                patchJson(apiUrl("libraries", libraryId, "books", workId), patch.toString())
+            }
+        }
+
+    suspend fun setSharedVersionListed(libraryId: String, workId: String, linkId: String, listed: Boolean): String? =
+        withContext(Dispatchers.IO) {
+            val status = if (listed) "published" else "unlisted"
+            val patch = JSONObject().put("status", status)
+            val versions = JSONArray().put(JSONObject().put("id", linkId).put("patch", patch))
+            saveSharedVisibility(libraryId, workId, JSONObject().put("versions", versions)) {
+                patchJson(apiUrl("libraries", libraryId, "books", workId, "versions", linkId), patch.toString())
+            }
+        }
+
+    private fun saveSharedVisibility(
+        libraryId: String,
+        workId: String,
+        payload: JSONObject,
+        legacyPatch: () -> Unit,
+    ): String? {
+        return try {
+            postJson(apiUrl("libraries", libraryId, "books", workId, "save"), payload.toString())
+                .optJSONObject("undo")?.stringOrNull("token")
+        } catch (e: ServerException.Api) {
+            if (e.code != null || e.httpStatus !in setOf(404, 405)) throw e
+            legacyPatch()
+            null
+        }
+    }
+
+    suspend fun undoSharedVisibility(token: String) {
+        withContext(Dispatchers.IO) { postJson(apiUrl("undo", token), "{}") }
+    }
+
+    suspend fun bookDetail(bookId: String, background: Boolean = false): ServerBook {
+        val url = apiUrl("books", bookId)
+        val priority = if (background) ReaderRequestScheduler.Priority.BACKGROUND else ReaderRequestScheduler.Priority.FOREGROUND
+        return readerRequests.read(DetailRead(url), priority) {
+            val root = getReaderJson(url)
+            val data = root.optJSONObject("data") ?: throw ServerException.InvalidResponse()
+            parseServerBook(data)
+        }
     }
 
     suspend fun updateBookVisibility(
@@ -311,35 +459,114 @@ class BookDockServer internal constructor(
         bookId: String,
         cachedRevisionId: String? = null,
         metadataOnly: Boolean = false,
-    ): ReaderOpenResponse? = withContext(Dispatchers.IO) {
-        if (System.currentTimeMillis() < readerOpenUnavailableUntilMs) return@withContext null
-        val activeUserId = account?.userId ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
-        val url = apiUrl("books", bookId, "reader", "open").newBuilder()
+        expectedRevision: String? = null,
+    ): ReaderOpenResponse? {
+        val url = readerOpeningUrl(bookId, cachedRevisionId, metadataOnly)
+        val key = synchronized(warmOpeningLock) {
+            if (!metadataOnly) {
+                val candidate = warmedOpening
+                warmedOpening = null
+                val warm = candidate?.takeIf {
+                    it.url == url && it.expectedRevision == expectedRevision &&
+                        System.nanoTime() - it.fetchedAtNanos < TimeUnit.SECONDS.toNanos(45)
+                }?.response
+                if (warm != null) return warm
+            }
+            OpeningRead(url, openingGenerations[bookId] ?: 0L)
+        }
+        if (System.currentTimeMillis() < readerOpenUnavailableUntilMs) return null
+        val priority = if (metadataOnly) ReaderRequestScheduler.Priority.BACKGROUND else ReaderRequestScheduler.Priority.FOREGROUND
+        return readerRequests.read(key, priority) { fetchReaderOpen(bookId, url) }
+    }
+
+    internal suspend fun prefetchReaderOpen(
+        bookId: String,
+        cachedRevisionId: String?,
+        expectedRevision: String?,
+    ) {
+        if (System.currentTimeMillis() < readerOpenUnavailableUntilMs) return
+        val url = readerOpeningUrl(bookId, cachedRevisionId, metadataOnly = false)
+        val candidate = WarmedOpening(bookId, url, expectedRevision)
+        val key = synchronized(warmOpeningLock) {
+            warmedOpening = candidate
+            OpeningRead(url, openingGenerations[bookId] ?: 0L)
+        }
+        try {
+            readerRequests.read(key, ReaderRequestScheduler.Priority.BACKGROUND) {
+                val response = fetchReaderOpen(bookId, url)
+                synchronized(warmOpeningLock) {
+                    if (warmedOpening === candidate && response != null) {
+                        candidate.response = response
+                        candidate.fetchedAtNanos = System.nanoTime()
+                    }
+                }
+                response
+            }
+        } finally {
+            synchronized(warmOpeningLock) {
+                if (warmedOpening === candidate && candidate.response == null) warmedOpening = null
+            }
+        }
+    }
+
+    internal fun invalidateWarmedOpening(bookId: String? = null) {
+        synchronized(warmOpeningLock) {
+            if (bookId != null) openingGenerations[bookId] = (openingGenerations[bookId] ?: 0L) + 1
+            if (bookId == null || warmedOpening?.bookId == bookId) warmedOpening = null
+        }
+    }
+
+    private fun readerOpeningUrl(bookId: String, cachedRevisionId: String?, metadataOnly: Boolean): HttpUrl {
+        val activeUserId = synchronized(authLock) {
+            if (invalidated) null else account?.userId
+        } ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+        return apiUrl("books", bookId, "reader", "open").newBuilder()
             .addQueryParameter("expectedUserId", activeUserId)
             .apply {
                 if (!cachedRevisionId.isNullOrEmpty()) addQueryParameter("cachedRevisionId", cachedRevisionId)
                 if (metadataOnly) addQueryParameter("metadataOnly", "1")
             }
             .build()
+    }
+
+    private suspend fun fetchReaderOpen(bookId: String, url: HttpUrl): ReaderOpenResponse? =
         try {
-            val root = getJson(url)
+            val root = getReaderJson(url)
             val data = root.optJSONObject("data") ?: throw ServerException.InvalidResponse()
             val bookObj = data.optJSONObject("book") ?: throw ServerException.InvalidResponse()
             val progressObj = data.optJSONObject("progress")
             val pubObj = data.optJSONObject("publication")
-            val mode = pubObj?.optString("mode")?.takeIf { it.isNotBlank() } ?: "file"
-            val manifestObj = pubObj?.optJSONObject("manifest")
-            val initialEntry = pubObj?.optJSONObject("initialEntry")
+            val mode = pubObj?.optString("mode") ?: throw ServerException.InvalidResponse("missing_publication_mode")
+            val manifestObj = pubObj.optJSONObject("manifest")
+            val initialEntry = pubObj.optJSONObject("initialEntry")
+            val book = parseServerBook(bookObj)
+            if (book.id != bookId || book.revisionId.isNullOrBlank()) {
+                throw ServerException.InvalidResponse("opening_book_mismatch")
+            }
+            val metadataOnly = url.queryParameter("metadataOnly") == "1"
+            val validDelivery = when (mode) {
+                "metadata" -> metadataOnly
+                "file" -> !metadataOnly
+                "cached" -> !metadataOnly && url.queryParameter("cachedRevisionId") == book.revisionId
+                "manifest" -> !metadataOnly && manifestObj?.optString("bookId") == bookId &&
+                    manifestObj.optString("revisionId") == book.revisionId
+                else -> false
+            }
+            if (!validDelivery) throw ServerException.InvalidResponse("opening_publication_mismatch")
+            val useFile = mode == "manifest" && manifestObj?.optInt("formatVersion", 1) != 1
             ReaderOpenResponse(
-                book = parseServerBook(bookObj),
+                book = book,
                 progress = progressObj?.let { parseProgress(it) },
-                publicationMode = mode,
+                publicationMode = if (useFile) "file" else mode,
                 manifestJson = manifestObj?.toString(),
-                initialEntryPath = initialEntry?.optString("path")?.takeIf { it.isNotBlank() },
-                initialEntryMime = initialEntry?.optString("mediaType")?.takeIf { it.isNotBlank() }
-                    ?: initialEntry?.optString("mime")?.takeIf { it.isNotBlank() },
-                initialEntryBase64 = initialEntry?.optString("dataBase64")?.takeIf { it.isNotBlank() }
-                    ?: initialEntry?.optString("base64")?.takeIf { it.isNotBlank() },
+                initialEntryPath = initialEntry?.stringOrNull("path"),
+                initialEntryMime = initialEntry?.stringOrNull("mediaType")
+                    ?: initialEntry?.stringOrNull("mime"),
+                initialEntryMarkup = initialEntry?.optJSONObject("data")?.let { markup ->
+                    JSONObject().put("data", markup).toString()
+                },
+                initialEntryBase64 = initialEntry?.stringOrNull("dataBase64")
+                    ?: initialEntry?.stringOrNull("base64"),
             )
         } catch (e: ServerException.Api) {
             // Bare 404 (no structured error code) means older server without /reader/open.
@@ -350,52 +577,55 @@ class BookDockServer internal constructor(
                 throw e
             }
         }
-    }
 
     suspend fun readerManifest(bookId: String, revisionId: String): String? = withContext(Dispatchers.IO) {
         val url = apiUrl("books", bookId, "reader", "manifest").newBuilder()
             .addQueryParameter("revisionId", revisionId)
             .build()
-        try {
-            val root = getJson(url)
-            val data = root.optJSONObject("data") ?: return@withContext null
-            if (data.optInt("formatVersion", 1) != 1) return@withContext null
-            data.toString()
-        } catch (e: ServerException.Api) {
-            if ((e.httpStatus == 404 && e.code == null) || e.httpStatus == 415) null else throw e
+        readerRequests.read(ManifestRead(url), ReaderRequestScheduler.Priority.FOREGROUND) {
+            try {
+                val root = getReaderJson(url)
+                val data = root.optJSONObject("data") ?: return@read null
+                if (data.optInt("formatVersion", 1) != 1) return@read null
+                data.toString()
+            } catch (e: ServerException.Api) {
+                if ((e.httpStatus == 404 && e.code == null) || e.httpStatus == 415) null else throw e
+            }
         }
     }
 
-    suspend fun readerEntry(
+    internal suspend fun readerEntry(
         bookId: String,
         revisionId: String,
         path: String,
-        requestTag: Any? = null,
-    ): PublicationEntryBytes =
-        withContext(Dispatchers.IO) {
+        background: Boolean = false,
+        cacheGeneration: Long? = null,
+        cached: () -> PublicationEntryBytes? = { null },
+        store: (PublicationEntryBytes) -> Unit = {},
+    ): PublicationEntryBytes {
+        val key = EntryRead(bookId, revisionId, path, cacheGeneration)
+        val priority = if (background) ReaderRequestScheduler.Priority.BACKGROUND else ReaderRequestScheduler.Priority.FOREGROUND
+        return readerRequests.read(key, priority) {
+            cached()?.let { return@read it }
             val url = apiUrl("books", bookId, "reader", "entry").newBuilder()
                 .addQueryParameter("revisionId", revisionId)
                 .addQueryParameter("path", path)
                 .build()
-            val req = Request.Builder()
-                .url(url)
-                .apply { if (requestTag != null) tag(requestTag) }
-                .get()
-                .build()
-            executeRaw(req) { response ->
+            val entry = executeReaderRaw(Request.Builder().url(url).get().build()) { response ->
                 val mime = response.header("Content-Type")?.substringBefore(';')?.trim()
                     ?: "application/octet-stream"
-                val bytes = response.body?.bytes() ?: ByteArray(0)
-                PublicationEntryBytes(mime = mime, bytes = bytes)
+                PublicationEntryBytes(mime, response.body?.bytes() ?: ByteArray(0))
             }
+            store(entry)
+            entry
         }
+    }
 
     suspend fun downloadBookRange(
         bookId: String,
         revisionId: String,
         offset: Long,
         length: Int,
-        requestTag: Any? = null,
     ): ByteArray? = withContext(Dispatchers.IO) {
         val end = offset + length - 1
         val url = apiUrl("books", bookId, "file").newBuilder()
@@ -405,21 +635,11 @@ class BookDockServer internal constructor(
         val req = Request.Builder()
             .url(url)
             .header("Range", "bytes=$offset-$end")
-            .apply { if (requestTag != null) tag(requestTag) }
             .get()
             .build()
-        executeRaw(req) { response ->
-            if (response.code != 206) return@executeRaw null
+        executeReaderRaw(req) { response ->
+            if (response.code != 206) return@executeReaderRaw null
             response.body?.bytes()
-        }
-    }
-
-    fun cancelRequests(tag: Any) {
-        for (call in client.dispatcher.queuedCalls()) {
-            if (call.request().tag() == tag) call.cancel()
-        }
-        for (call in client.dispatcher.runningCalls()) {
-            if (call.request().tag() == tag) call.cancel()
         }
     }
 
@@ -433,7 +653,7 @@ class BookDockServer internal constructor(
             .addQueryParameter("revisionId", revisionId)
             .build()
         val req = Request.Builder().url(url).get().build()
-        executeRaw(req) { response ->
+        executeReaderRaw(req) { response ->
             val body = response.body ?: throw ServerException.InvalidResponse("empty_body")
             val contentType = response.header("Content-Type")?.substringBefore(';')?.trim()
             if (!contentType.equals("application/epub+zip", ignoreCase = true)) {
@@ -460,14 +680,16 @@ class BookDockServer internal constructor(
         }
     }
 
-    suspend fun getProgress(bookId: String): ReadingProgress? = withContext(Dispatchers.IO) {
+    suspend fun getProgress(bookId: String, background: Boolean = false): ReadingProgress? {
         val activeUserId = account?.userId ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
         val url = apiUrl("progress", bookId).newBuilder()
             .addQueryParameter("expectedUserId", activeUserId)
             .build()
-        val root = getJson(url)
-        val data = root.optJSONObject("data") ?: return@withContext null
-        parseProgress(data)
+        val priority = if (background) ReaderRequestScheduler.Priority.BACKGROUND else ReaderRequestScheduler.Priority.FOREGROUND
+        return readerRequests.read(ProgressRead(url), priority) {
+            val root = getReaderJson(url)
+            root.optJSONObject("data")?.let(::parseProgress)
+        }
     }
 
     suspend fun putProgress(
@@ -480,6 +702,7 @@ class BookDockServer internal constructor(
         expectedUpdatedAtMs: Long?,
         requestId: String,
     ): ReadingProgress = withContext(Dispatchers.IO) {
+        invalidateWarmedOpening(bookId)
         val activeUserId = account?.userId ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
         val payload = JSONObject().apply {
             put("expectedUserId", activeUserId)
@@ -498,23 +721,50 @@ class BookDockServer internal constructor(
             }
             put("requestId", requestId)
         }
-        val root = putJson(apiUrl("progress", bookId), payload.toString())
-        val data = root.optJSONObject("data") ?: throw ServerException.InvalidResponse()
-        parseProgress(data)
+        try {
+            val root = putJson(apiUrl("progress", bookId), payload.toString())
+            val data = root.optJSONObject("data") ?: throw ServerException.InvalidResponse()
+            parseProgress(data)
+        } finally {
+            // A fetch started during the write may still carry the previous position.
+            invalidateWarmedOpening(bookId)
+        }
     }
 
-    suspend fun fetchCoverBytes(bookId: String, coverUrl: String?): ByteArray? = withContext(Dispatchers.IO) {
+    suspend fun fetchAvatarBytes(avatarKey: String?, avatarUrl: String?): ByteArray? = withContext(Dispatchers.IO) {
+        val url = when {
+            !avatarKey.isNullOrBlank() -> {
+                val parts = avatarKey.split('/')
+                if (parts.size == 2 && parts[0].length == 2 && parts[1].isNotBlank()) {
+                    apiUrl("avatars", parts[0], parts[1]).newBuilder()
+                        .addQueryParameter("size", "static")
+                        .build()
+                } else {
+                    null
+                }
+            }
+            !avatarUrl.isNullOrBlank() && avatarUrl.startsWith("/") -> baseUrl.resolve(avatarUrl)
+            else -> null
+        } ?: return@withContext null
+        try {
+            val req = Request.Builder().url(url).get().build()
+            executeRaw(req) { response -> response.body?.bytes() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun fetchCoverBytes(bookId: String, coverUrl: String?): ByteArray? {
         val url = if (!coverUrl.isNullOrBlank() && coverUrl.startsWith("/")) {
             baseUrl.resolve(coverUrl) ?: apiUrl("books", bookId, "cover")
         } else {
             apiUrl("books", bookId, "cover")
         }
-        try {
-            val req = Request.Builder().url(url).get().build()
-            executeRaw(req) { response -> response.body?.bytes() }
-        } catch (e: ServerException.Api) {
-            if (e.httpStatus in setOf(401, 403, 404)) null else null
-        } catch (_: Exception) {
+        return try {
+            readerRequests.read(CoverRead(url), ReaderRequestScheduler.Priority.BACKGROUND) {
+                executeReaderRaw(Request.Builder().url(url).get().build()) { response -> response.body?.bytes() }
+            }
+        } catch (_: IOException) {
             null
         }
     }
@@ -640,16 +890,40 @@ class BookDockServer internal constructor(
         return executeJson(req)
     }
 
-    private fun executeJson(request: Request): JSONObject = executeRaw(request) { response ->
+    private fun executeJson(request: Request): JSONObject = executeRaw(request, onSuccess = ::parseJsonResponse)
+
+    private suspend fun getReaderJson(url: HttpUrl): JSONObject =
+        executeReaderRaw(Request.Builder().url(url).get().build(), ::parseJsonResponse)
+
+    // Scheduled reads run on IO. Bind cancellation to the call for both headers and body reads.
+    private suspend fun <T> executeReaderRaw(request: Request, onSuccess: (okhttp3.Response) -> T): T =
+        suspendCancellableCoroutine { continuation ->
+            if (!continuation.isActive) return@suspendCancellableCoroutine
+            try {
+                val result = executeRaw(request, onCall = { call ->
+                    continuation.invokeOnCancellation { call.cancel() }
+                }, onSuccess = onSuccess)
+                continuation.resume(result)
+            } catch (error: Exception) {
+                val failure = if (error is IOException && error !is ServerException) ServerException.Transport(error) else error
+                continuation.resumeWithException(failure)
+            }
+        }
+
+    private fun parseJsonResponse(response: okhttp3.Response): JSONObject {
         val text = response.body?.string().orEmpty()
-        try {
+        return try {
             JSONObject(text)
-        } catch (_: Exception) {
+        } catch (_: JSONException) {
             throw ServerException.InvalidResponse("invalid_json")
         }
     }
 
-    private fun <T> executeRaw(request: Request, onSuccess: (okhttp3.Response) -> T): T {
+    private fun <T> executeRaw(
+        request: Request,
+        onCall: (Call) -> Unit = {},
+        onSuccess: (okhttp3.Response) -> T,
+    ): T {
         val sent = synchronized(authLock) {
             if (invalidated) throw ServerException.Api(401, "UNAUTHORIZED", null)
             cookies.current?.takeIf { it.matches(request.url) }
@@ -657,8 +931,10 @@ class BookDockServer internal constructor(
         val authenticatedRequest = if (sent == null) request else request.newBuilder()
             .header("Cookie", "${sent.name}=${sent.value}")
             .build()
+        val call = client.newCall(authenticatedRequest)
+        onCall(call)
         val response = try {
-            client.newCall(authenticatedRequest).execute()
+            call.execute()
         } catch (e: Exception) {
             if (e is UnknownHostException || e is ConnectException || e is SocketTimeoutException || e is IOException) {
                 throw ServerException.Transport(e)
@@ -666,6 +942,7 @@ class BookDockServer internal constructor(
             throw e
         }
         return response.use { resp ->
+            if (call.isCanceled()) throw ServerException.Transport(IOException("Request cancelled"))
             if (resp.isSuccessful) {
                 synchronized(authLock) {
                     if (invalidated) throw ServerException.Api(401, "UNAUTHORIZED", null)
@@ -698,14 +975,15 @@ class BookDockServer internal constructor(
                         } else null
                     }
                     if (expiredAccount != null) {
+                        invalidateWarmedOpening()
                         client.dispatcher.cancelAll()
                         onUnauthorized?.invoke(this, expiredAccount)
                     }
                 }
                 throw ServerException.Api(
                     httpStatus = resp.code,
-                    code = errObj?.optString("code")?.takeIf { it.isNotBlank() },
-                    serverMessage = errObj?.optString("message")?.takeIf { it.isNotBlank() },
+                    code = errObj?.stringOrNull("code"),
+                    serverMessage = errObj?.stringOrNull("message"),
                 )
             }
         }
@@ -787,20 +1065,22 @@ class BookDockServer internal constructor(
         internal fun parseAccountProfile(obj: JSONObject): AccountProfile = AccountProfile(
             id = obj.getString("id"),
             username = obj.optString("username", ""),
-            displayName = obj.optString("displayName").takeIf { it.isNotBlank() }
-                ?: obj.optString("nickname").takeIf { it.isNotBlank() },
-            role = obj.optString("role").takeIf { it.isNotBlank() },
-            avatarUrl = obj.optString("avatarUrl").takeIf { it.isNotBlank() },
+            displayName = obj.stringOrNull("displayName")
+                ?: obj.stringOrNull("nickname"),
+            role = obj.stringOrNull("role"),
+            avatarKey = obj.stringOrNull("avatarKey"),
+            avatarUrl = obj.stringOrNull("avatarUrl"),
+            bio = obj.stringOrNull("bio"),
         )
 
         internal fun parseLibrary(obj: JSONObject): ServerLibrary = ServerLibrary(
             id = obj.getString("id"),
             name = obj.optString("name", ""),
             type = obj.optString("type", "private"),
-            visibility = obj.optString("visibility").takeIf { it.isNotBlank() },
-            relation = obj.optString("relation").takeIf { it.isNotBlank() },
+            visibility = obj.stringOrNull("visibility"),
+            relation = obj.stringOrNull("relation"),
             workCount = obj.optInt("workCount", 0),
-            ownerUsername = obj.optString("ownerUsername").takeIf { it.isNotBlank() },
+            ownerUsername = obj.stringOrNull("ownerUsername"),
         )
 
         internal fun parseServerBook(obj: JSONObject, sharedLibraryIdOverride: String? = null): ServerBook {
@@ -842,25 +1122,56 @@ class BookDockServer internal constructor(
                 authors = authors,
                 format = format,
                 kind = obj.optString("kind", if (sharedLibraryIdOverride != null) "shared" else "personal"),
-                revisionId = obj.optString("revisionId").takeIf { it.isNotBlank() }
-                    ?: obj.optString("contentRevisionId").takeIf { it.isNotBlank() }
-                    ?: obj.optString("activeRevisionId").takeIf { it.isNotBlank() },
-                versionId = obj.optString("versionId").takeIf { it.isNotBlank() }
-                    ?: obj.optString("bookVersionId").takeIf { it.isNotBlank() },
+                revisionId = obj.stringOrNull("revisionId")
+                    ?: obj.stringOrNull("contentRevisionId")
+                    ?: obj.stringOrNull("activeRevisionId"),
+                versionId = obj.stringOrNull("versionId")
+                    ?: obj.stringOrNull("bookVersionId"),
                 sharedLibraryId = sharedLibraryIdOverride
-                    ?: obj.optString("sharedLibraryId").takeIf { it.isNotBlank() },
-                libraryVersionLinkId = obj.optString("libraryVersionLinkId").takeIf { it.isNotBlank() },
-                coverUrl = obj.optString("coverUrl").takeIf { it.isNotBlank() },
-                coverPaletteKey = obj.optString("coverPaletteKey").takeIf { it.isNotBlank() },
-                coverPaletteId = obj.optString("coverPaletteId").takeIf { it.isNotBlank() },
+                    ?: obj.stringOrNull("sharedLibraryId"),
+                libraryVersionLinkId = obj.stringOrNull("libraryVersionLinkId"),
+                libraryBookId = obj.stringOrNull("libraryBookId"),
+                defaultVersionLinkId = obj.stringOrNull("defaultVersionLinkId"),
+                versionName = obj.stringOrNull("versionName"),
+                versionStatus = obj.stringOrNull("versionStatus"),
+                hiddenReason = obj.stringOrNull("hiddenReason"),
+                coverUrl = obj.stringOrNull("coverUrl"),
+                coverKey = obj.stringOrNull("coverKey"),
+                coverVersion = obj.stringOrNull("coverVersion"),
+                coverPaletteKey = obj.stringOrNull("coverPaletteKey"),
+                coverPaletteId = obj.stringOrNull("coverPaletteId"),
                 progressPercent = progressVal.coerceIn(0.0, 100.0),
-                readStatus = obj.optString("readStatus").takeIf { it.isNotBlank() },
+                readStatus = obj.stringOrNull("readStatus"),
                 lastReadAtMs = obj.optLong("lastReadAt").takeIf { it > 0L },
                 createdAtMs = obj.optLong("createdAt").takeIf { it > 0L },
                 updatedAtMs = obj.optLong("updatedAt").takeIf { it > 0L },
                 deletedAtMs = obj.optLong("deletedAt").takeIf { it > 0L },
                 pinned = pinned,
                 hidden = obj.optBoolean("hidden", false),
+                effectiveHidden = if (obj.has("effectiveHidden") && !obj.isNull("effectiveHidden")) {
+                    obj.optBoolean("effectiveHidden")
+                } else {
+                    null
+                },
+                shelfId = obj.stringOrNull("shelfId"),
+                categoryPath = buildList {
+                    val arr = obj.optJSONArray("categoryPath")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val seg = arr.optString(i)
+                            if (seg.isNotBlank()) add(seg)
+                        }
+                    }
+                },
+                tags = buildList {
+                    val arr = obj.optJSONArray("tags")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val t = arr.optString(i)
+                            if (t.isNotBlank()) add(t)
+                        }
+                    }
+                },
                 fileSize = obj.optLong("fileSize", obj.optLong("size", 0L)),
                 wordCount = obj.optInt("wordCount", 0).takeIf { it > 0 },
                 description = obj.stringOrNull("description") ?: bookmeta?.stringOrNull("description"),
@@ -890,8 +1201,8 @@ class BookDockServer internal constructor(
                 contentCfi = obj.stringOrNull("contentCfi"),
                 fraction = fraction?.coerceIn(0.0, 1.0),
                 percent = fraction?.times(100.0)?.coerceIn(0.0, 100.0),
-                chapter = obj.optString("chapter").takeIf { it.isNotBlank() },
-                chapterHref = obj.optString("chapterHref").takeIf { it.isNotBlank() },
+                chapter = obj.stringOrNull("chapter"),
+                chapterHref = obj.stringOrNull("chapterHref"),
                 updatedAtMs = if (obj.has("updatedAt") && !obj.isNull("updatedAt")) obj.optLong("updatedAt") else null,
                 revisionId = obj.stringOrNull("progressRevisionId") ?: obj.stringOrNull("revisionId"),
                 locationAvailable = obj.optBoolean("locationAvailable", true),
@@ -932,9 +1243,55 @@ class BookDockServer internal constructor(
             }
             val total = root.optJSONObject("meta")?.optInt("total", -1)
                 ?: (dataAny as? JSONObject)?.optInt("total", -1)
-                ?: -1
+                ?: root.optInt("total", -1)
             val hasMore = if (total >= 0) page * pageSize < total else arr.length() >= pageSize
             return books to hasMore
+        }
+
+        internal fun parseSharedVersions(work: JSONObject, libraryId: String): List<ServerBook> {
+            val versions = work.optJSONArray("versions") ?: throw ServerException.InvalidResponse()
+            return buildList {
+                for (index in 0 until versions.length()) {
+                    val version = versions.optJSONObject(index) ?: continue
+                    if (version.optString("format").lowercase() !in setOf("epub", "txt")) continue
+                    val versionId = version.stringOrNull("bookVersionId") ?: continue
+                    val merged = JSONObject(version.toString()).apply {
+                        put("id", versionId)
+                        put("libraryVersionLinkId", version.stringOrNull("libraryVersionLinkId") ?: version.stringOrNull("id"))
+                        put("libraryBookId", work.stringOrNull("id"))
+                        put("defaultVersionLinkId", work.stringOrNull("defaultVersionLinkId"))
+                        put("versionName", version.stringOrNull("name"))
+                        put("versionStatus", version.stringOrNull("status"))
+                        put("hiddenReason", work.stringOrNull("hiddenReason"))
+                        put("hidden", work.optBoolean("hidden"))
+                        put("effectiveHidden", work.optBoolean("effectiveHidden") || version.optString("status") == "unlisted")
+                        put("pinnedAt", work.opt("pinnedAt"))
+                        put("categoryPath", work.optJSONArray("categoryPath"))
+                        put("tags", work.optJSONArray("tags"))
+                        val effective = version.optJSONObject("effective")
+                        put("title", effective?.stringOrNull("title") ?: version.stringOrNull("title") ?: work.optString("title"))
+                        put("author", effective?.stringOrNull("author") ?: version.stringOrNull("author") ?: work.stringOrNull("author"))
+                        put("authors", effective?.optJSONArray("authors") ?: version.optJSONArray("authors") ?: work.optJSONArray("authors"))
+                        put("bookmeta", effective?.optJSONObject("bookmeta"))
+                        put("description", effective?.stringOrNull("description"))
+                        put("coverKey", if (effective == null) work.stringOrNull("coverKey") else effective.stringOrNull("coverKey"))
+                        put(
+                            "coverPaletteKey",
+                            effective?.stringOrNull("coverPaletteKey")
+                                ?: version.stringOrNull("coverPaletteKey")
+                                ?: work.stringOrNull("coverPaletteKey"),
+                        )
+                        put(
+                            "coverPaletteId",
+                            effective?.stringOrNull("coverPaletteId")
+                                ?: version.stringOrNull("coverPaletteId")
+                                ?: work.stringOrNull("coverPaletteId"),
+                        )
+                        put("kind", "shared")
+                    }
+                    add(parseServerBook(merged, sharedLibraryIdOverride = libraryId))
+                }
+            }
         }
 
         private fun parseSharedWorkListPage(
@@ -956,31 +1313,12 @@ class BookDockServer internal constructor(
                 for (i in 0 until arr.length()) {
                     val work = arr.optJSONObject(i) ?: continue
                     val versions = work.optJSONArray("versions")
-                    if (versions != null && versions.length() > 0) {
-                        val defaultLinkId = work.optString("defaultVersionLinkId")
-                        var picked: JSONObject? = null
-                        for (j in 0 until versions.length()) {
-                            val v = versions.optJSONObject(j) ?: continue
-                            val fmt = v.optString("format", "").lowercase()
-                            if (fmt !in setOf("epub", "txt")) continue
-                            if (picked == null) picked = v
-                            if (v.optString("libraryVersionLinkId") == defaultLinkId || v.optString("id") == defaultLinkId) {
-                                picked = v
-                                break
-                            }
-                        }
-                        if (picked != null) {
-                            val merged = JSONObject(picked.toString()).apply {
-                                if (!has("title") || optString("title").isBlank()) {
-                                    put("title", work.optString("title", ""))
-                                }
-                                if (!has("authors") && work.has("authors")) {
-                                    put("authors", work.optJSONArray("authors"))
-                                }
-                                put("kind", "shared")
-                            }
-                            add(parseServerBook(merged, sharedLibraryIdOverride = libraryId))
-                        }
+                    if (versions != null) {
+                        val supported = parseSharedVersions(work, libraryId)
+                        val defaultLinkId = work.stringOrNull("defaultVersionLinkId")
+                        val picked = supported.firstOrNull { it.libraryVersionLinkId == defaultLinkId }
+                            ?: supported.firstOrNull()
+                        if (picked != null) add(picked)
                     } else if (work.has("id")) {
                         val fmt = work.optString("format", "epub").lowercase()
                         if (fmt == "epub" || fmt == "txt") {
@@ -991,7 +1329,7 @@ class BookDockServer internal constructor(
             }
             val total = root.optJSONObject("meta")?.optInt("total", -1)
                 ?: (dataAny as? JSONObject)?.optInt("total", -1)
-                ?: -1
+                ?: root.optInt("total", -1)
             val hasMore = if (total >= 0) page * pageSize < total else arr.length() >= pageSize
             return books to hasMore
         }

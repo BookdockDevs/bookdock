@@ -1,7 +1,5 @@
 package app.bookdock.android.ui.library
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -34,7 +32,6 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.ui.draw.alpha
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,18 +47,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
@@ -71,8 +73,10 @@ import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.theme.BookdockTheme
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import coil3.compose.AsyncImagePainter
+import coil3.compose.rememberAsyncImagePainter
+import coil3.request.ImageRequest
+import coil3.size.Size
 import kotlin.math.roundToInt
 
 @Composable
@@ -86,66 +90,140 @@ fun BookCoverView(
     displayMode: CoverDisplayMode,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    dense: Boolean = false,
+    naturalAspectInFullMode: Boolean = false,
     showPinnedBadge: Boolean = false,
+    showHiddenBadge: Boolean = false,
+    isHighlighted: Boolean = false,
+    isDownloading: Boolean = false,
+    heroShadowColor: Color? = null,
 ) {
-    val dark = BookdockTheme.colors.isDark
+    val colors = BookdockTheme.colors
+    val context = LocalContext.current
+    val dark = colors.isDark
     val palette = remember(paletteSeed, customPaletteId) {
         MorandiPalette.palette(paletteSeed, customPaletteId)
     }
-    var bitmap by remember(coverBytes) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(coverBytes) {
-        bitmap = if (coverBytes != null && coverBytes.isNotEmpty()) {
-            withContext(Dispatchers.Default) {
-                runCatching { BitmapFactory.decodeByteArray(coverBytes, 0, coverBytes.size) }.getOrNull()
-            }
+    val targetPixelSize = when {
+        compact -> 180
+        dense -> 360
+        else -> 540
+    }
+    val hasCoverBytes = coverBytes != null && coverBytes.isNotEmpty()
+    val imageRequest = remember(context, coverBytes, targetPixelSize) {
+        if (hasCoverBytes) {
+            ImageRequest.Builder(context)
+                .data(coverBytes)
+                .size(Size(targetPixelSize, targetPixelSize))
+                .build()
         } else {
             null
         }
     }
+    val painter = rememberAsyncImagePainter(model = imageRequest)
+    val painterState by painter.state.collectAsState()
+    val isImageLoaded = hasCoverBytes && painterState is AsyncImagePainter.State.Success
+    val intrinsicAspect = if (isImageLoaded) {
+        val sz = painter.intrinsicSize
+        if (sz.width.isFinite() && sz.height.isFinite() && sz.width > 0f && sz.height > 0f) {
+            sz.width / sz.height
+        } else null
+    } else null
 
     val shape = RoundedCornerShape(
         topStart = if (compact) 1.dp else 1.5.dp,
         bottomStart = if (compact) 1.dp else 1.5.dp,
-        topEnd = if (compact) 2.5.dp else 4.dp,
-        bottomEnd = if (compact) 2.5.dp else 4.dp,
+        topEnd = if (compact) 2.5.dp else if (dense) 3.5.dp else 4.dp,
+        bottomEnd = if (compact) 2.5.dp else if (dense) 3.5.dp else 4.dp,
     )
-    val aspect = when (displayMode) {
-        CoverDisplayMode.CROP_2X3 -> 2f / 3f
-        CoverDisplayMode.FULL_BOTTOM, CoverDisplayMode.CROP_3X4 -> 3f / 4f
+    val cropsToFill = displayMode != CoverDisplayMode.FULL_BOTTOM
+    val containerAspect = when {
+        naturalAspectInFullMode && !cropsToFill && intrinsicAspect != null -> {
+            intrinsicAspect.coerceIn(0.52f, 1.4f)
+        }
+        displayMode == CoverDisplayMode.CROP_2X3 -> 2f / 3f
+        else -> 3f / 4f
+    }
+    val artworkAspect = if (!cropsToFill && intrinsicAspect != null) {
+        intrinsicAspect
+    } else {
+        containerAspect
+    }
+    val artworkSize = when {
+        cropsToFill || naturalAspectInFullMode -> Modifier.fillMaxSize()
+        artworkAspect < containerAspect -> Modifier
+            .fillMaxHeight()
+            .aspectRatio(artworkAspect, matchHeightConstraintsFirst = true)
+        else -> Modifier
+            .fillMaxWidth()
+            .aspectRatio(artworkAspect)
     }
 
-    val loaded = bitmap
-    val artworkAspect = if (loaded != null && displayMode == CoverDisplayMode.FULL_BOTTOM) {
-        loaded.width.toFloat() / loaded.height
+    // Use Compose dropShadow directly (Android elevation Modifier.shadow multiplies alpha by ~0.19).
+    val shadowModifier = if (heroShadowColor != null) {
+        Modifier
+            .dropShadow(
+                shape = shape,
+                shadow = Shadow(
+                    radius = 24.dp,
+                    offset = DpOffset(0.dp, 12.dp),
+                    color = heroShadowColor.copy(alpha = if (dark) 0.45f else 0.28f),
+                ),
+            )
+            .dropShadow(
+                shape = shape,
+                shadow = Shadow(
+                    radius = 6.dp,
+                    offset = DpOffset(0.dp, 3.dp),
+                    color = Color.Black.copy(alpha = if (dark) 0.32f else 0.10f),
+                ),
+            )
     } else {
-        aspect
-    }
-    val artworkSize = if (artworkAspect < aspect) {
-        Modifier.fillMaxHeight().aspectRatio(artworkAspect, matchHeightConstraintsFirst = true)
-    } else {
-        Modifier.fillMaxWidth().aspectRatio(artworkAspect)
+        Modifier
+            .dropShadow(
+                shape = shape,
+                shadow = Shadow(
+                    radius = 12.dp,
+                    offset = DpOffset(0.dp, 6.dp),
+                    color = Color.Black.copy(alpha = 0.12f),
+                ),
+            )
+            .dropShadow(
+                shape = shape,
+                shadow = Shadow(
+                    radius = 2.dp,
+                    offset = DpOffset(0.dp, 1.dp),
+                    color = Color.Black.copy(alpha = 0.05f),
+                ),
+            )
     }
 
     Box(
-        modifier = modifier.aspectRatio(aspect),
-        contentAlignment = if (displayMode == CoverDisplayMode.FULL_BOTTOM) Alignment.BottomCenter else Alignment.Center,
+        modifier = modifier.aspectRatio(containerAspect),
+        contentAlignment = if (cropsToFill) Alignment.Center else Alignment.BottomCenter,
     ) {
         Box(
             modifier = artworkSize
-                .shadow(
-                    elevation = 6.dp,
-                    shape = shape,
-                    ambientColor = Color.Black.copy(alpha = 0.10f),
-                    spotColor = Color.Black.copy(alpha = 0.16f),
-                )
+                .then(shadowModifier)
                 .clip(shape)
                 .background(palette.background(dark)),
         ) {
-            if (loaded != null) {
+            if (hasCoverBytes) {
+                if (!isImageLoaded) {
+                    MorandiCoverPlaceholder(
+                        title = title,
+                        author = author,
+                        format = format,
+                        palette = palette,
+                        dark = dark,
+                        compact = compact,
+                        dense = dense,
+                    )
+                }
                 Image(
-                    bitmap = loaded.asImageBitmap(),
+                    painter = painter,
                     contentDescription = title,
-                    contentScale = if (displayMode == CoverDisplayMode.FULL_BOTTOM) ContentScale.Fit else ContentScale.Crop,
+                    contentScale = if (cropsToFill) ContentScale.Crop else ContentScale.Fit,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
@@ -156,9 +234,11 @@ fun BookCoverView(
                     palette = palette,
                     dark = dark,
                     compact = compact,
+                    dense = dense,
                 )
             }
 
+            // Book spine sheen + edge hairline border matching iOS BookCoverView
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -172,183 +252,37 @@ fun BookCoverView(
                         )
                     )
                     .border(
-                        BorderStroke(0.5.dp, Color.Black.copy(alpha = if (dark) 0.18f else 0.05f)),
+                        BorderStroke(0.5.dp, Color.Black.copy(alpha = if (dark) 0.18f else 0.04f)),
                         shape = shape,
                     )
             )
 
+            // Badges anchored strictly inside the real cover artwork bounds (mirrors iOS BookCoverView)
             if (showPinnedBadge) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(5.dp)
-                        .size(20.dp)
-                        .background(Color.Black.copy(alpha = 0.45f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.PushPin,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(12.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MorandiCoverPlaceholder(
-    title: String,
-    author: String?,
-    format: String,
-    palette: MorandiPalette,
-    dark: Boolean,
-    compact: Boolean,
-) {
-    val fg = palette.foreground(dark)
-    if (compact) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(
-                text = title.take(2),
-                color = fg,
-                fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp,
-                maxLines = 1,
-            )
-        }
-        return
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Surface(
-            color = fg.copy(alpha = 0.12f),
-            shape = CircleShape,
-        ) {
-            Text(
-                text = format.uppercase(),
-                color = fg.copy(alpha = 0.85f),
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 9.sp,
-                ),
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-            )
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = title,
-                color = fg,
-                fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 15.sp,
-                lineHeight = 18.sp,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!author.isNullOrBlank()) {
-                Text(
-                    text = author,
-                    color = fg.copy(alpha = 0.72f),
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                CoverCornerBadge(
+                    icon = Icons.Outlined.PushPin,
+                    contentDescription = null,
+                    modifier = Modifier.align(Alignment.TopEnd),
                 )
             }
-        }
-    }
-}
+            if (showHiddenBadge) {
+                CoverCornerBadge(
+                    icon = Icons.Outlined.VisibilityOff,
+                    contentDescription = stringResource(R.string.book_hidden_badge),
+                    modifier = Modifier.align(Alignment.BottomEnd),
+                )
+            }
 
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-fun BookGridCard(
-    item: LibraryBookItem,
-    displayMode: CoverDisplayMode,
-    isHighlighted: Boolean,
-    isDownloading: Boolean,
-    isTrashMode: Boolean = false,
-    canOrganize: Boolean = true,
-    loadCover: suspend (LibraryBookItem) -> ByteArray?,
-    onOpen: () -> Unit,
-    onOpenDetail: (() -> Unit)? = null,
-    onTogglePin: (() -> Unit)? = null,
-    onToggleHide: (() -> Unit)? = null,
-    onDownload: (() -> Unit)? = null,
-    onRemoveDownload: (() -> Unit)? = null,
-    onMoveToTrash: (() -> Unit)? = null,
-    onRestoreFromTrash: (() -> Unit)? = null,
-    onPurgeFromTrash: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
-) {
-    val colors = BookdockTheme.colors
-    var coverBytes by remember(item.stableId) { mutableStateOf<ByteArray?>(null) }
-    var menuExpanded by remember { mutableStateOf(false) }
-
-    LaunchedEffect(item.stableId) {
-        coverBytes = loadCover(item)
-    }
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .alpha(if (item.hidden && !isTrashMode) 0.62f else 1f),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(
-                    if (isHighlighted) {
-                        Modifier.border(
+            if (isHighlighted) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .border(
                             width = 2.dp,
-                            color = colors.ink,
-                            shape = RoundedCornerShape(6.dp),
+                            color = colors.ink.copy(alpha = 0.42f),
+                            shape = shape,
                         )
-                    } else {
-                        Modifier
-                    }
                 )
-                .combinedClickable(
-                    onClick = onOpen,
-                    onLongClick = { menuExpanded = true },
-                )
-        ) {
-            BookCoverView(
-                title = item.title,
-                author = item.displayAuthor,
-                format = item.format,
-                paletteSeed = item.paletteSeed,
-                customPaletteId = item.customPaletteId,
-                coverBytes = coverBytes,
-                displayMode = displayMode,
-                modifier = Modifier.fillMaxWidth(),
-                showPinnedBadge = item.pinned && !isTrashMode,
-            )
-
-            if (item.hidden && !isTrashMode) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(5.dp)
-                        .size(20.dp)
-                        .background(Color.Black.copy(alpha = 0.45f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.VisibilityOff,
-                        contentDescription = stringResource(R.string.book_hidden_badge),
-                        tint = Color.White,
-                        modifier = Modifier.size(12.dp),
-                    )
-                }
             }
 
             if (isDownloading) {
@@ -366,29 +300,211 @@ fun BookGridCard(
                 }
             }
         }
+    }
+}
 
-        // Compact footer row mirroring iOS BookGridCard (24dp height instead of M3's 48dp IconButton).
+@Composable
+private fun CoverCornerBadge(
+    icon: ImageVector,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .padding(5.dp)
+            .size(24.dp)
+            .background(Color.Black.copy(alpha = 0.48f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = Color.White,
+            modifier = Modifier.size(13.dp),
+        )
+    }
+}
+
+@Composable
+private fun MorandiCoverPlaceholder(
+    title: String,
+    author: String?,
+    format: String,
+    palette: MorandiPalette,
+    dark: Boolean,
+    compact: Boolean,
+    dense: Boolean,
+) {
+    val fg = palette.foreground(dark)
+    if (compact) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+                text = title.take(2),
+                color = fg.copy(alpha = 0.85f),
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.sp,
+                lineHeight = 13.sp,
+                maxLines = 1,
+            )
+        }
+        return
+    }
+
+    // Mirrors iOS BookCoverView.placeholderCover proportions for both regular (2-col) and dense (3-col) grids.
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(
+                start = if (dense) 12.dp else 16.dp,
+                end = if (dense) 6.dp else 10.dp,
+                top = if (dense) 8.dp else 12.dp,
+                bottom = if (dense) 8.dp else 12.dp,
+            ),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Surface(
+            color = fg.copy(alpha = 0.12f),
+            shape = CircleShape,
+        ) {
+            Text(
+                text = format.uppercase(),
+                color = fg.copy(alpha = 0.85f),
+                fontWeight = FontWeight.SemiBold,
+                fontSize = if (dense) 8.sp else 9.sp,
+                lineHeight = if (dense) 10.sp else 11.sp,
+                modifier = Modifier.padding(
+                    horizontal = if (dense) 5.dp else 6.dp,
+                    vertical = if (dense) 1.5.dp else 2.dp,
+                ),
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(if (dense) 4.dp else 6.dp)) {
+            Text(
+                text = title,
+                color = fg,
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = if (dense) 11.5.sp else 15.sp,
+                lineHeight = if (dense) 14.sp else 18.sp,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!author.isNullOrBlank()) {
+                Text(
+                    text = author,
+                    color = fg.copy(alpha = 0.72f),
+                    fontSize = if (dense) 9.sp else 11.sp,
+                    lineHeight = if (dense) 11.sp else 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun BookGridCard(
+    item: LibraryBookItem,
+    coverIdentity: String = item.coverIdentity(null),
+    displayMode: CoverDisplayMode,
+    dense: Boolean = false,
+    isHighlighted: Boolean,
+    isDownloading: Boolean,
+    isEffectivelyHidden: Boolean = item.hidden,
+    isTrashMode: Boolean = false,
+    canOrganize: Boolean = true,
+    peekCover: (LibraryBookItem) -> ByteArray? = { null },
+    loadCover: suspend (LibraryBookItem) -> ByteArray?,
+    onOpen: () -> Unit,
+    onOpenDetail: (() -> Unit)? = null,
+    onTogglePin: (() -> Unit)? = null,
+    onToggleHide: (() -> Unit)? = null,
+    onDownload: (() -> Unit)? = null,
+    onRemoveDownload: (() -> Unit)? = null,
+    onMoveToTrash: (() -> Unit)? = null,
+    onRestoreFromTrash: (() -> Unit)? = null,
+    onPurgeFromTrash: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val colors = BookdockTheme.colors
+    var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(item)) }
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(coverIdentity) {
+        if (coverBytes == null) {
+            coverBytes = loadCover(item)
+        }
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = onOpen,
+                    onLongClick = { menuExpanded = true },
+                )
+        ) {
+            BookCoverView(
+                title = item.title,
+                author = item.displayAuthor,
+                format = item.format,
+                paletteSeed = item.paletteSeed,
+                customPaletteId = item.customPaletteId,
+                coverBytes = coverBytes,
+                displayMode = displayMode,
+                modifier = Modifier.fillMaxWidth(),
+                dense = dense,
+                showPinnedBadge = item.pinned && !isTrashMode,
+                showHiddenBadge = isEffectivelyHidden && !isTrashMode,
+                isHighlighted = isHighlighted,
+                isDownloading = isDownloading,
+            )
+        }
+
+        // Compact footer row mirroring iOS BookGridCard (24dp height, secondary caption + monospaced digits).
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(24.dp),
+                .height(22.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (!isTrashMode && item.progressPercent >= 0.5) {
-                val pct = item.progressPercent.coerceAtMost(100.0).roundToInt()
+            if (isTrashMode) {
                 Text(
-                    text = "$pct%",
-                    fontSize = 11.5.sp,
-                    color = colors.inkTertiary,
-                    modifier = Modifier.padding(start = 1.dp),
+                    text = item.title,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
+            } else {
+                if (item.progressPercent >= 0.5) {
+                    val pct = item.progressPercent.coerceAtMost(100.0).roundToInt()
+                    Text(
+                        text = "$pct%",
+                        fontSize = 12.sp,
+                        color = colors.inkSecondary,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        modifier = Modifier.padding(start = 1.dp),
+                    )
+                }
+                Spacer(Modifier.weight(1f))
             }
-            Spacer(Modifier.weight(1f))
             Box {
                 val moreLabel = stringResource(R.string.more_actions)
                 Box(
                     modifier = Modifier
-                        .size(width = 28.dp, height = 24.dp)
+                        .size(width = 24.dp, height = 22.dp)
                         .clip(CircleShape)
                         .clickable(role = Role.Button) { menuExpanded = true }
                         .semantics { contentDescription = moreLabel },
@@ -397,8 +513,8 @@ fun BookGridCard(
                     Icon(
                         imageVector = Icons.Outlined.MoreHoriz,
                         contentDescription = null,
-                        tint = colors.inkTertiary,
-                        modifier = Modifier.size(17.dp),
+                        tint = colors.inkSecondary,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
                 BookdockPopupMenu(

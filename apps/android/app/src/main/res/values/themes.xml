@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.Bookdock" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="android:windowBackground">#FBFBFB</item>
+        <item name="android:statusBarColor">#FBFBFB</item>
+        <item name="android:navigationBarColor">#FBFBFB</item>
+    </style>
+</resources>

@@ -34,7 +34,7 @@
 
 - **Web**：在电脑、手机和平板的浏览器中使用，支持离线阅读本机书籍，也可缓存服务端书籍后离线阅读与记录。
 - **浏览器扩展**：在 Chrome、Edge 和 Firefox 中安装后，可从任意网页拖拽或选取 EPUB / TXT 一键推送到自建书坞（详见 [扩展说明](./apps/extension/README.md)）。
-- **Android**：通过支持「阅读」书源的阅读器访问书库。
+- **Android**：原生 App 开发中，详见 [Android 开发说明](./apps/android/README.md)。目前可通过支持「阅读」书源的阅读器访问书库。
 - **iOS**：支持 iPhone 与 iPad（iOS 17+），可离线使用或连接自托管书库。前往 [iOS Releases](https://github.com/BookdockDevs/bookdock/releases?q=%22BookDock+iOS%22&expanded=true) 下载无签名 IPA 自签安装，也支持「阅读」书源。
 - **Kindle 等墨水屏设备**：使用专为墨水屏优化的轻量阅读界面。
 

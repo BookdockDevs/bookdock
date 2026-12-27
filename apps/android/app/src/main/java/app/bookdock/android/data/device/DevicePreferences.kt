@@ -122,10 +122,37 @@ class DevicePreferences(context: Context) {
         prefs.edit { putString(KEY_SORT_ORDER, order.id) }
     }
 
-    fun loadShowsHiddenBooks(): Boolean = prefs.getBoolean(KEY_SHOWS_HIDDEN, false)
+    fun loadSharedSortField(): BookSortField =
+        BookSortField.entries.firstOrNull {
+            it.availableInSharedLibrary && it.id == prefs.getString(KEY_SHARED_SORT_FIELD, null)
+        } ?: BookSortField.CREATED_AT
 
-    fun saveShowsHiddenBooks(show: Boolean) {
-        prefs.edit { putBoolean(KEY_SHOWS_HIDDEN, show) }
+    fun loadSharedSortOrder(field: BookSortField): BookSortOrder =
+        BookSortOrder.fromId(prefs.getString(KEY_SHARED_SORT_ORDER, field.defaultOrder.id))
+
+    fun saveSharedSort(field: BookSortField, order: BookSortOrder) {
+        prefs.edit {
+            putString(KEY_SHARED_SORT_FIELD, field.id)
+            putString(KEY_SHARED_SORT_ORDER, order.id)
+        }
+    }
+
+    fun loadFullLibrarySearch(): Boolean = prefs.getBoolean("library_search_full", false)
+
+    fun saveFullLibrarySearch(full: Boolean) {
+        prefs.edit { putBoolean("library_search_full", full) }
+    }
+
+    fun loadLibrarySearchHistory(): List<String> {
+        val data = prefs.getString("library_search_history", null) ?: return emptyList()
+        return runCatching {
+            val array = org.json.JSONArray(data)
+            List(array.length()) { array.getString(it) }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveLibrarySearchHistory(history: List<String>) {
+        prefs.edit { putString("library_search_history", org.json.JSONArray(history).toString()) }
     }
 
     fun loadSampleLocation(): String? = prefs.getString(KEY_SAMPLE_LOCATION, null)
@@ -149,7 +176,8 @@ class DevicePreferences(context: Context) {
         const val KEY_SOURCE_FILTER = "library_source_filter"
         const val KEY_SORT_FIELD = "library_sort_field"
         const val KEY_SORT_ORDER = "library_sort_order"
-        const val KEY_SHOWS_HIDDEN = "library_shows_hidden"
+        const val KEY_SHARED_SORT_FIELD = "shared_library_sort_field"
+        const val KEY_SHARED_SORT_ORDER = "shared_library_sort_order"
         const val KEY_SAMPLE_LOCATION = "bookdock-ios-sample-v1"
     }
 }

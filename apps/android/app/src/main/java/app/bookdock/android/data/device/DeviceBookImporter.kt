@@ -329,23 +329,7 @@ class DeviceBookImporter(
                             }
                         }
                         "validated" -> {
-                            val metaObj = data.optJSONObject("metadata")
-                            val authors = buildList {
-                                val arr = metaObj?.optJSONArray("authors")
-                                if (arr != null) {
-                                    for (i in 0 until arr.length()) {
-                                        val a = arr.optString(i)
-                                        if (a.isNotBlank()) add(a)
-                                    }
-                                }
-                            }
-                            val meta = DeviceBookMetadata(
-                                title = metaObj?.optString("title")?.takeIf { it.isNotBlank() },
-                                authors = authors,
-                                description = metaObj?.optString("description")?.takeIf { it.isNotBlank() },
-                                language = metaObj?.optString("language")?.takeIf { it.isNotBlank() },
-                                publisher = metaObj?.optString("publisher")?.takeIf { it.isNotBlank() },
-                            )
+                            val meta = data.optJSONObject("metadata")?.let(::decodeDeviceBookMetadata) ?: DeviceBookMetadata()
                             deferred.complete(meta)
                         }
                         "error" -> {
