@@ -26,7 +26,7 @@ val stageReaderAssets by tasks.registering(Sync::class) {
     into(readerAssets)
     into("reader") {
         from(readerOutput) {
-            include("reader-core.js", "reader-highlight-worker.js", "BookDock-LICENSE.txt")
+            include("reader-core.js", "reader-highlight-worker.js", "reader-replacement-worker.js", "BookDock-LICENSE.txt")
         }
         from(repositoryRoot.file("apps/ios/BookDock/BookDock/epub-sample.epub"))
         into("foliate-js") {

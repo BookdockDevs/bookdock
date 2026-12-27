@@ -1,5 +1,7 @@
 import './foliate-js/reader-entry.js'
 import {
+  applyReplacementsWithWorker,
+  applyTitleReplacementsWithWorker,
   buildTxtFileMetadataSource,
   cacheLocalArchiveRanges,
   convertPublicationText,
@@ -37,6 +39,7 @@ const CHUNK_BYTE_SIZE = 256 * 1024
 let archive = null
 let activeBook = null
 let appearanceController = null
+let receiveOpeningRules = null
 let ready = false
 let navigating = false
 let isFixedLayout = false
@@ -194,6 +197,29 @@ async function attachBookTransforms(book, options = {}) {
   const cleanReading = Boolean(options.cleanReading) && bookFormat === 'epub' && reflowable
   const mode = options.chineseConversion
   const convert = mode === 'simplified' || mode === 'traditional' ? await getChineseConverter(mode) : null
+  const replacements = options.replacements ?? []
+  const createWorker = () => new Worker(new URL('./reader-replacement-worker.js', import.meta.url))
+  const parse = (source, type) => new DOMParser().parseFromString(source, type)
+  const serialize = doc => new XMLSerializer().serializeToString(doc)
+  const styleOptions = source => ({
+    responsiveWidth: true,
+    verticalWriting: /(?:-epub-)?writing-mode\s*:\s*vertical-(?:rl|lr)\b/i.test(source),
+  })
+
+  const rewrite = async (source, type, href) => {
+    let markup = securePublicationMarkup(source, type)
+    if (reflowable) {
+      markup = cleanReading
+        ? sanitizeCleanReadingMarkup(markup, type)
+        : transformEpubMarkup(markup, 0, 0, 1, styleOptions(source))
+    }
+    if (replacements.length) {
+      markup = await applyReplacementsWithWorker(createWorker, markup, replacements, type, href)
+    }
+    if (!convert) return markup
+    const doc = parse(markup, type)
+    return doc.querySelector('parsererror') ? markup : serialize(convertPublicationText(doc, convert))
+  }
 
   if (cleanReading) {
     book.transformTarget.addEventListener('load', ({ detail }) => {
@@ -202,42 +228,49 @@ async function attachBookTransforms(book, options = {}) {
       detail.url = 'data:text/plain,'
     })
   }
-  if (convert) {
-    const convertToc = items => items?.map(item => ({
-      ...item,
-      label: typeof item.label === 'string' ? convert(item.label) : item.label,
-      subitems: convertToc(item.subitems),
-    }))
-    book.toc = convertToc(book.toc)
+  const titleRules = replacements.filter(rule => rule.matchType === 'pattern' && rule.applyTo !== 'content')
+  if ((convert || titleRules.length) && book.toc?.length) {
+    const labels = []
+    const collect = items => {
+      for (const item of items ?? []) {
+        if (typeof item.label === 'string') labels.push(item.label)
+        collect(item.subitems)
+      }
+    }
+    if (titleRules.length) collect(book.toc)
+    const replaced = labels.length ? await applyTitleReplacementsWithWorker(labels, titleRules, createWorker) : null
+    let index = 0
+    const apply = items => items?.map(item => {
+      let label = item.label
+      if (typeof label === 'string') {
+        if (replaced) label = replaced[index++]
+        if (convert) label = convert(label)
+      }
+      return { ...item, label, subitems: apply(item.subitems) }
+    })
+    book.toc = apply(book.toc)
+  }
+  if (convert || replacements.length) {
     for (const section of book.sections) {
       const createDocument = section.createDocument
       if (createDocument) section.createDocument = async () => {
         const doc = await createDocument.call(section)
-        return doc ? convertPublicationText(doc, convert) : doc
+        if (!doc) return doc
+        if (!replacements.length) return convertPublicationText(doc, convert)
+        const type = doc.contentType === 'text/html' ? 'text/html' : 'application/xhtml+xml'
+        return parse(await rewrite(serialize(doc), type, section.id), type)
       }
     }
   }
 
   book.transformTarget.addEventListener('data', ({ detail }) => {
-    const { type } = detail
+    const { type, name } = detail
     const markup = type === 'application/xhtml+xml' || type === 'text/html'
     if (!markup && type !== 'image/svg+xml' && !(reflowable && type === 'text/css')) return
     detail.data = Promise.resolve(detail.data).then(source => {
       if (typeof source !== 'string') return source
-      const styleOptions = {
-        responsiveWidth: true,
-        verticalWriting: /(?:-epub-)?writing-mode\s*:\s*vertical-(?:rl|lr)\b/i.test(source),
-      }
-      if (type === 'text/css') return cleanReading ? '' : transformEpubStylesheet(source, 0, 0, 1, styleOptions)
-      let out = securePublicationMarkup(source, type)
-      if (reflowable && markup) {
-        out = cleanReading
-          ? sanitizeCleanReadingMarkup(out, type)
-          : transformEpubMarkup(out, 0, 0, 1, styleOptions)
-      }
-      if (!convert || !markup) return out
-      const doc = new DOMParser().parseFromString(out, type)
-      return doc.querySelector('parsererror') ? out : new XMLSerializer().serializeToString(convertPublicationText(doc, convert))
+      if (type === 'text/css') return cleanReading ? '' : transformEpubStylesheet(source, 0, 0, 1, styleOptions(source))
+      return markup ? rewrite(source, type, name) : securePublicationMarkup(source, type)
     })
   })
 }
@@ -463,6 +496,8 @@ async function runImportValidation(init) {
     configure({ useWebWorkers: false })
     const fileName = init.fileName || 'book.epub'
     const normalizeTitle = init.normalizeTitle !== false
+    let book
+    let txtMetadata
 
     if (init.format === 'txt') {
       const response = await fetch('/publication')
@@ -476,22 +511,22 @@ async function runImportValidation(init) {
       await streamBlobChunks('text', prepared.normalizedText)
       const factsBlob = new Blob([JSON.stringify(prepared.source)], { type: 'application/json' })
       await streamBlobChunks('facts', factsBlob)
-      send('validated', {
-        metadata: {
-          title,
-          authors: fileMeta.authors || [],
-        },
-      })
-      return
+      txtMetadata = { title, authors: fileMeta.authors || [] }
+      book = await openZipEpub(new ZipReader(new BlobReader(prepared.publication)))
+    } else {
+      book = await openPublicationSource({ source: 'local', localArchiveSize: init.localArchiveSize })
     }
 
-    const book = await openPublicationSource({ source: 'local', localArchiveSize: init.localArchiveSize })
     await attachBookTransforms(book)
     await view.open(book)
     view.renderer?.setAttribute('max-column-count', '1')
     await view.init({ showTextStart: true })
     if (!view.lastLocation?.cfi) {
       throw new Error('No readable page')
+    }
+    if (txtMetadata) {
+      send('validated', { metadata: txtMetadata })
+      return
     }
     const meta = publicationMetadata(book.metadata ?? {}, fileName, normalizeTitle).values
     try {
@@ -569,9 +604,6 @@ async function startReading(init) {
     const book = await openPublicationSource(init)
     activeBook = book
     isFixedLayout = book.rendition?.layout === 'pre-paginated'
-    await attachBookTransforms(book, { cleanReading, chineseConversion })
-
-    await view.open(book)
     if (!isFixedLayout && typeof createEpubChapterMetrics === 'function') {
       try {
         appearanceController.setEpubChapterMetrics(createEpubChapterMetrics(book))
@@ -579,6 +611,15 @@ async function startReading(init) {
         // Fallback to per-section word counting inside reader-appearance.js.
       }
     }
+    // The host can resolve this from disk even if the network refresh is still running.
+    // Freeze the rules before Foliate loads any chapter or transforms the TOC.
+    const replacements = init.resolveReplacementRules ? await new Promise(resolve => {
+      receiveOpeningRules = resolve
+      send('resolve-replacement-rules')
+    }) : []
+    await attachBookTransforms(book, { cleanReading, chineseConversion, replacements })
+
+    await view.open(book)
 
     const applied = await appearanceController.apply(
       { source: themeSource, systemDark: Boolean(init.systemDark), reduceMotion: matchMedia('(prefers-reduced-motion: reduce)').matches },
@@ -817,6 +858,11 @@ host.onmessage = ({ data }) => {
   const init = JSON.parse(data)
   if (init.type === 'publication-entry-prepared') {
     preparingEntries.get(init.requestId)?.resolve()
+    return
+  }
+  if (init.type === 'replacement-rules') {
+    receiveOpeningRules?.(init.rules)
+    receiveOpeningRules = null
     return
   }
   if (init.mode === 'validate-import') {

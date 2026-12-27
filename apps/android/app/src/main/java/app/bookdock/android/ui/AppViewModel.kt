@@ -12,6 +12,8 @@ import app.bookdock.android.data.device.DeviceBookImporter
 import app.bookdock.android.data.device.DevicePreferences
 import app.bookdock.android.data.device.DeviceVaultDatabase
 import app.bookdock.android.data.device.ImportException
+import app.bookdock.android.data.device.OpeningReplacementRules
+import app.bookdock.android.data.device.ReadingReplacementStore
 import app.bookdock.android.data.server.BookDockServer
 import app.bookdock.android.data.server.CachedServerBookEntry
 import app.bookdock.android.data.server.CatalogSync
@@ -80,13 +82,23 @@ data class ActiveReaderSession(
     val content: ReadingContent,
     val source: PublicationSource?,
     val initialProgress: ReadingProgress?,
+    val resolveReplacementRules: (suspend () -> String)? = null,
     val offlineMode: Boolean = false,
     val opening: Boolean = false,
     val openError: String? = null,
     val displayedProgressVersion: Long? = null,
     val pendingRemoteSync: RemotePositionUpdate? = null,
     val remountKey: Int = 0,
-)
+    val viewport: ReaderViewport = ReaderViewport(),
+) {
+    val resumeProgress: ReadingProgress? get() = viewport.progress ?: initialProgress
+}
+
+// Keep the rendered position across host remounts without publishing app state on every scroll.
+class ReaderViewport {
+    var progress: ReadingProgress? = null
+        internal set
+}
 
 data class RemotePositionUpdate(val progress: ReadingProgress, val requestedAt: Long)
 
@@ -474,6 +486,7 @@ class AppViewModel(context: Context) {
 
     val vault = DeviceVaultDatabase(appContext)
     val prefs = DevicePreferences(appContext)
+    private val replacementStore = ReadingReplacementStore(appContext.filesDir)
     val sessionStore = SessionStore(appContext)
     val catalogSync = CatalogSync(appContext)
     val remoteStore = RemoteReadingStore(appContext)
@@ -507,6 +520,7 @@ class AppViewModel(context: Context) {
     private var reconnectSyncJob: Job? = null
     private var temporaryReaderFile: File? = null
     private var readerOpeningJob: Job? = null
+    private var readerRulesJob: Job? = null
     private var readerWarmupJob: Job? = null
     private var readerWarmupCandidate: ServerBook? = null
     private var readerRevalidation: OpenReaderRevalidation? = null
@@ -1754,49 +1768,53 @@ class AppViewModel(context: Context) {
         if (uris.isEmpty() || _state.value.importingDeviceBook) return
         scope.launch {
             _state.update { it.copy(importingDeviceBook = true) }
-            if (uris.size == 1) {
-                try {
-                    val book = importer.importUri(uris.first())
-                    reloadDeviceBooks()
-                    refreshStorageSummary()
-                    _state.update { it.copy(importingDeviceBook = false) }
-                    val item = LibraryBookItem.Device(book)
-                    highlightBook(item.stableId)
-                    openBook(item)
-                } catch (e: ImportException) {
-                    _state.update { it.copy(importingDeviceBook = false) }
-                    showToast(formatImportError(e))
-                } catch (_: Exception) {
-                    _state.update { it.copy(importingDeviceBook = false) }
-                    showToast(localizedContext.getString(R.string.import_error_open))
+            try {
+                if (uris.size == 1) {
+                    try {
+                        val book = importer.importUri(uris.first())
+                        reloadDeviceBooks()
+                        refreshStorageSummary()
+                        val item = LibraryBookItem.Device(book)
+                        highlightBook(item.stableId)
+                        openBook(item)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: ImportException) {
+                        showToast(formatImportError(e))
+                    } catch (_: Exception) {
+                        showToast(localizedContext.getString(R.string.import_error_open))
+                    }
+                    return@launch
                 }
-                return@launch
-            }
 
-            var importedCount = 0
-            var failedCount = 0
-            var lastImported: DeviceBook? = null
-            for (uri in uris) {
-                try {
-                    lastImported = importer.importUri(uri)
-                    importedCount++
-                } catch (_: Exception) {
-                    failedCount++
+                var importedCount = 0
+                var failedCount = 0
+                var lastImported: DeviceBook? = null
+                for (uri in uris) {
+                    try {
+                        lastImported = importer.importUri(uri)
+                        importedCount++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failedCount++
+                    }
                 }
+                reloadDeviceBooks()
+                refreshStorageSummary()
+                lastImported?.let { highlightBook(LibraryBookItem.Device(it).stableId) }
+                val toast = when {
+                    importedCount > 0 && failedCount == 0 ->
+                        localizedContext.getString(R.string.import_batch_success_fmt, importedCount)
+                    importedCount > 0 && failedCount > 0 ->
+                        localizedContext.getString(R.string.import_batch_partial_fmt, importedCount, failedCount)
+                    else ->
+                        localizedContext.getString(R.string.import_error_open)
+                }
+                showToast(toast)
+            } finally {
+                _state.update { it.copy(importingDeviceBook = false) }
             }
-            reloadDeviceBooks()
-            refreshStorageSummary()
-            _state.update { it.copy(importingDeviceBook = false) }
-            lastImported?.let { highlightBook(LibraryBookItem.Device(it).stableId) }
-            val toast = when {
-                importedCount > 0 && failedCount == 0 ->
-                    localizedContext.getString(R.string.import_batch_success_fmt, importedCount)
-                importedCount > 0 && failedCount > 0 ->
-                    localizedContext.getString(R.string.import_batch_partial_fmt, importedCount, failedCount)
-                else ->
-                    localizedContext.getString(R.string.import_error_open)
-            }
-            showToast(toast)
         }
     }
 
@@ -1987,8 +2005,24 @@ class AppViewModel(context: Context) {
 
     private fun cancelReaderReads() {
         readerOpeningJob?.cancel()
+        readerRulesJob?.cancel()
         readerRevalidation?.cancel()
         readerRevalidation = null
+    }
+
+    private fun loadOpeningReplacements(
+        content: ReadingContent,
+        offline: Boolean = false,
+    ): suspend () -> String {
+        val server = activeServer
+        val account = _state.value.connectedAccount
+        val opening = OpeningReplacementRules()
+        readerRulesJob = scope.launch {
+            replacementStore.open(content, server, account, offline, opening)
+        }.also { job ->
+            job.invokeOnCompletion { opening.publishCached("[]") }
+        }
+        return opening::freeze
     }
 
     fun openSampleBook() {
@@ -2035,6 +2069,7 @@ class AppViewModel(context: Context) {
                     format = item.book.format,
                 )
                 val progress = vault.getProgress(item.book.id, item.book.contentRevision)
+                val replacements = loadOpeningReplacements(content)
                 releaseTemporaryReaderFile()
                 _state.update {
                     it.copy(
@@ -2053,6 +2088,7 @@ class AppViewModel(context: Context) {
                                 revisionId = item.book.contentRevision,
                             ),
                             initialProgress = progress,
+                            resolveReplacementRules = replacements,
                         )
                     )
                 }
@@ -2120,6 +2156,7 @@ class AppViewModel(context: Context) {
                                 manifestJson = opened.manifestJson,
                             )
                         }
+                        val replacements = loadOpeningReplacements(resolvedContent, opened.offlineMode)
                         _state.update { st ->
                             if (st.activeReader?.generation != gen) st
                             else st.copy(
@@ -2128,6 +2165,7 @@ class AppViewModel(context: Context) {
                                     content = resolvedContent,
                                     source = pubSource,
                                     initialProgress = opened.progress,
+                                    resolveReplacementRules = replacements,
                                     offlineMode = opened.offlineMode,
                                     opening = false,
                                     openError = null,
@@ -2304,9 +2342,7 @@ class AppViewModel(context: Context) {
         activity: String,
     ) {
         val session = _state.value.activeReader ?: return
-        if (session.generation != generation) return
-        // Initial/sync/passive relocations must not overwrite saved reading positions on device or server.
-        if (activity == "initial" || activity == "sync" || activity == "passive") return
+        if (session.generation != generation || cfi.isBlank()) return
 
         val progress = ReadingProgress(
             cfi = cfi,
@@ -2318,6 +2354,9 @@ class AppViewModel(context: Context) {
             updatedAtMs = System.currentTimeMillis(),
             revisionId = session.content.revisionId,
         )
+        session.viewport.progress = progress
+        // A rendered position can seed another WebView even when it must not be persisted.
+        if (activity == "initial" || activity == "sync" || activity == "passive") return
 
         when (val content = session.content) {
             ReadingContent.BundledSample -> {
@@ -2365,7 +2404,7 @@ class AppViewModel(context: Context) {
         }
     }
 
-    fun onRenderProcessGone(generation: Long, lastCfi: String?) {
+    fun onRenderProcessGone(generation: Long) {
         val session = _state.value.activeReader ?: return
         if (session.generation != generation) return
         val now = System.currentTimeMillis()
@@ -2384,10 +2423,7 @@ class AppViewModel(context: Context) {
         _state.update { st ->
             if (st.activeReader?.generation != generation) st
             else st.copy(
-                activeReader = st.activeReader.copy(
-                    initialProgress = lastCfi?.let { ReadingProgress(cfi = it, contentCfi = it) } ?: st.activeReader.initialProgress,
-                    remountKey = st.activeReader.remountKey + 1,
-                )
+                activeReader = st.activeReader.copy(remountKey = st.activeReader.remountKey + 1)
             )
         }
     }

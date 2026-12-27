@@ -33,8 +33,11 @@ import app.bookdock.android.model.ReaderThemeSource
 import app.bookdock.android.model.ReadingProgress
 import app.bookdock.android.model.ResolvedReaderThemeState
 import app.bookdock.android.model.ServerAccount
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONException
@@ -125,6 +128,7 @@ class PublicationWebView(
     private val loadThemeResource: suspend (String, String, Boolean) -> PublicationEntryBytes?,
     private val initialProgress: ReadingProgress?,
     private val initialAppearance: ReaderAppearanceConfig,
+    private val resolveReplacementRules: (suspend () -> String)?,
     private val initialThemeSource: ReaderThemeSource,
     private val systemDark: Boolean,
     private val onEvent: (Long, ReaderBridgeEvent) -> Unit,
@@ -250,9 +254,17 @@ class PublicationWebView(
                 when (data.optString("type")) {
                     "start" -> {
                         ViewCompat.getRootWindowInsets(this@PublicationWebView)?.let(::updatePublicationInsets)
-                        val init = buildStartPayload()
-                        reply.postMessage(init.toString())
+                        reply.postMessage(buildStartPayload().toString())
                         documentStarted = true
+                    }
+                    "resolve-replacement-rules" -> {
+                        CoroutineScope(publicationRequests + Dispatchers.Main.immediate).launch {
+                            val rules = resolveReplacementRules?.invoke() ?: "[]"
+                            reply.postMessage(JSONObject()
+                                .put("type", "replacement-rules")
+                                .put("rules", JSONArray(rules))
+                                .toString())
+                        }
                     }
                     "prepare-publication-entry" -> {
                         val id = data.optLong("requestId")
@@ -382,7 +394,9 @@ class PublicationWebView(
     }
 
     private fun emit(event: ReaderBridgeEvent) {
-        post { onEvent(sessionGeneration, event) }
+        post {
+            if (publicationRequests.isActive) onEvent(sessionGeneration, event)
+        }
     }
 
     private fun updatePublicationInsets(insets: WindowInsetsCompat) {
@@ -414,6 +428,7 @@ class PublicationWebView(
         put("format", source.format)
         put("title", title)
         put("revisionId", source.revisionId)
+        put("resolveReplacementRules", resolveReplacementRules != null)
         put("systemDark", systemDark)
         put("chineseConversion", initialAppearance.chineseConversion)
         put("cleanReading", initialAppearance.cleanReading)

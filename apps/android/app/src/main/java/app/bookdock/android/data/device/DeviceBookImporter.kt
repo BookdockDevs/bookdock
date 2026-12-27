@@ -9,6 +9,7 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -22,8 +23,10 @@ import app.bookdock.android.model.DeviceBookMetadata
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -71,6 +74,7 @@ class DeviceBookImporter(
                     FileOutputStream(stagedSource).use { dst ->
                         val buffer = ByteArray(64 * 1024)
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val read = src.read(buffer)
                             if (read <= 0) break
                             total += read
@@ -143,7 +147,7 @@ class DeviceBookImporter(
         stagedSource: File,
         normalizeTitle: Boolean,
     ): DeviceBook {
-        val validationResult = withTimeout(VALIDATION_TIMEOUT_MS) {
+        val validationResult = withTimeoutOrNull(VALIDATION_TIMEOUT_MS) {
             runHeadlessValidation(
                 stageDir = stageDir,
                 stagedSource = stagedSource,
@@ -151,7 +155,7 @@ class DeviceBookImporter(
                 fileName = displayName,
                 normalizeTitle = normalizeTitle,
             )
-        }
+        } ?: throw ImportException.ValidationFailed("validation_timeout")
 
         val book = withContext(Dispatchers.IO) {
             val requiredFiles = if (format == "txt") {
@@ -189,6 +193,7 @@ class DeviceBookImporter(
                 fileMetadata = validationResult,
             )
 
+            currentCoroutineContext().ensureActive()
             try {
                 vault.publish(deviceBook, stageDir)
             } catch (e: IOException) {
@@ -279,6 +284,18 @@ class DeviceBookImporter(
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                         request.isForMainFrame || request.url.scheme !in setOf("blob", "about")
 
+                    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                        if (request.isForMainFrame) {
+                            deferred.completeExceptionally(ImportException.ValidationFailed(error.description.toString()))
+                        }
+                    }
+
+                    override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                        if (request.isForMainFrame) {
+                            deferred.completeExceptionally(ImportException.ValidationFailed("reader_http_${response.statusCode}"))
+                        }
+                    }
+
                     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                         deferred.completeExceptionally(ImportException.ValidationFailed("render_process_gone"))
                         return true
@@ -286,7 +303,7 @@ class DeviceBookImporter(
                 }
 
                 WebViewCompat.addWebMessageListener(wv, "bookdockHost", setOf(ORIGIN)) { _, message, sourceOrigin, isMainFrame, reply ->
-                    if (!isMainFrame || sourceOrigin != ORIGIN_URI) return@addWebMessageListener
+                    if (!isMainFrame || sourceOrigin != ORIGIN_URI || deferred.isCompleted) return@addWebMessageListener
                     val data = try {
                         JSONObject(message.data ?: return@addWebMessageListener)
                     } catch (_: Exception) {
@@ -344,6 +361,7 @@ class DeviceBookImporter(
 
             deferred.await()
         } finally {
+            deferred.cancel()
             withContext(NonCancellable + Dispatchers.Main) {
                 webView?.destroy()
             }

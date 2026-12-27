@@ -129,7 +129,7 @@ class DeviceVaultDatabase(context: Context) {
 
             val moved = stagedAt.renameTo(destination)
             if (!moved) {
-                db.delete("books", "id = ?", arrayOf(book.id))
+                db.delete("books", "id = ? AND pending_import = 1", arrayOf(book.id))
                 throw IOException("Failed to move staged book ${book.id} to committed directory")
             }
 

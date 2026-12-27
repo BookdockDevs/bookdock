@@ -20,12 +20,14 @@ import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,6 +36,9 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+import app.bookdock.android.data.device.OpeningReplacementRules
+import app.bookdock.android.data.device.ReadingReplacementStore
+import app.bookdock.android.model.ReadingContent
 import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.model.ServerSession
 import app.bookdock.android.ui.OpenReaderRevalidation
@@ -463,6 +468,110 @@ class ReadingRecoveryTest {
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `replacement opening caches the effective book rules and rejects another scope or revision`() = runBlocking {
+        val root = Files.createTempDirectory("bookdock-replacements").toFile()
+        val account = ServerAccount("https://bookdock.example", "account")
+        val store = ReadingReplacementStore(root)
+        val content = ReadingContent.Server(account, "book", null, "rev", "shared", "txt")
+        var deny = false
+        val server = BookDockServer(BookDockServer.normalizeBaseUrl(account.instanceUrl), {}, { _, _ -> },
+            ServerSession(account, "fixture-token")) {
+            addInterceptor { chain ->
+                val url = chain.request().url
+                assertEquals("/api/v1/replacements", url.encodedPath)
+                assertEquals("book", url.queryParameter("bookId"))
+                if (deny) chain.reply(403, """{"error":{"code":"FORBIDDEN"}}""")
+                else chain.reply(200, """{"data":[
+                    {"id":"enabled-for-book","bookId":null,"matchType":"pattern","pattern":"before",
+                     "replacement":"after","enabled":false,"effectiveEnabled":true},
+                    {"id":"disabled-for-book","matchType":"pattern","pattern":"before",
+                     "enabled":true,"effectiveEnabled":false},
+                    {"id":"anchored","bookId":"book","matchType":"point","enabled":true,
+                     "spineHref":"chapter.xhtml","textOffset":0,"originalText":"word"},
+                    {"id":"relocation-failed","bookId":"book","matchType":"point","enabled":true,
+                     "locationAvailable":false},
+                    {"id":"other-book","bookId":"other","matchType":"pattern","pattern":"before","enabled":true}
+                ]}""")
+            }
+        }
+        suspend fun open(book: ReadingContent.Server = content, offline: Boolean = false): List<String> {
+            val opening = OpeningReplacementRules()
+            store.open(book, server, book.account, offline, opening)
+            val rules = JSONArray(opening.freeze())
+            return (0 until rules.length()).map { rules.getJSONObject(it).getString("id") }
+        }
+        try {
+            val expected = listOf("enabled-for-book", "anchored")
+            assertEquals(expected, open())
+            assertEquals(expected, open(offline = true))
+            assertEquals(emptyList<String>(), open(content.copy(revisionId = "new"), offline = true))
+            assertEquals(emptyList<String>(), open(content.copy(account = account.copy(userId = "other")), offline = true))
+            deny = true
+            assertEquals(emptyList<String>(), open())
+            assertEquals(emptyList<String>(), open(offline = true))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `opening does not wait for a slow replacement refresh and later openings reuse its result`() = runBlocking {
+        val root = Files.createTempDirectory("bookdock-replacement-opening").toFile()
+        val account = ServerAccount("https://bookdock.example", "account")
+        val content = ReadingContent.Server(account, "book", null, "rev", "personal", "epub")
+        val store = ReadingReplacementStore(root)
+        val requested = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val server = BookDockServer(BookDockServer.normalizeBaseUrl(account.instanceUrl), {}, { _, _ -> },
+            ServerSession(account, "fixture-token")) {
+            addInterceptor { chain ->
+                requested.complete(Unit)
+                check(release.await(10, TimeUnit.SECONDS))
+                chain.reply(200, """{"data":[{"id":"fresh","matchType":"pattern","pattern":"before","enabled":true}]}""")
+            }
+        }
+        val opening = OpeningReplacementRules()
+        val refresh = async { store.open(content, server, account, offline = false, opening) }
+        try {
+            withTimeout(5_000) {
+                requested.await()
+                assertEquals("[]", opening.freeze())
+                assertFalse(refresh.isCompleted)
+            }
+            release.countDown()
+            refresh.await()
+            assertEquals("[]", opening.freeze())
+            val nextOpening = OpeningReplacementRules()
+            store.open(content, server, account, offline = true, nextOpening)
+            assertEquals("fresh", JSONArray(nextOpening.freeze()).getJSONObject(0).getString("id"))
+        } finally {
+            release.countDown()
+            refresh.cancelAndJoin()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `device replacement rules combine only account globals with the current device book`() {
+        val content = ReadingContent.Device("device-book", "rev", "epub")
+        val account = JSONArray("""[
+            {"id":"remote-global","bookId":null,"matchType":"pattern","pattern":"first","enabled":true},
+            {"id":"remote-book","bookId":"device-book","matchType":"pattern","pattern":"first","enabled":true}
+        ]""")
+        val device = JSONObject("""{
+            "replacements":[
+                {"id":"local-global","matchType":"pattern","pattern":"second","enabled":false},
+                {"id":"local-point","bookId":"device-book","matchType":"point","revisionId":"rev","enabled":true},
+                {"id":"stale-point","bookId":"device-book","matchType":"point","revisionId":"old","enabled":true}
+            ],
+            "overrides":{"${content.bookKey}":{"local-global":true}}
+        }""")
+        val rules = ReadingReplacementStore.effectiveRules(content, account, device)
+        assertEquals(listOf("remote-global", "local-global", "local-point"),
+            (0 until rules.length()).map { rules.getJSONObject(it).getString("id") })
     }
 
     private fun Interceptor.Chain.reply(

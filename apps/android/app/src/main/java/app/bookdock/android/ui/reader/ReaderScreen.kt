@@ -75,7 +75,6 @@ import app.bookdock.android.model.ReaderAppearanceConfig
 import app.bookdock.android.model.ReaderChapter
 import app.bookdock.android.model.ReaderOverrideGroup
 import app.bookdock.android.model.ReaderThemeSource
-import app.bookdock.android.model.ReadingProgress
 import app.bookdock.android.model.ResolvedReaderThemeState
 import app.bookdock.android.reader.PageDirection
 import app.bookdock.android.reader.PublicationWebView
@@ -108,7 +107,7 @@ fun ReaderScreen(
     onSetBookOverride: (Long, ReaderOverrideGroup?, Boolean) -> Unit,
     loadThemeResource: suspend (String, String, Boolean) -> PublicationEntryBytes?,
     onRelocate: (Long, String, Double?, String, String, String) -> Unit,
-    onRenderProcessGone: (Long, String?) -> Unit,
+    onRenderProcessGone: (Long) -> Unit,
     onConsumeRemoteSync: (Long, Long?) -> Unit,
     onRetryOpen: () -> Unit,
     onClose: () -> Unit,
@@ -136,10 +135,9 @@ fun ReaderScreen(
     var fixedLayout by remember(session.generation) { mutableStateOf(false) }
     var rtl by remember(session.generation) { mutableStateOf(false) }
     var chapters by remember(session.generation) { mutableStateOf<List<ReaderChapter>>(emptyList()) }
-    var currentCfi by remember(session.generation) { mutableStateOf(session.initialProgress?.effectiveCfi) }
-    var currentFraction by remember(session.generation) { mutableStateOf(session.initialProgress?.fraction) }
-    var currentChapterTitle by remember(session.generation) { mutableStateOf(session.initialProgress?.chapter) }
-    var currentChapterHref by remember(session.generation) { mutableStateOf(session.initialProgress?.chapterHref) }
+    var currentFraction by remember(session.generation) { mutableStateOf(session.resumeProgress?.fraction) }
+    var currentChapterTitle by remember(session.generation) { mutableStateOf(session.resumeProgress?.chapter) }
+    var currentChapterHref by remember(session.generation) { mutableStateOf(session.resumeProgress?.chapterHref) }
     var sectionLoading by remember(mountKey) { mutableStateOf(false) }
     var jumping by remember(mountKey) { mutableStateOf(false) }
     var coverLoading by remember(mountKey) { mutableStateOf(false) }
@@ -252,12 +250,9 @@ fun ReaderScreen(
                             source = pubSource,
                             remoteStore = remoteStore,
                             loadThemeResource = loadThemeResource,
-                            initialProgress = if (transformRemount == 0) session.initialProgress else ReadingProgress(
-                                cfi = currentCfi,
-                                fraction = currentFraction,
-                                revisionId = session.content.revisionId,
-                            ),
+                            initialProgress = session.resumeProgress,
                             initialAppearance = appearance,
+                            resolveReplacementRules = session.resolveReplacementRules,
                             initialThemeSource = themeSource,
                             systemDark = systemDark,
                             onEvent = { gen, event ->
@@ -271,12 +266,11 @@ fun ReaderScreen(
                                         localFailure = null
                                     }
                                     is ReaderBridgeEvent.Relocate -> {
-                                        currentCfi = event.cfi
                                         currentFraction = event.fraction
                                         currentChapterTitle = event.chapter.takeIf { it.isNotBlank() }
                                         currentChapterHref = event.chapterHref.takeIf { it.isNotBlank() }
                                         navRetryAvailable = false
-                                        onRelocate(
+                                        if (ready) onRelocate(
                                             gen,
                                             event.cfi,
                                             event.fraction,
@@ -340,7 +334,7 @@ fun ReaderScreen(
                                     }
                                     ReaderBridgeEvent.RenderProcessGone -> {
                                         ready = false
-                                        onRenderProcessGone(gen, currentCfi)
+                                        onRenderProcessGone(gen)
                                     }
                                 }
                             },

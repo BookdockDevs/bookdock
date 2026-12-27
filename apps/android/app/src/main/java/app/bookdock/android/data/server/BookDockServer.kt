@@ -680,6 +680,20 @@ class BookDockServer internal constructor(
         }
     }
 
+    internal suspend fun replacementRules(bookId: String?): JSONArray = withContext(Dispatchers.IO) {
+        val url = apiUrl("replacements").newBuilder().apply {
+            if (bookId != null) addQueryParameter("bookId", bookId)
+        }.build()
+        val data = getReaderJson(url).optJSONArray("data") ?: throw ServerException.InvalidResponse()
+        for (index in 0 until data.length()) {
+            val rule = data.optJSONObject(index) ?: throw ServerException.InvalidResponse()
+            if (rule.opt("id") !is String || rule.opt("matchType") !is String || rule.opt("enabled") !is Boolean) {
+                throw ServerException.InvalidResponse("invalid_replacement_rule")
+            }
+        }
+        data
+    }
+
     suspend fun getProgress(bookId: String, background: Boolean = false): ReadingProgress? {
         val activeUserId = account?.userId ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
         val url = apiUrl("progress", bookId).newBuilder()
