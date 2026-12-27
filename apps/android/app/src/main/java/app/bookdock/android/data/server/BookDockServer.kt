@@ -621,6 +621,40 @@ class BookDockServer internal constructor(
         }
     }
 
+    suspend fun searchPublication(
+        bookId: String,
+        revisionId: String,
+        parameters: JSONObject,
+        onEventLine: (String) -> Unit,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val payload = JSONObject(parameters.toString()).put("revisionId", revisionId)
+        val url = apiUrl("books", bookId, "reader", "search")
+        val request = Request.Builder()
+            .url(url)
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        executeReaderRaw(request, allowPlainNotFound = true) { resp ->
+            if (resp.code == 404) return@executeReaderRaw false
+            val source = resp.body?.source() ?: return@executeReaderRaw true
+            while (!source.exhausted()) {
+                val line = source.readUtf8Line() ?: break
+                if (line.isBlank()) continue
+                val event = try {
+                    JSONObject(line)
+                } catch (_: JSONException) {
+                    throw ServerException.InvalidResponse("invalid_search_event")
+                }
+                val eventRevision = event.optString("revisionId")
+                if (eventRevision.isNotEmpty() && eventRevision != revisionId) {
+                    throw ServerException.Api(409, "REVISION_CHANGED", "Search revision changed")
+                }
+                onEventLine(line)
+                if (event.optString("type") == "terminal") break
+            }
+            true
+        }
+    }
+
     suspend fun downloadBookRange(
         bookId: String,
         revisionId: String,
@@ -907,14 +941,18 @@ class BookDockServer internal constructor(
     private fun executeJson(request: Request): JSONObject = executeRaw(request, onSuccess = ::parseJsonResponse)
 
     private suspend fun getReaderJson(url: HttpUrl): JSONObject =
-        executeReaderRaw(Request.Builder().url(url).get().build(), ::parseJsonResponse)
+        executeReaderRaw(Request.Builder().url(url).get().build(), onSuccess = ::parseJsonResponse)
 
     // Scheduled reads run on IO. Bind cancellation to the call for both headers and body reads.
-    private suspend fun <T> executeReaderRaw(request: Request, onSuccess: (okhttp3.Response) -> T): T =
+    private suspend fun <T> executeReaderRaw(
+        request: Request,
+        allowPlainNotFound: Boolean = false,
+        onSuccess: (okhttp3.Response) -> T,
+    ): T =
         suspendCancellableCoroutine { continuation ->
             if (!continuation.isActive) return@suspendCancellableCoroutine
             try {
-                val result = executeRaw(request, onCall = { call ->
+                val result = executeRaw(request, allowPlainNotFound = allowPlainNotFound, onCall = { call ->
                     continuation.invokeOnCancellation { call.cancel() }
                 }, onSuccess = onSuccess)
                 continuation.resume(result)
@@ -935,6 +973,7 @@ class BookDockServer internal constructor(
 
     private fun <T> executeRaw(
         request: Request,
+        allowPlainNotFound: Boolean = false,
         onCall: (Call) -> Unit = {},
         onSuccess: (okhttp3.Response) -> T,
     ): T {
@@ -969,6 +1008,10 @@ class BookDockServer internal constructor(
                         }
                     }
                 }
+                onSuccess(resp)
+            } else if (allowPlainNotFound && resp.code == 404 &&
+                resp.header("Content-Type")?.contains("application/json", ignoreCase = true) != true
+            ) {
                 onSuccess(resp)
             } else {
                 val body = resp.body?.string().orEmpty()

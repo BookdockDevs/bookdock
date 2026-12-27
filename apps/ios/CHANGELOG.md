@@ -8,6 +8,8 @@
 - Moved the reader's theme and layout code into the shared native reader module used by iOS and Android.
 - Removed trailing full stops from selected Simplified Chinese empty-state descriptions and short notices.
 - The reader keeps your view steady when synced progress points to text already on screen or arrives after you have continued reading.
+- Full-text search no longer repeats the keyboard search prompt in the header when there are no results yet.
+- Selecting a full-text search match now checks the target location before moving the page, reports a failure without jumping to the start of the chapter when it cannot be matched, and handles fixed-layout EPUB pages without false errors.
 
 ### 中文
 
@@ -15,6 +17,8 @@
 - 阅读器的主题与排版改用 iOS 和 Android 共用的原生阅读器模块。
 - 去掉了部分简体中文空态说明和短提示末尾的句号。
 - 同步多端阅读进度时，如果目标正文已在屏幕内，或你已继续滚动或翻页，阅读器会保留当前位置。
+- 全书搜索尚无结果时，不再在顶栏和空态区域重复显示「按键盘搜索键开始搜索」。
+- 点击全书搜索结果时，流式书籍会先校验目标位置再跳转，无法匹配时保留当前位置并提示失败；固定版式 EPUB 也会按页正常跳转而不再误报失败。
 
 ## [1.0.0]
 

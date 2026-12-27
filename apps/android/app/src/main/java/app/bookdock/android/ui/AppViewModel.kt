@@ -156,6 +156,7 @@ data class AppUiState(
     val connectedAccount: ServerAccount? = null,
     val accountProfile: AccountProfile? = null,
     val libraries: List<ServerLibrary> = emptyList(),
+    val restoringPersonalLibraryName: String? = null,
     val activeLibrary: ServerLibrary? = null, // null = Personal Library
     val syncStatus: SyncStatusSummary = SyncStatusSummary(),
     val connecting: Boolean = false,
@@ -505,6 +506,7 @@ class AppViewModel(context: Context) {
             sortOrder = prefs.loadSortOrder(),
             sharedSortField = prefs.loadSharedSortField(),
             sharedSortOrder = prefs.loadSharedSortOrder(prefs.loadSharedSortField()),
+            restoringPersonalLibraryName = prefs.loadRestoringPersonalLibraryName(),
         )
     )
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -1345,18 +1347,21 @@ class AppViewModel(context: Context) {
         val saved = try {
             withContext(Dispatchers.IO) { sessionStore.load() }
         } catch (_: IOException) {
-            _state.update { it.copy(catalogInitialized = true) }
+            prefs.saveRestoringPersonalLibraryName(null)
+            _state.update { it.copy(catalogInitialized = true, restoringPersonalLibraryName = null) }
             showToast(localizedContext.getString(R.string.session_restore_failed))
             return
         } ?: run {
-            _state.update { it.copy(catalogInitialized = true) }
+            prefs.saveRestoringPersonalLibraryName(null)
+            _state.update { it.copy(catalogInitialized = true, restoringPersonalLibraryName = null) }
             return
         }
         val server = try {
             BookDockServer.restore(saved, sessionStore, onUnauthorized = ::handleSessionUnauthorized)
         } catch (_: Exception) {
             sessionStore.clear()
-            _state.update { it.copy(catalogInitialized = true) }
+            prefs.saveRestoringPersonalLibraryName(null)
+            _state.update { it.copy(catalogInitialized = true, restoringPersonalLibraryName = null) }
             showToast(localizedContext.getString(R.string.session_restore_failed))
             return
         }
@@ -1428,6 +1433,7 @@ class AppViewModel(context: Context) {
         remoteStore.clearSessionGrants()
         coverCache.evictAll()
         avatarCache.evictAll()
+        prefs.saveRestoringPersonalLibraryName(null)
         _state.update {
             it.copy(
                 connectedAccount = null,
@@ -1438,6 +1444,7 @@ class AppViewModel(context: Context) {
                 authorFilter = null,
                 seriesFilter = null,
                 libraries = emptyList(),
+                restoringPersonalLibraryName = null,
                 activeLibrary = null,
                 serverBooks = emptyList(),
                 trashedServerBooks = emptyList(),
@@ -1483,7 +1490,11 @@ class AppViewModel(context: Context) {
         // Cold-start fast-path: restore cached libraries & personal catalog snapshot before network revalidation.
         val cachedMeta = catalogSync.loadAccountMetadata(account)
         val cachedLibs = cachedMeta?.second.orEmpty()
-        val cachedPersonalId = cachedLibs.firstOrNull { it.isPrivate }?.id
+        val cachedPersonalLib = cachedLibs.firstOrNull { it.isPrivate }
+        val cachedPersonalId = cachedPersonalLib?.id
+        if (cachedPersonalLib != null) {
+            prefs.saveRestoringPersonalLibraryName(cachedPersonalLib.name)
+        }
         val cachedBooks = cachedPersonalId?.let { catalogSync.loadCachedBooks(account, it) }
         val cachedVis = cachedPersonalId?.let { catalogSync.loadVisibility(account, it) }
         _state.update {
@@ -1492,6 +1503,8 @@ class AppViewModel(context: Context) {
                 accountReaderTheme = prefs.loadAccountTheme(account),
                 accountProfile = profile ?: cachedMeta?.first ?: it.accountProfile,
                 libraries = if (cachedLibs.isNotEmpty() || switchingAccount) cachedLibs else it.libraries,
+                restoringPersonalLibraryName = cachedPersonalLib?.name?.takeIf { name -> name.isNotBlank() }
+                    ?: if (switchingAccount) null else it.restoringPersonalLibraryName,
                 serverSearchBooks = null,
                 serverSearchLoading = false,
                 activeLibrary = null,
@@ -1665,10 +1678,12 @@ class AppViewModel(context: Context) {
 
             val downloaded = withContext(Dispatchers.IO) { remoteStore.downloadedBookIds(account) }
             if (!isCurrentRequest()) return false
+            prefs.saveRestoringPersonalLibraryName(personalLib?.name)
             _state.update {
                 it.copy(
                     accountProfile = profile,
                     libraries = libs,
+                    restoringPersonalLibraryName = null,
                     activeLibrary = targetLib,
                     serverBooks = fetchedBooks,
                     catalogVisibility = fetchedVisibility,

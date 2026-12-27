@@ -174,7 +174,28 @@
     <string name="toc_order_ascending">正序排列</string>
     <string name="toc_order_reverse">倒序排列</string>
     <string name="toc_locate_current">定位当前章</string>
-    <string name="toc_search_deferred">搜索全书（即将支持）</string>
+    <string name="reader_search_title">全书搜索</string>
+    <string name="reader_search_placeholder">搜索全书</string>
+    <string name="reader_search_idle_hint">输入关键词搜索全书</string>
+    <string name="reader_search_submit_hint">按键盘搜索键开始搜索</string>
+    <string name="reader_search_searching">正在搜索…</string>
+    <string name="reader_search_no_match">未找到匹配</string>
+    <string name="reader_search_failed">搜索失败</string>
+    <string name="reader_search_offline">网络不可用，无法搜索未下载的在线书籍</string>
+    <string name="reader_search_partial_hint">仅显示部分搜索结果</string>
+    <string name="reader_search_partial_fmt">已找到 %1$d 条（部分结果）</string>
+    <string name="reader_search_count_fmt">共 %1$d 条结果</string>
+    <string name="reader_search_truncated_fmt">仅显示前 %1$d 条结果</string>
+    <string name="reader_search_groups_suffix_fmt"> · %1$d 章</string>
+    <string name="reader_search_recent">最近搜索</string>
+    <string name="reader_search_clear">清空</string>
+    <string name="reader_search_clear_input">清空搜索</string>
+    <string name="reader_search_delete_history">删除搜索记录</string>
+    <string name="reader_search_prev">上一个搜索结果</string>
+    <string name="reader_search_next">下一个搜索结果</string>
+    <string name="reader_search_results">搜索结果</string>
+    <string name="reader_search_close">关闭搜索</string>
+    <string name="reader_search_jump_failed">无法定位到该搜索结果</string>
 
     <!-- Appearance & Theme -->
     <string name="theme_mode_label">日夜模式</string>

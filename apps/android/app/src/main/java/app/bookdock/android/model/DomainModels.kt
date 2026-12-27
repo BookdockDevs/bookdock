@@ -277,6 +277,16 @@ data class ReaderChapter(
     val depth: Int,
 )
 
+data class ReaderSearchMatch(
+    val cfi: String,
+    val title: String?,
+    val pre: String,
+    val match: String,
+    val post: String,
+) {
+    val id: String get() = cfi
+}
+
 enum class ThemeMode(val id: String) {
     SYSTEM("system"),
     LIGHT("light"),

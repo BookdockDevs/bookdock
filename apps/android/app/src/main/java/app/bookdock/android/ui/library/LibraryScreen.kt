@@ -349,6 +349,7 @@ fun LibraryScreen(
     }
 
     val personalLibraryTitle = state.personalLibrary?.name?.takeIf { it.isNotBlank() }
+        ?: state.restoringPersonalLibraryName?.takeIf { it.isNotBlank() }
         ?: stringResource(R.string.personal_library)
     val title = when {
         state.viewingTrash -> stringResource(R.string.recently_deleted)

@@ -6,17 +6,25 @@ import {
   cacheLocalArchiveRanges,
   convertPublicationText,
   createEpubChapterMetrics,
+  createExcerptBuilder,
   createHistoryAutoHide,
   createJumpHistory,
   createReaderAppearance,
   createTextCache,
+  findMatches,
+  findUniqueQuoteRange,
   getChineseConverter,
   getProgressRestoreTarget,
   indexEpubEntries,
   markEpubChapterTitle,
   openNativeReaderContent,
   prepareLocalTxt,
+  prepareSearchDocument,
   publicationMetadata,
+  pushSearchTerm,
+  READER_SEARCH_RESULT_LIMIT,
+  readerSearchEventSchema,
+  readerSearchRequestSchema,
   resolveNativeAppearancePatch,
   resolveNativeReadingTheme,
   sanitizeCleanReadingMarkup,
@@ -40,6 +48,16 @@ let archive = null
 let activeBook = null
 let appearanceController = null
 let receiveOpeningRules = null
+let activeSearchStream = null
+let searchGeneration = 0
+const searchHits = new Map()
+const searchHitsBySection = new Map()
+const paintedSearchHits = new Map()
+let activeSearchCfi = null
+let searchHighlightsVisible = false
+let onlineSearchTerminal = false
+let searchTerm = ''
+let searchHistory = []
 let ready = false
 let navigating = false
 let isFixedLayout = false
@@ -78,6 +96,260 @@ function emitNavigationHistory() {
     canGoBack: jumpHistory.canGoBack(),
     canGoForward: jumpHistory.canGoForward(),
   })
+}
+
+function rememberSearchHit(hit) {
+  const { sectionIndex, start, end, excerpt } = hit
+  const cfi = `search-hit:${sectionIndex}:${start}:${end}`
+  searchHits.set(cfi, hit)
+  const sectionHits = searchHitsBySection.get(sectionIndex) ?? []
+  sectionHits.push(cfi)
+  searchHitsBySection.set(sectionIndex, sectionHits)
+  const chapterTitle = hit.chapter || view.getProgressOf?.(sectionIndex)?.tocItem?.label || ''
+  return { cfi, title: chapterTitle || null, ...excerpt }
+}
+
+function resolveSearchRange(prepared, hit) {
+  const { start, end, excerpt } = hit
+  const quote = end - start > excerpt.match.length ? excerpt.match.slice(0, -1) : excerpt.match
+  const offsets = prepared.text.slice(start, start + quote.length) === quote
+    ? hit
+    : findUniqueQuoteRange(prepared.text, quote)
+  return offsets ? prepared.toRange(offsets.start, offsets.end) : null
+}
+
+function paintSearchHits(changedSections) {
+  if (!searchHighlightsVisible) return
+  const contents = view.renderer?.getContents?.() ?? []
+  const mounted = new Set(contents.map(content => content.overlayer).filter(Boolean))
+  for (const [overlayer, painted] of paintedSearchHits) {
+    if (mounted.has(overlayer)) continue
+    for (const key of painted) overlayer.remove(key)
+    paintedSearchHits.delete(overlayer)
+  }
+  const Overlayer = globalThis.FoliateReader?.Overlayer
+  if (!Overlayer?.highlight) return
+  for (const { doc, index, overlayer } of contents) {
+    if (!doc?.body || !overlayer || !changedSections.has(index)) continue
+    const hits = searchHitsBySection.get(index)
+    if (!hits?.length) continue
+    const painted = paintedSearchHits.get(overlayer) ?? new Set()
+    const prepared = prepareSearchDocument(doc)
+    for (const cfi of hits) {
+      const isActive = cfi === activeSearchCfi
+      const key = isActive ? `foliate-search-active:${cfi}` : `foliate-search:${cfi}`
+      const otherKey = isActive ? `foliate-search:${cfi}` : `foliate-search-active:${cfi}`
+      if (painted.has(otherKey)) {
+        overlayer.remove(otherKey)
+        painted.delete(otherKey)
+      }
+      if (painted.has(key)) continue
+      const range = resolveSearchRange(prepared, searchHits.get(cfi))
+      if (!range) continue
+      overlayer.add(key, range, Overlayer.highlight, {
+        color: isActive ? '#f59e0b' : 'var(--bd-search-highlight, #facc15)',
+        fillOpacity: isActive ? 0.50 : 0.30,
+      })
+      painted.add(key)
+    }
+    paintedSearchHits.set(overlayer, painted)
+  }
+}
+
+function removePaintedSearchHits() {
+  for (const [overlayer, painted] of paintedSearchHits) {
+    for (const key of painted) overlayer.remove(key)
+  }
+  paintedSearchHits.clear()
+}
+
+function setSearchHighlightsVisible(visible) {
+  const next = Boolean(visible)
+  if (next === searchHighlightsVisible) return
+  searchHighlightsVisible = next
+  if (next) {
+    paintSearchHits(searchHitsBySection)
+  } else {
+    removePaintedSearchHits()
+  }
+}
+
+function finishSearch(generation, progress, matches, status, count) {
+  if (generation !== searchGeneration) return
+  if (count > 0 && searchTerm) searchHistory = pushSearchTerm(searchHistory, searchTerm)
+  send('search', { generation, progress: progress ?? null, matches, status, searchHistory })
+}
+
+function clearSearchState(generation, cancelHost = true) {
+  searchGeneration = generation
+  if (cancelHost) {
+    activeSearchStream?.reject(new Error('canceled'))
+    activeSearchStream = null
+    send('cancel-publication-search', { generation })
+  }
+  searchHits.clear()
+  searchHitsBySection.clear()
+  removePaintedSearchHits()
+  onlineSearchTerminal = false
+  activeSearchCfi = null
+}
+
+function receiveSearchEvent(line, generation) {
+  if (generation !== searchGeneration) return false
+  const event = readerSearchEventSchema.parse(JSON.parse(line))
+  if (event.revisionId !== window.publicationInput?.revisionId) {
+    throw new Error('Search revision changed')
+  }
+  const progress = event.total ? event.scanned / event.total : 1
+  if (event.type === 'terminal') {
+    onlineSearchTerminal = true
+    finishSearch(generation, progress, [], event.status, searchHits.size)
+    return true
+  }
+  const matches = event.hits.map(rememberSearchHit)
+  if (matches.length) paintSearchHits(new Set(event.hits.map(hit => hit.sectionIndex)))
+  send('search', { generation, progress, matches })
+  return true
+}
+
+async function runSearch(query, generation) {
+  const normalized = String(query ?? '').replace(/\s+/g, ' ').trim()
+  clearSearchState(generation, false)
+  if (!normalized || generation !== searchGeneration) return
+  searchTerm = normalized
+  try {
+    if (window.publicationInput?.serverSearch) {
+      const { chineseConversion, replacements = [], revisionId } = window.publicationInput
+      const parsed = readerSearchRequestSchema.safeParse({
+        query: normalized,
+        revisionId,
+        chineseConversion: chineseConversion ?? 'off',
+        replacements: replacements
+          .filter(rule => rule && (rule.effectiveEnabled ?? rule.enabled))
+          .map(rule => ({
+            ...rule,
+            pattern: rule.pattern ?? null,
+            replacement: rule.replacement ?? null,
+            spineHref: rule.spineHref ?? null,
+            textOffset: rule.textOffset ?? null,
+            originalText: rule.originalText ?? null,
+          })),
+      })
+      if (parsed.success) {
+        const streamed = await new Promise((resolve, reject) => {
+          activeSearchStream = { generation, resolve, reject }
+          send('search-publication', { generation, parameters: parsed.data })
+        }).catch(() => null)
+        if (generation !== searchGeneration) return
+        if (streamed === true) {
+          if (!onlineSearchTerminal) finishSearch(generation, null, [], 'partial', searchHits.size)
+          return
+        }
+      }
+    }
+    const book = activeBook
+    if (!book?.sections?.length) {
+      finishSearch(generation, 1, [], 'complete', 0)
+      return
+    }
+    const sections = book.sections
+      .map((section, index) => ({ section, index }))
+      .filter(({ section }) => section.id && section.linear !== 'no' && section.createDocument)
+    if (!sections.length) {
+      finishSearch(generation, 1, [], 'complete', 0)
+      return
+    }
+    let count = 0
+    let matches = []
+    let lastUpdate = performance.now()
+    let incomplete = false
+    for (const [done, { section, index }] of sections.entries()) {
+      if (generation !== searchGeneration) return
+      const doc = await section.createDocument().catch(() => null)
+      if (generation !== searchGeneration) return
+      if (!doc?.body) incomplete = true
+      const text = doc?.body ? prepareSearchDocument(doc).text : ''
+      const excerptFor = createExcerptBuilder(text)
+      const previousCount = count
+      const progress = (done + 1) / sections.length
+      for (const { start, end } of findMatches(text, normalized, { limit: READER_SEARCH_RESULT_LIMIT - count + 1 })) {
+        if (count === READER_SEARCH_RESULT_LIMIT) {
+          if (count > previousCount) paintSearchHits(new Set([index]))
+          finishSearch(generation, progress, matches, 'truncated', count)
+          return
+        }
+        matches.push(rememberSearchHit({ sectionIndex: index, start, end, excerpt: excerptFor(start, end) }))
+        count++
+      }
+      if (count > previousCount) paintSearchHits(new Set([index]))
+      if (performance.now() - lastUpdate >= 80 || matches.length >= 50) {
+        send('search', { generation, progress, matches })
+        matches = []
+        lastUpdate = performance.now()
+        await new Promise(resolve => setTimeout(resolve, 0))
+      }
+    }
+    finishSearch(generation, 1, matches, incomplete ? 'partial' : 'complete', count)
+  } catch {
+    if (generation === searchGeneration) {
+      finishSearch(generation, null, [], 'partial', searchHits.size)
+    }
+  } finally {
+    if (activeSearchStream?.generation === generation) activeSearchStream = null
+  }
+}
+
+async function jumpToSearchMatch(cfi, recordHistory = true) {
+  const hit = searchHits.get(cfi)
+  const generation = searchGeneration
+  if (!hit) return false
+  const departure = view.lastLocation?.cfi
+  if (!isFixedLayout) {
+    // Pre-verify the match range before calling renderer.goTo so a missing match never moves the viewport.
+    const section = activeBook?.sections?.[hit.sectionIndex]
+    if (section?.createDocument) {
+      const doc = await section.createDocument().catch(() => null)
+      if (generation !== searchGeneration) return false
+      if (!doc?.body || !resolveSearchRange(prepareSearchDocument(doc), hit)) return false
+    }
+  }
+  let matched = isFixedLayout
+  const ok = await navigate({ kind: 'search', value: cfi, recordHistory }, async () => {
+    if (isFixedLayout) {
+      await view.renderer.goTo({ index: hit.sectionIndex })
+    } else {
+      await view.renderer.goTo({
+        index: hit.sectionIndex,
+        anchor: doc => {
+          const range = resolveSearchRange(prepareSearchDocument(doc), hit)
+          if (!range) return 0
+          matched = true
+          return range
+        },
+      })
+    }
+    if (sectionLoadFailed || !matched) throw new Error('Search target unavailable')
+  })
+  if (!ok || !matched) return false
+  if (generation === searchGeneration) {
+    const previousCfi = activeSearchCfi
+    activeSearchCfi = cfi
+    if (searchHighlightsVisible) {
+      const changed = new Set([hit.sectionIndex])
+      const prevHit = previousCfi ? searchHits.get(previousCfi) : null
+      if (prevHit) changed.add(prevHit.sectionIndex)
+      paintSearchHits(changed)
+    }
+  }
+  const arrived = view.lastLocation?.cfi
+  if (ok && departure && arrived && arrived !== departure) {
+    if (recordHistory) {
+      jumpHistory.push(departure)
+      emitNavigationHistory()
+    }
+    historyAutoHide.reset?.()
+  }
+  return Boolean(ok)
 }
 
 // --- Binary helpers for import chunk streaming ---
@@ -448,6 +720,7 @@ async function jumpToHref(href) {
       jumpHistory.push(departure)
       emitNavigationHistory()
     }
+    historyAutoHide.reset?.()
   }
 }
 
@@ -460,6 +733,7 @@ async function navigateHistory(direction) {
   if (!await navigate({ kind: 'history', value: direction }, () => goTo(target))) {
     jumpHistory[direction === 'back' ? 'forward' : 'back'](target)
   }
+  historyAutoHide.reset?.()
   emitNavigationHistory()
 }
 
@@ -586,6 +860,7 @@ async function startReading(init) {
     const resolvedAppearance = resolveNativeReadingTheme(themeSource, Boolean(init.systemDark))
     const chineseConversion = resolvedAppearance.layout.chineseConversion ?? init.chineseConversion ?? 'off'
     const cleanReading = Boolean(resolvedAppearance.layout.cleanReading ?? init.cleanReading)
+    searchHistory = Array.isArray(init.searchHistory) ? init.searchHistory : []
     window.publicationInput = {
       title: init.title || '',
       format: bookFormat,
@@ -594,6 +869,8 @@ async function startReading(init) {
       wordsPerMinute: init.wordsPerMinute ?? null,
       chineseConversion,
       cleanReading,
+      serverSearch: Boolean(init.serverSearch),
+      replacements: [],
     }
 
     appearanceController = createReaderAppearance(view, null, themeSource, ({ bg, fg }) => {
@@ -617,6 +894,7 @@ async function startReading(init) {
       receiveOpeningRules = resolve
       send('resolve-replacement-rules')
     }) : []
+    window.publicationInput.replacements = Array.isArray(replacements) ? replacements : []
     await attachBookTransforms(book, { cleanReading, chineseConversion, replacements })
 
     await view.open(book)
@@ -629,6 +907,10 @@ async function startReading(init) {
 
     view.addEventListener('load', ({ detail }) => {
       if (detail?.doc) bindSectionDocument(detail.doc, detail.index)
+    })
+
+    view.addEventListener('create-overlay', ({ detail }) => {
+      if (typeof detail?.index === 'number') paintSearchHits(new Set([detail.index]))
     })
 
     view.addEventListener('external-link', openExternalLink)
@@ -770,12 +1052,48 @@ globalThis.bookdockReader = {
   chapter: jumpToHref,
   goBack: () => navigateHistory('back'),
   goForward: () => navigateHistory('forward'),
+  search: (query, generation) => runSearch(query, generation),
+  clearSearch: generation => clearSearchState(generation, true),
+  setSearchHighlightsVisible,
+  setServerSearchEnabled(enabled) {
+    if (window.publicationInput) window.publicationInput.serverSearch = Boolean(enabled)
+  },
+  receiveSearchEvent,
+  async searchMatch(requestId, cfi, recordHistory = true) {
+    let ok = false
+    try {
+      ok = await jumpToSearchMatch(cfi, Boolean(recordHistory))
+    } catch {
+      ok = false
+    }
+    send('search-match-result', { requestId, cfi, ok, generation: searchGeneration })
+    return ok
+  },
+  completePublicationSearch(generation, streamed, statusOverride) {
+    if (activeSearchStream?.generation !== generation) return
+    const pending = activeSearchStream
+    activeSearchStream = null
+    if (statusOverride === 'offline') {
+      onlineSearchTerminal = true
+      finishSearch(generation, null, [], 'offline', searchHits.size)
+      pending.resolve(true)
+      return
+    }
+    pending.resolve(Boolean(streamed))
+  },
+  clearSearchHistory() {
+    searchHistory = []
+  },
+  setSearchHistory(items) {
+    searchHistory = Array.isArray(items) ? items : []
+  },
   async retryNavigation() {
     const target = lastNavigationTarget
     if (!target) return
     switch (target.kind) {
       case 'href': return jumpToHref(target.value)
       case 'history': return navigateHistory(target.value)
+      case 'search': return jumpToSearchMatch(target.value, Boolean(target.recordHistory))
       case 'turn': return turn(target.value)
       case 'section': return navigate(target, () => goTo(target.value), 'continuous')
       case 'sync': return restoreSyncedPosition(target.progress, target.updatedAt, target.requestedAt)
@@ -847,6 +1165,7 @@ globalThis.bookdockReader = {
 }
 
 window.addEventListener('pagehide', () => {
+  clearSearchState(searchGeneration + 1, true)
   closeFootnoteOverlay()
   footnoteHandler.disposeAll()
   appearanceController?.dispose()

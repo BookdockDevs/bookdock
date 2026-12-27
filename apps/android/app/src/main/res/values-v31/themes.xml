@@ -2,6 +2,8 @@
     <style name="Theme.Bookdock" parent="Theme.AppCompat.Light.NoActionBar">
         <item name="android:windowBackground">#FBFBFB</item>
         <item name="android:windowSplashScreenBackground">#FBFBFB</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_icon_blank</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">#FBFBFB</item>
         <item name="android:statusBarColor">#FBFBFB</item>
         <item name="android:navigationBarColor">#FBFBFB</item>
     </style>

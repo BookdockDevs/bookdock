@@ -29,6 +29,7 @@ import app.bookdock.android.data.server.PublicationEntryBytes
 import app.bookdock.android.data.server.RemoteReadingStore
 import app.bookdock.android.model.ReaderAppearanceConfig
 import app.bookdock.android.model.ReaderChapter
+import app.bookdock.android.model.ReaderSearchMatch
 import app.bookdock.android.model.ReaderThemeSource
 import app.bookdock.android.model.ReadingProgress
 import app.bookdock.android.model.ResolvedReaderThemeState
@@ -103,6 +104,19 @@ sealed interface ReaderBridgeEvent {
     data class AppearancePatchResolved(val forBook: Boolean, val fields: JSONObject) : ReaderBridgeEvent
     data object ReopenForAppearance : ReaderBridgeEvent
     data class NavigationHistory(val canGoBack: Boolean, val canGoForward: Boolean) : ReaderBridgeEvent
+    data class SearchUpdate(
+        val generation: Int,
+        val matches: List<ReaderSearchMatch>,
+        val progress: Double?,
+        val status: String?,
+        val searchHistory: List<String>?,
+    ) : ReaderBridgeEvent
+    data class SearchMatchResult(
+        val requestId: Long,
+        val cfi: String,
+        val ok: Boolean,
+        val generation: Int,
+    ) : ReaderBridgeEvent
     data class FootnoteState(val open: Boolean) : ReaderBridgeEvent
     data object Navigated : ReaderBridgeEvent
     data object NavigationFailed : ReaderBridgeEvent
@@ -131,6 +145,9 @@ class PublicationWebView(
     private val resolveReplacementRules: (suspend () -> String)?,
     private val initialThemeSource: ReaderThemeSource,
     private val systemDark: Boolean,
+    @Volatile
+    private var serverSearchEnabled: Boolean = false,
+    private val initialSearchHistory: List<String> = emptyList(),
     private val onEvent: (Long, ReaderBridgeEvent) -> Unit,
 ) : WebView(context) {
 
@@ -179,6 +196,9 @@ class PublicationWebView(
 
     private val publicationRequests = SupervisorJob()
     private val entryRequests = ConcurrentHashMap<Long, Job>()
+    private var activeSearchJob: Job? = null
+    @Volatile
+    private var activeSearchGeneration: Int = 0
 
     private val manifestEntryPaths: List<String> = when (source) {
         is PublicationSource.ManifestStream -> parseManifestEntryPaths(source.manifestJson)
@@ -342,6 +362,105 @@ class PublicationWebView(
                             canGoForward = data.optBoolean("canGoForward", false),
                         )
                     )
+                    "search" -> {
+                        val generation = data.optInt("generation", -1)
+                        val arr = data.optJSONArray("matches")
+                        val matches = buildList {
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    val obj = arr.optJSONObject(i) ?: continue
+                                    val cfi = obj.optString("cfi").takeIf { it.isNotBlank() } ?: continue
+                                    add(
+                                        ReaderSearchMatch(
+                                            cfi = cfi,
+                                            title = if (obj.isNull("title")) null else obj.optString("title").takeIf { it.isNotBlank() },
+                                            pre = obj.optString("pre", ""),
+                                            match = obj.optString("match", ""),
+                                            post = obj.optString("post", ""),
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        val progress = if (data.has("progress") && !data.isNull("progress")) {
+                            data.optDouble("progress").takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
+                        } else null
+                        val status = if (data.has("status") && !data.isNull("status")) {
+                            data.optString("status").takeIf { it.isNotBlank() }
+                        } else null
+                        val history = if (data.has("searchHistory") && !data.isNull("searchHistory")) {
+                            val hArr = data.optJSONArray("searchHistory")
+                            if (hArr != null) {
+                                List(hArr.length()) { idx -> hArr.optString(idx) }.filter { it.isNotBlank() }
+                            } else null
+                        } else null
+                        emit(ReaderBridgeEvent.SearchUpdate(generation, matches, progress, status, history))
+                    }
+                    "search-match-result" -> emit(
+                        ReaderBridgeEvent.SearchMatchResult(
+                            requestId = data.optLong("requestId"),
+                            cfi = data.optString("cfi"),
+                            ok = data.optBoolean("ok", false),
+                            generation = data.optInt("generation", -1),
+                        )
+                    )
+                    "cancel-publication-search" -> {
+                        val generation = data.optInt("generation", -1)
+                        if (generation >= activeSearchGeneration) {
+                            activeSearchJob?.cancel()
+                            activeSearchJob = null
+                        }
+                    }
+                    "search-publication" -> {
+                        val manifestSource = source as? PublicationSource.ManifestStream ?: return@addWebMessageListener
+                        val generation = data.optInt("generation", -1)
+                        val params = data.optJSONObject("parameters") ?: return@addWebMessageListener
+                        if (!serverSearchEnabled || generation < activeSearchGeneration) {
+                            post {
+                                evaluateJavascript("window.bookdockReader?.completePublicationSearch($generation, false)", null)
+                            }
+                            return@addWebMessageListener
+                        }
+                        activeSearchJob?.cancel()
+                        activeSearchGeneration = generation
+                        activeSearchJob = CoroutineScope(publicationRequests + Dispatchers.IO).launch {
+                            var statusOverride: String? = null
+                            val streamed = try {
+                                manifestSource.server.searchPublication(
+                                    bookId = manifestSource.bookId,
+                                    revisionId = manifestSource.revisionId,
+                                    parameters = params,
+                                ) { line ->
+                                    if (generation == activeSearchGeneration && publicationRequests.isActive) {
+                                        val escapedLine = JSONObject.quote(line)
+                                        post {
+                                            if (generation == activeSearchGeneration && publicationRequests.isActive) {
+                                                evaluateJavascript(
+                                                    "window.bookdockReader?.receiveSearchEvent($escapedLine, $generation)",
+                                                    null,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                if (generation != activeSearchGeneration) return@launch
+                                if (e is app.bookdock.android.data.server.ServerException.Transport) {
+                                    statusOverride = "offline"
+                                }
+                                true
+                            }
+                            if (generation == activeSearchGeneration && publicationRequests.isActive) {
+                                val overrideArg = if (statusOverride != null) JSONObject.quote(statusOverride) else "null"
+                                post {
+                                    evaluateJavascript(
+                                        "window.bookdockReader?.completePublicationSearch($generation, $streamed, $overrideArg)",
+                                        null,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     "footnote-state" -> emit(ReaderBridgeEvent.FootnoteState(data.optBoolean("open", false)))
                     "copy-text" -> {
                         val text = data.optString("text")
@@ -432,6 +551,8 @@ class PublicationWebView(
         put("systemDark", systemDark)
         put("chineseConversion", initialAppearance.chineseConversion)
         put("cleanReading", initialAppearance.cleanReading)
+        put("serverSearch", serverSearchEnabled && source is PublicationSource.ManifestStream)
+        put("searchHistory", JSONArray(initialSearchHistory))
         put("chapterRemainingTimeTemplate", context.getString(R.string.chapter_remaining_time_template))
         put("progress", initialProgress?.toRestoreJson())
         if (source is PublicationSource.LocalFile) {
@@ -586,6 +707,8 @@ class PublicationWebView(
     }
 
     fun cancelPendingNetworkRequests() {
+        activeSearchJob?.cancel()
+        activeSearchJob = null
         publicationRequests.cancel()
         entryRequests.clear()
     }
@@ -605,6 +728,45 @@ class PublicationWebView(
 
     fun navigateForward() {
         evaluateJavascript("window.bookdockReader?.goForward()", null)
+    }
+
+    fun search(query: String, generation: Int) {
+        activeSearchJob?.cancel()
+        activeSearchJob = null
+        activeSearchGeneration = generation
+        val escaped = JSONObject.quote(query)
+        evaluateJavascript("window.bookdockReader?.search($escaped, $generation)", null)
+    }
+
+    fun clearSearch(generation: Int) {
+        activeSearchJob?.cancel()
+        activeSearchJob = null
+        activeSearchGeneration = generation
+        evaluateJavascript("window.bookdockReader?.clearSearch($generation)", null)
+    }
+
+    fun jumpToSearchMatch(requestId: Long, cfi: String, recordHistory: Boolean) {
+        val escaped = JSONObject.quote(cfi)
+        evaluateJavascript("window.bookdockReader?.searchMatch($requestId, $escaped, $recordHistory)", null)
+    }
+
+    fun setSearchHighlightsVisible(visible: Boolean) {
+        evaluateJavascript("window.bookdockReader?.setSearchHighlightsVisible($visible)", null)
+    }
+
+    fun setServerSearchEnabled(enabled: Boolean) {
+        val effective = enabled && source is PublicationSource.ManifestStream
+        serverSearchEnabled = effective
+        evaluateJavascript("window.bookdockReader?.setServerSearchEnabled($effective)", null)
+    }
+
+    fun clearSearchHistory() {
+        evaluateJavascript("window.bookdockReader?.clearSearchHistory()", null)
+    }
+
+    fun setSearchHistory(history: List<String>) {
+        val json = JSONArray(history).toString()
+        evaluateJavascript("window.bookdockReader?.setSearchHistory($json)", null)
     }
 
     fun retryNavigation() {

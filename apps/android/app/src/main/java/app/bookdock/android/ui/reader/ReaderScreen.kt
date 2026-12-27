@@ -45,6 +45,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -74,6 +76,7 @@ import app.bookdock.android.model.LibraryBookItem
 import app.bookdock.android.model.ReaderAppearanceConfig
 import app.bookdock.android.model.ReaderChapter
 import app.bookdock.android.model.ReaderOverrideGroup
+import app.bookdock.android.model.ReaderSearchMatch
 import app.bookdock.android.model.ReaderThemeSource
 import app.bookdock.android.model.ResolvedReaderThemeState
 import app.bookdock.android.reader.PageDirection
@@ -87,6 +90,7 @@ import app.bookdock.android.ui.components.BookdockGlassSurface
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockPrimaryButton
 import app.bookdock.android.ui.components.BookdockSecondaryButton
+import app.bookdock.android.ui.components.BookdockToastBanner
 import app.bookdock.android.ui.theme.BookdockTheme
 import kotlinx.coroutines.delay
 import org.json.JSONObject
@@ -109,6 +113,8 @@ fun ReaderScreen(
     onRelocate: (Long, String, Double?, String, String, String) -> Unit,
     onRenderProcessGone: (Long) -> Unit,
     onConsumeRemoteSync: (Long, Long?) -> Unit,
+    loadSearchHistory: (String) -> List<String>,
+    saveSearchHistory: (String, List<String>) -> Unit,
     onRetryOpen: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -154,9 +160,116 @@ fun ReaderScreen(
     var chromeVisible by remember(session.generation) { mutableStateOf(false) }
     var showContentsSheet by remember(session.generation) { mutableStateOf(false) }
     var showAppearanceSheet by remember(session.generation) { mutableStateOf(false) }
+    var contentsTab by remember(session.generation) { mutableStateOf(ReaderContentsTab.CONTENTS) }
+    var searchQuery by remember(session.generation) { mutableStateOf("") }
+    var searchGeneration by remember(session.generation) { mutableIntStateOf(0) }
+    var lastSubmittedQuery by remember(mountKey) { mutableStateOf("") }
+    var searchMatches by remember(mountKey) { mutableStateOf<List<ReaderSearchMatch>>(emptyList()) }
+    var searchMatchIds by remember(mountKey) { mutableStateOf<Set<String>>(emptySet()) }
+    var searching by remember(mountKey) { mutableStateOf(false) }
+    var searchProgress by remember(mountKey) { mutableStateOf<Double?>(null) }
+    var searchFailed by remember(mountKey) { mutableStateOf(false) }
+    var searchOffline by remember(mountKey) { mutableStateOf(false) }
+    var searchTruncated by remember(mountKey) { mutableStateOf(false) }
+    var selectedSearchMatchId by remember(mountKey) { mutableStateOf<String?>(null) }
+    var searchNavigatorVisible by remember(mountKey) { mutableStateOf(false) }
+    var searchNavigationPending by remember(mountKey) { mutableStateOf(false) }
+    var searchNavRequestSeq by remember(mountKey) { mutableLongStateOf(0L) }
+    var searchNavOpensNavigator by remember(mountKey) { mutableStateOf(false) }
+    var searchHistory by remember(session.generation, session.content.bookKey) {
+        mutableStateOf(loadSearchHistory(session.content.bookKey))
+    }
+    var toastMessage by remember(session.generation) { mutableStateOf<String?>(null) }
+    val searchJumpFailedText = stringResource(R.string.reader_search_jump_failed)
+
+    val selectedSearchResultIndex = remember(selectedSearchMatchId, searchMatches) {
+        selectedSearchMatchId?.let { id -> searchMatches.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
+    }
+    val searchHighlightsVisible = if (showContentsSheet) {
+        contentsTab == ReaderContentsTab.SEARCH
+    } else {
+        searchNavigatorVisible
+    }
 
     // Session-scoped TOC state: preserved on sheet close/reopen, reset on book change!
     val tocState = remember(session.generation) { TocSessionState() }
+
+    LaunchedEffect(mountKey) {
+        tocState.savedSearchFirstVisibleIndex = 0
+        tocState.savedSearchFirstVisibleOffset = 0
+    }
+
+    LaunchedEffect(session.offlineMode, ready) {
+        if (ready) {
+            webViewRef?.setServerSearchEnabled(!session.offlineMode)
+        }
+    }
+
+    val invalidateSearch: () -> Unit = {
+        val nextGen = searchGeneration + 1
+        searchGeneration = nextGen
+        lastSubmittedQuery = ""
+        searchMatches = emptyList()
+        searchMatchIds = emptySet()
+        searching = false
+        searchProgress = null
+        searchFailed = false
+        searchOffline = false
+        searchTruncated = false
+        selectedSearchMatchId = null
+        searchNavigatorVisible = false
+        searchNavigationPending = false
+        tocState.savedSearchFirstVisibleIndex = 0
+        tocState.savedSearchFirstVisibleOffset = 0
+        webViewRef?.clearSearch(nextGen)
+    }
+
+    val submitSearch: (String) -> Unit = { raw ->
+        val term = raw.trim()
+        if (ready && term.isNotEmpty() && (term != lastSubmittedQuery || (!searching && searchFailed))) {
+            val nextGen = searchGeneration + 1
+            searchGeneration = nextGen
+            lastSubmittedQuery = term
+            searchMatches = emptyList()
+            searchMatchIds = emptySet()
+            searching = true
+            searchProgress = 0.0
+            searchFailed = false
+            searchOffline = false
+            searchTruncated = false
+            selectedSearchMatchId = null
+            searchNavigatorVisible = false
+            searchNavigationPending = false
+            tocState.savedSearchFirstVisibleIndex = 0
+            tocState.savedSearchFirstVisibleOffset = 0
+            webViewRef?.search(term, nextGen)
+        }
+    }
+
+    val selectSearchMatch: (ReaderSearchMatch, Boolean) -> Unit = { match, opensNavigator ->
+        val wv = webViewRef
+        if (wv != null && !searchNavigationPending) {
+            val recordHistory = !searchNavigatorVisible
+            val reqId = searchNavRequestSeq + 1L
+            searchNavRequestSeq = reqId
+            searchNavOpensNavigator = opensNavigator
+            searchNavigationPending = true
+            wv.jumpToSearchMatch(reqId, match.cfi, recordHistory)
+        }
+    }
+
+    LaunchedEffect(searchHighlightsVisible, ready) {
+        if (ready) {
+            webViewRef?.setSearchHighlightsVisible(searchHighlightsVisible)
+        }
+    }
+
+    LaunchedEffect(toastMessage) {
+        if (toastMessage != null) {
+            delay(2200L)
+            toastMessage = null
+        }
+    }
 
     var coverBytes by remember(session.generation) { mutableStateOf<ByteArray?>(null) }
     LaunchedEffect(session.generation, session.coverItem) {
@@ -255,6 +368,8 @@ fun ReaderScreen(
                             resolveReplacementRules = session.resolveReplacementRules,
                             initialThemeSource = themeSource,
                             systemDark = systemDark,
+                            serverSearchEnabled = !session.offlineMode,
+                            initialSearchHistory = searchHistory,
                             onEvent = { gen, event ->
                                 if (gen != session.generation || latestMount !== mountKey) return@PublicationWebView
                                 when (event) {
@@ -299,6 +414,40 @@ fun ReaderScreen(
                                     is ReaderBridgeEvent.NavigationHistory -> {
                                         canGoBack = event.canGoBack
                                         canGoForward = event.canGoForward
+                                    }
+                                    is ReaderBridgeEvent.SearchUpdate -> {
+                                        if (event.generation != searchGeneration) return@PublicationWebView
+                                        if (event.matches.isNotEmpty()) {
+                                            val added = event.matches.filter { it.cfi !in searchMatchIds }
+                                            if (added.isNotEmpty()) {
+                                                searchMatchIds = searchMatchIds + added.map { it.cfi }
+                                                searchMatches = searchMatches + added
+                                            }
+                                        }
+                                        if (event.progress != null) searchProgress = event.progress
+                                        if (event.searchHistory != null) {
+                                            searchHistory = event.searchHistory
+                                            saveSearchHistory(session.content.bookKey, event.searchHistory)
+                                        }
+                                        if (event.status != null) {
+                                            searchOffline = event.status == "offline"
+                                            searchFailed = event.status == "partial" || event.status == "canceled" || event.status == "offline"
+                                            searchTruncated = event.status == "truncated"
+                                            searching = false
+                                        }
+                                    }
+                                    is ReaderBridgeEvent.SearchMatchResult -> {
+                                        if (event.requestId != searchNavRequestSeq || event.generation != searchGeneration) return@PublicationWebView
+                                        searchNavigationPending = false
+                                        if (event.ok) {
+                                            selectedSearchMatchId = event.cfi
+                                            if (searchNavOpensNavigator) {
+                                                searchNavigatorVisible = true
+                                                chromeVisible = false
+                                            }
+                                        } else {
+                                            toastMessage = searchJumpFailedText
+                                        }
                                     }
                                     is ReaderBridgeEvent.FootnoteState -> {
                                         footnoteOpen = event.open
@@ -555,7 +704,8 @@ fun ReaderScreen(
             }
 
             // Floating jump history pill (Back / Forward) mirroring iOS ReaderHistoryPill.
-            if ((canGoBack || canGoForward) && failureMessage == null) {
+            // Hidden while the search result navigator is active to avoid overlapping capsules.
+            if (!searchNavigatorVisible && (canGoBack || canGoForward) && failureMessage == null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -613,9 +763,101 @@ fun ReaderScreen(
                 }
             }
 
+            // Floating Search Result Navigation Bar (mirrors iOS ReaderSearchNavigationBar).
+            if (searchNavigatorVisible && selectedSearchResultIndex != null && failureMessage == null) {
+                val index = selectedSearchResultIndex
+                val count = searchMatches.size
+                val prevLabel = stringResource(R.string.reader_search_prev)
+                val nextLabel = stringResource(R.string.reader_search_next)
+                val resultsLabel = stringResource(R.string.reader_search_results)
+                val closeLabel = stringResource(R.string.reader_search_close)
+                BookdockGlassSurface(shape = CircleShape) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 36.dp, height = 38.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = count > 1 && !searchNavigationPending, role = Role.Button) {
+                                    val target = searchMatches[(index - 1 + count) % count]
+                                    selectSearchMatch(target, false)
+                                }
+                                .semantics { contentDescription = prevLabel },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                                contentDescription = null,
+                                tint = if (count > 1 && !searchNavigationPending) colors.ink else colors.inkTertiary.copy(alpha = 0.45f),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .height(38.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button) {
+                                    contentsTab = ReaderContentsTab.SEARCH
+                                    showContentsSheet = true
+                                }
+                                .padding(horizontal = 8.dp)
+                                .semantics { contentDescription = resultsLabel },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "${index + 1}/$count",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.ink,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(width = 36.dp, height = 38.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = count > 1 && !searchNavigationPending, role = Role.Button) {
+                                    val target = searchMatches[(index + 1) % count]
+                                    selectSearchMatch(target, false)
+                                }
+                                .semantics { contentDescription = nextLabel },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = if (count > 1 && !searchNavigationPending) colors.ink else colors.inkTertiary.copy(alpha = 0.45f),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        VerticalDivider(
+                            modifier = Modifier.height(16.dp).padding(horizontal = 2.dp),
+                            thickness = 0.5.dp,
+                            color = colors.hairline,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(width = 34.dp, height = 38.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button) { invalidateSearch() }
+                                .semantics { contentDescription = closeLabel },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = null,
+                                tint = colors.ink,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
             // Floating Bottom Glass Capsule (Contents + Typography/Theme).
             AnimatedVisibility(
-                visible = chromeVisible && failureMessage == null,
+                visible = chromeVisible && !searchNavigatorVisible && failureMessage == null,
                 enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
                 exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
             ) {
@@ -635,6 +877,7 @@ fun ReaderScreen(
                                 .size(width = 56.dp, height = 42.dp)
                                 .clip(CircleShape)
                                 .clickable(enabled = ready, role = Role.Button) {
+                                    contentsTab = ReaderContentsTab.CONTENTS
                                     showContentsSheet = true
                                 }
                                 .semantics { contentDescription = contentsLabel },
@@ -669,6 +912,16 @@ fun ReaderScreen(
                 }
             }
         }
+        toastMessage?.let { message ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(top = 64.dp),
+            ) {
+                BookdockToastBanner(message = message, onDismiss = { toastMessage = null })
+            }
+        }
     }
 
     if (showContentsSheet) {
@@ -684,10 +937,41 @@ fun ReaderScreen(
             currentChapterHref = currentChapterHref,
             currentChapterTitle = currentChapterTitle,
             tocState = tocState,
+            tab = contentsTab,
+            onTabChange = { contentsTab = it },
+            searchQuery = searchQuery,
+            onSearchQueryChange = { searchQuery = it },
+            lastSubmittedQuery = lastSubmittedQuery,
+            searchMatches = searchMatches,
+            searching = searching,
+            searchProgress = searchProgress,
+            searchFailed = searchFailed,
+            searchOffline = searchOffline,
+            searchTruncated = searchTruncated,
+            selectedMatchId = selectedSearchMatchId,
+            searchHistory = searchHistory,
+            onSearchSubmit = submitSearch,
+            onInvalidateSearch = invalidateSearch,
+            onClearSearchHistory = {
+                searchHistory = emptyList()
+                saveSearchHistory(session.content.bookKey, emptyList())
+                webViewRef?.clearSearchHistory()
+            },
+            onDeleteSearchHistoryItem = { term ->
+                val updated = searchHistory.filter { it != term }
+                searchHistory = updated
+                saveSearchHistory(session.content.bookKey, updated)
+                webViewRef?.setSearchHistory(updated)
+            },
             onSelectChapter = { chapter ->
+                searchNavigatorVisible = false
                 showContentsSheet = false
                 chromeVisible = false
                 webViewRef?.goToChapter(chapter.href)
+            },
+            onSelectMatch = { match ->
+                showContentsSheet = false
+                selectSearchMatch(match, true)
             },
             onDismiss = { showContentsSheet = false },
         )

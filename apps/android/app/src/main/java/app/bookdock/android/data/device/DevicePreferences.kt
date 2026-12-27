@@ -155,10 +155,37 @@ class DevicePreferences(context: Context) {
         prefs.edit { putString("library_search_history", org.json.JSONArray(history).toString()) }
     }
 
+    fun loadReaderSearchHistory(bookKey: String): List<String> {
+        val data = prefs.getString("$bookKey.searchHistory", null) ?: return emptyList()
+        return runCatching {
+            val array = org.json.JSONArray(data)
+            List(array.length()) { array.getString(it) }.filter { it.isNotBlank() }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveReaderSearchHistory(bookKey: String, history: List<String>) {
+        val key = "$bookKey.searchHistory"
+        prefs.edit {
+            if (history.isEmpty()) remove(key)
+            else putString(key, org.json.JSONArray(history).toString())
+        }
+    }
+
     fun loadSampleLocation(): String? = prefs.getString(KEY_SAMPLE_LOCATION, null)
 
     fun saveSampleLocation(cfi: String) {
         prefs.edit { putString(KEY_SAMPLE_LOCATION, cfi) }
+    }
+
+    fun loadRestoringPersonalLibraryName(): String? =
+        prefs.getString(KEY_RESTORING_PERSONAL_LIBRARY_NAME, null)?.takeIf { it.isNotBlank() }
+
+    fun saveRestoringPersonalLibraryName(name: String?) {
+        val trimmed = name?.trim()?.takeIf { it.isNotEmpty() }
+        prefs.edit {
+            if (trimmed == null) remove(KEY_RESTORING_PERSONAL_LIBRARY_NAME)
+            else putString(KEY_RESTORING_PERSONAL_LIBRARY_NAME, trimmed)
+        }
     }
 
     private companion object {
@@ -179,5 +206,6 @@ class DevicePreferences(context: Context) {
         const val KEY_SHARED_SORT_FIELD = "shared_library_sort_field"
         const val KEY_SHARED_SORT_ORDER = "shared_library_sort_order"
         const val KEY_SAMPLE_LOCATION = "bookdock-ios-sample-v1"
+        const val KEY_RESTORING_PERSONAL_LIBRARY_NAME = "library_restoring_personal_name"
     }
 }

@@ -353,6 +353,8 @@ fun RootScreen(
                     onRelocate = viewModel::onReaderRelocate,
                     onRenderProcessGone = viewModel::onRenderProcessGone,
                     onConsumeRemoteSync = viewModel::consumePendingRemoteSync,
+                    loadSearchHistory = viewModel.prefs::loadReaderSearchHistory,
+                    saveSearchHistory = viewModel.prefs::saveReaderSearchHistory,
                     onRetryOpen = viewModel::retryOpenReader,
                     onClose = viewModel::closeReader,
                 )

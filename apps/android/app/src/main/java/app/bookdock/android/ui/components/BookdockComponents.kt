@@ -65,8 +65,9 @@ import androidx.compose.ui.window.DialogProperties
 import app.bookdock.android.ui.theme.BookdockTheme
 
 /**
- * Translucent floating surface mirroring iOS Bookdock's `readerGlass` treatment:
- * light/dark frosted fill, 0.5dp hairline stroke, and restrained elevation shadow.
+ * Opaque floating surface mirroring iOS Bookdock's `readerGlass` shape and elevation:
+ * solid fill to avoid unblurred text bleed-through over WebView/scroll content,
+ * 0.5dp hairline stroke, and restrained elevation shadow.
  */
 @Composable
 fun BookdockGlassSurface(

@@ -1789,19 +1789,36 @@ async function loadPublication() {
     const hit = searchHits.get(href)
     const generation = searchGeneration
     let matchCFI = null
+    let matchedRange = reader.isFixedLayout
     if (searchMatch && !hit) return false
+    if (searchMatch && hit && !reader.isFixedLayout) {
+      // Pre-verify the match range before calling renderer.goTo so a missing match never moves the viewport.
+      const section = book?.sections?.[hit.sectionIndex]
+      if (section?.createDocument) {
+        const doc = await section.createDocument().catch(() => null)
+        if (generation !== searchGeneration) return false
+        if (!doc?.body || !resolveSearchRange(prepareSearchDocument(doc), hit)) return false
+      }
+    }
     const result = await navigate('jump', async () => {
       if (!hit) return reader.goTo(href)
+      if (reader.isFixedLayout) {
+        await reader.renderer.goTo({ index: hit.sectionIndex })
+        return true
+      }
       await reader.renderer.goTo({
         index: hit.sectionIndex,
         anchor: doc => {
           const range = resolveSearchRange(prepareSearchDocument(doc), hit)
-          if (range) matchCFI = reader.getCFI(hit.sectionIndex, range)
-          return range ?? 0
+          if (!range) return 0
+          matchedRange = true
+          matchCFI = reader.getCFI(hit.sectionIndex, range)
+          return range
         },
       })
-      return true
+      return matchedRange
     })
+    if (searchMatch && (!result || !matchedRange)) return false
     if (searchMatch && result && generation === searchGeneration) {
       const previous = activeSearchMark
       activeSearchMark = matchCFI ? { value: `foliate-search-active:${matchCFI}` } : null

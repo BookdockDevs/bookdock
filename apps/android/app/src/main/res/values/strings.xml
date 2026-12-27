@@ -176,7 +176,28 @@
     <string name="toc_order_ascending">Ascending Order</string>
     <string name="toc_order_reverse">Reverse Order</string>
     <string name="toc_locate_current">Find current chapter</string>
-    <string name="toc_search_deferred">Search the book (coming soon)</string>
+    <string name="reader_search_title">Search Book</string>
+    <string name="reader_search_placeholder">Search book</string>
+    <string name="reader_search_idle_hint">Enter keywords to search this book</string>
+    <string name="reader_search_submit_hint">Press Search on the keyboard</string>
+    <string name="reader_search_searching">Searching…</string>
+    <string name="reader_search_no_match">No matches found</string>
+    <string name="reader_search_failed">Search failed</string>
+    <string name="reader_search_offline">Network unavailable. Download this book to search offline.</string>
+    <string name="reader_search_partial_hint">Showing partial results</string>
+    <string name="reader_search_partial_fmt">%1$d found (partial)</string>
+    <string name="reader_search_count_fmt">%1$d results</string>
+    <string name="reader_search_truncated_fmt">Showing first %1$d results</string>
+    <string name="reader_search_groups_suffix_fmt"> · %1$d chapters</string>
+    <string name="reader_search_recent">Recent Searches</string>
+    <string name="reader_search_clear">Clear</string>
+    <string name="reader_search_clear_input">Clear search</string>
+    <string name="reader_search_delete_history">Delete search history item</string>
+    <string name="reader_search_prev">Previous match</string>
+    <string name="reader_search_next">Next match</string>
+    <string name="reader_search_results">Search results</string>
+    <string name="reader_search_close">Close search</string>
+    <string name="reader_search_jump_failed">Could not jump to that match</string>
 
     <!-- Appearance & Theme -->
     <string name="theme_mode_label">Day &amp; night mode</string>

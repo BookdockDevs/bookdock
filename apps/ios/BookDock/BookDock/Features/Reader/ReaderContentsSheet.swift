@@ -446,7 +446,7 @@ struct ReaderContentsSheet: View {
             return bookTitle
         }
         if isSearchStale {
-            return bookDockText("按键盘搜索键开始搜索")
+            return matches.isEmpty ? bookTitle : bookDockText("按键盘搜索键开始搜索")
         }
         if searchFailed {
             return matches.isEmpty
