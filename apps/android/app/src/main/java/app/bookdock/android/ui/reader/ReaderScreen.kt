@@ -155,6 +155,7 @@ fun ReaderScreen(
     onDeletePreset: (Long, String) -> Unit,
     onSetBookOverride: (Long, ReaderOverrideGroup?, Boolean) -> Unit,
     loadThemeResource: suspend (String, String, Boolean) -> PublicationEntryBytes?,
+    fontController: ReaderFontController? = null,
     onRelocate: (Long, String, Double?, String, String, String) -> Unit,
     onRenderProcessGone: (Long) -> Unit,
     onConsumeRemoteSync: (Long, Long?) -> Unit,
@@ -173,6 +174,7 @@ fun ReaderScreen(
     val systemDark = isSystemInDarkTheme()
     val latestAppearance by rememberUpdatedState(appearance)
     var resolvedAppearance by remember(session.generation) { mutableStateOf(appearance) }
+    var unavailableFontIds by remember(session.generation) { mutableStateOf<Set<String>>(emptySet()) }
     var resolvedThemeState by remember(session.generation) { mutableStateOf<ResolvedReaderThemeState?>(null) }
     var presetSnapshot by remember(session.generation) { mutableStateOf<JSONObject?>(null) }
     val palette = resolvedAppearance.resolvedPalette(systemDark)
@@ -801,6 +803,16 @@ fun ReaderScreen(
                                         val fields = JSONObject(latestAppearance.toCanonicalDeviceConfigJson()).getJSONObject("global")
                                         for (field in event.layout.keys()) fields.put(field, event.layout.get(field))
                                         resolvedAppearance = ReaderAppearanceConfig.fromSettings(fields)
+                                        val unavailableArray = event.layout.optJSONArray("unavailableFontIds")
+                                        unavailableFontIds = if (unavailableArray != null) {
+                                            buildSet {
+                                                for (i in 0 until unavailableArray.length()) {
+                                                    unavailableArray.optString(i).takeIf(String::isNotBlank)?.let(::add)
+                                                }
+                                            }
+                                        } else {
+                                            emptySet()
+                                        }
                                         if (event.themeState != null) resolvedThemeState = event.themeState
                                         presetSnapshot = event.presetSnapshot
                                     }
@@ -1587,6 +1599,9 @@ fun ReaderScreen(
             },
             themeSource = themeSource,
             themeState = resolvedThemeState ?: ResolvedReaderThemeState.fallback(resolvedAppearance, systemDark),
+            fontController = fontController,
+            unavailableFontIds = unavailableFontIds,
+            onRetryFont = { transformRemount++ },
             onSelectTheme = { themeId ->
                 val book = themeSource.bookSettings?.let { runCatching { JSONObject(it) }.getOrNull() }
                 val forBook = book?.optJSONObject(ReaderOverrideGroup.THEME.key) != null
@@ -1869,10 +1884,35 @@ fun ReaderScreen(
     }
 
     shareMark?.let { mark ->
-        ReaderShareSheet(session.title, session.author, mark, shareAuthor, loadShareAvatar,
-            themeSource.availableFonts - themeSource.hiddenFontIDs, { loadThemeResource("font", it, false)?.bytes }) {
-            shareMark = null
-        }
+        val shareSystemLabel = stringResource(R.string.share_card_font_system)
+        val shareDefaultLabel = stringResource(R.string.reader_font_default)
+        val visibleShareFonts = (themeSource.availableFonts - themeSource.hiddenFontIDs)
+            .filterNot { it in themeSource.fontAliases.keys }
+            .distinct()
+        ReaderShareSheet(
+            title = session.title,
+            author = session.author,
+            mark = mark,
+            reader = shareAuthor,
+            loadAvatar = loadShareAvatar,
+            fonts = visibleShareFonts,
+            loadFont = { loadThemeResource("font", it, false)?.bytes },
+            fontLabel = { id ->
+                app.bookdock.android.model.ReaderFontOrdering.resolveDisplayName(
+                    rawId = id,
+                    systemLabel = shareSystemLabel,
+                    fallbackLabel = shareDefaultLabel,
+                    themeSource = themeSource,
+                    localAlias = { fid, isServer ->
+                        fontController?.let { it.prefs.loadFontDisplayName(it.orderScope, fid, isServer) }
+                    },
+                    builtinCatalogName = { fid ->
+                        fontController?.store?.builtinCatalog()?.firstOrNull { it.id == fid }?.name
+                    },
+                )
+            },
+            dismiss = { shareMark = null },
+        )
     }
 
     if (navFailureDialog) {

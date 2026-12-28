@@ -827,7 +827,14 @@ function bindSectionDocument(doc, index) {
   appearanceController?.applyDocumentColors(doc)
   applySelectionTint(doc)
   try {
-    if (!isFixedLayout) markEpubChapterTitle(doc, activeBook?.sections?.[index])
+    if (!isFixedLayout) {
+      if (bookFormat === 'txt') {
+        doc.body?.querySelector(':scope > h1:first-child')?.setAttribute('data-bd-chapter-title', '')
+      } else {
+        const label = view.getProgressOf?.(index)?.tocItem?.label
+        if (typeof label === 'string') markEpubChapterTitle(doc, label)
+      }
+    }
   } catch {
     // Non-fatal if section lacks recognizable heading.
   }

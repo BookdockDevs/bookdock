@@ -204,6 +204,63 @@ class DevicePreferences(context: Context) {
         prefs.edit { putString(KEY_NOTE_SORT, sort.rawValue) }
     }
 
+    fun loadDeviceFontOrder(): List<String> {
+        val raw = prefs.getString(KEY_DEVICE_FONT_ORDER, null) ?: return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveDeviceFontOrder(ids: List<String>) {
+        val previous = loadDeviceFontOrder()
+        val merged = app.bookdock.android.model.ReaderFontOrdering.mergeSavedOrder(previous, ids)
+        prefs.edit { putString(KEY_DEVICE_FONT_ORDER, org.json.JSONArray(merged).toString()) }
+    }
+
+    fun replaceFontInOrder(localId: String, accountId: String) {
+        val next = app.bookdock.android.model.ReaderFontOrdering.replaceFontInOrder(
+            loadDeviceFontOrder(),
+            localId,
+            accountId,
+        )
+        prefs.edit { putString(KEY_DEVICE_FONT_ORDER, org.json.JSONArray(next).toString()) }
+    }
+
+    fun loadFontDisplayName(scope: String, id: String, isServer: Boolean): String? =
+        prefs.getString("${fontPrefKey(scope, id, isServer)}.name", null)?.takeIf { it.isNotBlank() }
+
+    fun saveFontDisplayName(scope: String, id: String, isServer: Boolean, defaultName: String, name: String) {
+        val key = "${fontPrefKey(scope, id, isServer)}.name"
+        prefs.edit {
+            if (name == defaultName) remove(key) else putString(key, name)
+        }
+    }
+
+    fun isFontHidden(scope: String, id: String, isServer: Boolean): Boolean =
+        if (id == app.bookdock.android.model.ReaderFontOption.SYSTEM_FONT_ID) {
+            false
+        } else {
+            prefs.getBoolean("${fontPrefKey(scope, id, isServer)}.hidden", false)
+        }
+
+    fun setFontHidden(scope: String, id: String, isServer: Boolean, hidden: Boolean) {
+        prefs.edit { putBoolean("${fontPrefKey(scope, id, isServer)}.hidden", hidden) }
+    }
+
+    fun clearDeviceFontPreferences(id: String) {
+        val base = "reader.font.device.$id"
+        prefs.edit {
+            remove("$base.name")
+            remove("$base.hidden")
+        }
+    }
+
+    // All non-account fonts (both device-imported and built-in downloads) use device-global keys
+    // so renames and visibility survive sign-out and account switches, matching iOS.
+    private fun fontPrefKey(scope: String, id: String, isServer: Boolean): String =
+        if (isServer) "reader.font.$scope.$id" else "reader.font.device.$id"
+
     private companion object {
         const val KEY_DEVICE_CONFIG = "bookdock.reader.deviceConfig"
         const val KEY_THEME_MODE = "reader_theme_mode"
@@ -225,5 +282,6 @@ class DevicePreferences(context: Context) {
         const val KEY_RESTORING_PERSONAL_LIBRARY_NAME = "library_restoring_personal_name"
         const val KEY_HIGHLIGHT_MEMORY = "bookdock.reader.highlightMemory"
         const val KEY_NOTE_SORT = "bookdock.notes.sort"
+        const val KEY_DEVICE_FONT_ORDER = "bookdock.reader.deviceFontOrder"
     }
 }

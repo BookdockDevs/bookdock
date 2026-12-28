@@ -600,6 +600,55 @@ fun BookdockSecondaryButton(
 }
 
 /**
+ * Restrained single-line or multi-line text input matching Bookdock's visual language,
+ * replacing bulky Material 3 OutlinedTextField inside dialogs and forms.
+ */
+@Composable
+fun BookdockTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "",
+    singleLine: Boolean = true,
+    enabled: Boolean = true,
+) {
+    val colors = BookdockTheme.colors
+    androidx.compose.foundation.text.BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        enabled = enabled,
+        singleLine = singleLine,
+        cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.ink),
+        textStyle = androidx.compose.ui.text.TextStyle(
+            fontSize = 15.sp,
+            color = if (enabled) colors.ink else colors.inkTertiary,
+        ),
+        modifier = modifier.fillMaxWidth(),
+        decorationBox = { inner ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(BookdockShapeTokens.control)
+                    .background(colors.surfaceMuted)
+                    .border(0.5.dp, colors.cardBorder, BookdockShapeTokens.control)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                if (value.isEmpty() && placeholder.isNotEmpty()) {
+                    Text(
+                        text = placeholder,
+                        fontSize = 15.sp,
+                        color = colors.inkTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                inner()
+            }
+        },
+    )
+}
+
+/**
  * Custom Bookdock modal dialog replacing raw M3 AlertDialog.
  */
 @Composable
@@ -670,6 +719,7 @@ fun BookdockDialogAction(
     destructive: Boolean = false,
     emphasized: Boolean = false,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     val textColor = when {
@@ -679,11 +729,11 @@ fun BookdockDialogAction(
         else -> colors.inkSecondary
     }
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = 46.dp)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -691,6 +741,46 @@ fun BookdockDialogAction(
             fontSize = 15.sp,
             fontWeight = if (emphasized || destructive) FontWeight.SemiBold else FontWeight.Normal,
             color = textColor,
+        )
+    }
+}
+
+/**
+ * Compact side-by-side 2-button row for dialogs (Cancel | Confirm),
+ * avoiding tall stacked action rows for simple rename/confirm dialogs.
+ */
+@Composable
+fun BookdockDialogActionRow(
+    leadingText: String,
+    onLeadingClick: () -> Unit,
+    trailingText: String,
+    onTrailingClick: () -> Unit,
+    trailingEmphasized: Boolean = true,
+    trailingDestructive: Boolean = false,
+    trailingEnabled: Boolean = true,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(46.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BookdockDialogAction(
+            text = leadingText,
+            onClick = onLeadingClick,
+            modifier = Modifier.weight(1f),
+        )
+        androidx.compose.material3.VerticalDivider(
+            thickness = 0.5.dp,
+            color = BookdockTheme.colors.hairline,
+        )
+        BookdockDialogAction(
+            text = trailingText,
+            onClick = onTrailingClick,
+            emphasized = trailingEmphasized,
+            destructive = trailingDestructive,
+            enabled = trailingEnabled,
+            modifier = Modifier.weight(1f),
         )
     }
 }

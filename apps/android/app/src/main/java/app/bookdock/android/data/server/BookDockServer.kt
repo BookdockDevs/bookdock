@@ -19,6 +19,8 @@ import app.bookdock.android.model.ServerSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Cookie
@@ -29,6 +31,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONException
@@ -129,6 +132,8 @@ class BookDockServer internal constructor(
     @Volatile
     var account: ServerAccount? = initialSession?.account
         private set
+
+    private val fontPreferenceMutex = Mutex()
 
     @Volatile
     private var readerOpenUnavailableUntilMs: Long = 0L
@@ -995,30 +1000,220 @@ class BookDockServer internal constructor(
         }
     }
 
-    suspend fun readerTheme(cached: ReaderThemeSource?): ReaderThemeSource = withContext(Dispatchers.IO) {
-        val settings = readerSettings()
-        val preferences = settings.optJSONObject("fontPreferences") ?: JSONObject()
-        val hidden = preferences.keys().asSequence().filter {
-            preferences.optJSONObject(it)?.optBoolean("enabled", true) == false
-        }.toSet()
-        val fonts = try {
-            val entries = getJson(apiUrl("fonts")).optJSONArray("data") ?: JSONArray()
-            (0 until entries.length()).mapNotNull { entries.optJSONObject(it)?.stringOrNull("id") }
-        } catch (e: ServerException) {
-            if (e.isTransportFailure) cached?.availableFonts.orEmpty() else emptyList()
+    data class UploadedFont(
+        val id: String,
+        val family: String,
+        val scope: String,
+    )
+
+    data class FontPreferenceUpdateResult(
+        val savedScope: String?,
+        val savedPreferences: Map<String, app.bookdock.android.model.FontPreference>?,
+    )
+
+    suspend fun readerTheme(cached: ReaderThemeSource?): ReaderThemeSource =
+        readerThemeWithStatus(cached).first
+
+    suspend fun readerThemeWithStatus(cached: ReaderThemeSource?): Pair<ReaderThemeSource, Boolean> =
+        withContext(Dispatchers.IO) {
+            val settings = readerSettings()
+            val preferencesJson = settings.optJSONObject("fontPreferences") ?: JSONObject()
+            val fontPreferences = parseFontPreferences(preferencesJson)
+            val hidden = fontPreferences.filterValues { it.enabled == false }.keys
+            val accountFontOrder = settings.optJSONArray("fontOrder")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+            }.orEmpty()
+            var fontIds = cached?.availableFonts.orEmpty()
+            var fontNames = cached?.availableFontNames.orEmpty()
+            var ownedIds = cached?.ownedAccountFontIDs.orEmpty()
+            var instanceIds = cached?.instanceFontIDs.orEmpty()
+            var fontsFetched = false
+            try {
+                val entries = getJson(apiUrl("fonts")).optJSONArray("data") ?: JSONArray()
+                val parsedIds = mutableListOf<String>()
+                val parsedNames = mutableMapOf<String, String>()
+                val parsedOwned = mutableSetOf<String>()
+                val parsedInstance = mutableSetOf<String>()
+                for (i in 0 until entries.length()) {
+                    val entry = entries.optJSONObject(i) ?: continue
+                    val id = entry.stringOrNull("id") ?: continue
+                    parsedIds.add(id)
+                    entry.stringOrNull("family")?.let { parsedNames[id] = it }
+                    val scope = entry.stringOrNull("scope")
+                    if (scope == "instance") parsedInstance.add(id)
+                    // Server returns per-user `mine` boolean instead of `userId`.
+                    if (entry.optBoolean("mine", false)) parsedOwned.add(id)
+                }
+                fontIds = parsedIds
+                fontNames = parsedNames
+                ownedIds = parsedOwned
+                instanceIds = parsedInstance
+                fontsFetched = true
+            } catch (e: ServerException) {
+                if (e is ServerException.Api && e.httpStatus == 401) throw e
+                if (!e.isTransportFailure) {
+                    fontIds = emptyList()
+                    fontNames = emptyMap()
+                    ownedIds = emptySet()
+                    instanceIds = emptySet()
+                }
+            }
+            val instanceThemes = try {
+                getJson(apiUrl("reading-themes", "instance")).optJSONObject("data")?.toString()
+            } catch (e: ServerException) {
+                if (e.isTransportFailure) cached?.instanceThemes else null
+            }
+            val allowUserResourceUpload = try {
+                val instanceData = getJson(apiUrl("auth", "instance")).optJSONObject("data")
+                instanceData?.optBoolean("allowUserResourceUpload", true) ?: (cached?.allowUserResourceUpload ?: true)
+            } catch (e: ServerException) {
+                if (e is ServerException.Api && e.httpStatus == 401) throw e
+                cached?.allowUserResourceUpload ?: true
+            }
+            val source = ReaderThemeSource(
+                readingConfig = settings.stringOrNull("readingConfig"),
+                customThemes = settings.stringOrNull("customThemes"),
+                instanceThemes = instanceThemes,
+                availableFonts = fontIds,
+                hiddenFontIDs = hidden,
+                availableFontNames = fontNames,
+                ownedAccountFontIDs = ownedIds,
+                instanceFontIDs = instanceIds,
+                fontPreferences = fontPreferences,
+                accountFontOrder = accountFontOrder,
+                allowUserResourceUpload = allowUserResourceUpload,
+            )
+            source to fontsFetched
         }
-        val instanceThemes = try {
-            getJson(apiUrl("reading-themes", "instance")).optJSONObject("data")?.toString()
-        } catch (e: ServerException) {
-            if (e.isTransportFailure) cached?.instanceThemes else null
+
+    suspend fun uploadFont(file: java.io.File, filename: String, mime: String): UploadedFont =
+        withContext(Dispatchers.IO) {
+            val url = apiUrl("fonts")
+            val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("file", filename, file.asRequestBody(mime.toMediaType()))
+                .build()
+            val data = executeJson(Request.Builder().url(url).post(body).build()).optJSONObject("data")
+                ?: throw ServerException.InvalidResponse()
+            UploadedFont(
+                id = data.stringOrNull("id") ?: throw ServerException.InvalidResponse(),
+                family = data.stringOrNull("family") ?: filename.substringBeforeLast('.'),
+                scope = data.stringOrNull("scope") ?: "user",
+            )
         }
-        ReaderThemeSource(
-            readingConfig = settings.stringOrNull("readingConfig"),
-            customThemes = settings.stringOrNull("customThemes"),
-            instanceThemes = instanceThemes,
-            availableFonts = fonts,
-            hiddenFontIDs = hidden,
-        )
+
+    suspend fun deleteFont(id: String) = withContext(Dispatchers.IO) {
+        if (!Regex("^[A-Za-z0-9_-]{1,100}$").matches(id)) {
+            throw ServerException.InvalidResponse("invalid_font_id")
+        }
+        deleteJson(apiUrl("fonts", id))
+        Unit
+    }
+
+    suspend fun updateFontOrder(ids: List<String>) = withContext(Dispatchers.IO) {
+        val userId = account?.userId ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+        val route = apiUrl("settings").newBuilder().addQueryParameter("expectedUserId", userId).build()
+        val payload = JSONObject().put("fontOrder", JSONArray(ids))
+        putJson(route, payload.toString())
+        Unit
+    }
+
+    suspend fun updateFontPreference(
+        id: String,
+        displayName: String? = null,
+        enabled: Boolean? = null,
+        scope: String? = null,
+        onScopeSaved: ((String) -> Unit)? = null,
+    ): FontPreferenceUpdateResult = fontPreferenceMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val userId = account?.userId ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+            val savedScope = if (scope != null) {
+                val body = JSONObject().put("scope", scope)
+                val resp = patchJson(apiUrl("fonts", id, "scope"), body.toString())
+                val resolved = resp.optJSONObject("data")?.stringOrNull("scope") ?: scope
+                onScopeSaved?.invoke(resolved)
+                resolved
+            } else {
+                null
+            }
+            val savedPrefs = if (displayName != null || enabled != null) {
+                val settings = readerSettings()
+                val prefs = settings.optJSONObject("fontPreferences") ?: JSONObject()
+                val entry = prefs.optJSONObject(id) ?: JSONObject()
+                if (displayName != null) {
+                    if (displayName.isBlank()) entry.remove("displayName") else entry.put("displayName", displayName)
+                }
+                if (enabled != null) entry.put("enabled", enabled)
+                prefs.put(id, entry)
+                val route = apiUrl("settings").newBuilder().addQueryParameter("expectedUserId", userId).build()
+                val updated = putJson(route, JSONObject().put("fontPreferences", prefs).toString())
+                parseFontPreferences(updated.optJSONObject("data")?.optJSONObject("fontPreferences") ?: prefs)
+            } else {
+                null
+            }
+            FontPreferenceUpdateResult(savedScope = savedScope, savedPreferences = savedPrefs)
+        }
+    }
+
+    suspend fun downloadFontExport(ids: List<String>, targetDir: java.io.File): Pair<String, java.io.File> =
+        withContext(Dispatchers.IO) {
+            targetDir.mkdirs()
+            if (ids.size == 1) {
+                val id = ids.first()
+                val url = apiUrl("fonts", id, "file").newBuilder().addQueryParameter("download", "1").build()
+                executeRaw(Request.Builder().url(url).get().build()) { response ->
+                    val rawName = parseContentDispositionFilename(response.header("Content-Disposition"))
+                        ?: "$id.font"
+                    val safeName = if (rawName in setOf(".", "..") || rawName.isBlank()) "$id.font" else rawName
+                    val itemDir = java.io.File(targetDir, java.util.UUID.randomUUID().toString()).apply { mkdirs() }
+                    val out = java.io.File(itemDir, safeName)
+                    response.body?.byteStream()?.use { input ->
+                        out.outputStream().buffered().use { output -> input.copyTo(output) }
+                    } ?: throw ServerException.InvalidResponse("empty_font_export")
+                    safeName to out
+                }
+            } else {
+                val payload = JSONObject().put("ids", JSONArray(ids)).toString()
+                    .toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder().url(apiUrl("fonts", "export")).post(payload).build()
+                executeRaw(req) { response ->
+                    val name = "bookdock-fonts.zip"
+                    val out = java.io.File(targetDir, name)
+                    response.body?.byteStream()?.use { input ->
+                        out.outputStream().buffered().use { output -> input.copyTo(output) }
+                    } ?: throw ServerException.InvalidResponse("empty_font_export")
+                    name to out
+                }
+            }
+        }
+
+    private fun parseFontPreferences(obj: JSONObject): Map<String, app.bookdock.android.model.FontPreference> =
+        buildMap {
+            obj.keys().forEach { id ->
+                app.bookdock.android.model.FontPreference.fromJson(obj.optJSONObject(id))
+                    ?.let { put(id, it) }
+            }
+        }
+
+    internal fun parseContentDispositionFilename(header: String?): String? {
+        if (header.isNullOrBlank()) return null
+        val utf8Match = Regex("filename\\*\\s*=\\s*UTF-8''([^;]+)", RegexOption.IGNORE_CASE).find(header)
+        if (utf8Match != null) {
+            val decoded = runCatching {
+                java.net.URLDecoder.decode(utf8Match.groupValues[1].trim(), "UTF-8")
+            }.getOrNull()
+            if (!decoded.isNullOrBlank()) {
+                return decoded.substringAfterLast('/').substringAfterLast('\\')
+            }
+        }
+        val quotedMatch = Regex("filename\\s*=\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(header)
+        if (quotedMatch != null) {
+            return quotedMatch.groupValues[1].substringAfterLast('/').substringAfterLast('\\')
+                .takeIf { it.isNotBlank() }
+        }
+        val plainMatch = Regex("filename\\s*=\\s*([^;]+)", RegexOption.IGNORE_CASE).find(header)
+        return plainMatch?.groupValues?.get(1)?.trim()
+            ?.substringAfterLast('/')?.substringAfterLast('\\')
+            ?.takeIf { it.isNotBlank() }
     }
 
     suspend fun patchReaderPreset(presetId: String, patch: JSONObject): String = updateReadingConfig { config ->

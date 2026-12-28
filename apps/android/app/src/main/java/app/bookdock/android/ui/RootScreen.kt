@@ -366,8 +366,53 @@ fun RootScreen(
                         state.appearance, activeReader.content.bookKey, state.connectedAccount,
                         state.accountReaderTheme, state.readerThemeGeneration,
                     ) {
-                        viewModel.prefs.buildThemeSource(
+                        val base = viewModel.prefs.buildThemeSource(
                             state.appearance, activeReader.content.bookKey, state.connectedAccount, state.accountReaderTheme,
+                        )
+                        val account = state.connectedAccount
+                        val fontEntries = viewModel.readingResources.fontEntries()
+                        val accountFonts = base.availableFonts.filterNot { it.startsWith("device-") }
+                        val authorized = accountFonts.toSet()
+                        val aliases = mutableMapOf<String, String>()
+                        val slots = fontEntries.mapNotNull { entry ->
+                            val ref = entry.accountResource ?: return@mapNotNull entry.id
+                            if (account != null && ref.matches(account) && ref.id in authorized) {
+                                aliases[entry.id] = ref.id
+                                ref.id
+                            } else {
+                                null
+                            }
+                        }
+                        val builtinCatalog = viewModel.readingResources.builtinCatalog()
+                        val builtinIds = builtinCatalog
+                            .filter { viewModel.readingResources.isBuiltinDownloaded(it) }
+                            .map { it.id }
+                        val builtinIdSet = builtinCatalog.map { it.id }.toSet()
+                        val scopeKey = account?.scopeKey ?: "device"
+                        val allCandidateIds = (slots + builtinIds + accountFonts + aliases.keys.sorted()).distinct()
+                        val mergedFonts = app.bookdock.android.model.ReaderFontOrdering.orderedFontIds(
+                            allCandidateIds,
+                            viewModel.prefs.loadDeviceFontOrder(),
+                            base.accountFontOrder,
+                        )
+                        val mergedHidden = mergedFonts.filterTo(mutableSetOf()) { id ->
+                            val targetId = aliases[id] ?: id
+                            val isServer = !targetId.startsWith("device-") && targetId !in builtinIdSet
+                            if (isServer) {
+                                targetId in base.hiddenFontIDs
+                            } else {
+                                viewModel.prefs.isFontHidden(scopeKey, targetId, isServer = false)
+                            }
+                        }
+                        val localNames = fontEntries
+                            .filter { it.accountResource == null }
+                            .associate { it.id to it.name } +
+                            builtinCatalog.associate { it.id to it.name }
+                        base.copy(
+                            availableFonts = mergedFonts,
+                            hiddenFontIDs = mergedHidden,
+                            availableFontNames = localNames + base.availableFontNames.filterKeys { !it.startsWith("device-") },
+                            fontAliases = aliases,
                         )
                     },
                     themeGeneration = state.readerThemeGeneration,
@@ -384,6 +429,31 @@ fun RootScreen(
                     onSetBookOverride = viewModel::setBookAppearanceOverride,
                     loadThemeResource = { kind, id, cacheOnly ->
                         viewModel.loadReaderThemeResource(themeAccount, kind, id, cacheOnly)
+                    },
+                    fontController = remember(
+                        themeAccount,
+                        state.accountProfile?.role,
+                        state.accountReaderTheme?.allowUserResourceUpload,
+                    ) {
+                        val isOwner = state.accountProfile?.role == "owner"
+                        val canUpload = themeAccount != null &&
+                            (isOwner || (state.accountReaderTheme?.allowUserResourceUpload ?: true))
+                        app.bookdock.android.ui.reader.ReaderFontController(
+                            store = viewModel.readingResources,
+                            prefs = viewModel.prefs,
+                            orderSync = viewModel.readingOrderSync,
+                            orderScope = themeAccount?.scopeKey ?: "device",
+                            canManageServerResources = themeAccount != null,
+                            canUploadServerResources = canUpload,
+                            isOwner = isOwner,
+                            onImportDeviceFont = { uri -> viewModel.importDeviceFont(uri) },
+                            onUploadDeviceFont = { id -> viewModel.uploadDeviceFont(id) },
+                            onDeleteFonts = { targets -> viewModel.deleteFonts(targets.map { it.id }) },
+                            onExportFonts = { targets -> viewModel.exportFontsToShareFile(targets) },
+                            onUpdateAccountFontPreference = viewModel::updateAccountFontPreference,
+                            onReorderAccountFonts = viewModel::updateAccountFontOrder,
+                            onLocalFontsChanged = viewModel::notifyLocalFontsChanged,
+                        )
                     },
                     onRelocate = viewModel::onReaderRelocate,
                     onRenderProcessGone = viewModel::onRenderProcessGone,

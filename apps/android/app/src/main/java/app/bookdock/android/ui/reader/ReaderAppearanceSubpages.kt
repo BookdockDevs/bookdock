@@ -82,14 +82,24 @@ internal enum class AppearanceSubpage {
 internal fun AppearanceDetailGrid(
     config: ReaderAppearanceConfig,
     themeState: ResolvedReaderThemeState,
+    themeSource: ReaderThemeSource? = null,
+    fontController: ReaderFontController? = null,
     onOpenSubpage: (AppearanceSubpage) -> Unit,
 ) {
     val systemFontLabel = stringResource(R.string.reader_font_system)
-    val fontName = if (config.fontFamily == "system" || config.fontFamily == "sans-serif") {
-        systemFontLabel
-    } else {
-        config.fontFamily
-    }
+    val defaultFontLabel = stringResource(R.string.reader_font_default)
+    val fontName = app.bookdock.android.model.ReaderFontOrdering.resolveDisplayName(
+        rawId = config.fontFamily,
+        systemLabel = systemFontLabel,
+        fallbackLabel = defaultFontLabel,
+        themeSource = themeSource,
+        localAlias = { id, isServer ->
+            fontController?.let { it.prefs.loadFontDisplayName(it.orderScope, id, isServer) }
+        },
+        builtinCatalogName = { id ->
+            fontController?.store?.builtinCatalog()?.firstOrNull { it.id == id }?.name
+        },
+    )
     val fontSummary = if (config.fontWeight >= 550) {
         "$fontName · ${stringResource(R.string.reader_font_bold_short)}"
     } else {
@@ -161,13 +171,12 @@ private fun DetailEntryTile(
         shape = BookdockShapeTokens.card,
         color = colors.surface,
         contentColor = colors.ink,
-        border = BorderStroke(0.5.dp, colors.cardBorder),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -178,142 +187,37 @@ private fun DetailEntryTile(
                     imageVector = icon,
                     contentDescription = null,
                     tint = colors.ink,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(16.dp),
                 )
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                     contentDescription = null,
                     tint = colors.inkTertiary,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(14.dp),
                 )
             }
-            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = title,
-                    fontSize = 13.5.sp,
+                    fontSize = 14.sp,
+                    lineHeight = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.ink,
                     maxLines = 1,
+                    style = androidx.compose.ui.text.TextStyle(
+                        platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+                    ),
                 )
                 Text(
                     text = summary.orEmpty(),
                     fontSize = 11.5.sp,
+                    lineHeight = 14.sp,
                     color = colors.inkSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-internal fun ReaderFontSubpage(
-    config: ReaderAppearanceConfig,
-    isReflowableEpub: Boolean,
-    isBookOverride: Boolean,
-    themeSource: ReaderThemeSource?,
-    onUpdateConfig: ((ReaderAppearanceConfig) -> ReaderAppearanceConfig) -> Unit,
-    onToggleBookOverride: (Boolean) -> Unit,
-    onBack: () -> Unit,
-) {
-    val colors = BookdockTheme.colors
-    val systemLabel = stringResource(R.string.reader_font_system)
-    val fontOptions = remember(themeSource, systemLabel) {
-        val list = mutableListOf("sans-serif" to systemLabel)
-        val hidden = themeSource?.hiddenFontIDs.orEmpty()
-        themeSource?.availableFonts.orEmpty().forEach { id ->
-            if (id != "sans-serif" && id !in hidden && list.none { it.first == id }) {
-                list.add(id to id)
-            }
-        }
-        list
-    }
-    val selectedFont = if (config.fontFamily == "system") "sans-serif" else config.fontFamily
-
-    SubpageScaffold(
-        title = stringResource(R.string.reader_override_font),
-        onBack = onBack,
-    ) {
-        // 2-column font cards
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            fontOptions.chunked(2).forEach { rowFonts ->
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    rowFonts.forEach { (id, name) ->
-                        val selected = selectedFont == id
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 52.dp)
-                                .clip(BookdockShapeTokens.card)
-                                .clickable(role = Role.RadioButton) {
-                                    onUpdateConfig { it.copy(fontFamily = id) }
-                                },
-                            shape = BookdockShapeTokens.card,
-                            color = colors.surface,
-                            border = BorderStroke(
-                                width = if (selected) 1.6.dp else 0.5.dp,
-                                color = if (selected) colors.ink else colors.cardBorder,
-                            ),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = name,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (selected) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Check,
-                                        contentDescription = null,
-                                        tint = colors.ink,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (rowFonts.size == 1) Spacer(Modifier.weight(1f))
-                }
-            }
-        }
-
-        BookdockGroupedCard {
-            ToggleSettingRow(
-                title = stringResource(R.string.reader_font_bold),
-                checked = config.fontWeight >= 550,
-                onCheckedChange = { bold ->
-                    onUpdateConfig { it.copy(fontWeight = if (bold) 600 else 400) }
-                },
-            )
-            if (isReflowableEpub) {
-                BookdockInsetDivider(startIndent = 16.dp)
-                ToggleSettingRow(
-                    title = stringResource(R.string.reader_override_book_font),
-                    checked = config.overrideBookFont,
-                    onCheckedChange = { enabled ->
-                        onUpdateConfig { it.copy(overrideBookFont = enabled) }
-                    },
-                )
-            }
-        }
-
-        if (themeSource != null) {
-            BookdockGroupedCard {
-                ToggleSettingRow(
-                    title = stringResource(R.string.reader_book_override_font),
-                    checked = isBookOverride,
-                    onCheckedChange = onToggleBookOverride,
+                    style = androidx.compose.ui.text.TextStyle(
+                        platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+                    ),
                 )
             }
         }
@@ -557,7 +461,7 @@ internal fun ReaderChapterTitleSubpage(
                 title = stringResource(R.string.reader_chapter_title_size),
                 valueText = String.format(Locale.US, "%.1f×", config.chapterTitleSize),
                 canDecrease = config.chapterTitleSize > 1.05,
-                canIncrease = config.chapterTitleSize < 2.35,
+                canIncrease = config.chapterTitleSize < 1.95,
                 onDecrease = {
                     onUpdateConfig {
                         val next = ((it.chapterTitleSize - 0.1) * 10).roundToInt() / 10.0
@@ -567,7 +471,7 @@ internal fun ReaderChapterTitleSubpage(
                 onIncrease = {
                     onUpdateConfig {
                         val next = ((it.chapterTitleSize + 0.1) * 10).roundToInt() / 10.0
-                        it.copy(chapterTitleSize = next.coerceAtMost(2.4))
+                        it.copy(chapterTitleSize = next.coerceAtMost(2.0))
                     }
                 },
             )
@@ -575,18 +479,18 @@ internal fun ReaderChapterTitleSubpage(
             StepperSettingRow(
                 title = stringResource(R.string.reader_chapter_title_top),
                 valueText = "${formatCompactStep(config.chapterTitleTopSpacing)} em",
-                canDecrease = config.chapterTitleTopSpacing > 0.1,
-                canIncrease = config.chapterTitleTopSpacing < 2.9,
+                canDecrease = config.chapterTitleTopSpacing > 0.01,
+                canIncrease = config.chapterTitleTopSpacing < 5.99,
                 onDecrease = {
                     onUpdateConfig {
-                        val next = ((it.chapterTitleTopSpacing - 0.2) * 10).roundToInt() / 10.0
+                        val next = ((it.chapterTitleTopSpacing - 0.25) * 4).roundToInt() / 4.0
                         it.copy(chapterTitleTopSpacing = next.coerceAtLeast(0.0))
                     }
                 },
                 onIncrease = {
                     onUpdateConfig {
-                        val next = ((it.chapterTitleTopSpacing + 0.2) * 10).roundToInt() / 10.0
-                        it.copy(chapterTitleTopSpacing = next.coerceAtMost(3.0))
+                        val next = ((it.chapterTitleTopSpacing + 0.25) * 4).roundToInt() / 4.0
+                        it.copy(chapterTitleTopSpacing = next.coerceAtMost(6.0))
                     }
                 },
             )
@@ -594,18 +498,18 @@ internal fun ReaderChapterTitleSubpage(
             StepperSettingRow(
                 title = stringResource(R.string.reader_chapter_title_bottom),
                 valueText = "${formatCompactStep(config.chapterTitleBottomSpacing)} em",
-                canDecrease = config.chapterTitleBottomSpacing > 0.1,
-                canIncrease = config.chapterTitleBottomSpacing < 2.9,
+                canDecrease = config.chapterTitleBottomSpacing > 0.01,
+                canIncrease = config.chapterTitleBottomSpacing < 5.99,
                 onDecrease = {
                     onUpdateConfig {
-                        val next = ((it.chapterTitleBottomSpacing - 0.2) * 10).roundToInt() / 10.0
+                        val next = ((it.chapterTitleBottomSpacing - 0.25) * 4).roundToInt() / 4.0
                         it.copy(chapterTitleBottomSpacing = next.coerceAtLeast(0.0))
                     }
                 },
                 onIncrease = {
                     onUpdateConfig {
-                        val next = ((it.chapterTitleBottomSpacing + 0.2) * 10).roundToInt() / 10.0
-                        it.copy(chapterTitleBottomSpacing = next.coerceAtMost(3.0))
+                        val next = ((it.chapterTitleBottomSpacing + 0.25) * 4).roundToInt() / 4.0
+                        it.copy(chapterTitleBottomSpacing = next.coerceAtMost(6.0))
                     }
                 },
             )
@@ -936,7 +840,7 @@ private fun SubpageSection(
 }
 
 @Composable
-private fun ToggleSettingRow(
+internal fun ToggleSettingRow(
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,

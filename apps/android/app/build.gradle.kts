@@ -26,9 +26,12 @@ val stageReaderAssets by tasks.registering(Sync::class) {
     into(readerAssets)
     into("reader") {
         from(readerOutput) {
-            include("reader-core.js", "native-catalog.js", "reader-highlight-worker.js", "reader-replacement-worker.js", "BookDock-LICENSE.txt")
+            include("reader-core.js", "native-catalog.js", "reader-highlight-worker.js", "reader-replacement-worker.js", "builtin-font-downloads.json", "BookDock-LICENSE.txt")
         }
         from(repositoryRoot.file("apps/ios/BookDock/BookDock/epub-sample.epub"))
+        into("font-previews") {
+            from(repositoryRoot.dir("apps/ios/BookDock/BookDock/Resources/FontPreviews"))
+        }
         into("foliate-js") {
             from(repositoryRoot.dir("apps/web/public/foliate-js"))
         }

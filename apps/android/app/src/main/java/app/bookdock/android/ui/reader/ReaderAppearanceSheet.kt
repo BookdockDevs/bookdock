@@ -122,8 +122,12 @@ fun ReaderAppearanceSheet(
     onCreatePreset: ((String) -> Unit)? = null,
     onDeletePreset: (String) -> Unit = {},
     onSetBookOverride: (ReaderOverrideGroup?, Boolean) -> Unit = { _, _ -> },
+    fontController: ReaderFontController? = null,
+    unavailableFontIds: Set<String> = emptySet(),
+    onRetryFont: (() -> Unit)? = null,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // Allow native medium <-> large detents matching iOS `.presentationDetents([.medium, .large])`.
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     BookdockSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -146,6 +150,9 @@ fun ReaderAppearanceSheet(
             onCreatePreset = onCreatePreset,
             onDeletePreset = onDeletePreset,
             onSetBookOverride = onSetBookOverride,
+            fontController = fontController,
+            unavailableFontIds = unavailableFontIds,
+            onRetryFont = onRetryFont,
         )
     }
 }
@@ -167,6 +174,9 @@ internal fun ReaderAppearanceContent(
     onCreatePreset: ((String) -> Unit)? = null,
     onDeletePreset: (String) -> Unit = {},
     onSetBookOverride: (ReaderOverrideGroup?, Boolean) -> Unit = { _, _ -> },
+    fontController: ReaderFontController? = null,
+    unavailableFontIds: Set<String> = emptySet(),
+    onRetryFont: (() -> Unit)? = null,
 ) {
     val colors = BookdockTheme.colors
     val systemDark = isSystemInDarkTheme()
@@ -203,6 +213,9 @@ internal fun ReaderAppearanceContent(
                 onUpdateConfig = onUpdateConfig,
                 onToggleBookOverride = { onSetBookOverride(ReaderOverrideGroup.FONT, it) },
                 onBack = { activeSubpage = null },
+                controller = fontController,
+                unavailableFontIds = unavailableFontIds,
+                onRetryFont = onRetryFont,
             )
             return
         }
@@ -544,6 +557,8 @@ internal fun ReaderAppearanceContent(
                     AppearanceDetailGrid(
                         config = config,
                         themeState = effectiveThemeState,
+                        themeSource = themeSource,
+                        fontController = fontController,
                         onOpenSubpage = { activeSubpage = it },
                     )
                 }

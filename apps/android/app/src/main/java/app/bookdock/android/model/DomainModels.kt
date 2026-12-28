@@ -468,6 +468,13 @@ data class ReaderThemeSource(
     val activePresetId: String? = null,
     val availableFonts: List<String> = emptyList(),
     val hiddenFontIDs: Set<String> = emptySet(),
+    val availableFontNames: Map<String, String> = emptyMap(),
+    val ownedAccountFontIDs: Set<String> = emptySet(),
+    val instanceFontIDs: Set<String> = emptySet(),
+    val fontPreferences: Map<String, FontPreference> = emptyMap(),
+    val accountFontOrder: List<String> = emptyList(),
+    val fontAliases: Map<String, String> = emptyMap(),
+    val allowUserResourceUpload: Boolean = true,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("readingConfig", readingConfig)
@@ -480,6 +487,27 @@ data class ReaderThemeSource(
         put("activePresetId", activePresetId)
         put("availableFonts", JSONArray(availableFonts))
         put("hiddenFontIDs", JSONArray(hiddenFontIDs.toList()))
+        if (availableFontNames.isNotEmpty()) {
+            put("availableFontNames", JSONObject(availableFontNames))
+        }
+        if (ownedAccountFontIDs.isNotEmpty()) {
+            put("ownedAccountFontIDs", JSONArray(ownedAccountFontIDs.toList()))
+        }
+        if (instanceFontIDs.isNotEmpty()) {
+            put("instanceFontIDs", JSONArray(instanceFontIDs.toList()))
+        }
+        if (fontPreferences.isNotEmpty()) {
+            put("fontPreferences", JSONObject().apply {
+                fontPreferences.forEach { (id, pref) -> put(id, pref.toJson()) }
+            })
+        }
+        if (accountFontOrder.isNotEmpty()) {
+            put("accountFontOrder", JSONArray(accountFontOrder))
+        }
+        if (fontAliases.isNotEmpty()) {
+            put("fontAliases", JSONObject(fontAliases))
+        }
+        put("allowUserResourceUpload", allowUserResourceUpload)
     }
 
     val presets: Map<String, String>
@@ -519,12 +547,38 @@ data class ReaderThemeSource(
             fun strings(key: String) = json.optJSONArray(key)?.let { array ->
                 (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
             }.orEmpty()
+            fun stringMap(key: String): Map<String, String> = json.optJSONObject(key)?.let { obj ->
+                buildMap {
+                    obj.keys().forEach { k ->
+                        val v = obj.optString(k)
+                        if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+                    }
+                }
+            }.orEmpty()
+            val prefs = json.optJSONObject("fontPreferences")?.let { obj ->
+                buildMap {
+                    obj.keys().forEach { k ->
+                        FontPreference.fromJson(obj.optJSONObject(k))?.let { put(k, it) }
+                    }
+                }
+            }.orEmpty()
             return ReaderThemeSource(
                 readingConfig = string("readingConfig"),
                 customThemes = string("customThemes"),
                 instanceThemes = string("instanceThemes"),
                 availableFonts = strings("availableFonts"),
                 hiddenFontIDs = strings("hiddenFontIDs").toSet(),
+                availableFontNames = stringMap("availableFontNames"),
+                ownedAccountFontIDs = strings("ownedAccountFontIDs").toSet(),
+                instanceFontIDs = strings("instanceFontIDs").toSet(),
+                fontPreferences = prefs,
+                accountFontOrder = strings("accountFontOrder"),
+                fontAliases = stringMap("fontAliases"),
+                allowUserResourceUpload = if (json.has("allowUserResourceUpload")) {
+                    json.optBoolean("allowUserResourceUpload", true)
+                } else {
+                    true
+                },
             )
         }
 
@@ -597,8 +651,8 @@ data class ReaderAppearanceConfig(
     val footerRight: String = "none",
     val chapterTitleAlign: String = "start",
     val chapterTitleSize: Double = 1.4,
-    val chapterTitleTopSpacing: Double = 1.0,
-    val chapterTitleBottomSpacing: Double = 0.8,
+    val chapterTitleTopSpacing: Double = 1.5,
+    val chapterTitleBottomSpacing: Double = 1.0,
     val chineseConversion: String = "off",
     val cleanReading: Boolean = false,
     val showFriendIdeas: Boolean = true,
@@ -644,8 +698,8 @@ data class ReaderAppearanceConfig(
                 footerRight = g.optString("footerRight", "none"),
                 chapterTitleAlign = g.optString("chapterTitleAlign", "start"),
                 chapterTitleSize = g.optDouble("chapterTitleSize", 1.4),
-                chapterTitleTopSpacing = g.optDouble("chapterTitleTopSpacing", 1.0),
-                chapterTitleBottomSpacing = g.optDouble("chapterTitleBottomSpacing", 0.8),
+                chapterTitleTopSpacing = g.optDouble("chapterTitleTopSpacing", 1.5),
+                chapterTitleBottomSpacing = g.optDouble("chapterTitleBottomSpacing", 1.0),
                 chineseConversion = g.optString("chineseConversion", "off"),
                 showFriendIdeas = g.optBoolean("showFriendIdeas", true),
                 cleanReading = g.optBoolean("cleanReading", false),

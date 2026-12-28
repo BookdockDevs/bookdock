@@ -538,7 +538,10 @@ private suspend fun sharePng(context: Context, bitmap: Bitmap, name: String) {
 @Composable
 internal fun ReaderShareSheet(
     title: String, author: String?, mark: ReaderMark, reader: String, loadAvatar: suspend () -> ByteArray?,
-    fonts: List<String>, loadFont: suspend (String) -> ByteArray?, dismiss: () -> Unit,
+    fonts: List<String>,
+    loadFont: suspend (String) -> ByteArray?,
+    fontLabel: (String) -> String = { it },
+    dismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -869,7 +872,11 @@ internal fun ReaderShareSheet(
                     )
 
                     var fontMenu by remember { mutableStateOf(false) }
-                    val fontLabel = if (style.font == "sans-serif") stringResource(R.string.share_card_font_system) else style.font
+                    val currentFontLabel = if (style.font == "sans-serif") {
+                        stringResource(R.string.share_card_font_system)
+                    } else {
+                        fontLabel(style.font)
+                    }
                     Box {
                         BookdockPillButton(
                             onClick = { fontMenu = true },
@@ -877,11 +884,15 @@ internal fun ReaderShareSheet(
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                         ) {
                             Icon(Icons.Outlined.TextFields, null, Modifier.size(12.dp))
-                            Text(fontLabel, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(currentFontLabel, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         BookdockPopupMenu(expanded = fontMenu, onDismissRequest = { fontMenu = false }) {
                             choices.forEach { font ->
-                                val itemLabel = if (font == "sans-serif") stringResource(R.string.share_card_font_system) else font
+                                val itemLabel = if (font == "sans-serif") {
+                                    stringResource(R.string.share_card_font_system)
+                                } else {
+                                    fontLabel(font)
+                                }
                                 BookdockMenuItem(
                                     text = itemLabel,
                                     selected = style.font == font,

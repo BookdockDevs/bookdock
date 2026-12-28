@@ -487,6 +487,8 @@ class AppViewModel(context: Context) {
 
     val vault = DeviceVaultDatabase(appContext)
     val prefs = DevicePreferences(appContext)
+    val readingResources = app.bookdock.android.data.device.ReadingResourcesStore(appContext)
+    val readingOrderSync = app.bookdock.android.data.ReadingOrderSync(appContext)
     private val replacementStore = ReadingReplacementStore(appContext.filesDir)
     val sessionStore = SessionStore(appContext)
     val catalogSync = CatalogSync(appContext)
@@ -2489,6 +2491,7 @@ class AppViewModel(context: Context) {
             false
         }
         if (activeServer !== server || _state.value.connectedAccount != account) return false
+        resumeReadingOrders(account)
         if (!appForegrounded) return retryWrites
         val reader = _state.value.activeReader
         if (reader == null) {
@@ -2670,28 +2673,239 @@ class AppViewModel(context: Context) {
         }
     }
 
+    fun notifyLocalFontsChanged() {
+        _state.update { it.copy(readerThemeGeneration = it.readerThemeGeneration + 1) }
+    }
+
     private suspend fun refreshAccountReaderTheme(server: BookDockServer, account: ServerAccount) {
         readerThemeWrites.withLock {
             if (activeServer !== server || _state.value.connectedAccount != account) return
             val current = _state.value.accountReaderTheme
-            val refreshed = try {
-                server.readerTheme(current)
+            val (refreshed, fontsFetched) = try {
+                server.readerThemeWithStatus(current)
             } catch (e: ServerException) {
                 if (e.isTransportFailure) return
-                null
+                if (e is ServerException.Api && e.httpStatus == 401) return
+                null to false
             }
             if (activeServer !== server || _state.value.connectedAccount != account) return
+            // Only prune offline copies when `/fonts` actually succeeded, matching iOS.
+            if (fontsFetched && refreshed != null) {
+                withContext(Dispatchers.IO) {
+                    readingResources.discardUnavailableAccountFonts(account, refreshed.availableFonts.toSet())
+                }
+            }
             prefs.saveAccountTheme(account, refreshed)
-            _state.update { it.copy(accountReaderTheme = refreshed) }
+            _state.update { it.copy(accountReaderTheme = refreshed, readerThemeGeneration = it.readerThemeGeneration + 1) }
         }
+    }
+
+    suspend fun importDeviceFont(uri: Uri): app.bookdock.android.data.device.DeviceReadingFont {
+        val entry = readingResources.importDeviceFont(uri)
+        notifyLocalFontsChanged()
+        return entry
+    }
+
+    private fun resumeReadingOrders(account: ServerAccount) {
+        readingOrderSync.resumeIfDue(
+            key = app.bookdock.android.data.ReadingOrderSync.key(account.scopeKey, "fonts"),
+            immediately = false,
+            write = ::updateAccountFontOrder,
+        )
+    }
+
+    suspend fun uploadDeviceFont(localId: String): String = withContext(Dispatchers.IO) {
+        val state = _state.value
+        val account = state.connectedAccount ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+        val server = activeServer ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+        val isOwner = state.accountProfile?.role == "owner"
+        val allowUpload = isOwner || (state.accountReaderTheme?.allowUserResourceUpload ?: true)
+        if (!allowUpload) {
+            throw ServerException.Api(403, "FORBIDDEN", "Reading resource uploads are disabled by the instance owner")
+        }
+        val font = readingResources.deviceFonts().firstOrNull { it.id == localId }
+            ?: throw IOException("Font not found")
+        val uploaded = server.uploadFont(readingResources.fontFile(font.id), font.filename, font.mime)
+        if (activeServer !== server || _state.value.connectedAccount != account) {
+            throw ServerException.Api(403, "FORBIDDEN", null)
+        }
+        readingResources.rememberFontUpload(
+            localId = localId,
+            reference = app.bookdock.android.data.device.AccountReadingResourceRef(
+                instance = account.instanceUrl,
+                userId = account.userId,
+                id = uploaded.id,
+            ),
+        )
+        prefs.replaceFontInOrder(localId, uploaded.id)
+        val current = _state.value.accountReaderTheme ?: ReaderThemeSource()
+        val updated = current.copy(
+            availableFonts = (current.availableFonts + uploaded.id).distinct(),
+            availableFontNames = current.availableFontNames + (uploaded.id to uploaded.family),
+            ownedAccountFontIDs = current.ownedAccountFontIDs + uploaded.id,
+            instanceFontIDs = if (uploaded.scope == "instance") {
+                current.instanceFontIDs + uploaded.id
+            } else {
+                current.instanceFontIDs
+            },
+        )
+        prefs.saveAccountTheme(account, updated)
+        _state.update { it.copy(accountReaderTheme = updated, readerThemeGeneration = it.readerThemeGeneration + 1) }
+        uploaded.id
+    }
+
+    suspend fun deleteFonts(ids: List<String>) = withContext(Dispatchers.IO) {
+        val deviceIds = ids.filter { it.startsWith("device-") }.toSet()
+        val remoteIds = ids.filterNot { it.startsWith("device-") || it == app.bookdock.android.model.ReaderFontOption.SYSTEM_FONT_ID }
+        val state = _state.value
+        val account = state.connectedAccount
+        val server = activeServer
+        // Delete remote fonts first so a remote failure never destroys local-only fonts prematurely, matching iOS.
+        if (remoteIds.isNotEmpty()) {
+            if (account == null || server == null) {
+                throw ServerException.Api(401, "UNAUTHORIZED", null)
+            }
+            var current = _state.value.accountReaderTheme ?: ReaderThemeSource()
+            for (id in remoteIds) {
+                server.deleteFont(id)
+                if (activeServer !== server || _state.value.connectedAccount != account) {
+                    throw kotlinx.coroutines.CancellationException("Account changed during font deletion")
+                }
+                readingResources.clearAccountFontCopy(account, id)
+                val cacheFile = File(appContext.cacheDir, "ReaderAppearance/${account.scopeKey}/${sha256Hex("font/$id")}")
+                cacheFile.delete()
+                current = current.copy(
+                    availableFonts = current.availableFonts.filterNot { it == id },
+                    availableFontNames = current.availableFontNames - id,
+                    ownedAccountFontIDs = current.ownedAccountFontIDs - id,
+                    instanceFontIDs = current.instanceFontIDs - id,
+                    hiddenFontIDs = current.hiddenFontIDs - id,
+                    fontPreferences = current.fontPreferences - id,
+                )
+                prefs.saveAccountTheme(account, current)
+                _state.update { it.copy(accountReaderTheme = current, readerThemeGeneration = it.readerThemeGeneration + 1) }
+            }
+        }
+        if (deviceIds.isNotEmpty()) {
+            readingResources.removeDeviceFonts(deviceIds)
+            deviceIds.forEach { prefs.clearDeviceFontPreferences(it) }
+            notifyLocalFontsChanged()
+        }
+    }
+
+    suspend fun updateAccountFontPreference(
+        id: String,
+        displayName: String? = null,
+        enabled: Boolean? = null,
+        scope: String? = null,
+    ) = withContext(Dispatchers.IO) {
+        val state = _state.value
+        val account = state.connectedAccount ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+        val server = activeServer ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+        val result = server.updateFontPreference(
+            id = id,
+            displayName = displayName,
+            enabled = enabled,
+            scope = scope,
+            onScopeSaved = { savedScope ->
+                if (activeServer === server && _state.value.connectedAccount == account) {
+                    val snapshot = _state.value.accountReaderTheme ?: ReaderThemeSource()
+                    val patched = snapshot.copy(
+                        instanceFontIDs = when (savedScope) {
+                            "instance" -> snapshot.instanceFontIDs + id
+                            "user" -> snapshot.instanceFontIDs - id
+                            else -> snapshot.instanceFontIDs
+                        },
+                    )
+                    prefs.saveAccountTheme(account, patched)
+                    _state.update { it.copy(accountReaderTheme = patched, readerThemeGeneration = it.readerThemeGeneration + 1) }
+                }
+            },
+        )
+        if (activeServer !== server || _state.value.connectedAccount != account) {
+            throw kotlinx.coroutines.CancellationException("Account changed during font preference update")
+        }
+        val current = _state.value.accountReaderTheme ?: ReaderThemeSource()
+        val nextPrefs = result.savedPreferences ?: current.fontPreferences
+        val nextHidden = nextPrefs.filterValues { it.enabled == false }.keys
+        val nextInstance = when (result.savedScope) {
+            "instance" -> current.instanceFontIDs + id
+            "user" -> current.instanceFontIDs - id
+            else -> current.instanceFontIDs
+        }
+        val updated = current.copy(
+            fontPreferences = nextPrefs,
+            hiddenFontIDs = nextHidden,
+            instanceFontIDs = nextInstance,
+        )
+        prefs.saveAccountTheme(account, updated)
+        _state.update { it.copy(accountReaderTheme = updated, readerThemeGeneration = it.readerThemeGeneration + 1) }
+    }
+
+    suspend fun updateAccountFontOrder(ids: List<String>) {
+        val state = _state.value
+        val account = state.connectedAccount ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+        val server = activeServer ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+        server.updateFontOrder(ids)
+        if (activeServer !== server || _state.value.connectedAccount != account) return
+        val current = _state.value.accountReaderTheme ?: ReaderThemeSource()
+        val updated = current.copy(accountFontOrder = ids)
+        prefs.saveAccountTheme(account, updated)
+        _state.update { it.copy(accountReaderTheme = updated, readerThemeGeneration = it.readerThemeGeneration + 1) }
+    }
+
+    suspend fun exportFontsToShareFile(
+        fonts: List<app.bookdock.android.model.ReaderFontOption>,
+    ): File = withContext(Dispatchers.IO) {
+        val exportDir = File(appContext.cacheDir, "font-exports")
+        val state = _state.value
+        val account = state.connectedAccount
+        val server = activeServer
+        val deviceFiles = mutableListOf<Pair<String, File>>()
+        val remoteIds = mutableListOf<String>()
+        for (font in fonts) {
+            if (font.isDevice) {
+                val entry = readingResources.deviceFonts().firstOrNull { it.id == font.id } ?: continue
+                val file = readingResources.fontFile(entry.id)
+                if (file.isFile) deviceFiles.add(entry.filename to file)
+            } else if (font.isServer) {
+                remoteIds.add(font.id)
+            }
+        }
+        if (remoteIds.isEmpty()) {
+            return@withContext readingResources.exportFontsToShareFile(deviceFiles)
+        }
+        if (server == null || account == null) {
+            throw ServerException.Api(401, "UNAUTHORIZED", null)
+        }
+        if (deviceFiles.isEmpty()) {
+            return@withContext server.downloadFontExport(remoteIds, exportDir).second
+        }
+        val combined = deviceFiles.toMutableList()
+        for (id in remoteIds) {
+            combined.add(server.downloadFontExport(listOf(id), exportDir))
+        }
+        readingResources.exportFontsToShareFile(combined)
     }
 
     suspend fun loadReaderThemeResource(
         account: ServerAccount?, kind: String, id: String, cacheOnly: Boolean,
     ): PublicationEntryBytes? = withContext(Dispatchers.IO) {
-        if (account == null || kind !in setOf("font", "image") ||
+        if (kind !in setOf("font", "image") ||
             !Regex("[A-Za-z0-9_-]{1,100}").matches(id)
         ) return@withContext null
+        // Device-imported fonts and downloaded built-in fonts work offline and signed out.
+        if (kind == "font") {
+            readingResources.readFontResource(id)?.let { (mime, bytes) ->
+                return@withContext PublicationEntryBytes(mime, bytes)
+            }
+            if (account != null) {
+                readingResources.readUploadedFont(account, id)?.let { (mime, bytes) ->
+                    return@withContext PublicationEntryBytes(mime, bytes)
+                }
+            }
+        }
+        if (account == null) return@withContext null
         val state = _state.value
         val server = activeServer ?: return@withContext null
         val theme = state.accountReaderTheme ?: return@withContext null
