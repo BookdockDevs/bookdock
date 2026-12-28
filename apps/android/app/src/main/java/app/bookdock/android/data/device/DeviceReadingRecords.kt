@@ -44,9 +44,24 @@ class DeviceReadingRecords(
 ) {
     fun loadMarks(): List<ReaderMark> = vault.listMarks(bookId)
 
+    private fun validateImages(mark: ReaderMark, marks: List<ReaderMark>) {
+        val images = mark.images ?: return
+        require(mark.type == ReaderMarkType.NOTE && (images.isNotEmpty() || !mark.note.isNullOrBlank()))
+        val ids = images.map { it.id }.toSet()
+        require(ids.size == images.size && images.size <= 20)
+        require(marks.none { other -> other.id != mark.id && other.images.orEmpty().any { it.id in ids } })
+        for (image in images) {
+            require(image.url == null && image.size in 1..5242880L)
+            val file = java.io.File(vault.imageDirectory(bookId), UUID.fromString(image.id).toString())
+            require(file.isFile && file.length() == image.size)
+        }
+    }
+
     fun create(mark: ReaderMark): List<ReaderMark> = vault.mutateMarks(bookId) {
         val now = nowMs()
-        val updated = AnnotationMutations.putMark(vault.listMarks(bookId), mark, now)
+        val current = vault.listMarks(bookId)
+        validateImages(mark, current)
+        val updated = AnnotationMutations.putMark(current, mark, now)
         vault.writeMarks(bookId, updated)
         updated
     }
@@ -57,6 +72,7 @@ class DeviceReadingRecords(
         val index = current.indexOfFirst { it.id == mark.id }
         check(index >= 0) { "Annotation is no longer available" }
         val existing = current[index]
+        validateImages(mark, current)
         current[index] = mark.copy(
             images = mark.images ?: existing.images,
             createdAt = existing.createdAt,
@@ -79,6 +95,7 @@ class DeviceReadingRecords(
         )
         vault.writeMarks(bookId, remaining)
         vault.writeDeletedMarks(bookId, deleted)
+        pruneExpiredImages(remaining, deleted, now)
         remaining
     }
 
@@ -102,6 +119,7 @@ class DeviceReadingRecords(
         val remaining = current.filterNot { it.id in ids }
         vault.writeMarks(bookId, remaining)
         vault.writeDeletedMarks(bookId, deleted)
+        pruneExpiredImages(remaining, deleted, now)
         remaining
     }
 
@@ -122,6 +140,26 @@ class DeviceReadingRecords(
         }
         vault.writeMarks(bookId, current)
         vault.writeDeletedMarks(bookId, deleted)
+        pruneExpiredImages(current, deleted, now)
         current
+    }
+
+    private fun pruneExpiredImages(
+        current: List<ReaderMark>,
+        activeDeleted: Map<String, DeletedReaderMark>,
+        now: Long,
+    ) {
+        val dir = vault.imageDirectory(bookId)
+        if (!dir.isDirectory) return
+        val keep = buildSet {
+            current.forEach { mark -> mark.images?.forEach { add(it.id) } }
+            activeDeleted.values.forEach { entry -> entry.mark.images?.forEach { add(it.id) } }
+        }
+        val cutoff = now - AnnotationMutations.UNDO_WINDOW_MS
+        dir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name !in keep && file.lastModified() < cutoff) {
+                file.delete()
+            }
+        }
     }
 }

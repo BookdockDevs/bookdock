@@ -80,6 +80,7 @@ import app.bookdock.android.data.AnnotationCommands
 import app.bookdock.android.data.device.DeviceVaultDatabase
 import app.bookdock.android.data.server.BookDockServer
 import app.bookdock.android.data.server.PublicationEntryBytes
+import app.bookdock.android.data.server.ReaderIdea
 import app.bookdock.android.data.server.ReaderAnnotationSnapshot
 import app.bookdock.android.data.server.RemoteReadingStore
 import app.bookdock.android.model.BookNoteSort
@@ -136,6 +137,8 @@ private data class NoteDraft(
 
 @Composable
 fun ReaderScreen(
+    shareAuthor: String,
+    loadShareAvatar: suspend () -> ByteArray?,
     session: ActiveReaderSession,
     appearance: ReaderAppearanceConfig,
     themeSource: ReaderThemeSource,
@@ -256,8 +259,76 @@ fun ReaderScreen(
         marksConfirmed = snapshot.confirmed
     }
 
-    LaunchedEffect(ready, marks, session.content.revisionId) {
-        if (ready) webViewRef?.showMarks(marks, session.content.revisionId)
+    val remoteContent = session.content as? ReadingContent.Server
+    val currentServer by androidx.compose.runtime.rememberUpdatedState(serverForSession)
+    val offline by androidx.compose.runtime.rememberUpdatedState(session.offlineMode)
+    val imageStore = remember(session.content.positionKey) {
+        val directory = (session.content as? ReadingContent.Device)?.let { deviceVault.imageDirectory(it.bookId) }
+            ?: remoteStore.imageDirectory(session.content.bookKey)
+        IdeaImages(directory) {
+            remoteContent?.takeUnless { offline }?.let { currentServer(it.account) }?.takeIf { it.account == remoteContent?.account }
+        }
+    }
+    var sharedIdeas by remember(session.content.positionKey) {
+        mutableStateOf(emptyList<ReaderIdea>())
+    }
+    var refreshIdeas by remember(session.generation) { mutableIntStateOf(0) }
+    var shareMark by remember(session.generation) { mutableStateOf<ReaderMark?>(null) }
+    val wideEditor = with(androidx.compose.ui.platform.LocalDensity.current) {
+        androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toDp() >= 600.dp
+    }
+    val writeOwn: (ReaderIdeaPopoverItem) -> Unit = { item ->
+        val existing = marks.find { it.type == ReaderMarkType.NOTE && it.navigation(session.content.revisionId) == item.cfi }
+        val hit = activeIdeaHit
+        val anchor = hit?.ideas?.find { it.id == item.id }
+        noteDraft = NoteDraft(
+            selection = ReaderSelectionEvent(item.cfi, anchor?.text ?: item.mark.text,
+                hit?.chapter ?: item.mark.chapter, item.rect, null, anchor?.spineHref, anchor?.textOffset,
+                chapterHref = item.mark.chapterHref),
+            existing = existing, initialText = existing?.note.orEmpty(), popoverRect = item.rect,
+            overlappingHighlights = hit?.highlights.orEmpty(),
+        )
+        editorError = null
+        activeIdeaHit = null
+        viewingIdeaList = null
+    }
+    val startShare: (ReaderMark) -> Unit = {
+        activeSelection = null
+        activeIdeaHit = null
+        viewingIdeaDetail = null
+        showNotesSheet = false
+        webViewRef?.clearSelection()
+        webViewRef?.setFocusedAnnotation(null)
+        shareMark = it
+    }
+    LaunchedEffect(remoteContent, session.offlineMode, appearance.showFriendIdeas, retryMarks, refreshIdeas) {
+        if (remoteContent == null || session.offlineMode || !appearance.showFriendIdeas) {
+            sharedIdeas = emptyList()
+            viewingIdeaList = null
+            if (viewingIdeaDetail?.own == false) viewingIdeaDetail = null
+            return@LaunchedEffect
+        }
+        try {
+            val server = requireNotNull(imageStore.server())
+            val fresh = server.readerIdeas(remoteContent, (session.coverItem as? LibraryBookItem.Server)?.book)
+            if (server !== imageStore.server()) return@LaunchedEffect
+            sharedIdeas = fresh
+            viewingIdeaList = viewingIdeaList?.mapNotNull { item ->
+                if (item.own) item else fresh.find { it.mark.id == item.id && it.visibleAt(remoteContent.revisionId) }
+                    ?.let { item.copy(mark = it.mark, remote = it) }
+            }?.takeIf { it.isNotEmpty() }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) {
+            // Preserve previously loaded shared ideas on transient refresh errors (mirrors iOS).
+        }
+    }
+    val visibleIdeas = remember(sharedIdeas, marks, appearance.showFriendIdeas, session.offlineMode) {
+        if (appearance.showFriendIdeas && !session.offlineMode) sharedIdeas.filter { idea ->
+            idea.visibleAt(session.content.revisionId) && marks.none { it.id == idea.mark.id }
+        } else emptyList()
+    }
+    LaunchedEffect(ready, marks, session.content.revisionId, visibleIdeas) {
+        if (ready) webViewRef?.showMarks(marks, session.content.revisionId, visibleIdeas.map { it.mark })
     }
 
     LaunchedEffect(annotationCommands, retryMarks) {
@@ -1248,14 +1319,15 @@ fun ReaderScreen(
                      }
                  }
             }
-            val popoverItems = remember(currentIdeaHit, ownNotesById) {
+            val popoverItems = remember(currentIdeaHit, ownNotesById, sharedIdeas, visibleIdeas) {
                 currentIdeaHit.ideas.mapNotNull { hit ->
-                    val mark = ownNotesById[hit.id] ?: return@mapNotNull null
+                    val mark = ownNotesById[hit.id] ?: visibleIdeas.find { it.mark.id == hit.id }?.mark ?: return@mapNotNull null
                     ReaderIdeaPopoverItem(
                         id = mark.id,
                         mark = mark,
                         cfi = hit.cfi,
                         rect = hit.rect,
+                        remote = sharedIdeas.find { it.mark.id == mark.id },
                     )
                 }
             }
@@ -1266,27 +1338,33 @@ fun ReaderScreen(
                 }
             }
             ReaderIdeaPopover(
+                imageStore = imageStore,
+                onShare = startShare,
+                onWriteOwn = writeOwn,
                 items = popoverItems,
                 overlappingHighlight = overlappingHighlight,
                 onFocusItem = { focused ->
-                    webViewRef?.setFocusedAnnotation(focused.cfi)
+                    webViewRef?.setFocusedAnnotation(focused.cfi, isFriend = !focused.own)
                 },
                 onEdit = { mark ->
                     editorError = null
-                    editingIdeaId = mark.clientId ?: mark.id
+                    if (wideEditor) editingIdeaId = mark.clientId ?: mark.id
+                    else writeOwn(popoverItems.first { it.mark.id == mark.id })
                 },
                 editingId = editingIdeaId,
                 sharing = ideaSharing,
                 saving = annotationBusy,
                 editError = editorError,
-                onInlineSave = { mark, text, visibility ->
+                onInlineSave = { mark, text, visibility, draft ->
                     mutateAnnotation(
                         editing = true,
                         write = {
-                            annotationCommands.saveMark(
-                                mark.copy(note = text, visibility = visibility ?: mark.visibility),
-                                creating = false,
-                            )
+                            draft.persist {
+                                annotationCommands.saveMark(
+                                    mark.copy(note = text, images = draft.images, visibility = visibility ?: mark.visibility),
+                                    creating = false,
+                                )
+                            }
                         },
                         onSaved = { editingIdeaId = null },
                     )
@@ -1324,7 +1402,10 @@ fun ReaderScreen(
                 },
             )
             LaunchedEffect(popoverItems.size, currentIdeaHit) {
-                if (popoverItems.size >= 4) {
+                if (popoverItems.isEmpty()) {
+                    activeIdeaHit = null
+                    webViewRef?.setFocusedAnnotation(null)
+                } else if (popoverItems.size >= 4) {
                     activeIdeaHit = null
                     viewingIdeaList = popoverItems
                 }
@@ -1335,6 +1416,10 @@ fun ReaderScreen(
         if (currentSel != null && failureMessage == null && !showContentsSheet && !showAppearanceSheet && !showNotesSheet) {
             val selectedSearchTerm = currentSel.text.trim()
             ReaderSelectionToolbar(
+                onShare = {
+                    startShare(existingSelectionMark ?: ReaderMark("", ReaderMarkType.HIGHLIGHT,
+                        text = currentSel.text, chapter = currentSel.chapter))
+                },
                 selection = currentSel,
                 existingMark = existingSelectionMark,
                 highlightMemory = highlightMemory,
@@ -1537,6 +1622,8 @@ fun ReaderScreen(
 
     if (showNotesSheet) {
         ReaderNotesSheet(
+            imageStore = imageStore,
+            onShareMark = startShare,
             bookTitle = session.title,
             marks = marks,
             marksConfirmed = marksConfirmed,
@@ -1598,6 +1685,16 @@ fun ReaderScreen(
     viewingIdeaDetail?.let { item ->
         ReaderIdeaDetailSheet(
             item = item,
+            imageStore = imageStore,
+            content = remoteContent,
+            offline = session.offlineMode,
+            onShare = startShare,
+            onRefresh = { refreshIdeas++ },
+            onUnavailable = {
+                sharedIdeas = sharedIdeas.filterNot { it.mark.id == item.id }
+                viewingIdeaList = null
+                retryMarks++
+            },
             onEdit = { mark ->
                 viewingIdeaDetail = null
                 editorError = null
@@ -1623,7 +1720,9 @@ fun ReaderScreen(
 
     viewingIdeaList?.let { list ->
         ReaderIdeaListSheet(
+            imageStore = imageStore,
             items = list,
+            onWriteOwn = writeOwn,
             onSelect = { item ->
                 viewingIdeaList = null
                 viewingIdeaDetail = item
@@ -1637,12 +1736,14 @@ fun ReaderScreen(
 
     noteDraft?.let { draft ->
         ReaderNoteEditorSheet(
+            imageStore = imageStore,
+            initialImages = draft.existing?.images.orEmpty(),
             initialText = draft.initialText,
             initialVisibility = draft.existing?.visibility,
             sharing = ideaSharing,
             saving = annotationBusy,
             error = editorError,
-            onSave = saveIdea@{ savedText, visibility ->
+            onSave = saveIdea@{ savedText, visibility, images ->
                 val selection = draft.selection
                 val existing = draft.existing
                 val mark = existing?.copy(note = savedText, visibility = visibility ?: existing.visibility)
@@ -1662,7 +1763,7 @@ fun ReaderScreen(
                     } ?: return@saveIdea
                 mutateAnnotation(
                     editing = true,
-                    write = { annotationCommands.saveMark(mark, creating = existing == null) },
+                    write = { images.persist { annotationCommands.saveMark(mark.copy(images = images.images), creating = existing == null) } },
                     onSaved = {
                         noteDraft = null
                         val rect = draft.popoverRect
@@ -1764,6 +1865,13 @@ fun ReaderScreen(
                 enabled = !annotationBusy,
                 onClick = { confirmingDeleteIdea = null; editorError = null },
             )
+        }
+    }
+
+    shareMark?.let { mark ->
+        ReaderShareSheet(session.title, session.author, mark, shareAuthor, loadShareAvatar,
+            themeSource.availableFonts - themeSource.hiddenFontIDs, { loadThemeResource("font", it, false)?.bytes }) {
+            shareMark = null
         }
     }
 

@@ -1191,6 +1191,7 @@ async function startReading(init) {
           annotationId,
           cfi,
           type: mark.type,
+          own: mark.own !== '0',
           text: text || ' ',
           textLength: text.length,
           rect: rect ?? geometry.rect,
@@ -1209,6 +1210,7 @@ async function startReading(init) {
         .filter(item => item.type === 'note')
         .sort((a, b) => {
           if (a.textLength !== b.textLength) return a.textLength - b.textLength
+          if (a.own !== b.own) return a.own ? -1 : 1
           return a.distance - b.distance
         })
       const highlightHits = resolvedHits
@@ -1567,10 +1569,10 @@ globalThis.bookdockReader = {
       },
     })
   },
-  async setFocusedAnnotation(cfi) {
+  async setFocusedAnnotation(cfi, isFriend = false) {
     const previous = focusedIdeaMark
     focusedIdeaMark = (typeof cfi === 'string' && cfi.startsWith('epubcfi('))
-      ? { value: `${cfi}|__idea-focus__`, type: 'idea-focus', color: '#b45309', style: 'dashed' }
+      ? { value: `${cfi}|__idea-focus__`, type: 'idea-focus', color: isFriend ? '#4b5563' : '#b45309', style: 'dashed' }
       : null
     if (previous) {
       for (const content of view.renderer?.getContents?.() ?? []) {

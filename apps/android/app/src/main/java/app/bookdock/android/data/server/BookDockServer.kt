@@ -3,11 +3,13 @@ package app.bookdock.android.data.server
 import app.bookdock.android.model.AccountProfile
 import app.bookdock.android.model.CatalogUndoReceipt
 import app.bookdock.android.model.CatalogVisibility
-import app.bookdock.android.model.ReaderMark
+import app.bookdock.android.model.ReaderContentImage
 import app.bookdock.android.model.ReaderIdeaSharing
+import app.bookdock.android.model.ReaderMark
 import app.bookdock.android.model.ReaderMarkType
-import app.bookdock.android.model.ReaderVisibility
 import app.bookdock.android.model.ReaderThemeSource
+import app.bookdock.android.model.ReaderVisibility
+import app.bookdock.android.model.ReadingContent
 import app.bookdock.android.model.ReadingPositionAnchor
 import app.bookdock.android.model.ReadingProgress
 import app.bookdock.android.model.ServerAccount
@@ -24,6 +26,7 @@ import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -811,11 +814,94 @@ class BookDockServer internal constructor(
         return ReaderIdeaSharing(canShare, if (canShare) default ?: ReaderVisibility.PRIVATE else ReaderVisibility.PRIVATE)
     }
 
+    suspend fun uploadIdeaImage(
+        bookId: String, target: String?, draft: String, image: ReaderContentImage, file: java.io.File,
+    ): ReaderContentImage = withContext(Dispatchers.IO) {
+        val url = apiUrl("content-files").newBuilder().addQueryParameter("domain", "idea")
+            .addQueryParameter("kind", "image").addQueryParameter("draftId", draft)
+            .addQueryParameter("bookVersionId", bookId)
+            .apply { if (target != null) addQueryParameter("targetId", target) }.build()
+        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("file", image.name, file.readBytes().toRequestBody(image.mimeType.toMediaType())).build()
+        executeJson(Request.Builder().url(url).post(body).build()).optJSONObject("data")
+            ?.let(ReaderContentImage::fromJson)?.takeIf { it.url != null && it.id.startsWith("cfile_") }
+            ?: throw ServerException.InvalidResponse()
+    }
+
+    suspend fun cancelImageDraft(id: String) = withContext(Dispatchers.IO) {
+        deleteJson(apiUrl("content-files", "drafts", id))
+        Unit
+    }
+
+    suspend fun ideaImage(id: String): ByteArray = withContext(Dispatchers.IO) {
+        executeRaw(Request.Builder().url(apiUrl("content-files", id)).build()) {
+            val source = it.body?.source() ?: throw ServerException.InvalidResponse()
+            if (source.request(5242881L)) throw ServerException.InvalidResponse()
+            source.readByteArray()
+        }
+    }
+
+    suspend fun readerIdeas(content: ReadingContent.Server, source: ServerBook?): List<ReaderIdea> {
+        check(account == content.account)
+        val book = source?.takeIf {
+            (it.ideaLibraryId ?: it.sharedLibraryId) != null && (it.ideaListingId ?: it.libraryVersionLinkId) != null
+        } ?: bookDetail(content.bookId)
+        val library = source?.ideaLibraryId ?: source?.sharedLibraryId
+            ?: book.ideaLibraryId ?: book.sharedLibraryId ?: return emptyList()
+        val listing = source?.ideaListingId ?: source?.libraryVersionLinkId
+            ?: book.ideaListingId ?: book.libraryVersionLinkId ?: return emptyList()
+        check(account == content.account)
+        val url = apiUrl("ideas", "book", content.bookId).newBuilder()
+            .addQueryParameter("libraryId", library).addQueryParameter("listingId", listing)
+            .addQueryParameter("revisionId", content.revisionId).build()
+        val data = getReaderJson(url).getJSONArray("data")
+        check(account == content.account)
+        return List(data.length()) { ReaderIdea.parse(data.getJSONObject(it), content.account.userId) }
+    }
+
+    suspend fun discussion(content: ReadingContent.Server, id: String): IdeaDiscussion {
+        check(account == content.account)
+        val url = apiUrl("ideas", id).newBuilder().addQueryParameter("revisionId", content.revisionId).build()
+        val data = getReaderJson(url).getJSONObject("data")
+        check(account == content.account)
+        return IdeaDiscussion(ReaderIdea.parse(data.getJSONObject("idea"), content.account.userId),
+            data.getJSONArray("comments").objects(), data.getJSONArray("likers").likers())
+    }
+
+    suspend fun interact(
+        content: ReadingContent.Server, idea: String, action: IdeaAction,
+    ): Unit = withContext(Dispatchers.IO) {
+        check(account == content.account)
+        val root = apiUrl("ideas", idea).newBuilder()
+        if (action.comment != null) root.addPathSegment("comments").addPathSegment(action.comment)
+        when (action) {
+            is IdeaAction.Like -> putJson(root.addPathSegment("like").build(),
+                JSONObject().put("liked", action.liked).toString())
+            is IdeaAction.Send -> {
+                val body = JSONObject().put("body", action.text)
+                if (action.comment == null) postJson(root.addPathSegment("comments").build(),
+                    body.put("requestId", action.requestId).put("replyToId", action.reply).toString())
+                else putJson(root.build(), body.toString())
+            }
+            is IdeaAction.Delete -> deleteJson(root.build())
+        }
+        check(account == content.account)
+    }
+
+    private fun JSONObject.attachImages(mark: ReaderMark, draftId: String?) {
+        mark.images?.let { images ->
+            require(images.size <= 20 && images.all { it.url != null })
+            put("imageIds", JSONArray(images.map { it.id }))
+            if (draftId != null) put("draftId", draftId)
+        }
+    }
+
     suspend fun createMark(
         bookId: String,
         revisionId: String,
         mark: ReaderMark,
         requestId: String? = null,
+        draftId: String? = null,
     ): ReaderMark = withContext(Dispatchers.IO) {
         val activeUserId = account?.userId ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
         val body = JSONObject().apply {
@@ -833,6 +919,7 @@ class BookDockServer internal constructor(
             if (mark.note != null) put("note", mark.note)
             if (mark.type == ReaderMarkType.NOTE) {
                 if (requestId != null) put("requestId", requestId)
+                attachImages(mark, draftId)
                 put("visibility", mark.visibility?.rawValue ?: "private")
             }
         }
@@ -841,9 +928,10 @@ class BookDockServer internal constructor(
         ReaderMark.fromJson(data) ?: throw ServerException.InvalidResponse("invalid_annotation")
     }
 
-    suspend fun editMark(mark: ReaderMark): ReaderMark = withContext(Dispatchers.IO) {
+    suspend fun editMark(mark: ReaderMark, draftId: String? = null): ReaderMark = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
             if (mark.type == ReaderMarkType.NOTE) {
+                attachImages(mark, draftId)
                 put("note", mark.note.orEmpty())
                 if (mark.visibility != null) put("visibility", mark.visibility.rawValue)
             } else {
@@ -1284,6 +1372,9 @@ class BookDockServer internal constructor(
                     ?: obj.stringOrNull("bookVersionId"),
                 sharedLibraryId = sharedLibraryIdOverride
                     ?: obj.stringOrNull("sharedLibraryId"),
+                ideaLibraryId = obj.optJSONObject("source")?.stringOrNull("libraryId"),
+                ideaListingId = obj.optJSONObject("source")?.stringOrNull("libraryBookVersionId")
+                    ?: obj.stringOrNull("sharedVersionLinkId"),
                 libraryVersionLinkId = obj.stringOrNull("libraryVersionLinkId"),
                 libraryBookId = obj.stringOrNull("libraryBookId"),
                 defaultVersionLinkId = obj.stringOrNull("defaultVersionLinkId"),

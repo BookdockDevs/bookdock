@@ -771,6 +771,12 @@ internal fun ReaderDisplaySubpage(
                     onCheckedChange = { enabled -> onUpdateConfig { it.copy(cleanReading = enabled) } },
                 )
             }
+            BookdockInsetDivider(startIndent = 16.dp)
+            ToggleSettingRow(
+                title = stringResource(R.string.reader_display_show_friend_ideas),
+                checked = config.showFriendIdeas,
+                onCheckedChange = { enabled -> onUpdateConfig { it.copy(showFriendIdeas = enabled) } },
+            )
         }
 
         if (hasThemeSource) {

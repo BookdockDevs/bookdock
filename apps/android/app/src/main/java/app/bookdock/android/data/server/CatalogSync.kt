@@ -449,6 +449,9 @@ class CatalogSync internal constructor(private val rootDir: File) {
         if (book.revisionId != null) put("revisionId", book.revisionId)
         if (book.versionId != null) put("versionId", book.versionId)
         if (book.sharedLibraryId != null) put("sharedLibraryId", book.sharedLibraryId)
+        if (book.ideaLibraryId != null || book.ideaListingId != null) {
+            put("source", JSONObject().put("libraryId", book.ideaLibraryId).put("libraryBookVersionId", book.ideaListingId))
+        }
         if (book.libraryVersionLinkId != null) put("libraryVersionLinkId", book.libraryVersionLinkId)
         if (book.libraryBookId != null) put("libraryBookId", book.libraryBookId)
         if (book.defaultVersionLinkId != null) put("defaultVersionLinkId", book.defaultVersionLinkId)

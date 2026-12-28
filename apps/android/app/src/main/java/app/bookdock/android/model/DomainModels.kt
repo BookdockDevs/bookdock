@@ -92,6 +92,8 @@ data class ServerBook(
     val revisionId: String? = null,
     val versionId: String? = null,
     val sharedLibraryId: String? = null,
+    val ideaLibraryId: String? = null,
+    val ideaListingId: String? = null,
     val libraryBookId: String? = null,
     val defaultVersionLinkId: String? = null,
     val versionName: String? = null,
@@ -550,7 +552,7 @@ enum class ReaderOverrideGroup(val key: String) {
     companion object {
         fun forField(key: String) = when (key) {
             "fontFamily", "fontSize", "fontWeight", "overrideBookFont" -> FONT
-            "readingMode", "pageAnimation", "pageCurlEnabled", "chineseConversion", "cleanReading",
+            "readingMode", "pageAnimation", "pageCurlEnabled", "chineseConversion", "cleanReading", "showFriendIdeas",
             "showHeader", "headerLeft", "headerCenter", "headerRight",
             "showFooter", "footerLeft", "footerCenter", "footerRight" -> DISPLAY
             "lightReadingThemeId", "darkReadingThemeId", "readingThemeMode" -> THEME
@@ -599,6 +601,7 @@ data class ReaderAppearanceConfig(
     val chapterTitleBottomSpacing: Double = 0.8,
     val chineseConversion: String = "off",
     val cleanReading: Boolean = false,
+    val showFriendIdeas: Boolean = true,
 ) {
     companion object {
         fun fromSettings(g: JSONObject): ReaderAppearanceConfig {
@@ -644,6 +647,7 @@ data class ReaderAppearanceConfig(
                 chapterTitleTopSpacing = g.optDouble("chapterTitleTopSpacing", 1.0),
                 chapterTitleBottomSpacing = g.optDouble("chapterTitleBottomSpacing", 0.8),
                 chineseConversion = g.optString("chineseConversion", "off"),
+                showFriendIdeas = g.optBoolean("showFriendIdeas", true),
                 cleanReading = g.optBoolean("cleanReading", false),
             )
         }
@@ -704,6 +708,7 @@ data class ReaderAppearanceConfig(
                 else -> "off"
             })
             put("cleanReading", cleanReading)
+            put("showFriendIdeas", showFriendIdeas)
         }
         root.put("global", global)
         if (!root.has("presets")) root.put("presets", JSONArray())

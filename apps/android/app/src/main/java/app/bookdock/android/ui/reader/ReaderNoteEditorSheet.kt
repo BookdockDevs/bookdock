@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +34,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
+import app.bookdock.android.model.ReaderContentImage
 import app.bookdock.android.model.ReaderIdeaSharing
 import app.bookdock.android.model.ReaderVisibility
 import app.bookdock.android.ui.components.BookdockSheet
@@ -41,12 +43,14 @@ import app.bookdock.android.ui.theme.BookdockTheme
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ReaderNoteEditorSheet(
+    imageStore: IdeaImages,
+    initialImages: List<ReaderContentImage>,
     initialText: String,
     initialVisibility: ReaderVisibility?,
     sharing: ReaderIdeaSharing?,
     saving: Boolean,
     error: String?,
-    onSave: (String, ReaderVisibility?) -> Unit,
+    onSave: (String, ReaderVisibility?, ImageDraft) -> Unit,
     onDismiss: () -> Unit,
 ) {
     BookdockSheet(
@@ -54,6 +58,8 @@ internal fun ReaderNoteEditorSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
         ReaderIdeaEditor(
+            imageStore = imageStore,
+            initialImages = initialImages,
             initialText = initialText,
             initialVisibility = initialVisibility,
             sharing = sharing,
@@ -68,12 +74,14 @@ internal fun ReaderNoteEditorSheet(
 
 @Composable
 internal fun ReaderIdeaEditor(
+    imageStore: IdeaImages,
+    initialImages: List<ReaderContentImage>,
     initialText: String,
     initialVisibility: ReaderVisibility?,
     sharing: ReaderIdeaSharing?,
     saving: Boolean,
     error: String?,
-    onSave: (String, ReaderVisibility?) -> Unit,
+    onSave: (String, ReaderVisibility?, ImageDraft) -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
@@ -84,6 +92,9 @@ internal fun ReaderIdeaEditor(
     var showVisibilityMenu by remember { mutableStateOf(false) }
     val visibility = selectedVisibility ?: initialVisibility ?: sharing?.defaultVisibility ?: ReaderVisibility.PRIVATE
     val canChooseVisibility = sharing?.canShare == true || initialVisibility == ReaderVisibility.SHARED
+    val draft = remember(imageStore, initialImages) { ImageDraft(imageStore, initialImages) }
+    var busy by remember { mutableStateOf(false) }
+    DisposableEffect(draft) { onDispose { draft.dispose() } }
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
@@ -95,7 +106,7 @@ internal fun ReaderIdeaEditor(
             textStyle = TextStyle(fontSize = 16.sp, lineHeight = 24.sp, color = colors.ink),
             cursorBrush = SolidColor(colors.ink),
             modifier = Modifier.fillMaxWidth()
-                .heightIn(min = if (compact) 72.dp else 110.dp, max = if (compact) 132.dp else 260.dp)
+                .heightIn(min = if (compact) 72.dp else 88.dp, max = if (compact) 132.dp else 260.dp)
                 .focusRequester(focusRequester),
             decorationBox = { inner ->
                 Box {
@@ -106,6 +117,7 @@ internal fun ReaderIdeaEditor(
                 }
             },
         )
+        ImageEditor(draft, !saving, busy) { busy = it }
         if (error != null) {
             Text(error, color = colors.destructive, fontSize = 13.sp)
         }
@@ -136,9 +148,9 @@ internal fun ReaderIdeaEditor(
             }
             TextButton(onClick = onCancel, enabled = !saving) { Text(stringResource(R.string.action_cancel)) }
             TextButton(
-                enabled = !saving && value.text.isNotBlank(),
+                enabled = !saving && !busy && (value.text.isNotBlank() || draft.images.isNotEmpty()),
                 onClick = {
-                    onSave(value.text.trim(), visibility.takeIf { canChooseVisibility })
+                    onSave(value.text.trim(), visibility.takeIf { canChooseVisibility }, draft)
                 },
             ) {
                 Text(stringResource(R.string.action_save))

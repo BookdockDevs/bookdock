@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -87,6 +88,7 @@ fun ReaderSelectionToolbar(
     onHighlight: (ReaderHighlightStyle, ReaderHighlightColor) -> Unit,
     onNote: () -> Unit,
     onCopy: () -> Unit,
+    onShare: () -> Unit,
     onSearch: () -> Unit,
     onDelete: (() -> Unit)?,
     modifier: Modifier = Modifier,
@@ -182,6 +184,7 @@ fun ReaderSelectionToolbar(
                     },
                     onNote = onNote,
                     onCopy = onCopy,
+                    onShare = onShare,
                     onSearch = onSearch,
                     onDelete = onDelete,
                 )
@@ -237,6 +240,7 @@ fun ReaderSelectionToolbar(
                     },
                     onNote = onNote,
                     onCopy = onCopy,
+                    onShare = onShare,
                     onSearch = onSearch,
                     onDelete = onDelete,
                 )
@@ -252,6 +256,7 @@ private fun SelectionActionBubble(
     onHighlight: () -> Unit,
     onNote: () -> Unit,
     onCopy: () -> Unit,
+    onShare: () -> Unit,
     onSearch: () -> Unit,
     onDelete: (() -> Unit)?,
 ) {
@@ -292,6 +297,7 @@ private fun SelectionActionBubble(
                 label = stringResource(R.string.action_copy),
                 onClick = onCopy,
             )
+            SelectionActionItem(icon = Icons.Outlined.Share, label = stringResource(R.string.action_share), onClick = onShare)
             if (canSearch) {
                 SelectionActionItem(
                     icon = Icons.Outlined.Search,

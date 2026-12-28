@@ -1,3 +1,6 @@
+// Polyfill ES2024+ APIs (such as Object.groupBy used by foliate-js) for older WebViews (e.g., Chromium 114 on HarmonyOS 4.2).
+import '../eink/polyfills'
+
 export { indexEpubEntries } from './epub-entries'
 export { pushSearchTerm } from '../features/reader/lib/search-history'
 export { openNativeReaderContent } from './native-reader-content'

@@ -24,15 +24,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -43,23 +42,28 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -78,10 +82,9 @@ import app.bookdock.android.model.ReaderVisibility
 import app.bookdock.android.reader.ReaderAnnotationHit
 import app.bookdock.android.ui.components.BookdockCloseButton
 import app.bookdock.android.ui.components.BookdockSheet
+import app.bookdock.android.ui.components.ContinuousRoundedCornerShape
+import app.bookdock.android.ui.components.bookdockShadow
 import app.bookdock.android.ui.theme.BookdockTheme
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
 import kotlin.math.roundToInt
 
 data class ReaderIdeaPopoverItem(
@@ -89,7 +92,11 @@ data class ReaderIdeaPopoverItem(
     val mark: ReaderMark,
     val cfi: String,
     val rect: ReaderRect?,
-)
+    val remote: app.bookdock.android.data.server.ReaderIdea? = null,
+) {
+    val own get() = remote?.own != false
+    val summary get() = remote?.takeIf { it.likes + it.comments > 0 }?.let { "${it.likes} 赞 · ${it.comments} 评论" }
+}
 
 data class ReaderOverlappingHighlightShortcut(
     val mark: ReaderMark,
@@ -106,6 +113,9 @@ data class ReaderOverlappingHighlightShortcut(
  */
 @Composable
 internal fun ReaderIdeaPopover(
+    imageStore: IdeaImages,
+    onWriteOwn: (ReaderIdeaPopoverItem) -> Unit,
+    onShare: (ReaderMark) -> Unit,
     items: List<ReaderIdeaPopoverItem>,
     overlappingHighlight: ReaderOverlappingHighlightShortcut?,
     onFocusItem: (ReaderIdeaPopoverItem) -> Unit,
@@ -114,7 +124,7 @@ internal fun ReaderIdeaPopover(
     sharing: ReaderIdeaSharing?,
     saving: Boolean,
     editError: String?,
-    onInlineSave: (ReaderMark, String, ReaderVisibility?) -> Unit,
+    onInlineSave: (ReaderMark, String, ReaderVisibility?, ImageDraft) -> Unit,
     onCancelEdit: () -> Unit,
     onDelete: (ReaderMark) -> Unit,
     onOpenDetail: (ReaderIdeaPopoverItem) -> Unit,
@@ -126,7 +136,7 @@ internal fun ReaderIdeaPopover(
     val colors = BookdockTheme.colors
     val density = LocalDensity.current
 
-    var currentIndex by remember(items.map { it.id }) { mutableIntStateOf(0) }
+    var currentIndex by remember(items.map { it.mark.clientId ?: it.id }) { mutableIntStateOf(0) }
     val safeIndex = currentIndex.coerceIn(0, items.lastIndex)
     val activeItem = items[safeIndex]
     val isEditing = editingId != null && editingId == (activeItem.mark.clientId ?: activeItem.mark.id)
@@ -137,7 +147,7 @@ internal fun ReaderIdeaPopover(
 
     var cardWidthPx by remember { mutableIntStateOf(0) }
     var cardHeightPx by remember { mutableIntStateOf(0) }
-    val measured = cardWidthPx > 0 && cardHeightPx > 0
+    val measured = cardWidthPx > 0 && cardHeightPx > 0 || LocalInspectionMode.current
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val containerW = constraints.maxWidth
@@ -145,13 +155,12 @@ internal fun ReaderIdeaPopover(
         val safeTop = WindowInsets.safeDrawing.getTop(density)
         val safeBottom = WindowInsets.safeDrawing.getBottom(density)
         val marginPx = with(density) { 16.dp.roundToPx() }
-        val arrowHeightPx = with(density) { 7.dp.roundToPx() }
-        val arrowGapPx = with(density) { 4.dp.roundToPx() }
+        val arrowGapPx = with(density) { 6.dp.roundToPx() }
 
         val anchorRect = activeItem.rect
         val placement = remember(anchorRect, cardWidthPx, cardHeightPx, containerW, containerH, safeTop, safeBottom) {
-            val cw = cardWidthPx.takeIf { it > 0 } ?: with(density) { 260.dp.roundToPx() }
-            val ch = cardHeightPx.takeIf { it > 0 } ?: with(density) { 120.dp.roundToPx() }
+            val cw = cardWidthPx.takeIf { it > 0 } ?: with(density) { 256.dp.roundToPx() }
+            val ch = cardHeightPx.takeIf { it > 0 } ?: with(density) { 112.dp.roundToPx() }
             val minY = safeTop + with(density) { 12.dp.roundToPx() }
             val maxY = (containerH - safeBottom - ch - with(density) { 16.dp.roundToPx() }).coerceAtLeast(minY)
             if (anchorRect == null) {
@@ -170,8 +179,10 @@ internal fun ReaderIdeaPopover(
                 val x = (centerX - cw / 2f).roundToInt()
                     .coerceIn(marginPx, (containerW - cw - marginPx).coerceAtLeast(marginPx))
                 val midY = rectTop + rectHeight / 2f
-                val preferAbove = midY > containerH * 0.58f
-                val aboveY = (rectTop - ch - arrowHeightPx - arrowGapPx).roundToInt()
+                // Prefer placing above when the passage sits in the lower half or near the middle
+                // so the next unread line stays visible (mirrors iOS UIPopoverPlacement).
+                val preferAbove = midY > containerH * 0.42f
+                val aboveY = (rectTop - ch - arrowGapPx).roundToInt()
                 val belowY = (rectTop + rectHeight + arrowGapPx).roundToInt()
                 val placedAbove = when {
                     preferAbove && aboveY >= minY -> true
@@ -182,8 +193,8 @@ internal fun ReaderIdeaPopover(
                 }
                 val rawY = if (placedAbove) aboveY else belowY
                 val clampedArrowX = (centerX - x).coerceIn(
-                    with(density) { 22.dp.toPx() },
-                    (cw - with(density) { 22.dp.toPx() }).coerceAtLeast(with(density) { 22.dp.toPx() }),
+                    with(density) { 26.dp.toPx() },
+                    (cw - with(density) { 26.dp.toPx() }).coerceAtLeast(with(density) { 26.dp.toPx() }),
                 )
                 PopoverPlacement(
                     offset = IntOffset(x, rawY.coerceIn(minY, maxY)),
@@ -195,12 +206,22 @@ internal fun ReaderIdeaPopover(
         }
 
         var dragAccum by remember(activeItem.id) { mutableFloatStateOf(0f) }
+        val arrowHeightDp = if (placement.showArrow) 9.dp else 0.dp
+        val bubbleShape = remember(placement.showArrow, placement.arrowBelow, placement.arrowCenterX) {
+            PopoverBubbleShape(
+                cornerRadius = 15.dp,
+                arrowHeight = arrowHeightDp,
+                arrowHalfWidth = 10.dp,
+                arrowCenterX = placement.arrowCenterX,
+                arrowBelow = placement.arrowBelow,
+            )
+        }
 
-        Column(
+        Box(
             modifier = Modifier
                 .offset { placement.offset }
                 .graphicsLayer { alpha = if (measured) 1f else 0f }
-                .widthIn(min = 216.dp, max = 300.dp)
+                .widthIn(min = 216.dp, max = 264.dp)
                 .onSizeChanged { size ->
                     cardWidthPx = size.width
                     cardHeightPx = size.height
@@ -219,35 +240,56 @@ internal fun ReaderIdeaPopover(
                         },
                         onHorizontalDrag = { _, delta -> dragAccum += delta },
                     )
-                },
-        ) {
-            if (placement.showArrow && !placement.arrowBelow) {
-                PopoverArrow(
-                    fillColor = colors.glassSurface,
-                    borderColor = colors.cardBorder,
-                    centerX = placement.arrowCenterX,
-                    pointDown = false,
+                }
+                .bookdockShadow(
+                    shape = bubbleShape,
+                    radius = if (colors.isDark) 20.dp else 18.dp,
+                    offsetY = 6.dp,
+                    lightAlpha = 0.14f,
+                    darkAlpha = 0.44f,
                 )
-            }
-
-            Box(
-                modifier = Modifier
-                    .shadow(elevation = 10.dp, shape = RoundedCornerShape(16.dp), ambientColor = Color.Black.copy(alpha = 0.14f), spotColor = Color.Black.copy(alpha = 0.14f))
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(colors.glassSurface)
-                    .border(0.5.dp, colors.cardBorder, RoundedCornerShape(16.dp)),
+                .clip(bubbleShape)
+                .background(colors.glassSurface)
+                .border(0.5.dp, colors.cardBorder, bubbleShape),
+        ) {
+            Column(
+                modifier = Modifier.padding(
+                    start = 14.dp,
+                    end = 14.dp,
+                    top = 11.dp + if (placement.showArrow && !placement.arrowBelow) arrowHeightDp else 0.dp,
+                    bottom = 11.dp + if (placement.showArrow && placement.arrowBelow) arrowHeightDp else 0.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (!isEditing && (items.size > 1 || overlappingHighlight != null)) {
+                    if (!isEditing && (!activeItem.own || items.size > 1 || overlappingHighlight != null)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            if (items.size > 1) {
+                            if (!activeItem.own) {
+                                val time = (activeItem.mark.updatedAt ?: activeItem.mark.createdAt)?.takeIf { it > 0 }?.let { formatRelativeIdeaTime(it) }
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    activeItem.remote?.author?.takeIf { it.isNotBlank() }?.let { author ->
+                                        Text(
+                                            text = author,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontSize = 12.sp,
+                                            color = colors.inkSecondary,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    if (time != null) {
+                                        Text("·", fontSize = 12.sp, color = colors.inkTertiary)
+                                        Text(time, maxLines = 1, fontSize = 12.sp, color = colors.inkTertiary)
+                                    }
+                                }
+                            } else if (items.size > 1) {
                                 Text(
                                     text = stringResource(R.string.annotation_note),
                                     fontSize = 12.sp,
@@ -255,7 +297,7 @@ internal fun ReaderIdeaPopover(
                                     color = colors.inkSecondary,
                                 )
                             }
-                            Spacer(Modifier.weight(1f))
+                            if (activeItem.own) Spacer(Modifier.weight(1f))
                             if (overlappingHighlight != null) {
                                 val shortcutColor = ReaderHighlightColor.fromRaw(overlappingHighlight.mark.color).color
                                 val shortcutDesc = stringResource(R.string.idea_view_overlapping_highlight)
@@ -301,6 +343,7 @@ internal fun ReaderIdeaPopover(
                                         text = "${safeIndex + 1}/${items.size}",
                                         fontSize = 12.sp,
                                         color = colors.inkSecondary,
+                                        style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
                                     )
                                     Box(
                                         modifier = Modifier
@@ -326,20 +369,22 @@ internal fun ReaderIdeaPopover(
 
                     if (isEditing) {
                         ReaderIdeaEditor(
+                            imageStore = imageStore,
+                            initialImages = activeItem.mark.images.orEmpty(),
                             initialText = activeItem.mark.note.orEmpty(),
                             initialVisibility = activeItem.mark.visibility,
                             sharing = sharing,
                             saving = saving,
                             error = editError,
                             compact = true,
-                            onSave = { text, visibility -> onInlineSave(activeItem.mark, text, visibility) },
+                            onSave = { text, visibility, draft -> onInlineSave(activeItem.mark, text, visibility, draft) },
                             onCancel = onCancelEdit,
                         )
                         return@Column
                     }
 
                     val noteBody = activeItem.mark.note?.trim().orEmpty()
-                    var isLongText by remember(activeItem.id, noteBody) { mutableStateOf(false) }
+                    val isLongText = noteBody.codePointCount(0, noteBody.length) > 105 || noteBody.lines().size > 4
                     if (noteBody.isNotEmpty()) {
                         SelectionContainer {
                             Text(
@@ -349,12 +394,12 @@ internal fun ReaderIdeaPopover(
                                 color = colors.ink,
                                 maxLines = 5,
                                 overflow = TextOverflow.Ellipsis,
-                                onTextLayout = { isLongText = it.hasVisualOverflow },
                             )
                         }
                     }
 
-                    Row(
+                    IdeaStrip(imageStore, activeItem.mark.images, 56, 3, overflow = { onOpenDetail(activeItem) })
+                    if (activeItem.own) Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -364,14 +409,6 @@ internal fun ReaderIdeaPopover(
                                 text = formatRelativeIdeaTime(timestamp),
                                 fontSize = 12.sp,
                                 color = colors.inkSecondary,
-                            )
-                        }
-                        activeItem.mark.visibility?.let { visibility ->
-                            Text(
-                                text = stringResource(visibility.labelRes()),
-                                fontSize = 12.sp,
-                                color = colors.inkSecondary,
-                                modifier = Modifier.padding(start = 6.dp),
                             )
                         }
                         Spacer(Modifier.weight(1f))
@@ -387,6 +424,7 @@ internal fun ReaderIdeaPopover(
                         ) {
                             SquarePencilGlyph(color = colors.inkSecondary, modifier = Modifier.size(15.dp))
                         }
+                        ShareIcon { onShare(activeItem.mark) }
                         Box(
                             modifier = Modifier
                                 .size(28.dp)
@@ -404,14 +442,38 @@ internal fun ReaderIdeaPopover(
                         }
                     }
 
-                    if (isLongText || items.size > 1) {
+                    val shared = activeItem.mark.visibility == ReaderVisibility.SHARED || activeItem.summary != null
+                    val showDetail = isLongText || !activeItem.own || activeItem.mark.images.orEmpty().size > 3 || shared
+                    if (showDetail || items.size > 1) {
                         HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            if (isLongText) {
+                            val summaryText = activeItem.remote?.takeIf { it.likes + it.comments > 0 }?.let {
+                                stringResource(R.string.idea_stats_fmt, it.likes, it.comments)
+                            }
+                            if (!activeItem.own) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(role = Role.Button) { onWriteOwn(activeItem) }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    SquarePencilGlyph(color = colors.ink, modifier = Modifier.size(13.dp))
+                                    Text(
+                                        text = stringResource(R.string.idea_write_mine),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.ink,
+                                    )
+                                }
+                                Spacer(Modifier.weight(1f))
+                            }
+                            if (activeItem.own || items.size == 1) {
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
@@ -420,8 +482,12 @@ internal fun ReaderIdeaPopover(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
+                                    if (activeItem.own && shared) {
+                                        Icon(Icons.Outlined.Public, stringResource(R.string.idea_visibility_shared),
+                                            Modifier.size(12.dp), tint = colors.inkSecondary)
+                                    }
                                     Text(
-                                        text = stringResource(R.string.idea_view_detail),
+                                        text = summaryText ?: stringResource(R.string.idea_view_detail),
                                         fontSize = 12.sp,
                                         color = colors.inkSecondary,
                                     )
@@ -433,7 +499,9 @@ internal fun ReaderIdeaPopover(
                                     )
                                 }
                             }
-                            Spacer(Modifier.weight(1f))
+                            if (activeItem.own && items.size > 1) {
+                                Spacer(Modifier.weight(1f))
+                            }
                             if (items.size > 1) {
                                 Row(
                                     modifier = Modifier
@@ -461,18 +529,8 @@ internal fun ReaderIdeaPopover(
                     }
                 }
             }
-
-            if (placement.showArrow && placement.arrowBelow) {
-                PopoverArrow(
-                    fillColor = colors.glassSurface,
-                    borderColor = colors.cardBorder,
-                    centerX = placement.arrowCenterX,
-                    pointDown = true,
-                )
-            }
         }
     }
-}
 
 private data class PopoverPlacement(
     val offset: IntOffset,
@@ -481,34 +539,51 @@ private data class PopoverPlacement(
     val arrowCenterX: Float,
 )
 
-@Composable
-private fun PopoverArrow(
-    fillColor: Color,
-    borderColor: Color,
-    centerX: Float,
-    pointDown: Boolean,
-) {
-    Canvas(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(7.dp),
-    ) {
-        val halfW = 7.dp.toPx()
-        val tipY = if (pointDown) size.height else 0f
-        val baseY = if (pointDown) 0f else size.height
-        val tri = Path().apply {
-            moveTo(centerX - halfW, baseY)
-            lineTo(centerX, tipY)
-            lineTo(centerX + halfW, baseY)
+/**
+ * Single continuous Path combining rounded card body and rounded-tip directional arrow,
+ * so the shadow and hairline border wrap the entire popover with zero seam.
+ */
+private class PopoverBubbleShape(
+    private val cornerRadius: Dp,
+    private val arrowHeight: Dp,
+    private val arrowHalfWidth: Dp,
+    private val arrowCenterX: Float,
+    private val arrowBelow: Boolean,
+) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val w = size.width
+        val h = size.height
+        val ah = with(density) { arrowHeight.toPx() }.coerceAtLeast(0f)
+        val aw = with(density) { arrowHalfWidth.toPx() }.coerceAtLeast(0f)
+        val r = with(density) { cornerRadius.toPx() }.coerceAtMost((minOf(w, h - ah)) / 2f).coerceAtLeast(0f)
+        val top = if (ah > 0f && !arrowBelow) ah else 0f
+        val bottom = if (ah > 0f && arrowBelow) h - ah else h
+        val cx = arrowCenterX.coerceIn(r + aw, (w - r - aw).coerceAtLeast(r + aw))
+        val c = r * 0.5523f
+
+        val path = Path().apply {
+            moveTo(r, top)
+            if (ah > 0f && !arrowBelow) {
+                lineTo(cx - aw, top)
+                cubicTo(cx - aw * 0.42f, top, cx - aw * 0.28f, 0f, cx, 0f)
+                cubicTo(cx + aw * 0.28f, 0f, cx + aw * 0.42f, top, cx + aw, top)
+            }
+            lineTo(w - r, top)
+            cubicTo(w - r + c, top, w, top + r - c, w, top + r)
+            lineTo(w, bottom - r)
+            cubicTo(w, bottom - r + c, w - r + c, bottom, w - r, bottom)
+            if (ah > 0f && arrowBelow) {
+                lineTo(cx + aw, bottom)
+                cubicTo(cx + aw * 0.42f, bottom, cx + aw * 0.28f, h, cx, h)
+                cubicTo(cx - aw * 0.28f, h, cx - aw * 0.42f, bottom, cx - aw, bottom)
+            }
+            lineTo(r, bottom)
+            cubicTo(r - c, bottom, 0f, bottom - r + c, 0f, bottom - r)
+            lineTo(0f, top + r)
+            cubicTo(0f, top + r - c, r - c, top, r, top)
             close()
         }
-        drawPath(path = tri, color = fillColor)
-        val edge = Path().apply {
-            moveTo(centerX - halfW, baseY)
-            lineTo(centerX, tipY)
-            lineTo(centerX + halfW, baseY)
-        }
-        drawPath(path = edge, color = borderColor, style = Stroke(width = 0.75.dp.toPx()))
+        return Outline.Generic(path)
     }
 }
 
@@ -546,102 +621,9 @@ private fun SquarePencilGlyph(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ReaderIdeaDetailSheet(
-    item: ReaderIdeaPopoverItem,
-    onEdit: (ReaderMark) -> Unit,
-    onDelete: (ReaderMark) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = BookdockTheme.colors
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    BookdockSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.62f),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.annotation_note),
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.ink,
-                    modifier = Modifier.weight(1f),
-                )
-                val editDesc = stringResource(R.string.notes_edit_note)
-                val deleteDesc = stringResource(R.string.action_delete)
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button) { onEdit(item.mark) }
-                        .semantics { contentDescription = editDesc },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    SquarePencilGlyph(color = colors.ink, modifier = Modifier.size(17.dp))
-                }
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button) { onDelete(item.mark) }
-                        .semantics { contentDescription = deleteDesc },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Delete,
-                        contentDescription = null,
-                        tint = colors.destructive,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                Spacer(Modifier.size(4.dp))
-                BookdockCloseButton(
-                    contentDescription = stringResource(R.string.action_close),
-                    onClick = onDismiss,
-                )
-            }
-            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                val noteBody = item.mark.note?.trim().orEmpty()
-                if (noteBody.isNotEmpty()) {
-                    SelectionContainer {
-                        Text(
-                            text = noteBody,
-                            fontSize = 15.5.sp,
-                            lineHeight = 24.sp,
-                            color = colors.ink,
-                        )
-                    }
-                }
-                val timestamp = item.mark.updatedAt ?: item.mark.createdAt
-                if (timestamp != null && timestamp > 0L) {
-                    Text(
-                        text = formatRelativeIdeaTime(timestamp),
-                        fontSize = 12.5.sp,
-                        color = colors.inkSecondary,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun ReaderIdeaListSheet(
+internal fun ReaderIdeaListSheet(
+    imageStore: IdeaImages,
+    onWriteOwn: (ReaderIdeaPopoverItem) -> Unit,
     items: List<ReaderIdeaPopoverItem>,
     onSelect: (ReaderIdeaPopoverItem) -> Unit,
     onDismiss: () -> Unit,
@@ -667,12 +649,16 @@ fun ReaderIdeaListSheet(
                     color = colors.ink,
                     modifier = Modifier.weight(1f),
                 )
+                items.firstOrNull()?.let { primary ->
+                    androidx.compose.material3.TextButton({ onWriteOwn(primary) }) { Text(stringResource(R.string.idea_write_mine)) }
+                }
                 BookdockCloseButton(
                     contentDescription = stringResource(R.string.action_close),
                     onClick = onDismiss,
                 )
             }
             HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+            val distinctRanges = items.map { it.cfi }.distinct().size > 1
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
@@ -684,13 +670,32 @@ fun ReaderIdeaListSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(ContinuousRoundedCornerShape(11.dp))
                             .background(colors.surface)
-                            .border(0.5.dp, colors.hairline, RoundedCornerShape(14.dp))
+                            .border(0.5.dp, colors.hairline, ContinuousRoundedCornerShape(11.dp))
                             .clickable(role = Role.Button) { onSelect(item) }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val time = (item.mark.updatedAt ?: item.mark.createdAt)?.takeIf { it > 0 }?.let { formatRelativeIdeaTime(it) }
+                            val authorLabel = if (item.own) stringResource(R.string.idea_mine) else item.remote?.author ?: stringResource(R.string.idea_friend_fallback)
+                            val statsLabel = item.remote?.takeIf { it.likes + it.comments > 0 }?.let {
+                                stringResource(R.string.idea_stats_fmt, it.likes, it.comments)
+                            }
+                            Text(authorLabel,
+                                fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                                color = if (item.own) androidx.compose.material3.MaterialTheme.colorScheme.primary else colors.inkSecondary)
+                            if (time != null) Text("· $time", color = colors.inkTertiary, fontSize = 12.sp)
+                            Spacer(Modifier.weight(1f))
+                            statsLabel?.let { Text(it, color = colors.inkSecondary, fontSize = 11.sp) }
+                            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(14.dp), tint = colors.inkTertiary)
+                        }
+                        if (distinctRanges && item.mark.text.isNotBlank()) {
+                            Text(item.mark.text.trim(), Modifier.padding(start = 8.dp), color = colors.inkSecondary,
+                                fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                         val noteBody = item.mark.note?.trim().orEmpty()
                         if (noteBody.isNotEmpty()) {
                             Text(
@@ -702,36 +707,10 @@ fun ReaderIdeaListSheet(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        val timestamp = item.mark.updatedAt ?: item.mark.createdAt
-                        if (timestamp != null && timestamp > 0L) {
-                            Text(
-                                text = formatRelativeIdeaTime(timestamp),
-                                fontSize = 12.sp,
-                                color = colors.inkSecondary,
-                            )
-                        }
+                        IdeaStrip(imageStore, item.mark.images, 52)
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun formatRelativeIdeaTime(timestampMs: Long): String {
-    val diffMs = (System.currentTimeMillis() - timestampMs).coerceAtLeast(0L)
-    val minutes = diffMs / 60_000L
-    val hours = diffMs / 3_600_000L
-    return when {
-        minutes < 1L -> stringResource(R.string.time_just_now)
-        minutes < 60L -> stringResource(R.string.time_minutes_ago_fmt, minutes.toInt())
-        hours < 24L -> stringResource(R.string.time_hours_ago_fmt, hours.toInt())
-        else -> {
-            val date = Date(timestampMs)
-            val now = Calendar.getInstance()
-            val target = Calendar.getInstance().apply { time = date }
-            val pattern = if (now.get(Calendar.YEAR) == target.get(Calendar.YEAR)) "M/d" else "yyyy/M/d"
-            SimpleDateFormat(pattern, LocalLocale.current.platformLocale).format(date)
         }
     }
 }

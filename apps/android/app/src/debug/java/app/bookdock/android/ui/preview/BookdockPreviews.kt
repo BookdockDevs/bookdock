@@ -6,6 +6,20 @@ import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.graphics.asImageBitmap
+import app.bookdock.android.data.server.ReaderIdea
+import app.bookdock.android.model.ReaderIdeaSharing
+import app.bookdock.android.model.ReaderMark
+import app.bookdock.android.model.ReaderMarkType
+import app.bookdock.android.model.ReaderVisibility
+import app.bookdock.android.ui.reader.IdeaImages
+import app.bookdock.android.ui.reader.ReaderIdeaEditor
+import app.bookdock.android.ui.reader.ReaderIdeaPopover
+import app.bookdock.android.ui.reader.ReaderIdeaPopoverItem
+import app.bookdock.android.ui.reader.ShareCardStyle
+import app.bookdock.android.ui.reader.renderCard
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -91,19 +105,7 @@ private fun PopulatedLibraryPreview() {
 
 @Composable
 private fun LibraryPreview(state: AppUiState) {
-    val registryOwner = remember {
-        object : ActivityResultRegistryOwner {
-            override val activityResultRegistry = object : ActivityResultRegistry() {
-                override fun <I, O> onLaunch(
-                    requestCode: Int,
-                    contract: ActivityResultContract<I, O>,
-                    input: I,
-                    options: ActivityOptionsCompat?,
-                ) = Unit
-            }
-        }
-    }
-
+    val registryOwner = previewRegistryOwner()
     BookdockTheme(ThemeMode.SYSTEM) {
         CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner) {
             LibraryScreen(
@@ -225,4 +227,91 @@ private fun ReaderAppearancePreviewContent(isFixedLayout: Boolean) {
             }
         }
     }
+}
+
+@Composable
+private fun previewRegistryOwner(): ActivityResultRegistryOwner = remember {
+        object : ActivityResultRegistryOwner {
+            override val activityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(
+                    requestCode: Int,
+                    contract: ActivityResultContract<I, O>,
+                    input: I,
+                    options: ActivityOptionsCompat?,
+                ) = Unit
+            }
+        }
+    }
+
+
+@Preview(name = "Idea editor · Light", widthDp = 390, heightDp = 288, locale = "zh")
+@Preview(name = "Idea editor · Dark", widthDp = 390, heightDp = 288, locale = "zh", uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+private fun IdeaEditorPreview() {
+    BookdockTheme(ThemeMode.SYSTEM) {
+        CompositionLocalProvider(LocalActivityResultRegistryOwner provides previewRegistryOwner()) {
+            Surface(color = BookdockTheme.colors.surface) {
+                ReaderIdeaEditor(
+                    imageStore = remember { IdeaImages(java.io.File("preview")) { null } },
+                    initialImages = emptyList(),
+                    initialText = "这一段值得再读一次。",
+                    initialVisibility = ReaderVisibility.SHARED,
+                    sharing = ReaderIdeaSharing(true, ReaderVisibility.PRIVATE),
+                    saving = false,
+                    error = "保存失败，请重试",
+                    onSave = { _, _, _ -> },
+                    onCancel = {},
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                )
+            }
+        }
+    }
+}
+
+@Preview(name = "Private idea · Two days ago", widthDp = 390, heightDp = 500, locale = "zh")
+@Composable
+private fun PrivateIdeaPreview() = IdeaPopoverPreview(privateOnly = true)
+
+@Preview(name = "Shared ideas · Light", widthDp = 390, heightDp = 500, locale = "zh")
+@Preview(name = "Shared ideas · Dark", widthDp = 390, heightDp = 500, locale = "zh", uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+private fun SharedIdeaPreview() = IdeaPopoverPreview(privateOnly = false)
+
+@Composable
+private fun IdeaPopoverPreview(privateOnly: Boolean) {
+    val mark = ReaderMark("idea", ReaderMarkType.NOTE, text = "海上有一盏灯。", note = "这里的灯与开篇的灯相呼应。")
+    val idea = ReaderIdea(mark, "林远", false, false, 5, 2, true, null)
+    val first = ReaderIdeaPopoverItem(mark.id, mark, "epubcfi(/6/2)", null, idea)
+    val mine = first.copy(id = "mine", mark = mark.copy(id = "mine", visibility = ReaderVisibility.PRIVATE,
+        updatedAt = System.currentTimeMillis() - 172800000L), remote = null)
+    BookdockTheme(ThemeMode.SYSTEM) {
+        Surface(color = BookdockTheme.colors.surface) {
+            ReaderIdeaPopover(
+                imageStore = remember { IdeaImages(java.io.File("preview")) { null } },
+                items = if (privateOnly) listOf(mine) else listOf(first, mine),
+                overlappingHighlight = null, onFocusItem = {}, onEdit = {}, editingId = null, sharing = null,
+                saving = false, editError = null, onInlineSave = { _, _, _, _ -> }, onCancelEdit = {},
+                onDelete = {}, onOpenDetail = {}, onOpenAllList = {}, onSelectHighlight = {},
+                onWriteOwn = {}, onShare = {},
+            )
+        }
+    }
+}
+
+@Preview(name = "Excerpt · Classic", widthDp = 440)
+@Composable
+private fun ClassicExcerptPreview() = ExcerptPreview(0, 1, "海上有一盏灯。")
+
+@Preview(name = "Excerpt · Long idea", widthDp = 440)
+@Composable
+private fun LongExcerptPreview() = ExcerptPreview(3, 6, "海上有一盏灯。".repeat(90))
+
+@Composable
+private fun ExcerptPreview(template: Int, background: Int, body: String) {
+    val image = remember {
+        val mark = ReaderMark("idea", ReaderMarkType.NOTE, text = "天快亮了，灯还亮着。", note = body, chapter = "第一章")
+        renderCard("海港", "林远", mark, "读者", null, ShareCardStyle(template, background, "sans-serif", 0),
+            android.graphics.Typeface.DEFAULT, true)
+    }
+    androidx.compose.foundation.Image(image.asImageBitmap(), null, Modifier.width(440.dp).aspectRatio(1320f / image.height))
 }

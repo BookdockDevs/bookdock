@@ -57,12 +57,14 @@ data class ReaderContentImage(
     val mimeType: String,
     val size: Long,
     val url: String? = null,
+    val localId: String? = null,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("name", name)
         put("mimeType", mimeType)
         put("size", size)
+        if (localId != null) put("localId", localId)
         if (url != null) put("url", url)
     }
 
@@ -73,7 +75,7 @@ data class ReaderContentImage(
             val mimeType = obj.optString("mimeType", "application/octet-stream")
             val size = obj.optLong("size", 0L)
             val url = obj.optString("url").takeIf { it.isNotBlank() && !obj.isNull("url") }
-            return ReaderContentImage(id = id, name = name, mimeType = mimeType, size = size, url = url)
+            return ReaderContentImage(id = id, name = name, mimeType = mimeType, size = size, url = url, localId = obj.optString("localId").ifBlank { null })
         }
     }
 }
@@ -183,7 +185,7 @@ data class ReaderMark(
                         arr.optJSONObject(i)?.let { ReaderContentImage.fromJson(it)?.let(::add) }
                     }
                 }
-            }?.takeIf { it.isNotEmpty() }
+            }
             return ReaderMark(
                 id = id,
                 type = type,

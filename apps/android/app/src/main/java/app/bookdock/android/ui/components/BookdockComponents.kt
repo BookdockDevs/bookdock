@@ -2,12 +2,15 @@ package app.bookdock.android.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +29,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.graphicsLayer
+import com.kyant.shapes.RoundedRectangle
+import com.kyant.shapes.UnevenRoundedRectangle
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -35,26 +40,31 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -65,9 +75,34 @@ import androidx.compose.ui.window.DialogProperties
 import app.bookdock.android.ui.theme.BookdockTheme
 
 /**
+ * Soft iOS-style drop shadow using Compose Foundation's `dropShadow` API
+ * (independent radius, offset, and low-opacity alpha matching SwiftUI `.shadow`).
+ */
+@Composable
+fun Modifier.bookdockShadow(
+    shape: Shape,
+    radius: Dp = 14.dp,
+    offsetY: Dp = 6.dp,
+    lightAlpha: Float = 0.12f,
+    darkAlpha: Float = 0.42f,
+    spread: Dp = 0.dp,
+): Modifier {
+    val isDark = BookdockTheme.colors.isDark
+    return this.dropShadow(
+        shape = shape,
+        shadow = Shadow(
+            radius = radius,
+            spread = spread,
+            offset = DpOffset(0.dp, offsetY),
+            color = Color.Black.copy(alpha = if (isDark) darkAlpha else lightAlpha),
+        ),
+    )
+}
+
+/**
  * Opaque floating surface mirroring iOS Bookdock's `readerGlass` shape and elevation:
  * solid fill to avoid unblurred text bleed-through over WebView/scroll content,
- * 0.5dp hairline stroke, and restrained elevation shadow.
+ * 0.5dp hairline stroke, and restrained soft shadow.
  */
 @Composable
 fun BookdockGlassSurface(
@@ -77,11 +112,12 @@ fun BookdockGlassSurface(
 ) {
     val colors = BookdockTheme.colors
     Surface(
-        modifier = modifier.shadow(
-            elevation = if (colors.isDark) 10.dp else 8.dp,
+        modifier = modifier.bookdockShadow(
             shape = shape,
-            ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.45f else 0.14f),
-            spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.45f else 0.14f),
+            radius = if (colors.isDark) 14.dp else 12.dp,
+            offsetY = 4.dp,
+            lightAlpha = 0.11f,
+            darkAlpha = 0.38f,
         ),
         shape = shape,
         color = colors.glassSurface,
@@ -164,7 +200,7 @@ fun BookdockSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        shape = UnevenRoundedRectangle(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 0.dp, bottomStart = 0.dp),
         containerColor = containerColor,
         contentColor = BookdockTheme.colors.ink,
         tonalElevation = 0.dp,
@@ -194,7 +230,7 @@ fun BookdockPopupMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
         modifier = modifier.widthIn(min = 180.dp, max = 260.dp),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedRectangle(11.dp),
         containerColor = colors.surface,
         tonalElevation = 0.dp,
         shadowElevation = 10.dp,
@@ -292,7 +328,7 @@ fun BookdockMenuItem(
 @Composable
 fun BookdockGroupedCard(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(14.dp),
+    shape: Shape = RoundedRectangle(11.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = BookdockTheme.colors
@@ -371,28 +407,59 @@ fun BookdockToastBanner(
 }
 
 /**
- * Restrained Bookdock primary button (ink-filled pill/rounded-12dp) without M3 tint bloat.
+ * Continuous-curvature rounded rectangle (G2 continuity) backed by Kyant0/Shapes.
+ */
+fun ContinuousRoundedCornerShape(cornerRadius: Dp): Shape = RoundedRectangle(cornerRadius)
+
+/**
+ * Restrained Bookdock primary button (ink-filled G2 continuous rounded rect) with subtle spring press feedback.
  */
 @Composable
 fun BookdockPrimaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    shape: Shape = RoundedCornerShape(12.dp),
+    shape: Shape = RoundedRectangle(9.dp),
     contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
     content: @Composable RowScope.() -> Unit,
 ) {
     val colors = BookdockTheme.colors
-    val container = if (enabled) colors.ink else colors.surfaceMuted
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.975f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 550f),
+        label = "primaryBtnScale",
+    )
+    val container by animateColorAsState(
+        targetValue = when {
+            !enabled -> colors.surfaceMuted
+            pressed -> colors.ink.copy(alpha = 0.86f)
+            else -> colors.ink
+        },
+        animationSpec = tween(120),
+        label = "primaryBtnColor",
+    )
     val contentColor = if (enabled) colors.surface else colors.inkTertiary
     Surface(
         modifier = modifier
-            .defaultMinSize(minHeight = 44.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .defaultMinSize(minHeight = 46.dp)
             .clip(shape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            ),
         shape = shape,
         color = container,
         contentColor = contentColor,
+        border = if (enabled) BorderStroke(0.5.dp, Color.White.copy(alpha = if (colors.isDark) 0.08f else 0.12f)) else null,
     ) {
         Row(
             modifier = Modifier.padding(contentPadding),
@@ -408,18 +475,40 @@ fun BookdockSecondaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    shape: Shape = RoundedCornerShape(12.dp),
+    shape: Shape = RoundedRectangle(9.dp),
     contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
     content: @Composable RowScope.() -> Unit,
 ) {
     val colors = BookdockTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.975f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 550f),
+        label = "secondaryBtnScale",
+    )
+    val container by animateColorAsState(
+        targetValue = if (pressed && enabled) colors.hairline.copy(alpha = if (colors.isDark) 0.22f else 0.12f) else colors.surfaceMuted,
+        animationSpec = tween(120),
+        label = "secondaryBtnColor",
+    )
     Surface(
         modifier = modifier
-            .defaultMinSize(minHeight = 44.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .defaultMinSize(minHeight = 46.dp)
             .clip(shape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            ),
         shape = shape,
-        color = colors.surfaceMuted,
+        color = container,
         contentColor = if (enabled) colors.ink else colors.inkTertiary,
     ) {
         Row(
@@ -449,7 +538,7 @@ fun BookdockDialog(
     ) {
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedRectangle(15.dp),
             color = colors.surface,
             contentColor = colors.ink,
             border = BorderStroke(0.5.dp, colors.cardBorder),
@@ -597,5 +686,135 @@ fun BookdockSwitch(
                 .clip(CircleShape)
                 .background(thumbColor),
         )
+    }
+}
+
+/**
+ * Compact segmented control mirroring iOS `.pickerStyle(.segmented)`.
+ */
+@Composable
+fun BookdockSegmentedControl(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = BookdockTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedRectangle(8.dp))
+            .background(colors.surfaceMuted)
+            .padding(2.5.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        options.forEachIndexed { index, label ->
+            val selected = index == selectedIndex
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 30.dp)
+                    .then(
+                        if (selected) {
+                            Modifier.shadow(
+                                elevation = if (colors.isDark) 2.dp else 1.5.dp,
+                                shape = RoundedRectangle(6.dp),
+                                ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.35f else 0.1f),
+                                spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.35f else 0.1f),
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .clip(RoundedRectangle(6.dp))
+                    .background(if (selected) colors.surface else Color.Transparent)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Tab,
+                        onClick = { onSelect(index) },
+                    )
+                    .semantics { this.selected = selected }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (selected) colors.ink else colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Compact capsule pill button with subtle hairline border and spring press feedback.
+ */
+@Composable
+fun BookdockPillButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 13.dp, vertical = 6.5.dp),
+    content: @Composable RowScope.() -> Unit,
+) {
+    val colors = BookdockTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 600f),
+        label = "pillScale",
+    )
+    val container by animateColorAsState(
+        targetValue = when {
+            selected && pressed -> colors.ink.copy(alpha = 0.86f)
+            selected -> colors.ink
+            pressed -> colors.hairline.copy(alpha = if (colors.isDark) 0.22f else 0.12f)
+            else -> colors.surfaceMuted
+        },
+        animationSpec = tween(140),
+        label = "pillContainer",
+    )
+    val contentColor = when {
+        !enabled -> colors.inkTertiary
+        selected -> colors.surface
+        else -> colors.ink
+    }
+    Surface(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics { this.selected = selected },
+        shape = CircleShape,
+        color = container,
+        contentColor = contentColor,
+    ) {
+        val pillTextStyle = LocalTextStyle.current.copy(
+            platformStyle = PlatformTextStyle(includeFontPadding = false),
+        )
+        CompositionLocalProvider(LocalTextStyle provides pillTextStyle) {
+            Row(
+                modifier = Modifier.padding(contentPadding),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+                content = content,
+            )
+        }
     }
 }

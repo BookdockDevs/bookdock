@@ -283,6 +283,12 @@ The Web outbox retains the submitted progress request for an exact retry after a
 Native startup restores disk state before refreshing the server catalog. A device publication can open with device defaults and cached account preferences while account resources refresh. Device trash commands finish against device storage. Catalog responses may update the UI only while their account, library and query are still current.
 
 
+## Android reader ideas and excerpt cards
+
+Device images live in private book storage. Server drafts use an instance, account and book scope outside the evictable publication cache. The annotation outbox persists the exact uploaded association before submitting a mutation and maps local image identities through receipts. Shared reader marks are transient and use the source listing, version and current revision. Discussion actions require a live account and server permissions. Excerpt cards use one Android canvas for preview, PNG export and system sharing.
+
+Current intentional differences from iOS: user profile navigation from idea/comment avatars is unavailable until Android adds profile views; comment actions are inline instead of a long-press context menu; WOFF/WOFF2 account fonts fall back to system sans-serif in excerpt cards because Android `Typeface.Builder` supports TTF/OTF only; excerpt card corner radius uses `11.dp` with G2 continuous curves to visually match the scaled iOS `18pt` card preview.
+
 ## Verification
 
 Use the [cross-client high-risk matrix](client-patterns.md#high-risk-verification-matrix) for the applicable contract and failure paths. See [iOS verification](../../apps/ios/README.md#verification) for host-specific evidence. Verify shared bundle changes through the native host that loads them.

@@ -5,6 +5,7 @@ import android.os.StatFs
 import android.util.Base64
 import app.bookdock.android.data.device.AnnotationMutations
 import app.bookdock.android.model.CatalogUndoReceipt
+import app.bookdock.android.model.ReaderContentImage
 import app.bookdock.android.model.ReaderMark
 import app.bookdock.android.model.ReaderMarkType
 import app.bookdock.android.model.ReadingProgress
@@ -93,6 +94,9 @@ data class PendingAnnotationOp(
     val mark: ReaderMark? = null,
     val targetId: String? = null,
     val deletedMark: ReaderMark? = null,
+    val uploaded: List<ReaderContentImage>? = null,
+    val draftId: String? = null,
+    val replacedDraft: Boolean = false,
     val restoreRecord: AnnotationDeletionRecord? = null,
     val deletionUndoExpiresAtMs: Long? = null,
     val undoRequested: Boolean = false,
@@ -178,6 +182,40 @@ class RemoteReadingStore internal constructor(
     // In-memory shared opening grants for the current session: key = "scope:bookId:revisionId" -> timestampMs.
     private val sharedGrants = ConcurrentHashMap<String, Long>()
     private val ownProgressVersions = ConcurrentHashMap<String, Long>()
+
+    fun imageDirectory(bookKey: String) = File(File(readingRoot.parentFile, "ReadingImages"), sha256Hex(bookKey))
+
+    internal suspend fun prepareImages(
+        account: ServerAccount, bookId: String, op: PendingAnnotationOp,
+        upload: suspend (ReaderContentImage, String, File) -> ReaderContentImage,
+        cancel: suspend (String) -> Unit,
+    ): PendingAnnotationOp {
+        val images = op.mark?.images ?: return op
+        if (op.uploaded != null || images.none { it.url == null }) return op
+        val draft = UUID.randomUUID().toString()
+        val dir = imageDirectory("reader.server.${account.scopeKey}.$bookId")
+        try {
+            val files = images.map { image ->
+                if (image.url != null) image else {
+                    val file = File(dir, UUID.fromString(image.id).toString())
+                    if (!file.isFile || file.length() != image.size) throw ServerException.InvalidResponse("missing_image")
+                    upload(image, draft, file).copy(localId = image.id)
+                }
+            }
+            // The request receipt includes the draft and ordered file IDs.
+            val ready = op.copy(uploaded = files, draftId = draft)
+            updateBookState(account, bookId) { state ->
+                check(state.pendingAnnotations.any { it.id == op.id })
+                state.copy(pendingAnnotations = state.pendingAnnotations.map {
+                    if (it.id == op.id) it.copy(uploaded = files, draftId = draft) else it
+                })
+            }
+            return ready
+        } catch (error: Exception) {
+            if (error !is CancellationException) runCatching { cancel(draft) }
+            throw error
+        }
+    }
 
     fun isDownloaded(account: ServerAccount, bookId: String): Boolean {
         val state = readBookStateSync(account, bookId) ?: return false
@@ -351,6 +389,28 @@ class RemoteReadingStore internal constructor(
         resulting
     }
 
+    private fun validateImages(
+        account: ServerAccount, bookId: String, state: ServerBookReadingState,
+        mark: ReaderMark, previous: ReaderMark?,
+    ) {
+        if (mark.type != ReaderMarkType.NOTE) return
+        val images = mark.images ?: return
+        require(images.isNotEmpty() || !mark.note.isNullOrBlank())
+        val ids = images.map { it.id }.toSet()
+        require(ids.size == images.size && ids.size <= 20)
+        val dir = imageDirectory("reader.server.${account.scopeKey}.$bookId")
+        for (image in images) {
+            if (previous?.images?.any { it.id == image.id && it.url == image.url } == true) continue
+            require(image.url == null && image.size in 1..5242880L)
+            val file = File(dir, UUID.fromString(image.id).toString())
+            require(file.isFile && file.length() == image.size)
+        }
+        require(state.pendingAnnotations.none { pending ->
+            pending.mark != null && pending.mark.id != mark.id &&
+                pending.mark.images.orEmpty().any { it.id in ids }
+        })
+    }
+
     suspend fun enqueueAnnotationCreate(
         account: ServerAccount,
         bookId: String,
@@ -364,6 +424,7 @@ class RemoteReadingStore internal constructor(
             mark = AnnotationMutations.putMark(emptyList(), mark).single(),
         )
         updateBookState(account, bookId) { cur ->
+            validateImages(account, bookId, cur, mark, null)
             cur.copy(pendingAnnotations = cur.pendingAnnotations + op)
         }
     }
@@ -385,11 +446,15 @@ class RemoteReadingStore internal constructor(
                     text = if (existing.type == ReaderMarkType.NOTE) existing.text else mark.text,
                     note = if (existing.type == ReaderMarkType.NOTE) mark.note else existing.note,
                     visibility = mark.visibility ?: existing.visibility,
+                    images = mark.images?.map { image ->
+                        existing.images?.find { it.localId == image.id } ?: image
+                    } ?: existing.images,
                     style = mark.style,
                     color = mark.color,
                     updatedAt = System.currentTimeMillis(),
                 ),
             )
+            validateImages(account, bookId, cur, requireNotNull(op.mark), existing)
             cur.copy(pendingAnnotations = cur.pendingAnnotations + op)
         }
     }
@@ -902,6 +967,24 @@ class RemoteReadingStore internal constructor(
      * Returns a map of `bookId -> newerServerProgress` for any book where a conflict or server
      * update should be reconciled in an active reader.
      */
+    private fun PendingAnnotationOp.requestMark() = requireNotNull(mark).let { it.copy(images = uploaded ?: it.images) }
+
+    private suspend fun prepareUpload(
+        server: BookDockServer, account: ServerAccount, bookId: String, op: PendingAnnotationOp, active: () -> Boolean,
+    ): PendingAnnotationOp {
+        fun guard() {
+            if (!active() || server.account != account) throw CancellationException()
+        }
+        guard()
+        return prepareImages(account, bookId, op, { image, draft, file ->
+            guard()
+            server.uploadIdeaImage(bookId, op.mark?.id?.takeIf { op.kind == AnnotationOpKind.EDIT }, draft, image, file)
+        }, { draft ->
+            guard()
+            server.cancelImageDraft(draft)
+        }).also { guard() }
+    }
+
     suspend fun flushPending(
         server: BookDockServer,
         account: ServerAccount,
@@ -925,9 +1008,13 @@ class RemoteReadingStore internal constructor(
         },
         loadProgress = { bookId -> server.getProgress(bookId, background = true) },
         createMark = { bookId, op ->
-            server.createMark(bookId, op.revisionId, requireNotNull(op.mark), requestId = op.id)
+            val ready = prepareUpload(server, account, bookId, op, canReplay)
+            server.createMark(bookId, op.revisionId, ready.requestMark(), requestId = op.id, draftId = ready.draftId)
         },
-        editMark = { _, op -> server.editMark(requireNotNull(op.mark)) },
+        editMark = { bookId, op ->
+            val ready = prepareUpload(server, account, bookId, op, canReplay)
+            server.editMark(ready.requestMark(), ready.draftId)
+        },
         deleteMark = { _, op -> server.deleteMark(requireNotNull(op.targetId)) },
         undoMutation = { token -> server.undoCatalogMutation(token) },
         loadMarks = { bookId -> server.readingMarks(bookId, background = true) },
@@ -1200,7 +1287,17 @@ class RemoteReadingStore internal constructor(
                         } else {
                             marks.firstOrNull { it.id == savedMark.id }?.clientId ?: op.mark?.clientId
                         }
-                        marks = AnnotationMutations.putMark(marks, savedMark.copy(clientId = localId), now)
+                        val associated = (submitted.uploaded ?: submitted.mark?.images).orEmpty().associateBy { it.id }
+                        val received = savedMark.images?.map { it.copy(localId = associated[it.id]?.localId) }
+                        val replacements = received.orEmpty().filter { it.localId != null }.associateBy { it.localId }
+                        for (i in nextOps.indices) {
+                            val other = nextOps[i]
+                            val edit = other.mark ?: continue
+                            if (other.kind == AnnotationOpKind.EDIT && edit.id == op.mark?.id) {
+                                nextOps[i] = other.copy(mark = edit.copy(images = edit.images?.map { replacements[it.id] ?: it }))
+                            }
+                        }
+                        marks = AnnotationMutations.putMark(marks, savedMark.copy(clientId = localId, images = received), now)
                         if (op.kind == AnnotationOpKind.CREATE && op.mark != null && op.mark.id != savedMark.id) {
                             val tempId = op.mark.id
                             for (i in nextOps.indices) {
@@ -1256,8 +1353,23 @@ class RemoteReadingStore internal constructor(
             } catch (e: ServerException) {
                 if (e.isUnauthorized) throw e
                 if (!canReplay()) break
+                // An explicit missing-file response rejects the association before commit.
+                // Transport errors must keep the original receipt payload intact.
+                val missingFile = e is ServerException.Api && e.code == "CONTENT_FILE_NOT_FOUND"
+                if (missingFile) {
+                    var retryUpload = false
+                    updateBookState(account, bookId) { cur ->
+                        cur.copy(pendingAnnotations = cur.pendingAnnotations.map { pending ->
+                            if (pending.id == op.id && pending.uploaded != null && !pending.replacedDraft) {
+                                retryUpload = true
+                                pending.copy(uploaded = null, draftId = null, replacedDraft = true)
+                            } else pending
+                        })
+                    }
+                    if (retryUpload) continue
+                }
                 val annotationNotFound = e is ServerException.Api && e.code == "ANNOTATION_NOT_FOUND"
-                val failure = if (annotationNotFound) ReadingSyncFailureKind.REJECTED else classifySyncFailure(e)
+                val failure = if (annotationNotFound || missingFile) ReadingSyncFailureKind.REJECTED else classifySyncFailure(e)
                 val missingId = if (annotationNotFound && op.kind == AnnotationOpKind.EDIT) {
                     try {
                         op.mark?.id?.takeIf { id -> loadMarks(bookId).none { it.id == id } }
@@ -1694,6 +1806,16 @@ class RemoteReadingStore internal constructor(
         try {
             tmp.writeText(encodeState(updated).toString(), Charsets.UTF_8)
             Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            if (updated.pendingAnnotations != current.pendingAnnotations) {
+                // Release only staged files that lost their last reference after the atomic state write.
+                fun staged(state: ServerBookReadingState) = state.pendingAnnotations.flatMap { operation ->
+                    operation.mark?.images.orEmpty().filter { it.url == null }.map { it.id }
+                }.toSet()
+                val directory = imageDirectory("reader.server.${account.scopeKey}.$bookId")
+                for (id in staged(current) - staged(updated)) {
+                    runCatching { File(directory, UUID.fromString(id).toString()).delete() }
+                }
+            }
             if (updated.snapshotMarks != current.snapshotMarks || updated.marksConfirmed != current.marksConfirmed ||
                 updated.pendingAnnotations != current.pendingAnnotations
             ) {
@@ -1819,6 +1941,9 @@ class RemoteReadingStore internal constructor(
                         put("id", op.id)
                         put("revisionId", op.revisionId)
                         put("kind", op.kind.name)
+                        if (op.replacedDraft) put("replacedDraft", true)
+                        op.draftId?.let { put("draftId", it) }
+                        op.uploaded?.let { put("uploaded", JSONArray(it.map(ReaderContentImage::toJson))) }
                         op.mark?.let { put("mark", it.toJson()) }
                         if (op.targetId != null) put("targetId", op.targetId)
                         op.deletedMark?.let { put("deletedMark", it.toJson()) }
@@ -1896,6 +2021,11 @@ class RemoteReadingStore internal constructor(
                                     id = o.getString("id"),
                                     revisionId = o.getString("revisionId"),
                                     kind = kind,
+                                    replacedDraft = o.optBoolean("replacedDraft"),
+                                    draftId = o.optString("draftId").ifBlank { null },
+                                    uploaded = o.optJSONArray("uploaded")?.let { files ->
+                                        List(files.length()) { requireNotNull(ReaderContentImage.fromJson(files.getJSONObject(it))) }
+                                    },
                                     mark = o.optJSONObject("mark")?.let(ReaderMark::fromJson),
                                     targetId = if (o.isNull("targetId")) null else o.optString("targetId").takeIf { it.isNotBlank() },
                                     deletedMark = o.optJSONObject("deletedMark")?.let(ReaderMark::fromJson),
@@ -1953,8 +2083,13 @@ class RemoteReadingStore internal constructor(
         }
 
         private fun preserveClientIds(previous: List<ReaderMark>, fetched: List<ReaderMark>): List<ReaderMark> {
-            val aliases = previous.associate { it.id to it.clientId }
-            return fetched.map { it.copy(clientId = aliases[it.id]) }
+            val aliases = previous.associateBy { it.id }
+            return fetched.map { mark ->
+                val old = aliases[mark.id]
+                mark.copy(clientId = old?.clientId, images = mark.images?.map { image ->
+                    image.copy(localId = old?.images?.find { it.id == image.id }?.localId)
+                })
+            }
         }
 
         internal fun computeLocalCatalogProgress(state: ServerBookReadingState): LocalCatalogProgress? {

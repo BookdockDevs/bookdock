@@ -951,7 +951,7 @@ class PublicationWebView(
         evaluateJavascript("window.bookdockReader?.clearSelection()", null)
     }
 
-    fun showMarks(marks: List<ReaderMark>, revisionId: String) {
+    fun showMarks(marks: List<ReaderMark>, revisionId: String, friends: List<ReaderMark> = emptyList()) {
         val visible = JSONArray()
         val bookmarksArr = JSONArray()
         for (mark in marks) {
@@ -968,11 +968,17 @@ class PublicationWebView(
                     JSONObject().apply {
                         put("value", "$cfi|${mark.id}")
                         put("type", mark.type.rawValue)
+                        put("own", "1")
                         put("color", mark.color)
                         put("style", mark.style)
                     },
                 )
             }
+        }
+        for (mark in friends) {
+            val cfi = mark.navigation(revisionId) ?: continue
+            visible.put(JSONObject().put("value", "$cfi|${mark.id}").put("type", "note")
+                .put("color", "#9ca3af").put("style", "dashed").put("own", "0"))
         }
         evaluateJavascript("window.bookdockReader?.marks($visible)", null)
         evaluateJavascript("window.bookdockReader?.bookmarks($bookmarksArr)", null)
@@ -983,9 +989,9 @@ class PublicationWebView(
         evaluateJavascript("window.bookdockReader?.bookmarkAction($requestId, $escaped)", null)
     }
 
-    fun setFocusedAnnotation(cfi: String?) {
+    fun setFocusedAnnotation(cfi: String?, isFriend: Boolean = false) {
         val arg = if (cfi != null) JSONObject.quote(cfi) else "null"
-        evaluateJavascript("window.bookdockReader?.setFocusedAnnotation($arg)", null)
+        evaluateJavascript("window.bookdockReader?.setFocusedAnnotation($arg, $isFriend)", null)
     }
 
     private fun readLocalRange(file: File, offset: Long, length: Int): ByteArray {

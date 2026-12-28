@@ -77,6 +77,7 @@ import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockSheet
+import app.bookdock.android.ui.components.ContinuousRoundedCornerShape
 import app.bookdock.android.ui.theme.BookdockTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -92,6 +93,8 @@ import java.util.Locale
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun ReaderNotesSheet(
+    imageStore: IdeaImages,
+    onShareMark: (ReaderMark) -> Unit,
     bookTitle: String,
     marks: List<ReaderMark>,
     marksConfirmed: Boolean,
@@ -549,6 +552,7 @@ internal fun ReaderNotesSheet(
                                 }
                                 items(group.items, key = { it.id }) { mark ->
                                     NoteCardRow(
+                                        imageStore = imageStore, onShareMark = onShareMark,
                                         mark = mark,
                                         showTimeMeta = false,
                                         selecting = selecting,
@@ -610,6 +614,7 @@ internal fun ReaderNotesSheet(
                         } else {
                             items(sortedTimeMarks, key = { it.id }) { mark ->
                                 NoteCardRow(
+                                        imageStore = imageStore, onShareMark = onShareMark,
                                     mark = mark,
                                     showTimeMeta = true,
                                     selecting = selecting,
@@ -767,6 +772,8 @@ internal fun ReaderNotesSheet(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NoteCardRow(
+    imageStore: IdeaImages,
+    onShareMark: (ReaderMark) -> Unit,
     mark: ReaderMark,
     showTimeMeta: Boolean,
     selecting: Boolean,
@@ -790,9 +797,9 @@ private fun NoteCardRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
+                .clip(ContinuousRoundedCornerShape(11.dp))
                 .background(cardBg)
-                .border(0.5.dp, borderColor, RoundedCornerShape(14.dp))
+                .border(0.5.dp, borderColor, ContinuousRoundedCornerShape(11.dp))
                 .combinedClickable(
                     role = Role.Button,
                     onClickLabel = if (selecting) null else stringResource(R.string.notes_jump_to_text),
@@ -840,6 +847,7 @@ private fun NoteCardRow(
                         if (noteBody.isNotEmpty()) {
                             ExpandableNoteText(noteBody, 5, colors.ink, 14.5, 21, FontWeight.Medium)
                         }
+                        IdeaStrip(imageStore, mark.images, 52)
                         val quote = mark.text.trim()
                         if (quote.isNotEmpty()) ExcerptQuote(quote)
                     }
@@ -877,6 +885,9 @@ private fun NoteCardRow(
                         text = { Text(stringResource(R.string.notes_jump_to_text)) },
                         onClick = onJump,
                     )
+                }
+                if (mark.type != ReaderMarkType.BOOKMARK) {
+                    DropdownMenuItem(text = { Text(stringResource(R.string.action_share)) }, onClick = { onDismissMenu(); onShareMark(mark) })
                 }
                 if (copyPayload(mark) != null) {
                     DropdownMenuItem(
@@ -1009,30 +1020,15 @@ private fun ExpandableNoteText(
     lineHeight: Int,
     weight: FontWeight? = null,
 ) {
-    var expanded by remember(text) { mutableStateOf(false) }
-    var overflows by remember(text) { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth()) {
-        Text(
-            text = text,
-            color = color,
-            fontSize = fontSize.sp,
-            fontWeight = weight,
-            lineHeight = lineHeight.sp,
-            maxLines = if (expanded) Int.MAX_VALUE else collapsedLines,
-            overflow = TextOverflow.Ellipsis,
-            onTextLayout = { if (!expanded) overflows = it.hasVisualOverflow },
-        )
-        if (overflows) {
-            Text(
-                text = stringResource(if (expanded) R.string.notes_collapse_text else R.string.notes_expand_text),
-                color = BookdockTheme.colors.inkSecondary,
-                fontSize = 11.sp,
-                modifier = Modifier.align(Alignment.End)
-                    .clickable(role = Role.Button) { expanded = !expanded }
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-            )
-        }
-    }
+    Text(
+        text = text,
+        color = color,
+        fontSize = fontSize.sp,
+        fontWeight = weight,
+        lineHeight = lineHeight.sp,
+        maxLines = collapsedLines,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 private fun BookNoteSort.labelRes(): Int = when (this) {

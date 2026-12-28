@@ -85,6 +85,9 @@ class DeviceVaultDatabase private constructor(
     }
 
 
+    fun imageDirectory(bookId: String) = File(File(appContext.filesDir, "ReadingImages"),
+        app.bookdock.android.model.sha256Hex("reader.device.$bookId"))
+
     fun bookDirectory(bookId: String): File = File(booksRootDir, bookId)
 
     fun epubFile(bookId: String): File = File(bookDirectory(bookId), "book.epub")
@@ -277,6 +280,7 @@ class DeviceVaultDatabase private constructor(
             db.delete("device_progress", "book_id = ?", arrayOf(bookId))
             db.delete("device_marks", "book_id = ?", arrayOf(bookId))
             db.delete("device_deleted_marks", "book_id = ?", arrayOf(bookId))
+            imageDirectory(bookId).deleteRecursively()
         }
         trashed
     }
@@ -304,6 +308,7 @@ class DeviceVaultDatabase private constructor(
             db.delete("device_progress", "book_id = ?", arrayOf(bookId))
             db.delete("device_marks", "book_id = ?", arrayOf(bookId))
             db.delete("device_deleted_marks", "book_id = ?", arrayOf(bookId))
+            imageDirectory(bookId).deleteRecursively()
         }
         bookDirectory(bookId).deleteRecursively()
         stagingDirectory(bookId).deleteRecursively()

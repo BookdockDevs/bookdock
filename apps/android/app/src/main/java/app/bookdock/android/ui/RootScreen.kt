@@ -328,6 +328,8 @@ fun RootScreen(
             if (activeReader != null) {
                 val themeAccount = state.connectedAccount
                 ReaderScreen(
+                    shareAuthor = state.accountProfile?.title ?: stringResource(R.string.reader_default_author),
+                    loadShareAvatar = { viewModel.loadAvatarBytes(state.connectedAccount, state.accountProfile) },
                     session = activeReader,
                     appearance = state.appearance,
                     themeSource = remember(
