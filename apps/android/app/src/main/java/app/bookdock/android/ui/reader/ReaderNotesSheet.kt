@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -26,11 +27,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.FormatUnderlined
 import androidx.compose.material.icons.outlined.IosShare
@@ -58,10 +62,19 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -73,12 +86,20 @@ import app.bookdock.android.model.ReaderHighlightStyle
 import app.bookdock.android.model.ReaderMark
 import app.bookdock.android.model.ReaderMarkType
 import app.bookdock.android.ui.components.BookdockCloseButton
+import app.bookdock.android.ui.components.BookdockContextMenuController
+import app.bookdock.android.ui.components.BookdockContextMenuOverlay
+import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDragHandle
 import app.bookdock.android.ui.components.BookdockMenuDivider
+import app.bookdock.android.ui.components.BookdockMenuItem
+import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.components.ContinuousRoundedCornerShape
 import app.bookdock.android.ui.theme.BookdockTheme
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -216,15 +237,184 @@ internal fun ReaderNotesSheet(
         }
     }.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 
+    val notesMenuHazeState = rememberHazeState()
+    val notesContextMenu = remember { BookdockContextMenuController() }
+    var sheetOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    val haptic = LocalHapticFeedback.current
+
+    fun openNoteContextMenu(mark: ReaderMark, boundsInRoot: Rect, showTimeMeta: Boolean) {
+        if (selecting) return
+        val localBounds = Rect(
+            offset = boundsInRoot.topLeft - sheetOriginInRoot,
+            size = boundsInRoot.size,
+        )
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        notesContextMenu.show(
+            BookdockContextMenuRequest(
+                anchorKey = mark.id,
+                anchorBounds = localBounds,
+                previewScale = 1.03f,
+                previewShadowShape = BookdockShapeTokens.card,
+                preview = {
+                    NoteCardRow(
+                        imageStore = imageStore,
+                        onShareMark = onShareMark,
+                        mark = mark,
+                        showTimeMeta = showTimeMeta,
+                        selecting = false,
+                        isSelected = false,
+                        menuExpanded = false,
+                        canJump = mark.navigation(revisionId) != null,
+                        onClick = {},
+                        onLongClick = {},
+                        onDismissMenu = {},
+                        onJump = {},
+                        onCopy = {},
+                        onEdit = {},
+                        onStartMultiSelect = {},
+                        onDelete = {},
+                    )
+                },
+                menuContent = { _, runAfterDismiss ->
+                    if (mark.navigation(revisionId) != null) {
+                        BookdockMenuItem(
+                            text = stringResource(R.string.notes_jump_to_text),
+                            leadingIcon = {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.MenuBook,
+                                    contentDescription = null,
+                                    tint = colors.ink,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            },
+                            onClick = {
+                                runAfterDismiss {
+                                    mark.navigation(revisionId)?.let { cfi ->
+                                        onDismiss()
+                                        onJump(cfi)
+                                    } ?: onJumpUnavailable()
+                                }
+                            },
+                        )
+                    }
+                    val payload = copyPayload(mark)
+                    if (payload != null) {
+                        BookdockMenuItem(
+                            text = stringResource(R.string.action_copy),
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Outlined.ContentCopy,
+                                    contentDescription = null,
+                                    tint = colors.ink,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            },
+                            onClick = {
+                                runAfterDismiss {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Bookdock", payload))
+                                    onCopied()
+                                }
+                            },
+                        )
+                    }
+                    if (mark.type != ReaderMarkType.BOOKMARK && payload != null) {
+                        BookdockMenuItem(
+                            text = stringResource(R.string.action_share),
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Outlined.IosShare,
+                                    contentDescription = null,
+                                    tint = colors.ink,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            },
+                            onClick = {
+                                runAfterDismiss {
+                                    onShareMark(mark)
+                                }
+                            },
+                        )
+                    }
+                    if (mark.type != ReaderMarkType.HIGHLIGHT) {
+                        BookdockMenuItem(
+                            text = stringResource(
+                                if (mark.type == ReaderMarkType.BOOKMARK) R.string.action_rename
+                                else R.string.notes_edit_note,
+                            ),
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Outlined.Edit,
+                                    contentDescription = null,
+                                    tint = colors.ink,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            },
+                            onClick = {
+                                runAfterDismiss {
+                                    onEditMark(mark)
+                                }
+                            },
+                        )
+                    }
+                    BookdockMenuItem(
+                        text = stringResource(R.string.notes_multi_select),
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                tint = colors.ink,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        },
+                        onClick = {
+                            runAfterDismiss {
+                                selecting = true
+                                selectedIds = setOf(mark.id)
+                            }
+                        },
+                    )
+                    BookdockMenuDivider()
+                    BookdockMenuItem(
+                        text = stringResource(R.string.action_delete),
+                        destructive = true,
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.Delete,
+                                contentDescription = null,
+                                tint = colors.destructive,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        },
+                        onClick = {
+                            runAfterDismiss {
+                                onDeleteMark(mark)
+                            }
+                        },
+                    )
+                },
+            ),
+        )
+    }
+
     BookdockSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        showDragHandle = false,
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.88f),
+                .fillMaxHeight(0.94f)
+                .onGloballyPositioned { sheetOriginInRoot = it.positionInRoot() },
         ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (notesContextMenu.activeRequest != null) Modifier.clearAndSetSemantics {} else Modifier)
+                .hazeSource(notesMenuHazeState),
+        ) {
+            BookdockDragHandle()
             // Top bar
             Row(
                 modifier = Modifier
@@ -572,6 +762,10 @@ internal fun ReaderNotesSheet(
                                                 }
                                             }
                                         },
+                                        isLifted = notesContextMenu.activeRequest?.anchorKey == mark.id,
+                                        onLongClickBounds = { bounds ->
+                                            openNoteContextMenu(mark, bounds, showTimeMeta = false)
+                                        },
                                         onLongClick = {
                                             if (!selecting) actionMenuMark = mark
                                         },
@@ -633,6 +827,10 @@ internal fun ReaderNotesSheet(
                                                 onJumpUnavailable()
                                             }
                                         }
+                                    },
+                                    isLifted = notesContextMenu.activeRequest?.anchorKey == mark.id,
+                                    onLongClickBounds = { bounds ->
+                                        openNoteContextMenu(mark, bounds, showTimeMeta = true)
                                     },
                                     onLongClick = {
                                         if (!selecting) actionMenuMark = mark
@@ -737,6 +935,20 @@ internal fun ReaderNotesSheet(
                 }
             }
         }
+
+        val activeNotesMenu = notesContextMenu.activeRequest
+        if (activeNotesMenu != null) {
+            BookdockContextMenuOverlay(
+                request = activeNotesMenu,
+                hazeState = notesMenuHazeState,
+                isDismissing = notesContextMenu.isDismissing,
+                includeWindowInsets = false,
+                onDismiss = notesContextMenu::dismiss,
+                onRunAfterDismiss = notesContextMenu::dismissAndRun,
+                onDismissFinished = notesContextMenu::finishDismiss,
+            )
+        }
+        }
     }
 
     if (confirmBatchDelete) {
@@ -780,6 +992,8 @@ private fun NoteCardRow(
     isSelected: Boolean,
     menuExpanded: Boolean,
     canJump: Boolean,
+    isLifted: Boolean = false,
+    onLongClickBounds: ((Rect) -> Unit)? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onDismissMenu: () -> Unit,
@@ -792,11 +1006,20 @@ private fun NoteCardRow(
     val colors = BookdockTheme.colors
     val cardBg = if (selecting && isSelected) colors.ink.copy(alpha = 0.08f) else colors.surface
     val borderColor = if (selecting && isSelected) colors.ink.copy(alpha = 0.4f) else colors.hairline
+    var cardBounds by remember { mutableStateOf<Rect?>(null) }
 
     Box {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .alpha(if (isLifted) 0f else 1f)
+                .then(if (isLifted) Modifier.clearAndSetSemantics {} else Modifier)
+                .onGloballyPositioned { coords ->
+                    cardBounds = Rect(
+                        offset = coords.positionInRoot(),
+                        size = Size(coords.size.width.toFloat(), coords.size.height.toFloat()),
+                    )
+                }
                 .clip(ContinuousRoundedCornerShape(11.dp))
                 .background(cardBg)
                 .border(0.5.dp, borderColor, ContinuousRoundedCornerShape(11.dp))
@@ -805,7 +1028,18 @@ private fun NoteCardRow(
                     onClickLabel = if (selecting) null else stringResource(R.string.notes_jump_to_text),
                     onLongClickLabel = if (selecting) null else stringResource(R.string.notes_item_actions),
                     onClick = onClick,
-                    onLongClick = onLongClick.takeUnless { selecting },
+                    onLongClick = if (selecting) {
+                        null
+                    } else {
+                        {
+                            val bounds = cardBounds
+                            if (onLongClickBounds != null && bounds != null && bounds.width > 0f && bounds.height > 0f) {
+                                onLongClickBounds(bounds)
+                            } else {
+                                onLongClick()
+                            }
+                        }
+                    },
                 )
                 .semantics { if (selecting) selected = isSelected }
                 .padding(horizontal = 14.dp, vertical = 12.dp),

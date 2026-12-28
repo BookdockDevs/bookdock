@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -64,6 +63,7 @@ import app.bookdock.android.ui.components.BookdockInsetDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPickerChevron
 import app.bookdock.android.ui.components.BookdockPopupMenu
+import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSwitch
 import app.bookdock.android.ui.theme.BookdockTheme
 import java.util.Locale
@@ -156,9 +156,9 @@ private fun DetailEntryTile(
     val colors = BookdockTheme.colors
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(13.dp))
+            .clip(BookdockShapeTokens.card)
             .clickable(role = Role.Button, onClick = onClick),
-        shape = RoundedCornerShape(13.dp),
+        shape = BookdockShapeTokens.card,
         color = colors.surface,
         contentColor = colors.ink,
         border = BorderStroke(0.5.dp, colors.cardBorder),
@@ -245,11 +245,11 @@ internal fun ReaderFontSubpage(
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 52.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(BookdockShapeTokens.card)
                                 .clickable(role = Role.RadioButton) {
                                     onUpdateConfig { it.copy(fontFamily = id) }
                                 },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = BookdockShapeTokens.card,
                             color = colors.surface,
                             border = BorderStroke(
                                 width = if (selected) 1.6.dp else 0.5.dp,
@@ -288,7 +288,7 @@ internal fun ReaderFontSubpage(
             }
         }
 
-        BookdockGroupedCard(shape = RoundedCornerShape(15.dp)) {
+        BookdockGroupedCard {
             ToggleSettingRow(
                 title = stringResource(R.string.reader_font_bold),
                 checked = config.fontWeight >= 550,
@@ -309,7 +309,7 @@ internal fun ReaderFontSubpage(
         }
 
         if (themeSource != null) {
-            BookdockGroupedCard(shape = RoundedCornerShape(15.dp)) {
+            BookdockGroupedCard {
                 ToggleSettingRow(
                     title = stringResource(R.string.reader_book_override_font),
                     checked = isBookOverride,
@@ -474,7 +474,7 @@ internal fun ReaderLayoutSubpage(
             )
         }
 
-        BookdockGroupedCard(shape = RoundedCornerShape(13.dp)) {
+        BookdockGroupedCard(shape = BookdockShapeTokens.card) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -519,7 +519,7 @@ internal fun ReaderLayoutSubpage(
         }
 
         if (hasThemeSource) {
-            BookdockGroupedCard(shape = RoundedCornerShape(13.dp)) {
+            BookdockGroupedCard(shape = BookdockShapeTokens.card) {
                 ToggleSettingRow(
                     title = stringResource(R.string.reader_book_override_layout),
                     checked = isBookOverride,
@@ -545,7 +545,7 @@ internal fun ReaderChapterTitleSubpage(
         title = stringResource(R.string.reader_chapter_title),
         onBack = onBack,
     ) {
-        BookdockGroupedCard(shape = RoundedCornerShape(13.dp)) {
+        BookdockGroupedCard(shape = BookdockShapeTokens.card) {
             ChoiceSettingRow(
                 title = stringResource(R.string.reader_chapter_title_align),
                 options = alignOptions,
@@ -651,7 +651,7 @@ internal fun ReaderDisplaySubpage(
         // Segmented page-turn mode selector
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = BookdockShapeTokens.segmentedTrack,
             color = colors.surfaceMuted,
         ) {
             Row(
@@ -666,7 +666,7 @@ internal fun ReaderDisplaySubpage(
                         modifier = Modifier
                             .weight(1f)
                             .height(36.dp)
-                            .clip(RoundedCornerShape(11.dp))
+                            .clip(BookdockShapeTokens.segmentedThumb)
                             .background(if (selected) colors.surface else Color.Transparent)
                             .clickable(role = Role.RadioButton) {
                                 onUpdateConfig {
@@ -692,7 +692,7 @@ internal fun ReaderDisplaySubpage(
         }
 
         // Header settings
-        BookdockGroupedCard(shape = RoundedCornerShape(15.dp)) {
+        BookdockGroupedCard {
             ToggleSettingRow(
                 title = stringResource(R.string.reader_header),
                 checked = config.showHeader,
@@ -724,7 +724,7 @@ internal fun ReaderDisplaySubpage(
         }
 
         // Footer settings
-        BookdockGroupedCard(shape = RoundedCornerShape(15.dp)) {
+        BookdockGroupedCard {
             ToggleSettingRow(
                 title = stringResource(R.string.reader_footer),
                 checked = config.showFooter,
@@ -756,7 +756,7 @@ internal fun ReaderDisplaySubpage(
         }
 
         // Text transforms
-        BookdockGroupedCard(shape = RoundedCornerShape(15.dp)) {
+        BookdockGroupedCard {
             ChoiceSettingRow(
                 title = stringResource(R.string.reader_chinese_conversion),
                 options = chineseOptions,
@@ -780,7 +780,7 @@ internal fun ReaderDisplaySubpage(
         }
 
         if (hasThemeSource) {
-            BookdockGroupedCard(shape = RoundedCornerShape(15.dp)) {
+            BookdockGroupedCard {
                 ToggleSettingRow(
                     title = stringResource(R.string.reader_book_override_display),
                     checked = isBookOverride,
@@ -867,7 +867,7 @@ internal fun ReaderThemeSubpage(
         }
 
         if (hasThemeSource) {
-            BookdockGroupedCard(shape = RoundedCornerShape(15.dp)) {
+            BookdockGroupedCard {
                 ToggleSettingRow(
                     title = stringResource(R.string.reader_book_override_theme),
                     checked = isBookOverride,
@@ -931,7 +931,7 @@ private fun SubpageSection(
             color = BookdockTheme.colors.inkSecondary,
             modifier = Modifier.padding(start = 10.dp),
         )
-        BookdockGroupedCard(shape = RoundedCornerShape(13.dp), content = content)
+        BookdockGroupedCard(shape = BookdockShapeTokens.card, content = content)
     }
 }
 

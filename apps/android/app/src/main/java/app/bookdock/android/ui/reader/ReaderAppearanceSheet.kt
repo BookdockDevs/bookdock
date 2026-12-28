@@ -24,7 +24,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -55,7 +54,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -95,13 +93,16 @@ import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPickerChevron
 import app.bookdock.android.ui.components.BookdockPopupMenu
+import app.bookdock.android.ui.components.BookdockShadowPreset
+import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSheet
+import app.bookdock.android.ui.components.bookdockShadow
 import app.bookdock.android.ui.theme.BookdockTheme
 import java.util.Locale
 import kotlin.math.roundToInt
 import org.json.JSONObject
 
-private val AppearanceCardShape = RoundedCornerShape(13.dp)
+private val AppearanceCardShape = BookdockShapeTokens.card
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -278,7 +279,7 @@ internal fun ReaderAppearanceContent(
                     onValueChange = { presetName = it },
                     placeholder = { Text(stringResource(R.string.reader_preset_name)) },
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = BookdockShapeTokens.control,
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
@@ -804,7 +805,7 @@ private fun BrightnessControl(
                     Box(
                         Modifier
                             .size(18.dp)
-                            .shadow(3.dp, CircleShape)
+                            .bookdockShadow(CircleShape, BookdockShadowPreset.Subtle)
                             .background(Color(0xFFFFFFFF), CircleShape)
                             .border(0.5.dp, Color.Black.copy(alpha = 0.14f), CircleShape),
                     )
@@ -1044,7 +1045,7 @@ private fun ReaderPresetsMenu(
     Box(modifier) {
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
+                .clip(BookdockShapeTokens.control)
                 .clickable(enabled = enabled, role = Role.Button) { expanded = true }
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,

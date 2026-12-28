@@ -73,6 +73,7 @@ import app.bookdock.android.ui.components.BookdockPillButton
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockPrimaryButton
 import app.bookdock.android.ui.components.BookdockSecondaryButton
+import app.bookdock.android.ui.components.BookdockShadowPreset
 import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.components.ContinuousRoundedCornerShape
 import app.bookdock.android.ui.components.bookdockShadow
@@ -728,10 +729,7 @@ internal fun ReaderShareSheet(
                             .aspectRatio(image.width.toFloat() / image.height)
                             .bookdockShadow(
                                 shape = cardShape,
-                                radius = 18.dp,
-                                offsetY = 8.dp,
-                                lightAlpha = 0.12f,
-                                darkAlpha = 0.44f,
+                                preset = BookdockShadowPreset.Card,
                             )
                             .clip(cardShape),
                     )

@@ -81,6 +81,7 @@ import app.bookdock.android.model.ReaderRect
 import app.bookdock.android.model.ReaderVisibility
 import app.bookdock.android.reader.ReaderAnnotationHit
 import app.bookdock.android.ui.components.BookdockCloseButton
+import app.bookdock.android.ui.components.BookdockShadowPreset
 import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.components.ContinuousRoundedCornerShape
 import app.bookdock.android.ui.components.bookdockShadow
@@ -243,10 +244,7 @@ internal fun ReaderIdeaPopover(
                 }
                 .bookdockShadow(
                     shape = bubbleShape,
-                    radius = if (colors.isDark) 20.dp else 18.dp,
-                    offsetY = 6.dp,
-                    lightAlpha = 0.14f,
-                    darkAlpha = 0.44f,
+                    preset = BookdockShadowPreset.Floating,
                 )
                 .clip(bubbleShape)
                 .background(colors.glassSurface)

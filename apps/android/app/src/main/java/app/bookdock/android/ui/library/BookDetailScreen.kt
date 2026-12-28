@@ -86,7 +86,11 @@ import app.bookdock.android.ui.components.BookdockInsetDivider
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
+import app.bookdock.android.ui.components.bookdockFrostStyle
 import app.bookdock.android.ui.theme.BookdockTheme
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Date
@@ -277,195 +281,40 @@ fun BookDetailScreen(
     }
 
     val copiedToast = stringResource(R.string.copied_to_clipboard)
+    val topBarHazeState = rememberHazeState()
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvas),
     ) {
-        // Ambient gradient at top derived from cover dominant color or Morandi palette.
+        // Wrap ambient gradient and scrolling content in a single Haze source for the frosted top bar.
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(460.dp)
-                .background(
-                    Brush.verticalGradient(
-                        0.00f to ambientTint.copy(alpha = if (colors.isDark) 0.62f else 0.72f),
-                        0.48f to ambientTint.copy(alpha = if (colors.isDark) 0.24f else 0.26f),
-                        1.00f to Color.Transparent,
-                    )
-                ),
-        )
-
-        Column(
-            modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.statusBars),
+                .hazeSource(topBarHazeState),
         ) {
-            // Top bar
+            // Ambient gradient at top derived from cover dominant color or Morandi palette.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
-                    .background(if (showNavTitle) colors.glassSurface else Color.Transparent)
-                    .padding(horizontal = 8.dp),
-            ) {
-                BookdockIconButton(
-                    icon = Icons.AutoMirrored.Outlined.ArrowBack,
-                    contentDescription = stringResource(R.string.action_back),
-                    onClick = onBack,
-                    modifier = Modifier.align(Alignment.CenterStart),
-                )
-                if (showNavTitle) {
-                    Text(
-                        text = item.title,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(horizontal = 52.dp),
-                    )
-                }
-                val hasMenu = canOrganize || onDownload != null || onRemoveDownload != null || onChangeSharedVisibility != null
-                if (hasMenu) {
-                    Box(modifier = Modifier.align(Alignment.CenterEnd)) {
-                        BookdockIconButton(
-                            icon = Icons.Outlined.MoreHoriz,
-                            contentDescription = stringResource(R.string.more_actions),
-                            onClick = { menuExpanded = true },
+                    .height(460.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            0.00f to ambientTint.copy(alpha = if (colors.isDark) 0.62f else 0.72f),
+                            0.48f to ambientTint.copy(alpha = if (colors.isDark) 0.24f else 0.26f),
+                            1.00f to Color.Transparent,
                         )
-                        BookdockPopupMenu(
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false },
-                        ) {
-                            if (canOrganize) {
-                                BookdockMenuItem(
-                                    text = stringResource(if (item.pinned) R.string.book_unpin else R.string.book_pin),
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Outlined.PushPin,
-                                            contentDescription = null,
-                                            tint = colors.ink,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onTogglePin()
-                                    },
-                                )
-                                BookdockMenuItem(
-                                    text = stringResource(if (item.hidden) R.string.book_unhide else R.string.book_hide),
-                                    leadingIcon = {
-                                        Icon(
-                                            if (item.hidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
-                                            contentDescription = null,
-                                            tint = colors.ink,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onToggleHide()
-                                    },
-                                )
-                            }
-                            if (item is LibraryBookItem.Server && onChangeSharedVisibility != null) {
-                                BookdockMenuItem(
-                                    text = stringResource(if (item.book.hidden) R.string.shared_work_show else R.string.shared_work_hide),
-                                    onClick = { menuExpanded = false; onChangeSharedVisibility(true) },
-                                )
-                                BookdockMenuItem(
-                                    text = stringResource(if (item.book.versionStatus == "unlisted") R.string.shared_version_list else R.string.shared_version_unlist),
-                                    onClick = {
-                                        menuExpanded = false
-                                        if (item.book.versionStatus != "unlisted" && sharedVersions.none {
-                                            it.libraryVersionLinkId != selectedLinkId && it.versionStatus == "published"
-                                        }) {
-                                            confirmingLastVersion = true
-                                        } else {
-                                            onChangeSharedVisibility(false)
-                                        }
-                                    },
-                                )
-                                BookdockMenuDivider()
-                            }
-                            if (item is LibraryBookItem.Server) {
-                                if (item.isDownloaded && onRemoveDownload != null) {
-                                    if (canOrganize) BookdockMenuDivider()
-                                    BookdockMenuItem(
-                                        text = stringResource(R.string.remove_offline_copy),
-                                        destructive = true,
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Outlined.CloudOff,
-                                                contentDescription = null,
-                                                tint = colors.destructive,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onRemoveDownload()
-                                        },
-                                    )
-                                } else if (!item.isDownloaded && onDownload != null) {
-                                    if (canOrganize) BookdockMenuDivider()
-                                    BookdockMenuItem(
-                                        text = stringResource(R.string.cache_for_offline),
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Outlined.CloudDownload,
-                                                contentDescription = null,
-                                                tint = colors.ink,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onDownload()
-                                        },
-                                    )
-                                }
-                            }
-                            if (canOrganize) {
-                                BookdockMenuDivider()
-                                BookdockMenuItem(
-                                    text = stringResource(R.string.action_delete),
-                                    destructive = true,
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Outlined.Delete,
-                                            contentDescription = null,
-                                            tint = colors.destructive,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    },
-                                    onClick = {
-                                        menuExpanded = false
-                                        confirmingDelete = true
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (showNavTitle) {
-                HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
-            }
+                    ),
+            )
 
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
+                    .fillMaxSize()
                     .verticalScroll(scrollState)
+                    .windowInsetsPadding(WindowInsets.statusBars)
                     .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(bottom = 36.dp),
+                    .padding(top = 48.dp, bottom = 36.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 // Hero cover with layered ambient shadow and natural aspect ratio mirroring iOS BookDetailView
@@ -822,6 +671,179 @@ fun BookDetailScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // Frosted top bar floating above scrolling detail content (mirrors iOS BookDetailView).
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .then(
+                    if (showNavTitle) {
+                        Modifier.hazeEffect(
+                            state = topBarHazeState,
+                            style = bookdockFrostStyle(),
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .windowInsetsPadding(WindowInsets.statusBars),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .padding(horizontal = 8.dp),
+            ) {
+                BookdockIconButton(
+                    icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                    contentDescription = stringResource(R.string.action_back),
+                    onClick = onBack,
+                    modifier = Modifier.align(Alignment.CenterStart),
+                )
+                if (showNavTitle) {
+                    Text(
+                        text = item.title,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 52.dp),
+                    )
+                }
+                val hasMenu = canOrganize || onDownload != null || onRemoveDownload != null || onChangeSharedVisibility != null
+                if (hasMenu) {
+                    Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                        BookdockIconButton(
+                            icon = Icons.Outlined.MoreHoriz,
+                            contentDescription = stringResource(R.string.more_actions),
+                            onClick = { menuExpanded = true },
+                        )
+                        BookdockPopupMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                        ) {
+                            if (canOrganize) {
+                                BookdockMenuItem(
+                                    text = stringResource(if (item.pinned) R.string.book_unpin else R.string.book_pin),
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Outlined.PushPin,
+                                            contentDescription = null,
+                                            tint = colors.ink,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onTogglePin()
+                                    },
+                                )
+                                BookdockMenuItem(
+                                    text = stringResource(if (item.hidden) R.string.book_unhide else R.string.book_hide),
+                                    leadingIcon = {
+                                        Icon(
+                                            if (item.hidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                                            contentDescription = null,
+                                            tint = colors.ink,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onToggleHide()
+                                    },
+                                )
+                            }
+                            if (item is LibraryBookItem.Server && onChangeSharedVisibility != null) {
+                                BookdockMenuItem(
+                                    text = stringResource(if (item.book.hidden) R.string.shared_work_show else R.string.shared_work_hide),
+                                    onClick = { menuExpanded = false; onChangeSharedVisibility(true) },
+                                )
+                                BookdockMenuItem(
+                                    text = stringResource(if (item.book.versionStatus == "unlisted") R.string.shared_version_list else R.string.shared_version_unlist),
+                                    onClick = {
+                                        menuExpanded = false
+                                        if (item.book.versionStatus != "unlisted" && sharedVersions.none {
+                                            it.libraryVersionLinkId != selectedLinkId && it.versionStatus == "published"
+                                        }) {
+                                            confirmingLastVersion = true
+                                        } else {
+                                            onChangeSharedVisibility(false)
+                                        }
+                                    },
+                                )
+                                BookdockMenuDivider()
+                            }
+                            if (item is LibraryBookItem.Server) {
+                                if (item.isDownloaded && onRemoveDownload != null) {
+                                    if (canOrganize) BookdockMenuDivider()
+                                    BookdockMenuItem(
+                                        text = stringResource(R.string.remove_offline_copy),
+                                        destructive = true,
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Outlined.CloudOff,
+                                                contentDescription = null,
+                                                tint = colors.destructive,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onRemoveDownload()
+                                        },
+                                    )
+                                } else if (!item.isDownloaded && onDownload != null) {
+                                    if (canOrganize) BookdockMenuDivider()
+                                    BookdockMenuItem(
+                                        text = stringResource(R.string.cache_for_offline),
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Outlined.CloudDownload,
+                                                contentDescription = null,
+                                                tint = colors.ink,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onDownload()
+                                        },
+                                    )
+                                }
+                            }
+                            if (canOrganize) {
+                                BookdockMenuDivider()
+                                BookdockMenuItem(
+                                    text = stringResource(R.string.action_delete),
+                                    destructive = true,
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Outlined.Delete,
+                                            contentDescription = null,
+                                            tint = colors.destructive,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        confirmingDelete = true
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showNavTitle) {
+                HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
             }
         }
     }

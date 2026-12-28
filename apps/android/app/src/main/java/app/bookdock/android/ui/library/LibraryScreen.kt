@@ -134,7 +134,7 @@ import app.bookdock.android.model.LibraryBookItem
 import app.bookdock.android.model.LibrarySourceFilter
 import app.bookdock.android.model.ServerLibrary
 import app.bookdock.android.ui.AppUiState
-import app.bookdock.android.ui.bookdockFrostStyle
+import app.bookdock.android.ui.components.bookdockFrostStyle
 import app.bookdock.android.ui.components.BookdockCloseButton
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction

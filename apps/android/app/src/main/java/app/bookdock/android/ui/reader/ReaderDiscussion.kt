@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -53,6 +52,7 @@ import app.bookdock.android.ui.components.BookdockInsetDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockSegmentedControl
+import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.components.ContinuousRoundedCornerShape
 import app.bookdock.android.ui.theme.BookdockTheme
@@ -264,7 +264,7 @@ internal fun ReaderIdeaDetailSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(BookdockShapeTokens.card)
                                 .background(colors.destructive.copy(alpha = 0.08f))
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -384,10 +384,10 @@ internal fun ReaderIdeaDetailSheet(
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Box(Modifier.size(28.dp).clip(CircleShape).background(colors.surfaceMuted))
-                                    Box(Modifier.width(88.dp).height(14.dp).clip(RoundedCornerShape(6.dp)).background(colors.surfaceMuted))
+                                    Box(Modifier.width(88.dp).height(14.dp).clip(BookdockShapeTokens.segmentedThumb).background(colors.surfaceMuted))
                                 }
-                                Box(Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(6.dp)).background(colors.surfaceMuted))
-                                Box(Modifier.fillMaxWidth(0.72f).height(14.dp).clip(RoundedCornerShape(6.dp)).background(colors.surfaceMuted))
+                                Box(Modifier.fillMaxWidth().height(14.dp).clip(BookdockShapeTokens.segmentedThumb).background(colors.surfaceMuted))
+                                Box(Modifier.fillMaxWidth(0.72f).height(14.dp).clip(BookdockShapeTokens.segmentedThumb).background(colors.surfaceMuted))
                             }
                         }
                     }
@@ -654,7 +654,7 @@ internal fun ReaderIdeaDetailSheet(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(20.dp))
+                                .clip(ContinuousRoundedCornerShape(20.dp))
                                 .background(colors.surfaceMuted)
                                 .padding(horizontal = 14.dp, vertical = 9.dp),
                         ) {

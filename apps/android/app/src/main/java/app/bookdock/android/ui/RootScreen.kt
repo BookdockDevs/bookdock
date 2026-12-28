@@ -26,8 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
@@ -64,7 +62,13 @@ import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
 import app.bookdock.android.model.AppLanguage
 import app.bookdock.android.model.LibraryBookItem
+import app.bookdock.android.ui.components.BookdockContextMenuController
+import app.bookdock.android.ui.components.BookdockContextMenuOverlay
 import app.bookdock.android.ui.components.BookdockToastBanner
+import app.bookdock.android.ui.components.LocalBookdockContextMenu
+import app.bookdock.android.ui.components.bookdockFrostStyle
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import app.bookdock.android.ui.library.BookDetailScreen
 import app.bookdock.android.ui.library.LibraryScreen
 import app.bookdock.android.ui.reader.ReaderScreen
@@ -97,9 +101,14 @@ fun RootScreen(
     }
     val showBottomBar = currentRoute == RootTab.LIBRARY.route || currentRoute == RootTab.SETTINGS.route
     val hazeState = rememberHazeState()
+    val contextMenuHazeState = rememberHazeState()
+    val contextMenuController = remember { BookdockContextMenuController() }
     var showConnectSheet by rememberSaveable { mutableStateOf(false) }
     val libraryGridState = rememberLazyGridState()
     SideEffect { viewModel.onRootTabChanged(selectedTab) }
+    LaunchedEffect(currentRoute, state.activeReader != null) {
+        contextMenuController.dismissImmediately()
+    }
 
     LaunchedEffect(state.detailBookId) {
         val hasDetail = state.detailBookId != null
@@ -124,11 +133,18 @@ fun RootScreen(
     }
 
     BookdockTheme(themeMode = state.appThemeMode) {
+        CompositionLocalProvider(LocalBookdockContextMenu provides contextMenuController) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(BookdockTheme.colors.canvas),
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (contextMenuController.activeRequest != null) Modifier.clearAndSetSemantics {} else Modifier)
+                    .hazeSource(contextMenuHazeState),
+            ) {
             NavHost(
                 navController = navController,
                 startDestination = RootTab.LIBRARY.route,
@@ -322,6 +338,20 @@ fun RootScreen(
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
+            }
+
+            // Full-screen context menu overlay blurring underlying pages, top bar, and bottom bar.
+            val activeContextMenu = contextMenuController.activeRequest
+            if (activeContextMenu != null && state.activeReader == null) {
+                BookdockContextMenuOverlay(
+                    request = activeContextMenu,
+                    hazeState = contextMenuHazeState,
+                    isDismissing = contextMenuController.isDismissing,
+                    onDismiss = contextMenuController::dismiss,
+                    onRunAfterDismiss = contextMenuController::dismissAndRun,
+                    onDismissFinished = contextMenuController::finishDismiss,
+                )
+            }
 
             // Full-screen reader overlay keeps the underlying NavHost back stack intact (mirrors iOS fullScreenCover).
             val activeReader = state.activeReader
@@ -399,22 +429,8 @@ fun RootScreen(
                 )
             }
         }
+        }
     }
-}
-
-@Composable
-internal fun bookdockFrostStyle(
-    tintAlpha: Float? = null,
-): HazeStyle {
-    val colors = BookdockTheme.colors
-    val defaultAlpha = if (colors.isDark) 0.78f else 0.82f
-    val alpha = (tintAlpha ?: defaultAlpha).coerceIn(0f, 1f)
-    return HazeStyle(
-        backgroundColor = colors.canvas,
-        tint = HazeTint(colors.canvas.copy(alpha = alpha)),
-        blurRadius = 20.dp,
-        noiseFactor = 0f,
-    )
 }
 
 @Composable

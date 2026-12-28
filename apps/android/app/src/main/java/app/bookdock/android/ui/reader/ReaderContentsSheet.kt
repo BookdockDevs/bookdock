@@ -36,7 +36,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -106,6 +105,8 @@ import app.bookdock.android.model.TocRow
 import app.bookdock.android.model.TocTree
 import app.bookdock.android.ui.components.BookdockCloseButton
 import app.bookdock.android.ui.components.BookdockGlassSurface
+import app.bookdock.android.ui.components.BookdockShapeTokens
+import app.bookdock.android.ui.components.ContinuousRoundedCornerShape
 import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.library.BookCoverView
 import app.bookdock.android.ui.theme.BookdockTheme
@@ -1028,7 +1029,7 @@ private fun SearchIdleView(
                     fontSize = 14.sp,
                     color = colors.inkSecondary,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(BookdockShapeTokens.segmentedThumb)
                         .clickable(role = Role.Button, onClick = onClearAll)
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
@@ -1146,7 +1147,7 @@ private fun SearchResultsList(
                         fontWeight = FontWeight.Medium,
                         color = colors.ink,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(BookdockShapeTokens.segmentedThumb)
                             .clickable(role = Role.Button, onClick = onRetry)
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
@@ -1271,7 +1272,7 @@ private fun SearchResultsList(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 8.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(BookdockShapeTokens.control)
                                     .background(if (isSelected) colors.ink.copy(alpha = 0.065f) else Color.Transparent)
                                     .clickable(enabled = !isSearchStale, role = Role.Button) {
                                         onSelectMatch(item.match)
@@ -1286,7 +1287,7 @@ private fun SearchResultsList(
                                         .padding(top = 1.dp)
                                         .background(
                                             if (isSelected) colors.ink else colors.ink.copy(alpha = 0.08f),
-                                            RoundedCornerShape(5.dp),
+                                            ContinuousRoundedCornerShape(5.dp),
                                         )
                                         .padding(horizontal = 5.dp, vertical = 2.dp),
                                     contentAlignment = Alignment.Center,
@@ -1358,7 +1359,7 @@ private fun TocChapterRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(BookdockShapeTokens.control)
             .background(background)
             .drawBehind {
                 if (isCurrent) {

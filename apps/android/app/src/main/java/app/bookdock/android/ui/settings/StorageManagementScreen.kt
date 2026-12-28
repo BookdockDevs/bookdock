@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
@@ -62,8 +63,12 @@ import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockInsetDivider
 import app.bookdock.android.ui.components.BookdockMenuDivider
+import app.bookdock.android.ui.components.bookdockFrostStyle
 import app.bookdock.android.ui.library.BookCoverView
 import app.bookdock.android.ui.theme.BookdockTheme
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 
 private sealed interface StorageSelectionKey {
     data class Server(val bookId: String) : StorageSelectionKey
@@ -217,10 +222,16 @@ fun StorageManagementScreen(
                 }
             }
         } else {
-            Column(
+            val bottomBarHazeState = rememberHazeState()
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
+                    .weight(1f),
+            ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .hazeSource(bottomBarHazeState)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -329,58 +340,64 @@ fun StorageManagementScreen(
                     }
                 }
 
-                Spacer(Modifier.height(16.dp))
+                val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                Spacer(Modifier.height(if (selecting) navBarBottom + 68.dp else 16.dp))
             }
-        }
 
-        if (selecting) {
-            val allSelected = allKeys.isNotEmpty() && activeSelection == allKeys
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.glassSurface),
-            ) {
-                HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
-                Row(
+            if (selecting) {
+                val allSelected = allKeys.isNotEmpty() && activeSelection == allKeys
+                Column(
                     modifier = Modifier
+                        .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.navigationBars)
-                        .height(52.dp)
-                        .padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = stringResource(
-                            if (allSelected) R.string.storage_deselect_all else R.string.storage_select_all
+                        .hazeEffect(
+                            state = bottomBarHazeState,
+                            style = bookdockFrostStyle(backgroundColor = colors.groupedCanvas),
                         ),
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.ink,
+                ) {
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+                    Row(
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button) {
-                                selection = if (allSelected) emptySet() else allKeys
-                            }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.storage_selected_count_fmt, activeSelection.size),
-                        fontSize = 13.5.sp,
-                        color = colors.inkSecondary,
-                    )
-                    val canDelete = activeSelection.isNotEmpty()
-                    Text(
-                        text = stringResource(R.string.action_delete),
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (canDelete) colors.destructive else colors.inkTertiary,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(enabled = canDelete, role = Role.Button) { confirmingBatch = true }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                    )
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.navigationBars)
+                            .height(52.dp)
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (allSelected) R.string.storage_deselect_all else R.string.storage_select_all
+                            ),
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.ink,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button) {
+                                    selection = if (allSelected) emptySet() else allKeys
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.storage_selected_count_fmt, activeSelection.size),
+                            fontSize = 13.5.sp,
+                            color = colors.inkSecondary,
+                        )
+                        val canDelete = activeSelection.isNotEmpty()
+                        Text(
+                            text = stringResource(R.string.action_delete),
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (canDelete) colors.destructive else colors.inkTertiary,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(enabled = canDelete, role = Role.Button) { confirmingBatch = true }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                    }
                 }
+            }
             }
         }
     }

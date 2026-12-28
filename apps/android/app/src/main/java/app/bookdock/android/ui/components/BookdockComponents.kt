@@ -54,12 +54,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.graphics.vector.ImageVector
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -75,9 +76,66 @@ import androidx.compose.ui.window.DialogProperties
 import app.bookdock.android.ui.theme.BookdockTheme
 
 /**
+ * Canonical G2 continuous-curvature shape tokens backed by Kyant0/Shapes.
+ * Values are visually matched against iOS Bookdock's slightly larger circular radii:
+ * card 11dp ≈ iOS 14-15pt, control 9dp ≈ iOS 10-12pt, dialog 15dp ≈ iOS 16-18pt.
+ */
+object BookdockShapeTokens {
+    val card: Shape = RoundedRectangle(11.dp)
+    val control: Shape = RoundedRectangle(9.dp)
+    val dialog: Shape = RoundedRectangle(15.dp)
+    val sheetTop: Shape = UnevenRoundedRectangle(
+        topStart = 20.dp,
+        topEnd = 20.dp,
+        bottomEnd = 0.dp,
+        bottomStart = 0.dp,
+    )
+    val segmentedTrack: Shape = RoundedRectangle(8.dp)
+    val segmentedThumb: Shape = RoundedRectangle(6.dp)
+    val capsule: Shape = CircleShape
+}
+
+/**
+ * Standardized shadow presets matching iOS Bookdock's three elevation tiers.
+ */
+enum class BookdockShadowPreset(
+    val lightRadius: Dp,
+    val darkRadius: Dp,
+    val offsetY: Dp,
+    val lightAlpha: Float,
+    val darkAlpha: Float,
+) {
+    /** Floating bubbles, capsules, popovers, and modal dialogs. */
+    Floating(lightRadius = 12.dp, darkRadius = 14.dp, offsetY = 4.dp, lightAlpha = 0.11f, darkAlpha = 0.38f),
+
+    /** Large preview cards (e.g. share card preview). */
+    Card(lightRadius = 18.dp, darkRadius = 18.dp, offsetY = 8.dp, lightAlpha = 0.12f, darkAlpha = 0.42f),
+
+    /** Small interactive thumbs (switch, segmented control, slider). */
+    Subtle(lightRadius = 2.dp, darkRadius = 2.5.dp, offsetY = 1.dp, lightAlpha = 0.10f, darkAlpha = 0.35f),
+}
+
+/**
  * Soft iOS-style drop shadow using Compose Foundation's `dropShadow` API
  * (independent radius, offset, and low-opacity alpha matching SwiftUI `.shadow`).
  */
+@Composable
+fun Modifier.bookdockShadow(
+    shape: Shape,
+    preset: BookdockShadowPreset,
+    spread: Dp = 0.dp,
+): Modifier {
+    val isDark = BookdockTheme.colors.isDark
+    return this.bookdockShadow(
+        shape = shape,
+        radius = if (isDark) preset.darkRadius else preset.lightRadius,
+        offsetY = preset.offsetY,
+        lightAlpha = preset.lightAlpha,
+        darkAlpha = preset.darkAlpha,
+        spread = spread,
+    )
+}
+
 @Composable
 fun Modifier.bookdockShadow(
     shape: Shape,
@@ -100,13 +158,36 @@ fun Modifier.bookdockShadow(
 }
 
 /**
+ * Shared Haze frost style for non-WebView chrome floating over scrolling Compose content
+ * (e.g. bottom tab bar, library top bar, book detail top bar, storage selection bar).
+ *
+ * Boundary rule: never apply Haze over the reader WebView; use [BookdockGlassSurface]
+ * (opaque fill) there to prevent unblurred text bleed-through and ghosting.
+ */
+@Composable
+fun bookdockFrostStyle(
+    tintAlpha: Float? = null,
+    backgroundColor: Color = BookdockTheme.colors.canvas,
+): HazeStyle {
+    val colors = BookdockTheme.colors
+    val defaultAlpha = if (colors.isDark) 0.78f else 0.82f
+    val alpha = (tintAlpha ?: defaultAlpha).coerceIn(0f, 1f)
+    return HazeStyle(
+        backgroundColor = backgroundColor,
+        tint = HazeTint(backgroundColor.copy(alpha = alpha)),
+        blurRadius = 20.dp,
+        noiseFactor = 0f,
+    )
+}
+
+/**
  * Opaque floating surface mirroring iOS Bookdock's `readerGlass` shape and elevation:
  * solid fill to avoid unblurred text bleed-through over WebView/scroll content,
  * 0.5dp hairline stroke, and restrained soft shadow.
  */
 @Composable
 fun BookdockGlassSurface(
-    shape: Shape = CircleShape,
+    shape: Shape = BookdockShapeTokens.capsule,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
@@ -114,10 +195,7 @@ fun BookdockGlassSurface(
     Surface(
         modifier = modifier.bookdockShadow(
             shape = shape,
-            radius = if (colors.isDark) 14.dp else 12.dp,
-            offsetY = 4.dp,
-            lightAlpha = 0.11f,
-            darkAlpha = 0.38f,
+            preset = BookdockShadowPreset.Floating,
         ),
         shape = shape,
         color = colors.glassSurface,
@@ -200,7 +278,7 @@ fun BookdockSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         sheetState = sheetState,
-        shape = UnevenRoundedRectangle(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 0.dp, bottomStart = 0.dp),
+        shape = BookdockShapeTokens.sheetTop,
         containerColor = containerColor,
         contentColor = BookdockTheme.colors.ink,
         tonalElevation = 0.dp,
@@ -216,7 +294,7 @@ fun BookdockSheet(
 
 /**
  * Custom Bookdock popup menu replacing bulky M3 DropdownMenu styling with a crisp
- * 14dp rounded card, 0.5dp hairline border, and compact 42dp tactile rows.
+ * 11dp G2 continuous-curvature card, 0.5dp hairline border, and compact tactile rows.
  */
 @Composable
 fun BookdockPopupMenu(
@@ -230,10 +308,11 @@ fun BookdockPopupMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
         modifier = modifier.widthIn(min = 180.dp, max = 260.dp),
-        shape = RoundedRectangle(11.dp),
+        shape = BookdockShapeTokens.card,
         containerColor = colors.surface,
         tonalElevation = 0.dp,
-        shadowElevation = 10.dp,
+        // Keep popup window elevation here because DropdownMenu clips dropShadow inside its popup surface.
+        shadowElevation = 8.dp,
         border = BorderStroke(0.5.dp, colors.cardBorder),
         content = content,
     )
@@ -328,7 +407,7 @@ fun BookdockMenuItem(
 @Composable
 fun BookdockGroupedCard(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedRectangle(11.dp),
+    shape: Shape = BookdockShapeTokens.card,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = BookdockTheme.colors
@@ -419,7 +498,7 @@ fun BookdockPrimaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    shape: Shape = RoundedRectangle(9.dp),
+    shape: Shape = BookdockShapeTokens.control,
     contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
     content: @Composable RowScope.() -> Unit,
 ) {
@@ -475,7 +554,7 @@ fun BookdockSecondaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    shape: Shape = RoundedRectangle(9.dp),
+    shape: Shape = BookdockShapeTokens.control,
     contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
     content: @Composable RowScope.() -> Unit,
 ) {
@@ -537,12 +616,17 @@ fun BookdockDialog(
         properties = DialogProperties(usePlatformDefaultWidth = true),
     ) {
         Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedRectangle(15.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .bookdockShadow(
+                    shape = BookdockShapeTokens.dialog,
+                    preset = BookdockShadowPreset.Floating,
+                ),
+            shape = BookdockShapeTokens.dialog,
             color = colors.surface,
             contentColor = colors.ink,
             border = BorderStroke(0.5.dp, colors.cardBorder),
-            shadowElevation = 16.dp,
+            shadowElevation = 0.dp,
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Column(
@@ -682,7 +766,7 @@ fun BookdockSwitch(
             modifier = Modifier
                 .offset(x = thumbOffset)
                 .size(19.dp)
-                .shadow(2.dp, CircleShape)
+                .bookdockShadow(CircleShape, BookdockShadowPreset.Subtle)
                 .clip(CircleShape)
                 .background(thumbColor),
         )
@@ -703,7 +787,7 @@ fun BookdockSegmentedControl(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedRectangle(8.dp))
+            .clip(BookdockShapeTokens.segmentedTrack)
             .background(colors.surfaceMuted)
             .padding(2.5.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -716,17 +800,15 @@ fun BookdockSegmentedControl(
                     .heightIn(min = 30.dp)
                     .then(
                         if (selected) {
-                            Modifier.shadow(
-                                elevation = if (colors.isDark) 2.dp else 1.5.dp,
-                                shape = RoundedRectangle(6.dp),
-                                ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.35f else 0.1f),
-                                spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.35f else 0.1f),
+                            Modifier.bookdockShadow(
+                                shape = BookdockShapeTokens.segmentedThumb,
+                                preset = BookdockShadowPreset.Subtle,
                             )
                         } else {
                             Modifier
                         },
                     )
-                    .clip(RoundedRectangle(6.dp))
+                    .clip(BookdockShapeTokens.segmentedThumb)
                     .background(if (selected) colors.surface else Color.Transparent)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
