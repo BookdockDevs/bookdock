@@ -41,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -50,6 +51,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -84,8 +87,11 @@ import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.LocalBookdockContextMenu
 import app.bookdock.android.ui.theme.BookdockTheme
+import coil3.BitmapImage
 import coil3.compose.AsyncImagePainter
 import coil3.compose.rememberAsyncImagePainter
+import coil3.imageLoader
+import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
 import coil3.size.Size
 import kotlin.math.roundToInt
@@ -108,6 +114,8 @@ fun BookCoverView(
     isHighlighted: Boolean = false,
     isDownloading: Boolean = false,
     heroShadowColor: Color? = null,
+    coverIdentity: String? = null,
+    coverPending: Boolean = false,
 ) {
     val colors = BookdockTheme.colors
     val context = LocalContext.current
@@ -121,20 +129,34 @@ fun BookCoverView(
         else -> 540
     }
     val hasCoverBytes = coverBytes != null && coverBytes.isNotEmpty()
-    val imageRequest = remember(context, coverBytes, targetPixelSize) {
+    // Byte arrays have no stable Coil key. Keep size-specific entries so a shelf
+    // thumbnail can bridge the first detail frame without limiting its final resolution.
+    val memoryKey = coverIdentity?.let { "cover:$targetPixelSize:$it" }
+    val preview = remember(context, memoryKey) {
+        if (memoryKey == null) return@remember null
+        val cache = context.imageLoader.memoryCache ?: return@remember null
+        val image = cache[MemoryCache.Key(memoryKey)]?.image
+            ?: if (heroShadowColor != null) cache[MemoryCache.Key("cover:360:$coverIdentity")]?.image else null
+        (image as? BitmapImage)?.let { BitmapPainter(it.bitmap.asImageBitmap()) }
+    }
+    val imageRequest = remember(context, coverBytes, targetPixelSize, memoryKey) {
         if (hasCoverBytes) {
             ImageRequest.Builder(context)
                 .data(coverBytes)
+                .apply { if (memoryKey != null) memoryCacheKey(memoryKey) }
                 .size(Size(targetPixelSize, targetPixelSize))
                 .build()
         } else {
             null
         }
     }
-    val painter = rememberAsyncImagePainter(model = imageRequest)
-    val painterState by painter.state.collectAsState()
-    val isImageLoaded = hasCoverBytes && painterState is AsyncImagePainter.State.Success
-    val intrinsicAspect = if (isImageLoaded) {
+    val (painter, failed) = key(memoryKey) {
+        val asyncPainter = rememberAsyncImagePainter(model = imageRequest)
+        val state by asyncPainter.state.collectAsState()
+        val resolved = if (hasCoverBytes && state is AsyncImagePainter.State.Success) asyncPainter else preview
+        resolved to (state is AsyncImagePainter.State.Error)
+    }
+    val intrinsicAspect = if (painter != null) {
         val sz = painter.intrinsicSize
         if (sz.width.isFinite() && sz.height.isFinite() && sz.width > 0f && sz.height > 0f) {
             sz.width / sz.height
@@ -176,9 +198,9 @@ fun BookCoverView(
             .dropShadow(
                 shape = shape,
                 shadow = Shadow(
-                    radius = 24.dp,
-                    offset = DpOffset(0.dp, 12.dp),
-                    color = heroShadowColor.copy(alpha = if (dark) 0.45f else 0.28f),
+                    radius = 28.dp,
+                    offset = DpOffset(0.dp, 16.dp),
+                    color = heroShadowColor.copy(alpha = if (dark) 0.50f else 0.28f),
                 ),
             )
             .dropShadow(
@@ -186,7 +208,7 @@ fun BookCoverView(
                 shadow = Shadow(
                     radius = 6.dp,
                     offset = DpOffset(0.dp, 3.dp),
-                    color = Color.Black.copy(alpha = if (dark) 0.32f else 0.10f),
+                    color = Color.Black.copy(alpha = if (dark) 0.35f else 0.10f),
                 ),
             )
     } else {
@@ -219,25 +241,14 @@ fun BookCoverView(
                 .clip(shape)
                 .background(palette.background(dark)),
         ) {
-            if (hasCoverBytes) {
-                if (!isImageLoaded) {
-                    MorandiCoverPlaceholder(
-                        title = title,
-                        author = author,
-                        format = format,
-                        palette = palette,
-                        dark = dark,
-                        compact = compact,
-                        dense = dense,
-                    )
-                }
+            if (painter != null) {
                 Image(
                     painter = painter,
                     contentDescription = title,
                     contentScale = if (cropsToFill) ContentScale.Crop else ContentScale.Fit,
                     modifier = Modifier.fillMaxSize(),
                 )
-            } else {
+            } else if (!coverPending && (heroShadowColor == null || !hasCoverBytes || failed)) {
                 MorandiCoverPlaceholder(
                     title = title,
                     author = author,
@@ -475,6 +486,9 @@ fun BookGridCard(
     }
 
     val isLifted = contextMenu?.activeRequest?.anchorKey == item.stableId
+    LaunchedEffect(isLifted, menuExpanded, coverIdentity, coverBytes) {
+        if (isLifted || menuExpanded) coverBytes?.let { warmCoverAccent(coverIdentity, it) }
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -510,6 +524,7 @@ fun BookGridCard(
                                             paletteSeed = item.paletteSeed,
                                             customPaletteId = item.customPaletteId,
                                             coverBytes = coverBytes,
+                                            coverIdentity = coverIdentity,
                                             displayMode = displayMode,
                                             modifier = Modifier.fillMaxSize(),
                                             dense = dense,
@@ -537,6 +552,7 @@ fun BookGridCard(
                 paletteSeed = item.paletteSeed,
                 customPaletteId = item.customPaletteId,
                 coverBytes = coverBytes,
+                coverIdentity = coverIdentity,
                 displayMode = displayMode,
                 modifier = Modifier.fillMaxWidth(),
                 dense = dense,

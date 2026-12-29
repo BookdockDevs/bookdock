@@ -18,6 +18,12 @@ import app.bookdock.android.model.LibraryBookItem
 import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.model.ServerBook
 import app.bookdock.android.model.ServerLibrary
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -244,6 +250,74 @@ class LibraryOrganizationTest {
         val trashItems = state.visibleBooks
         assertEquals(listOf("server:s1", "device:d1"), trashItems.map { it.stableId })
         assertEquals(2, state.trashCount)
+    }
+
+    @Test
+    fun `reopening the same book ignores late failure and cleanup from the cancelled request`() = runTest {
+        val book = ServerBook(id = "s1", title = "Book", format = "epub")
+        val item = LibraryBookItem.Server(book, isDownloaded = false)
+        val state = MutableStateFlow(AppUiState(detailBookId = item.stableId))
+        val firstStarted = CompletableDeferred<Unit>()
+        val finishFirst = CompletableDeferred<Unit>()
+        val secondStarted = CompletableDeferred<Unit>()
+        val finishSecond = CompletableDeferred<ServerBook>()
+        val first = launch {
+            state.refreshBookDetail(item, { true }, {
+                firstStarted.complete(Unit)
+                withContext(NonCancellable) {
+                    finishFirst.await()
+                    error("Late failure")
+                }
+            }, { _, _ -> error("Unexpected shared request") })
+        }
+        firstStarted.await()
+        first.cancel()
+        val second = launch {
+            state.refreshBookDetail(item, { true }, {
+                secondStarted.complete(Unit)
+                finishSecond.await()
+            }, { _, _ -> error("Unexpected shared request") })
+        }
+        secondStarted.await()
+        finishFirst.complete(Unit)
+        first.join()
+        assertEquals(book.id, state.value.loadingDetailBookId)
+        assertEquals(null, state.value.detailLoadErrorBookId)
+        finishSecond.complete(book)
+        second.join()
+        assertEquals(null, state.value.loadingDetailBookId)
+        assertEquals(book, state.value.serverBookDetails[book.id])
+    }
+
+    @Test
+    fun `newer detail replaces catalog metadata including cleared fields but keeps shelf state`() {
+        val catalog = ServerBook(
+            id = "s1", title = "Old", format = "epub", updatedAtMs = 10,
+            authors = listOf("Writer"), series = "Old series", seriesIndex = 2.0,
+            coverKey = "old", coverVersion = "1", coverUrl = "old.jpg",
+            tags = listOf("Old"), categoryPath = listOf("Old"), pinned = true,
+        )
+        val detail = ServerBook(
+            id = "s1", title = "New", format = "epub", updatedAtMs = 20,
+            tags = listOf("Tag"), categoryPath = listOf("New"), subjects = listOf("History"),
+        )
+        val state = AppUiState(serverBooks = listOf(catalog), serverBookDetails = mapOf("s1" to detail))
+        fun resolve(state: AppUiState) = (state.resolveBookByStableId("server:s1") as LibraryBookItem.Server).book
+        assertEquals(detail.copy(pinned = true), resolve(state))
+        assertEquals(catalog.copy(updatedAtMs = 30), resolve(state.copy(serverBooks = listOf(catalog.copy(updatedAtMs = 30)))))
+        val replacement = detail.copy(coverKey = "new", updatedAtMs = 10)
+        assertEquals(replacement.copy(pinned = true), resolve(state.copy(serverBookDetails = mapOf("s1" to replacement))))
+    }
+
+    @Test
+    fun `missing selection falls back to readable default before first supported version`() {
+        val first = ServerBook(id = "a", title = "A", format = "epub", sharedLibraryId = "library",
+            libraryVersionLinkId = "first", defaultVersionLinkId = "default")
+        val preferred = first.copy(id = "b", libraryVersionLinkId = "default")
+        val state = AppUiState(selectedDetailVersion = "gone")
+        assertEquals(preferred, state.selectSharedDetail(listOf(first, preferred), first))
+        assertEquals(first, state.selectSharedDetail(listOf(first, preferred.copy(versionStatus = "unlisted")), first))
+        assertEquals(null, state.selectSharedDetail(listOf(first.copy(effectiveHidden = true)), first))
     }
 
     @Test

@@ -14,7 +14,7 @@ class DeviceImportRecoveryTest {
     @Test
     fun `import and persisted metadata preserve optional nulls and existing values`() {
         val metadata = JSONObject(
-            """{"title":null,"authors":[null,"Author"],"description":"Description","publisher":" ",
+            """{"title":null,"authors":[null,"Author"],"subjects":["History",null," "],"description":"Description","publisher":" ",
                 "published":"2020","series":"Series","seriesIndex":"2.5","isbn":null}""",
         )
         val imported = decodeDeviceBookMetadata(metadata)
@@ -23,6 +23,7 @@ class DeviceImportRecoveryTest {
         assertNull(imported.isbn)
         assertNull(imported.language)
         assertEquals(listOf("Author"), imported.authors)
+        assertEquals(listOf("History"), imported.subjects)
         assertEquals("Description", imported.description)
         assertEquals("2020", imported.published)
         assertEquals("Series", imported.series)

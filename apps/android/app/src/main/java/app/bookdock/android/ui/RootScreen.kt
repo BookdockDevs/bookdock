@@ -330,14 +330,34 @@ fun RootScreen(
                             val canRead = state.canReadDetail(serverBook)
                             val canOrganize = state.activeLibrary == null &&
                                 (detailItem.isDevice || (detailItem as? LibraryBookItem.Server)?.book?.isOwned == true)
+                            val categoryPath = when (detailItem) {
+                                is LibraryBookItem.Device -> state.deviceCatalogSnapshot.membership[detailItem.book.id]?.categoryPath.orEmpty()
+                                is LibraryBookItem.Server -> detailItem.book.categoryPath
+                            }
+                            val tags = when (detailItem) {
+                                is LibraryBookItem.Device -> state.deviceCatalogSnapshot.membership[detailItem.book.id]?.tags.orEmpty()
+                                is LibraryBookItem.Server -> detailItem.book.tags
+                            }
+                            val isSharedDetail = serverBook?.sharedLibraryId != null
+                            val detailLoading = detailBase is LibraryBookItem.Server &&
+                                state.loadingDetailBookId == detailBase.book.id
+                            val hasCachedDetail = detailBase !is LibraryBookItem.Server || if (isSharedDetail) {
+                                state.sharedDetailVersions.isNotEmpty()
+                            } else {
+                                state.serverBookDetails.containsKey(detailBase.book.id)
+                            }
                             BookDetailScreen(
                                 item = detailItem,
                                 coverIdentity = detailItem.coverIdentity(state.connectedAccount?.scopeKey),
+                                categoryPath = categoryPath,
+                                tags = tags,
                                 canOrganize = canOrganize,
-                                isEffectivelyHidden = state.isBookEffectivelyHidden(detailItem),
                                 detailLoadFailed = detailBase is LibraryBookItem.Server &&
                                     state.detailLoadErrorBookId == detailBase.book.id,
+                                detailLoading = detailLoading,
+                                hasCachedDetail = hasCachedDetail,
                                 sharedVersions = state.sharedDetailVersions,
+                                sharedVisibilitySaving = state.sharedVisibilitySaving,
                                 canRead = canRead,
                                 onSelectVersion = viewModel::selectDetailVersion,
                                 onChangeSharedVisibility = if (canManageShared && !state.sharedVisibilitySaving &&
@@ -347,7 +367,7 @@ fun RootScreen(
                                 } else null,
                                 peekCover = viewModel::peekCoverBytes,
                                 loadCover = { item -> viewModel.loadCoverBytes(item) },
-                                onRetryLoadDetail = { viewModel.openBookDetail(detailBase, forceRefresh = true) },
+                                onRetryLoadDetail = { viewModel.openBookDetail(detailBase) },
                                 onShowToast = viewModel::showToast,
                                 onOpenBook = { viewModel.openBook(detailItem) },
                                 onSearchAuthor = { author ->
@@ -357,6 +377,14 @@ fun RootScreen(
                                 onFilterSeries = { series ->
                                     viewModel.closeBookDetail()
                                     viewModel.setSeriesFilter(series)
+                                },
+                                onFilterCategory = { path ->
+                                    viewModel.closeBookDetail()
+                                    viewModel.selectCategory(path)
+                                },
+                                onFilterTag = { tag ->
+                                    viewModel.closeBookDetail()
+                                    viewModel.selectTag(tag)
                                 },
                                 onOrganize = if (canOrganize && detailItem is LibraryBookItem.Device) {
                                     { kind -> organizing = detailItem.book.id to kind }

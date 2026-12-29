@@ -606,6 +606,7 @@ class CatalogSync internal constructor(private val rootDir: File) {
         if (book.wordCount != null) put("wordCount", book.wordCount)
         if (book.description != null) put("description", book.description)
         if (book.publisher != null) put("publisher", book.publisher)
+        if (book.subjects.isNotEmpty()) put("bookmeta", JSONObject().put("subjects", JSONArray(book.subjects)))
         if (book.language != null) put("language", book.language)
         if (book.published != null) put("published", book.published)
         if (book.isbn != null) put("isbn", book.isbn)

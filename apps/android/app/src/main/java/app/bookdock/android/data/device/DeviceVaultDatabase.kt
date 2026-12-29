@@ -22,12 +22,13 @@ internal enum class ImportFileRecovery {
 
 internal fun decodeDeviceBookMetadata(metadata: JSONObject): DeviceBookMetadata {
     fun text(field: String): String? = (metadata.opt(field) as? String)?.takeIf { it.isNotBlank() }
-    val authors = metadata.optJSONArray("authors")
+    fun strings(field: String) = metadata.optJSONArray(field)?.let { values ->
+        (0 until values.length()).mapNotNull { (values.opt(it) as? String)?.takeIf(String::isNotBlank) }
+    }.orEmpty()
     return DeviceBookMetadata(
         title = text("title"),
-        authors = authors?.let { values ->
-            (0 until values.length()).mapNotNull { (values.opt(it) as? String)?.takeIf(String::isNotBlank) }
-        }.orEmpty(),
+        authors = strings("authors"),
+        subjects = strings("subjects"),
         description = text("description"),
         language = text("language"),
         publisher = text("publisher"),
@@ -486,6 +487,7 @@ class DeviceVaultDatabase private constructor(
                     JSONObject().apply {
                         if (meta.title != null) put("title", meta.title)
                         put("authors", JSONArray(meta.authors))
+                        put("subjects", JSONArray(meta.subjects))
                         if (meta.description != null) put("description", meta.description)
                         if (meta.language != null) put("language", meta.language)
                         if (meta.publisher != null) put("publisher", meta.publisher)

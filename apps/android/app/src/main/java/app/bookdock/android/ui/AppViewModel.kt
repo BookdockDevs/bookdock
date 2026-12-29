@@ -447,27 +447,36 @@ data class AppUiState(
                 ?: trashedServerBooks.firstOrNull { it.id == id }
                 ?: serverBookDetails[id]
                 ?: return null
-            val merged = serverBookDetails[id]?.let { detail ->
-                base.copy(
-                    title = detail.title.ifBlank { base.title },
-                    authors = detail.authors.ifEmpty { base.authors },
-                    wordCount = detail.wordCount ?: base.wordCount,
-                    description = detail.description ?: base.description,
-                    publisher = detail.publisher ?: base.publisher,
-                    coverKey = detail.coverKey ?: base.coverKey,
-                    coverVersion = detail.coverVersion ?: base.coverVersion,
-                    coverUrl = detail.coverUrl ?: base.coverUrl,
-                    language = detail.language ?: base.language,
-                    published = detail.published ?: base.published,
-                    isbn = detail.isbn ?: base.isbn,
-                    series = detail.series ?: base.series,
-                    seriesIndex = detail.seriesIndex ?: base.seriesIndex,
-                    createdAtMs = detail.createdAtMs ?: base.createdAtMs,
-                    fileSize = if (detail.fileSize > 0L) detail.fileSize else base.fileSize,
-                    pinned = base.pinned,
-                    hidden = base.hidden,
-                )
-            } ?: base
+            val detail = serverBookDetails[id]
+            // Catalog and detail carry the same work timestamp. A full detail response can
+            // explicitly clear metadata, while progress and visibility belong to the shelf.
+            val merged = if (detail == null || base.sharedLibraryId != null ||
+                (base.updatedAtMs != null && detail.updatedAtMs != null && base.updatedAtMs > detail.updatedAtMs) ||
+                (base.revisionId != null && detail.revisionId != null && base.revisionId != detail.revisionId)
+            ) base else base.copy(
+                title = detail.title.ifBlank { base.title },
+                authors = detail.authors,
+                wordCount = detail.wordCount ?: base.wordCount,
+                description = detail.description,
+                publisher = detail.publisher,
+                coverKey = detail.coverKey,
+                coverVersion = detail.coverVersion,
+                coverUrl = detail.coverUrl,
+                coverPaletteKey = detail.coverPaletteKey ?: base.coverPaletteKey,
+                coverPaletteId = detail.coverPaletteId,
+                language = detail.language,
+                published = detail.published,
+                isbn = detail.isbn,
+                series = detail.series,
+                seriesIndex = detail.seriesIndex,
+                subjects = detail.subjects,
+                categoryPath = detail.categoryPath,
+                tags = detail.tags,
+                shelfId = detail.shelfId,
+                updatedAtMs = detail.updatedAtMs ?: base.updatedAtMs,
+                createdAtMs = detail.createdAtMs ?: base.createdAtMs,
+                fileSize = detail.fileSize.takeIf { it > 0L } ?: base.fileSize,
+            )
             return LibraryBookItem.Server(
                 book = applyLocalProgress(merged),
                 isDownloaded = id in downloadedBookIds,
@@ -493,6 +502,15 @@ data class AppUiState(
     fun isBookEffectivelyHidden(item: LibraryBookItem): Boolean = when (item) {
         is LibraryBookItem.Device -> deviceHidden(item.book)
         is LibraryBookItem.Server -> item.book.hidden || makeHiddenServerLookup().isHidden(item.book)
+    }
+
+    internal fun selectSharedDetail(versions: List<ServerBook>, base: ServerBook): ServerBook? {
+        val canManage = activeLibrary?.let { it.id == base.sharedLibraryId && it.canManage } == true
+        val pool = if (canManage) versions else versions.filter { it.versionStatus != "unlisted" && it.effectiveHidden != true }
+        val wanted = selectedDetailVersion ?: base.libraryVersionLinkId
+        return pool.firstOrNull { it.libraryVersionLinkId != null && it.libraryVersionLinkId == wanted }
+            ?: pool.firstOrNull { it.libraryVersionLinkId != null && it.libraryVersionLinkId == it.defaultVersionLinkId }
+            ?: pool.firstOrNull()
     }
 
     fun detailItem(base: LibraryBookItem): LibraryBookItem {
@@ -690,6 +708,50 @@ data class AppUiState(
     }
 }
 
+internal suspend fun MutableStateFlow<AppUiState>.refreshBookDetail(
+    item: LibraryBookItem.Server,
+    isCurrentSession: () -> Boolean,
+    privateDetail: suspend (String) -> ServerBook,
+    sharedVersions: suspend (String, String) -> List<ServerBook>,
+) {
+    val request = currentCoroutineContext()
+    val book = item.book
+    val library = book.sharedLibraryId
+    // A replacement request can have exactly the same account, book and version.
+    fun current() = request.isActive && isCurrentSession() && value.detailBookId == item.stableId
+    if (!current()) return
+    update { it.copy(loadingDetailBookId = book.id, detailLoadErrorBookId = null) }
+    try {
+        if (library == null) {
+            val detail = privateDetail(book.id)
+            if (current()) update { it.copy(serverBookDetails = it.serverBookDetails + (book.id to detail)) }
+        } else {
+            val versions = sharedVersions(library, book.libraryBookId ?: throw ServerException.InvalidResponse())
+            if (current()) update { state ->
+                val selected = state.selectSharedDetail(versions, book)
+                state.copy(
+                    sharedDetailVersions = versions,
+                    selectedDetailVersion = selected?.libraryVersionLinkId,
+                    sharedDetailAccessDenied = selected == null,
+                )
+            }
+        }
+    } catch (error: Exception) {
+        if (error is CancellationException) throw error
+        val denied = (error as? ServerException)?.isPermissionOrMissing == true
+        if (current()) update { state ->
+            state.copy(
+                detailLoadErrorBookId = book.id,
+                serverBookDetails = if (library == null && denied) state.serverBookDetails - book.id else state.serverBookDetails,
+                sharedDetailAccessDenied = library != null && (denied || state.sharedDetailAccessDenied),
+                sharedDetailVersions = if (library != null && denied) emptyList() else state.sharedDetailVersions,
+            )
+        }
+    } finally {
+        if (current()) update { it.copy(loadingDetailBookId = null) }
+    }
+}
+
 private data class VisibleCatalogScope(
     val server: BookDockServer,
     val libraryId: String?,
@@ -757,7 +819,7 @@ class AppViewModel(context: Context) {
     @Volatile
     private var catalogRequestGeneration = 0L
     private var librarySearchJob: Job? = null
-    private var sharedDetailJob: Job? = null
+    private var detailJob: Job? = null
     private var debouncedFlushJob: Job? = null
     private var reconnectSyncJob: Job? = null
     private var temporaryReaderFile: File? = null
@@ -1635,80 +1697,31 @@ class AppViewModel(context: Context) {
         }
     }
 
-    fun openBookDetail(item: LibraryBookItem, forceRefresh: Boolean = false) {
-        sharedDetailJob?.cancel()
+    fun openBookDetail(item: LibraryBookItem) {
+        detailJob?.cancel()
         _state.update {
             it.copy(
                 detailBookId = item.stableId,
                 sharedDetailVersions = if (it.detailBookId == item.stableId) it.sharedDetailVersions else emptyList(),
                 selectedDetailVersion = if (it.detailBookId == item.stableId) it.selectedDetailVersion else null,
+                loadingDetailBookId = null,
                 detailLoadErrorBookId = null,
                 sharedDetailAccessDenied = it.detailBookId == item.stableId && it.sharedDetailAccessDenied,
             )
         }
-        if (item is LibraryBookItem.Server && item.book.sharedLibraryId != null) {
-            loadSharedDetail(item)
-        } else if (item is LibraryBookItem.Server) {
-            if (!forceRefresh && _state.value.serverBookDetails.containsKey(item.book.id)) return
-            val server = activeServer ?: return
-            val account = _state.value.connectedAccount ?: return
-            scope.launch {
-                _state.update { it.copy(loadingDetailBookId = item.book.id, detailLoadErrorBookId = null) }
-                try {
-                    val detail = server.bookDetail(item.book.id)
-                    if (activeServer === server && _state.value.connectedAccount == account) {
-                        _state.update { st ->
-                            st.copy(
-                                serverBookDetails = st.serverBookDetails + (item.book.id to detail),
-                                loadingDetailBookId = if (st.loadingDetailBookId == item.book.id) null else st.loadingDetailBookId,
-                                detailLoadErrorBookId = if (st.detailLoadErrorBookId == item.book.id) null else st.detailLoadErrorBookId,
-                            )
-                        }
-                    }
-                } catch (_: Exception) {
-                    if (activeServer === server && _state.value.connectedAccount == account) {
-                        _state.update { st ->
-                            st.copy(
-                                loadingDetailBookId = if (st.loadingDetailBookId == item.book.id) null else st.loadingDetailBookId,
-                                detailLoadErrorBookId = item.book.id,
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        if (item is LibraryBookItem.Server) loadBookDetail(item)
     }
 
-    private fun loadSharedDetail(item: LibraryBookItem.Server) {
-        val libraryId = item.book.sharedLibraryId ?: return
-        val workId = item.book.libraryBookId ?: return
+    private fun loadBookDetail(item: LibraryBookItem.Server) {
         val server = activeServer ?: return
         val account = _state.value.connectedAccount ?: return
-        fun isCurrent(): Boolean = activeServer === server && _state.value.connectedAccount == account &&
-            _state.value.detailBookId == item.stableId
-        sharedDetailJob = scope.launch {
-            try {
-                val versions = server.sharedBookVersions(libraryId, workId)
-                if (!isCurrent()) return@launch
-                _state.update { state ->
-                    val linkId = state.selectedDetailVersion ?: item.book.libraryVersionLinkId
-                    val selected = versions.firstOrNull { it.libraryVersionLinkId == linkId } ?: versions.firstOrNull()
-                    state.copy(
-                        sharedDetailVersions = versions,
-                        selectedDetailVersion = selected?.libraryVersionLinkId,
-                        detailLoadErrorBookId = null,
-                        sharedDetailAccessDenied = false,
-                    )
-                }
-            } catch (error: ServerException) {
-                if (isCurrent()) _state.update {
-                    it.copy(
-                        detailLoadErrorBookId = item.book.id,
-                        sharedDetailAccessDenied = error.isPermissionOrMissing,
-                        sharedDetailVersions = if (error.isPermissionOrMissing) emptyList() else it.sharedDetailVersions,
-                    )
-                }
-            }
+        detailJob = scope.launch {
+            _state.refreshBookDetail(
+                item,
+                isCurrentSession = { activeServer === server && _state.value.connectedAccount == account },
+                privateDetail = { server.bookDetail(it) },
+                sharedVersions = server::sharedBookVersions,
+            )
         }
     }
 
@@ -1776,14 +1789,14 @@ class AppViewModel(context: Context) {
     ) {
         if (activeServer !== server || _state.value.connectedAccount != account) return
         if (_state.value.detailBookId == base.stableId) {
-            sharedDetailJob?.cancel()
-            loadSharedDetail(base)
+            detailJob?.cancel()
+            loadBookDetail(base)
         }
         if (_state.value.activeLibrary?.id == libraryId) refreshServerState(userInitiated = false)
     }
 
     fun closeBookDetail() {
-        sharedDetailJob?.cancel()
+        detailJob?.cancel()
         _state.update {
             it.copy(
                 detailBookId = null,
@@ -2095,7 +2108,7 @@ class AppViewModel(context: Context) {
 
     private fun clearServerConnection() {
         librarySearchJob?.cancel()
-        sharedDetailJob?.cancel()
+        detailJob?.cancel()
         stopReaderWarmup()
         activeServer?.readerRequests?.close()
         activeServer = null

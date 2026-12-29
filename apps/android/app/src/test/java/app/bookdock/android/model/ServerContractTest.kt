@@ -8,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ServerContractTest {
@@ -16,7 +17,7 @@ class ServerContractTest {
         val work = JSONObject(
             """{"id":"work","title":"Work","categoryPath":["History"],"versions":[
                 {"id":"first-link","bookVersionId":"first-book","format":"epub","status":"published",
-                 "effective":{"title":"Edition A","coverKey":"cover-a","bookmeta":{"series":"Series"}}},
+                 "effective":{"title":"Edition A","coverKey":"cover-a","bookmeta":{"series":"Series","subjects":["History",null," "]}}},
                 {"id":"second-link","bookVersionId":"second-book","format":"txt","status":"unlisted"},
                 {"id":"pdf-link","bookVersionId":"pdf-book","format":"pdf"}]}
             """.trimIndent(),
@@ -28,7 +29,18 @@ class ServerContractTest {
         assertEquals(listOf("work", "work"), versions.map { it.libraryBookId })
         assertEquals("Edition A", versions[0].title)
         assertEquals("Series", versions[0].series)
+        assertEquals(listOf("History"), versions[0].subjects)
         assertEquals("cover-a", versions[0].coverKey)
+        val catalog = BookDockServer.parseServerBook(
+            JSONObject(
+                """{"id":"first-book","libraryVersionLinkId":"first-link",
+                    "coverVersion":"lT8hPopvvmme7Cx980byjfIDRa2TQYgvd_hYdvWYt3Q"}""",
+            ),
+        )
+        fun identity(book: ServerBook, account: String = "user") = LibraryBookItem.Server(book).coverIdentity(account)
+        assertEquals(identity(catalog), identity(versions[0]))
+        assertTrue(identity(catalog) != identity(versions[0], "other"))
+        assertTrue(identity(catalog) != identity(versions[0].copy(coverVersion = "updated")))
         assertEquals(true, versions[1].effectiveHidden)
     }
 

@@ -58,6 +58,7 @@ data class DeviceBookMetadata(
     val isbn: String? = null,
     val series: String? = null,
     val seriesIndex: Double? = null,
+    val subjects: List<String> = emptyList(),
 )
 
 data class DeviceBook(
@@ -127,6 +128,7 @@ data class ServerBook(
     val isbn: String? = null,
     val series: String? = null,
     val seriesIndex: Double? = null,
+    val subjects: List<String> = emptyList(),
 ) {
     val isOwned: Boolean get() = kind == "personal" || kind == "local"
     val displayAuthor: String?

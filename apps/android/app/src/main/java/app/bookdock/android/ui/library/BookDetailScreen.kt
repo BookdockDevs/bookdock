@@ -4,17 +4,24 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.BitmapFactory
-import android.text.format.DateFormat
+import android.graphics.Color as AndroidColor
 import android.text.format.Formatter
+import android.util.LruCache
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -27,14 +34,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -45,8 +53,6 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -54,36 +60,42 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.get
+import androidx.core.graphics.scale
 import app.bookdock.android.R
 import app.bookdock.android.model.CoverDisplayMode
 import app.bookdock.android.model.DirectoryKind
 import app.bookdock.android.model.LibraryBookItem
-import app.bookdock.android.model.ServerBook
 import app.bookdock.android.model.MorandiPalette
+import app.bookdock.android.model.ServerBook
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
-import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockIconButton
-import app.bookdock.android.ui.components.BookdockInsetDivider
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
@@ -93,16 +105,23 @@ import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.text.NumberFormat
+import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
-import android.graphics.Color as AndroidColor
 
 private data class DetailMetric(
+    val id: String,
     val label: String,
     val primary: String,
     val secondary: String? = null,
+    val onClick: (() -> Unit)? = null,
 )
 
 private data class DetailInfoRow(
@@ -120,22 +139,40 @@ private data class CoverAccent(
     val buttonFgDark: Color,
 )
 
+private val coverAccentCache = LruCache<String, CoverAccent>(128)
+
+internal suspend fun warmCoverAccent(identity: String, bytes: ByteArray) {
+    if (coverAccentCache[identity] != null) return
+    val accent = withContext(Dispatchers.Default) { extractCoverAccent(bytes) }
+    if (accent != null) coverAccentCache.put(identity, accent)
+}
+
+private val PUBLISHED_ISO_PATTERN =
+    Regex("""^(\d{4}-\d{2}-\d{2})[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$""", RegexOption.IGNORE_CASE)
+
 /**
  * Book detail view mirroring iOS `BookDetailView.swift`:
- * - Dominant color extraction from the real cover image (falls back to Morandi palette).
- * - Ambient top gradient, dual-shadow 184dp cover hero, series badge, title, clickable author with chevron,
- *   and cover-accented capsule read button.
- * - Real overflow-checked description expansion, horizontal highlight metrics strip, copyable metadata rows,
- *   and server detail retry affordance.
+ * - Fixed 184dp 3:4 bottom-aligned cover hero without shelf badges.
+ * - Hue-bucket dominant color extraction (12 buckets) with 300ms animated transitions.
+ * - Scroll-position-driven frosted top bar with 180ms transition and 780dp max content width.
+ * - Series chevron, 25sp bold title, ideographic-comma clickable authors, solid-icon CTA button with
+ *   tabular digits and 0.97x / 0.84 alpha 140ms press feedback.
+ * - Description header with inline animated expand/collapse, clickable `#tag` flow chips,
+ *   category-first metrics strip, and open more-info rows (all shown when <= 4 rows).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BookDetailScreen(
     item: LibraryBookItem,
     coverIdentity: String,
+    categoryPath: List<String> = emptyList(),
+    tags: List<String> = emptyList(),
     canOrganize: Boolean,
-    isEffectivelyHidden: Boolean = item.hidden,
     detailLoadFailed: Boolean = false,
+    detailLoading: Boolean = false,
+    hasCachedDetail: Boolean = true,
     sharedVersions: List<ServerBook> = emptyList(),
+    sharedVisibilitySaving: Boolean = false,
     canRead: Boolean = true,
     onSelectVersion: (String) -> Unit = {},
     onChangeSharedVisibility: ((Boolean) -> Unit)? = null,
@@ -146,6 +183,8 @@ fun BookDetailScreen(
     onOpenBook: () -> Unit,
     onSearchAuthor: (String) -> Unit,
     onFilterSeries: (String) -> Unit,
+    onFilterCategory: (List<String>) -> Unit = {},
+    onFilterTag: (String) -> Unit = {},
     onOrganize: ((DirectoryKind) -> Unit)? = null,
     onTogglePin: () -> Unit,
     onToggleHide: () -> Unit,
@@ -158,10 +197,22 @@ fun BookDetailScreen(
     val context = LocalContext.current
     val locale = LocalLocale.current.platformLocale
     val scrollState = rememberScrollState()
-    val showNavTitle by remember { derivedStateOf { scrollState.value > 220 } }
+
+    var viewportTop by remember { mutableFloatStateOf(0f) }
+    var titleTop by remember { mutableFloatStateOf(Float.MAX_VALUE) }
+    val threshold = with(LocalDensity.current) { 12.dp.toPx() }
+    val showNavTitle by remember(threshold) {
+        derivedStateOf { titleTop < viewportTop - threshold }
+    }
+    val navTitleAlpha by animateFloatAsState(
+        targetValue = if (showNavTitle) 1f else 0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "detailNavTitleAlpha",
+    )
 
     var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(item)) }
-    var coverAccent by remember(coverIdentity) { mutableStateOf<CoverAccent?>(null) }
+    var coverPending by remember(coverIdentity) { mutableStateOf(coverBytes == null) }
+    var coverAccent by remember(coverIdentity) { mutableStateOf(coverAccentCache[coverIdentity]) }
     var menuExpanded by remember { mutableStateOf(false) }
     var versionMenuExpanded by remember { mutableStateOf(false) }
     var descriptionExpanded by remember(item.stableId) { mutableStateOf(false) }
@@ -171,14 +222,24 @@ fun BookDetailScreen(
     val selectedLinkId = (item as? LibraryBookItem.Server)?.book?.libraryVersionLinkId
     var confirmingLastVersion by remember(item.stableId, selectedLinkId) { mutableStateOf(false) }
 
+    val isSharedBook = item is LibraryBookItem.Server && item.book.sharedLibraryId != null
+    val isInitialDetailLoading = item is LibraryBookItem.Server && detailLoading && !hasCachedDetail
+    var showDelayedPlaceholder by remember(item.stableId) { mutableStateOf(false) }
+    LaunchedEffect(isInitialDetailLoading, item.stableId) {
+        if (isInitialDetailLoading) {
+            delay(350)
+            showDelayedPlaceholder = true
+        } else {
+            showDelayedPlaceholder = false
+        }
+    }
+
     LaunchedEffect(coverIdentity) {
         val bytes = coverBytes ?: loadCover(item)
+        if (bytes != null) warmCoverAccent(coverIdentity, bytes)
+        coverAccent = coverAccentCache[coverIdentity]
         coverBytes = bytes
-        coverAccent = if (bytes != null && bytes.isNotEmpty()) {
-            withContext(Dispatchers.Default) { extractCoverAccent(bytes) }
-        } else {
-            null
-        }
+        coverPending = false
     }
 
     BackHandler(enabled = true) { onBack() }
@@ -186,22 +247,39 @@ fun BookDetailScreen(
     val palette = remember(item.paletteSeed, item.customPaletteId) {
         MorandiPalette.palette(item.paletteSeed, item.customPaletteId)
     }
+    val detailSecondary = if (colors.isDark) colors.inkSecondary else colors.inkSecondary.copy(alpha = 0.86f)
     val accent = coverAccent
-    val ambientTint = when {
+    val targetAmbientTint = when {
         accent != null && colors.isDark -> accent.ambientDark
         accent != null -> accent.ambientLight
         else -> palette.background(colors.isDark)
     }
-    val primaryBtnBg = when {
+    val targetBtnBg = when {
         accent != null && colors.isDark -> accent.buttonBgDark
         accent != null -> accent.buttonBgLight
         else -> colors.ink
     }
-    val primaryBtnFg = when {
+    val targetBtnFg = when {
         accent != null && colors.isDark -> accent.buttonFgDark
         accent != null -> accent.buttonFgLight
         else -> colors.canvas
     }
+
+    val ambientTint by animateColorAsState(
+        targetValue = targetAmbientTint,
+        animationSpec = tween(durationMillis = 300),
+        label = "detailAmbientTint",
+    )
+    val primaryBtnBg by animateColorAsState(
+        targetValue = targetBtnBg,
+        animationSpec = tween(durationMillis = 300),
+        label = "detailPrimaryBtnBg",
+    )
+    val primaryBtnFg by animateColorAsState(
+        targetValue = targetBtnFg,
+        animationSpec = tween(durationMillis = 300),
+        label = "detailPrimaryBtnFg",
+    )
 
     val description = when (item) {
         is LibraryBookItem.Device -> item.book.fileMetadata?.description
@@ -232,30 +310,72 @@ fun BookDetailScreen(
     }?.takeIf { it.isNotBlank() }
 
     val metrics = buildList {
+        val leafCategory = categoryPath.lastOrNull()?.takeIf { it.isNotBlank() }
+        if (leafCategory != null) {
+            val parent = if (categoryPath.size > 1) categoryPath.dropLast(1).joinToString(" / ") else null
+            add(
+                DetailMetric(
+                    id = "category",
+                    label = stringResource(R.string.detail_metric_category),
+                    primary = leafCategory,
+                    secondary = parent,
+                    onClick = { onFilterCategory(categoryPath) },
+                ),
+            )
+        }
         if (wordCount != null && wordCount > 0) {
             if (wordCount >= 10_000) {
-                val wan = String.format(locale, "%.1f", wordCount / 10_000.0)
-                add(DetailMetric(stringResource(R.string.detail_metric_words), wan, "万字"))
+                val wan = remember(wordCount, locale) {
+                    NumberFormat.getNumberInstance(locale).apply {
+                        isGroupingUsed = false
+                        maximumFractionDigits = 1
+                        roundingMode = java.math.RoundingMode.HALF_UP
+                    }.format(wordCount / 10_000.0)
+                }
+                add(DetailMetric("words", stringResource(R.string.detail_metric_words), wan, stringResource(R.string.detail_metric_ten_thousand_words)))
             } else {
-                add(DetailMetric(stringResource(R.string.detail_metric_words), wordCount.toString()))
+                add(
+                    DetailMetric(
+                        id = "words",
+                        label = stringResource(R.string.detail_metric_words),
+                        primary = wordCount.toString(),
+                        secondary = stringResource(R.string.detail_metric_word_unit),
+                    ),
+                )
             }
         }
         if (language != null) {
-            add(DetailMetric(stringResource(R.string.detail_metric_language), language.uppercase(Locale.ROOT)))
+            add(
+                DetailMetric(
+                    id = "language",
+                    label = stringResource(R.string.detail_metric_language),
+                    primary = languageMetricCode(language),
+                    secondary = formatLanguage(language, locale),
+                ),
+            )
         }
         if (published != null) {
-            add(DetailMetric(stringResource(R.string.detail_metric_published), published.take(10)))
+            val split = splitDateMetric(formatPublishedDate(published), locale)
+            add(
+                DetailMetric(
+                    id = "published",
+                    label = stringResource(R.string.detail_metric_published),
+                    primary = split.first,
+                    secondary = split.second,
+                ),
+            )
         }
-        add(DetailMetric(stringResource(R.string.detail_metric_format), item.format.uppercase(Locale.ROOT)))
+        add(DetailMetric("format", stringResource(R.string.detail_metric_format), item.format.uppercase(Locale.ROOT)))
         if (item.fileSize > 0L) {
             val formatted = Formatter.formatShortFileSize(context, item.fileSize)
             val parts = formatted.split(" ", limit = 2)
             add(
                 DetailMetric(
+                    id = "size",
                     label = stringResource(R.string.detail_metric_size),
                     primary = parts.firstOrNull() ?: formatted,
                     secondary = parts.getOrNull(1),
-                )
+                ),
             )
         }
     }
@@ -268,22 +388,31 @@ fun BookDetailScreen(
             add(DetailInfoRow(stringResource(R.string.detail_info_isbn), isbn, copyable = true))
         }
         if (item.addedAtMs > 0L) {
-            val formattedDate = DateFormat.getMediumDateFormat(context).format(Date(item.addedAtMs))
+            val formattedDate = remember(item.addedAtMs) {
+                SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(item.addedAtMs))
+            }
             add(DetailInfoRow(stringResource(R.string.detail_info_added_at), formattedDate))
         }
         if (item is LibraryBookItem.Device && item.book.fileName.isNotBlank()) {
             add(DetailInfoRow(stringResource(R.string.detail_info_filename), item.book.fileName, copyable = true))
         }
-        add(
-            DetailInfoRow(
-                stringResource(R.string.detail_info_source),
-                stringResource(if (item.isDevice) R.string.detail_source_device else R.string.detail_source_server),
-            )
-        )
     }
 
     val copiedToast = stringResource(R.string.copied_to_clipboard)
     val topBarHazeState = rememberHazeState()
+    val orderedSharedVersions = remember(sharedVersions) {
+        sharedVersions.sortedWith(
+            compareBy<ServerBook> { it.createdAtMs ?: 0L }.thenBy { it.libraryVersionLinkId ?: it.id },
+        )
+    }
+    val hasTags = tags.isNotEmpty()
+    val subjects = when (item) {
+        is LibraryBookItem.Device -> item.book.fileMetadata?.subjects.orEmpty()
+        is LibraryBookItem.Server -> item.book.subjects
+    }
+    val shouldFoldInfo = infoRows.size + (if (subjects.isEmpty()) 0 else 1) > 4
+    val visibleInfoRows = if (shouldFoldInfo && !moreInfoExpanded) infoRows.take(3) else infoRows
+    val versionPickerDisabled = detailLoading || sharedVisibilitySaving
 
     Box(
         modifier = Modifier
@@ -296,7 +425,6 @@ fun BookDetailScreen(
                 .fillMaxSize()
                 .hazeSource(topBarHazeState),
         ) {
-            // Ambient gradient at top derived from cover dominant color or Morandi palette.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -306,353 +434,500 @@ fun BookDetailScreen(
                             0.00f to ambientTint.copy(alpha = if (colors.isDark) 0.62f else 0.72f),
                             0.48f to ambientTint.copy(alpha = if (colors.isDark) 0.24f else 0.26f),
                             1.00f to Color.Transparent,
-                        )
+                        ),
                     ),
             )
 
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(scrollState)
                     .windowInsetsPadding(WindowInsets.statusBars)
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .padding(top = 48.dp, bottom = 36.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                contentAlignment = Alignment.TopCenter,
             ) {
-                // Hero cover with layered ambient shadow and natural aspect ratio mirroring iOS BookDetailView
-                Spacer(Modifier.height(8.dp))
-                val heroShadowColor = if (accent != null) ambientTint else Color.Black
-                BookCoverView(
-                    title = item.title,
-                    author = item.displayAuthor,
-                    format = item.format,
-                    paletteSeed = item.paletteSeed,
-                    customPaletteId = item.customPaletteId,
-                    coverBytes = coverBytes,
-                    displayMode = CoverDisplayMode.FULL_BOTTOM,
-                    naturalAspectInFullMode = true,
-                    showPinnedBadge = item.pinned,
-                    showHiddenBadge = isEffectivelyHidden,
-                    heroShadowColor = heroShadowColor,
-                    modifier = Modifier.width(184.dp),
-                )
-
-                // Title & clickable author with chevron
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 20.dp, start = 28.dp, end = 28.dp),
+                        .widthIn(max = 780.dp)
+                        .fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    val series = item.seriesName
-                    if (seriesText != null && !series.isNullOrBlank()) {
-                        Text(
-                            text = seriesText,
-                            modifier = Modifier.clickable(role = Role.Button) { onFilterSeries(series) },
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.inkSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Text(
-                        text = item.title,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold,
-                        lineHeight = 30.sp,
-                        color = colors.ink,
-                        textAlign = TextAlign.Center,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
+                    Spacer(Modifier.height(8.dp))
+                    val heroShadowColor = if (accent != null) ambientTint else Color.Black
+                    BookCoverView(
+                        title = item.title,
+                        author = item.authorNames.joinToString("、").ifEmpty { item.displayAuthor },
+                        format = item.format,
+                        paletteSeed = item.paletteSeed,
+                        customPaletteId = item.customPaletteId,
+                        coverBytes = coverBytes,
+                        coverIdentity = coverIdentity,
+                        coverPending = coverPending,
+                        displayMode = CoverDisplayMode.FULL_BOTTOM,
+                        naturalAspectInFullMode = false,
+                        showPinnedBadge = false,
+                        showHiddenBadge = false,
+                        heroShadowColor = heroShadowColor,
+                        modifier = Modifier.width(184.dp),
                     )
-                    val authorText = item.displayAuthor
-                    if (!authorText.isNullOrBlank()) {
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable(role = Role.Button) {
-                                    item.authorNames.firstOrNull()?.let(onSearchAuthor)
-                                }
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = authorText,
-                                fontSize = 14.5.sp,
-                                color = colors.inkSecondary,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = colors.inkTertiary,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
-                    }
-                }
 
-                if (item is LibraryBookItem.Server && sharedVersions.size > 1) {
-                    Box(modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 12.dp)) {
-                        Text(
-                            text = stringResource(R.string.shared_version_selected, versionTitle(item.book)),
-                            color = colors.inkSecondary,
-                            modifier = Modifier.clickable(role = Role.Button) { versionMenuExpanded = true }.padding(8.dp),
-                        )
-                        BookdockPopupMenu(
-                            expanded = versionMenuExpanded,
-                            onDismissRequest = { versionMenuExpanded = false },
-                        ) {
-                            sharedVersions.forEach { version ->
-                                val linkId = version.libraryVersionLinkId ?: return@forEach
-                                BookdockMenuItem(
-                                    text = versionTitle(version),
-                                    selected = linkId == item.book.libraryVersionLinkId,
-                                    onClick = {
-                                        versionMenuExpanded = false
-                                        onSelectVersion(linkId)
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-                if (item is LibraryBookItem.Server && item.book.sharedLibraryId != null && item.book.effectiveHidden == true) {
-                    val reason = when {
-                        item.book.versionStatus == "unlisted" -> R.string.shared_version_unlisted
-                        item.book.hidden -> R.string.shared_work_hidden
-                        item.book.hiddenReason == "tag" -> R.string.shared_work_tag_hidden
-                        item.book.hiddenReason == "category" -> R.string.shared_work_category_hidden
-                        else -> R.string.shared_work_inherited_hidden
-                    }
-                    Text(
-                        text = stringResource(reason),
-                        fontSize = 13.sp,
-                        color = colors.inkSecondary,
-                        modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp),
-                    )
-                }
-
-                // Primary Read CTA button tinted with cover accent
-                Button(
-                    onClick = onOpenBook,
-                    enabled = canRead,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = primaryBtnBg,
-                        contentColor = primaryBtnFg,
-                    ),
-                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
-                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .padding(top = 20.dp)
-                        .height(50.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.MenuBook,
-                            contentDescription = null,
-                            modifier = Modifier.size(17.dp),
-                        )
-                        if (item.progressPercent >= 0.5) {
-                            val pct = item.progressPercent.coerceAtMost(100.0).roundToInt()
-                            Text(
-                                text = "${stringResource(R.string.continue_reading)} · $pct%",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        } else {
-                            Text(
-                                text = stringResource(R.string.start_reading),
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                }
-
-                if (detailLoadFailed) {
-                    Text(
-                        text = "${stringResource(R.string.detail_load_failed)} · ${stringResource(R.string.action_retry)}",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.inkSecondary,
+                    // Series, title, and clickable authors
+                    Column(
                         modifier = Modifier
-                            .padding(top = 12.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button, onClick = onRetryLoadDetail)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                }
-
-                // Content sections
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .padding(top = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(24.dp),
-                ) {
-                    if (description != null) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = stringResource(R.string.detail_description),
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.ink,
-                            )
-                            Text(
-                                text = description,
-                                fontSize = 14.sp,
-                                lineHeight = 21.sp,
-                                color = colors.inkSecondary,
-                                maxLines = if (descriptionExpanded) Int.MAX_VALUE else 4,
-                                overflow = TextOverflow.Ellipsis,
-                                onTextLayout = { layoutResult ->
-                                    if (!descriptionExpanded) {
-                                        descriptionTruncated = layoutResult.hasVisualOverflow
-                                    }
-                                },
-                            )
-                            if (descriptionTruncated || descriptionExpanded) {
-                                Text(
-                                    text = stringResource(
-                                        if (descriptionExpanded) R.string.detail_collapse else R.string.detail_expand
-                                    ),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = colors.ink,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable(role = Role.Button) { descriptionExpanded = !descriptionExpanded }
-                                        .padding(vertical = 2.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    // Horizontal metrics strip
-                    if (metrics.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+                            .fillMaxWidth()
+                            .padding(top = 20.dp, start = 28.dp, end = 28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        val series = item.seriesName
+                        if (seriesText != null && !series.isNullOrBlank()) {
                             Row(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                metrics.forEachIndexed { index, metric ->
-                                    Column(
-                                        modifier = Modifier.padding(horizontal = 16.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Text(
-                                            text = metric.label,
-                                            fontSize = 11.5.sp,
-                                            color = colors.inkTertiary,
-                                        )
-                                        Text(
-                                            text = metric.primary,
-                                            fontSize = 17.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colors.ink,
-                                        )
-                                        if (!metric.secondary.isNullOrBlank()) {
-                                            Text(
-                                                text = metric.secondary,
-                                                fontSize = 11.sp,
-                                                color = colors.inkSecondary,
-                                            )
-                                        }
-                                    }
-                                    if (index < metrics.lastIndex) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(0.5.dp)
-                                                .height(34.dp)
-                                                .background(colors.hairline),
-                                        )
-                                    }
-                                }
-                            }
-                            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
-                        }
-                    }
-
-                    // Expandable More Info section with copyable ISBN / filename
-                    if (infoRows.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
                                     .clip(CircleShape)
-                                    .clickable(role = Role.Button) { moreInfoExpanded = !moreInfoExpanded }
-                                    .padding(vertical = 4.dp),
+                                    .clickable(role = Role.Button) { onFilterSeries(series) }
+                                    .padding(horizontal = 8.dp)
+                                    .padding(bottom = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Text(
-                                    text = stringResource(R.string.detail_more_info),
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.ink,
+                                    text = seriesText,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    letterSpacing = 0.3.sp,
+                                    color = colors.inkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Icon(
-                                    imageVector = if (moreInfoExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                                     contentDescription = null,
-                                    tint = colors.inkSecondary,
-                                    modifier = Modifier.size(20.dp),
+                                    tint = colors.inkTertiary,
+                                    modifier = Modifier.size(13.dp),
                                 )
                             }
-                            AnimatedVisibility(visible = moreInfoExpanded) {
-                                BookdockGroupedCard {
-                                    infoRows.forEachIndexed { index, row ->
-                                        val rowModifier = if (row.copyable) {
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(min = 44.dp)
-                                                .clickable(role = Role.Button) {
-                                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                    cm?.setPrimaryClip(ClipData.newPlainText(row.label, row.value))
-                                                    onShowToast(copiedToast)
-                                                }
-                                                .padding(horizontal = 16.dp, vertical = 10.dp)
-                                        } else {
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(min = 44.dp)
-                                                .padding(horizontal = 16.dp, vertical = 10.dp)
-                                        }
+                        }
+                        Text(
+                            text = item.title,
+                            fontSize = 25.sp,
+                            lineHeight = 30.sp,
+                            letterSpacing = 0.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.ink,
+                            textAlign = TextAlign.Center,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.onGloballyPositioned { coords ->
+                                titleTop = coords.positionInRoot().y
+                            },
+                        )
+                        val authorText = item.authorNames.takeIf { it.isNotEmpty() }?.joinToString("、")
+                        if (!authorText.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .padding(top = 1.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) {
+                                        item.authorNames.firstOrNull()?.let(onSearchAuthor)
+                                    }
+                                    .padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = authorText,
+                                    fontSize = 15.sp,
+                                    lineHeight = 20.sp,
+                                    letterSpacing = 0.sp,
+                                    color = detailSecondary,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = colors.inkTertiary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    // Primary CTA button with iOS press scale/alpha feedback
+                    val ctaInteraction = remember { MutableInteractionSource() }
+                    val ctaPressed by ctaInteraction.collectIsPressedAsState()
+                    val ctaScale by animateFloatAsState(
+                        targetValue = if (ctaPressed && canRead) 0.97f else 1f,
+                        animationSpec = tween(durationMillis = 140),
+                        label = "detailCtaScale",
+                    )
+                    val ctaAlpha by animateFloatAsState(
+                        targetValue = when {
+                            !canRead -> 0.45f
+                            ctaPressed -> 0.84f
+                            else -> 1f
+                        },
+                        animationSpec = tween(durationMillis = 140),
+                        label = "detailCtaAlpha",
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .padding(top = 20.dp, bottom = 6.dp)
+                            .graphicsLayer {
+                                scaleX = ctaScale
+                                scaleY = ctaScale
+                                alpha = ctaAlpha
+                            }
+                            .height(50.dp)
+                            .clip(CircleShape)
+                            .background(primaryBtnBg)
+                            .clickable(
+                                enabled = canRead,
+                                role = Role.Button,
+                                interactionSource = ctaInteraction,
+                                indication = null,
+                                onClick = onOpenBook,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_detail_open_book),
+                                contentDescription = null,
+                                tint = primaryBtnFg,
+                                modifier = Modifier.size(17.dp),
+                            )
+                            if (item.progressPercent >= 0.5) {
+                                val pct = item.progressPercent.coerceAtMost(100.0).roundToInt()
+                                Text(
+                                    text = stringResource(R.string.continue_reading),
+                                    fontSize = 15.sp,
+                                    lineHeight = 20.sp,
+                                    letterSpacing = 0.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = primaryBtnFg,
+                                )
+                                Text(
+                                    text = "·",
+                                    fontSize = 15.sp,
+                                    lineHeight = 20.sp,
+                                    letterSpacing = 0.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = primaryBtnFg.copy(alpha = 0.55f),
+                                )
+                                Text(
+                                    text = "$pct%",
+                                    style = TextStyle(
+                                        fontSize = 15.sp,
+                                        lineHeight = 20.sp,
+                                        letterSpacing = 0.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = primaryBtnFg,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                )
+                            } else {
+                                Text(
+                                    text = stringResource(R.string.start_reading),
+                                    fontSize = 15.sp,
+                                    lineHeight = 20.sp,
+                                    letterSpacing = 0.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = primaryBtnFg,
+                                )
+                            }
+                        }
+                    }
+
+                    // Shared version picker placed below action row (mirrors iOS)
+                    if (item is LibraryBookItem.Server && orderedSharedVersions.size > 1) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(top = 12.dp),
+                        ) {
+                            val selectedLabel = versionLabel(item.book, orderedSharedVersions, context)
+                            Row(
+                                modifier = Modifier
+                                    .alpha(if (versionPickerDisabled) 0.45f else 1f)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = !versionPickerDisabled, role = Role.Button) {
+                                        versionMenuExpanded = true
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = selectedLabel,
+                                    fontSize = 14.sp,
+                                    color = colors.inkSecondary,
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.ExpandMore,
+                                    contentDescription = null,
+                                    tint = colors.inkTertiary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            BookdockPopupMenu(
+                                expanded = versionMenuExpanded,
+                                onDismissRequest = { versionMenuExpanded = false },
+                            ) {
+                                sharedVersions.forEach { version ->
+                                    val linkId = version.libraryVersionLinkId ?: return@forEach
+                                    val fullLabel = versionLabel(version, orderedSharedVersions, context)
+                                    BookdockMenuItem(
+                                        text = fullLabel,
+                                        selected = linkId == item.book.libraryVersionLinkId,
+                                        onClick = {
+                                            versionMenuExpanded = false
+                                            onSelectVersion(linkId)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (item is LibraryBookItem.Server && item.book.sharedLibraryId != null && item.book.effectiveHidden == true) {
+                        val reason = when {
+                            item.book.versionStatus == "unlisted" -> R.string.shared_version_unlisted
+                            item.book.hidden -> R.string.shared_work_hidden
+                            item.book.hiddenReason == "tag" -> R.string.shared_work_tag_hidden
+                            item.book.hiddenReason == "category" -> R.string.shared_work_category_hidden
+                            else -> R.string.shared_work_inherited_hidden
+                        }
+                        Text(
+                            text = stringResource(reason),
+                            fontSize = 13.sp,
+                            color = colors.inkSecondary,
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(top = 8.dp),
+                        )
+                    }
+
+                    if (detailLoadFailed) {
+                        val retryLabel = if (isSharedBook) {
+                            stringResource(R.string.detail_reload_versions)
+                        } else {
+                            stringResource(R.string.action_retry)
+                        }
+                        Text(
+                            text = retryLabel,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.inkSecondary,
+                            modifier = Modifier
+                                .padding(top = 12.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button, onClick = onRetryLoadDetail)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+
+                    // Content sections
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(26.dp),
+                    ) {
+                        // Description + clickable tag chips
+                        if (description != null || hasTags) {
+                            Column(modifier = Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (description != null) {
+                                    Column(
+                                        modifier = Modifier.animateContentSize(animationSpec = tween(durationMillis = 200)),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
                                         Row(
-                                            modifier = rowModifier,
+                                            modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
                                             Text(
-                                                text = row.label,
-                                                fontSize = 13.5.sp,
-                                                color = colors.inkSecondary,
+                                                text = stringResource(R.string.detail_description),
+                                                fontSize = 20.sp,
+                                                lineHeight = 24.sp,
+                                                letterSpacing = 0.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = colors.ink,
+                                                modifier = Modifier.weight(1f),
                                             )
-                                            Spacer(Modifier.weight(1f))
+                                            if (descriptionTruncated || descriptionExpanded) {
+                                                Text(
+                                                    text = stringResource(
+                                                        if (descriptionExpanded) R.string.detail_collapse else R.string.detail_expand,
+                                                    ),
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = colors.inkSecondary,
+                                                    modifier = Modifier
+                                                        .clip(CircleShape)
+                                                        .clickable(role = Role.Button) { descriptionExpanded = !descriptionExpanded }
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = description,
+                                            fontSize = 15.sp,
+                                            lineHeight = 23.sp,
+                                            letterSpacing = 0.sp,
+                                            color = detailSecondary,
+                                            maxLines = if (descriptionExpanded) Int.MAX_VALUE else 4,
+                                            overflow = TextOverflow.Ellipsis,
+                                            onTextLayout = { layoutResult ->
+                                                if (!descriptionExpanded) {
+                                                    descriptionTruncated = layoutResult.hasVisualOverflow
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+
+                                if (hasTags) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        tags.forEach { tag ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(colors.surfaceMuted.copy(alpha = 0.8f))
+                                                    .clickable(role = Role.Button) { onFilterTag(tag) }
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                            ) {
+                                                Text(
+                                                    text = "#",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = colors.inkTertiary,
+                                                )
+                                                Text(
+                                                    text = tag,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = colors.inkSecondary,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (showDelayedPlaceholder) {
+                            Box(Modifier.padding(horizontal = 20.dp)) { DetailDescriptionPlaceholder() }
+                        }
+
+                        // Metrics strip: equal width for <= 3 items, horizontal scroll for > 3 items
+                        if (!isInitialDetailLoading || metrics.any { it.id != "size" && it.id != "format" }) {
+                            Column {
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), thickness = 0.5.dp, color = colors.hairline)
+                                if (metrics.size <= 3) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 20.dp, vertical = 16.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        metrics.forEachIndexed { index, metric ->
+                                            if (index > 0) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(0.5.dp)
+                                                        .height(42.dp)
+                                                        .background(colors.hairline.copy(alpha = colors.hairline.alpha * 0.68f)),
+                                                )
+                                            }
+                                            DetailMetricColumn(
+                                                metric = metric,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(16.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        metrics.forEachIndexed { index, metric ->
+                                            if (index > 0) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(0.5.dp)
+                                                        .height(42.dp)
+                                                        .background(colors.hairline.copy(alpha = colors.hairline.alpha * 0.68f)),
+                                                )
+                                            }
+                                            DetailMetricColumn(
+                                                metric = metric,
+                                                modifier = Modifier
+                                                    .padding(horizontal = 8.dp)
+                                                    .widthIn(min = 86.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), thickness = 0.5.dp, color = colors.hairline)
+                            }
+                        } else if (showDelayedPlaceholder) {
+                            Box(Modifier.padding(horizontal = 20.dp)) { DetailMetricsPlaceholder() }
+                        }
+
+                        // Open metadata section: all rows visible when <= 4, fold beyond 4
+                        if (infoRows.isNotEmpty() || subjects.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 20.dp).animateContentSize(animationSpec = tween(durationMillis = 200)),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                visibleInfoRows.forEach { row ->
+                                    val rowModifier = if (row.copyable) {
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable(role = Role.Button) {
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                cm?.setPrimaryClip(ClipData.newPlainText(row.label, row.value))
+                                                onShowToast(copiedToast)
+                                            }
+                                            .padding(vertical = 2.dp)
+                                    } else {
+                                        Modifier.fillMaxWidth()
+                                    }
+                                    Row(
+                                        modifier = rowModifier,
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Text(
+                                            text = row.label,
+                                            fontSize = 15.sp,
+                                            color = colors.inkSecondary,
+                                        )
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End),
+                                        ) {
                                             Text(
                                                 text = row.value,
-                                                fontSize = 13.5.sp,
+                                                fontSize = 15.sp,
                                                 color = colors.ink,
                                                 textAlign = TextAlign.End,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f, fill = false),
                                             )
                                             if (row.copyable) {
@@ -660,13 +935,59 @@ fun BookDetailScreen(
                                                     imageVector = Icons.Outlined.ContentCopy,
                                                     contentDescription = null,
                                                     tint = colors.inkTertiary,
-                                                    modifier = Modifier.size(14.dp),
+                                                    modifier = Modifier.size(13.dp),
                                                 )
                                             }
                                         }
-                                        if (index < infoRows.lastIndex) {
-                                            BookdockInsetDivider(startIndent = 16.dp)
+                                    }
+                                }
+
+                                if (subjects.isNotEmpty() && (!shouldFoldInfo || moreInfoExpanded)) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(stringResource(R.string.detail_subjects), fontSize = 15.sp, color = colors.inkSecondary)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            subjects.forEach { subject ->
+                                                Text(
+                                                    text = subject,
+                                                    fontSize = 12.sp,
+                                                    color = colors.inkSecondary,
+                                                    modifier = Modifier.clip(CircleShape)
+                                                        .background(colors.surfaceMuted.copy(alpha = 0.8f))
+                                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                                )
+                                            }
                                         }
+                                    }
+                                }
+
+                                if (shouldFoldInfo) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(CircleShape)
+                                            .clickable(role = Role.Button) { moreInfoExpanded = !moreInfoExpanded }
+                                            .padding(vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = stringResource(
+                                                if (moreInfoExpanded) R.string.detail_collapse else R.string.detail_expand_more,
+                                            ),
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.inkSecondary,
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = if (moreInfoExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                            contentDescription = null,
+                                            tint = colors.inkSecondary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
                                     }
                                 }
                             }
@@ -682,16 +1003,19 @@ fun BookDetailScreen(
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
                 .then(
-                    if (showNavTitle) {
+                    if (navTitleAlpha > 0.01f) {
                         Modifier.hazeEffect(
                             state = topBarHazeState,
                             style = bookdockFrostStyle(),
-                        )
+                        ) { alpha = navTitleAlpha }
                     } else {
                         Modifier
                     },
                 )
-                .windowInsetsPadding(WindowInsets.statusBars),
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .onGloballyPositioned { coords ->
+                    viewportTop = coords.positionInRoot().y + coords.size.height
+                },
         ) {
             Box(
                 modifier = Modifier
@@ -705,7 +1029,7 @@ fun BookDetailScreen(
                     onClick = onBack,
                     modifier = Modifier.align(Alignment.CenterStart),
                 )
-                if (showNavTitle) {
+                if (navTitleAlpha > 0.01f) {
                     Text(
                         text = item.title,
                         fontSize = 15.5.sp,
@@ -715,10 +1039,14 @@ fun BookDetailScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .padding(horizontal = 52.dp),
+                            .padding(horizontal = 52.dp)
+                            .alpha(navTitleAlpha),
                     )
                 }
-                val hasMenu = canOrganize || onDownload != null || onRemoveDownload != null || onChangeSharedVisibility != null
+                val hasServerDownloadAction = item is LibraryBookItem.Server &&
+                    ((item.isDownloaded && onRemoveDownload != null) || (!item.isDownloaded && onDownload != null))
+                val hasMenu = canOrganize || hasServerDownloadAction ||
+                    (item is LibraryBookItem.Server && onChangeSharedVisibility != null)
                 if (hasMenu) {
                     Box(modifier = Modifier.align(Alignment.CenterEnd)) {
                         BookdockIconButton(
@@ -731,9 +1059,11 @@ fun BookDetailScreen(
                             onDismissRequest = { menuExpanded = false },
                         ) {
                             if (canOrganize) {
-                                if (onOrganize != null) DeviceOrganizationActions { kind ->
-                                    menuExpanded = false
-                                    onOrganize(kind)
+                                if (onOrganize != null) {
+                                    DeviceOrganizationActions { kind ->
+                                        menuExpanded = false
+                                        onOrganize(kind)
+                                    }
                                 }
                                 BookdockMenuItem(
                                     text = stringResource(if (item.pinned) R.string.book_unpin else R.string.book_pin),
@@ -769,22 +1099,26 @@ fun BookDetailScreen(
                             if (item is LibraryBookItem.Server && onChangeSharedVisibility != null) {
                                 BookdockMenuItem(
                                     text = stringResource(if (item.book.hidden) R.string.shared_work_show else R.string.shared_work_hide),
-                                    onClick = { menuExpanded = false; onChangeSharedVisibility(true) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onChangeSharedVisibility(true)
+                                    },
                                 )
                                 BookdockMenuItem(
                                     text = stringResource(if (item.book.versionStatus == "unlisted") R.string.shared_version_list else R.string.shared_version_unlist),
                                     onClick = {
                                         menuExpanded = false
                                         if (item.book.versionStatus != "unlisted" && sharedVersions.none {
-                                            it.libraryVersionLinkId != selectedLinkId && it.versionStatus == "published"
-                                        }) {
+                                                it.libraryVersionLinkId != selectedLinkId && it.versionStatus == "published"
+                                            }
+                                        ) {
                                             confirmingLastVersion = true
                                         } else {
                                             onChangeSharedVisibility(false)
                                         }
                                     },
                                 )
-                                BookdockMenuDivider()
+                                if (hasServerDownloadAction || canOrganize) BookdockMenuDivider()
                             }
                             if (item is LibraryBookItem.Server) {
                                 if (item.isDownloaded && onRemoveDownload != null) {
@@ -848,8 +1182,11 @@ fun BookDetailScreen(
                 }
             }
 
-            if (showNavTitle) {
-                HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+            if (navTitleAlpha > 0.01f) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = colors.hairline.copy(alpha = colors.hairline.alpha * navTitleAlpha),
+                )
             }
         }
     }
@@ -908,8 +1245,142 @@ fun BookDetailScreen(
     }
 }
 
-private fun versionTitle(book: ServerBook): String =
-    book.versionName?.takeIf { it.isNotBlank() } ?: book.format.uppercase()
+@Composable
+private fun DetailMetricColumn(
+    metric: DetailMetric,
+    modifier: Modifier = Modifier,
+) {
+    val colors = BookdockTheme.colors
+    val contentModifier = if (metric.onClick != null) {
+        modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Button, onClick = metric.onClick)
+    } else {
+        modifier
+    }
+    Column(
+        modifier = contentModifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = metric.label,
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
+            letterSpacing = 0.sp,
+            fontWeight = FontWeight.Medium,
+            color = colors.inkSecondary,
+            maxLines = 1,
+        )
+        Box(
+            modifier = Modifier.heightIn(min = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = metric.primary,
+                style = TextStyle(
+                    fontSize = if (metric.id == "category") 17.sp else 19.sp,
+                    lineHeight = 24.sp,
+                    letterSpacing = 0.sp,
+                    fontWeight = if (metric.id == "category") FontWeight.Bold else FontWeight.ExtraBold,
+                    color = colors.ink,
+                    fontFeatureSettings = "tnum",
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = metric.secondary ?: " ",
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
+            letterSpacing = 0.sp,
+            color = colors.inkSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.alpha(if (metric.secondary.isNullOrBlank()) 0f else 1f),
+        )
+    }
+}
+
+@Composable
+private fun DetailDescriptionPlaceholder() {
+    val colors = BookdockTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(
+            modifier = Modifier
+                .width(56.dp)
+                .height(22.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(colors.surfaceMuted),
+        )
+        repeat(3) { idx ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(if (idx == 2) 0.68f else 1f)
+                    .height(14.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(colors.surfaceMuted.copy(alpha = 0.7f)),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailMetricsPlaceholder() {
+    val colors = BookdockTheme.colors
+    Column {
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), thickness = 0.5.dp, color = colors.hairline)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            repeat(3) { index ->
+                if (index > 0) {
+                    Box(
+                        modifier = Modifier
+                            .width(0.5.dp)
+                            .height(42.dp)
+                            .background(colors.hairline.copy(alpha = colors.hairline.alpha * 0.68f)),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(28.dp)
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(colors.surfaceMuted.copy(alpha = 0.7f)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(48.dp)
+                            .height(18.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(colors.surfaceMuted),
+                    )
+                }
+            }
+        }
+        HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), thickness = 0.5.dp, color = colors.hairline)
+    }
+}
+
+private fun versionLabel(book: ServerBook, orderedVersions: List<ServerBook>, context: Context): String {
+    val label = book.versionName?.trim()?.takeIf { it.isNotEmpty() } ?: run {
+        val index = orderedVersions.indexOfFirst { it.libraryVersionLinkId == book.libraryVersionLinkId }
+        context.getString(R.string.shared_version_numbered_fmt, index + 1)
+    }
+    return if (book.libraryVersionLinkId != null && book.libraryVersionLinkId == book.defaultVersionLinkId) {
+        label + " · " + context.getString(R.string.shared_version_default)
+    } else label
+}
 
 private fun formatSeries(series: String?, index: Double?): String? {
     val name = series?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -919,66 +1390,140 @@ private fun formatSeries(series: String?, index: Double?): String? {
     return "$name · #$num"
 }
 
+private fun formatPublishedDate(value: String): String {
+    val trimmed = value.trim()
+    val match = PUBLISHED_ISO_PATTERN.matchEntire(trimmed)
+    return match?.groupValues?.getOrNull(1) ?: trimmed
+}
+
+private fun splitDateMetric(value: String, locale: Locale): Pair<String, String?> {
+    val trimmed = value.trim()
+    val parts = trimmed.split("-")
+    if (parts.size < 2 || parts[0].length != 4) return trimmed to null
+    val isZh = locale.language.startsWith("zh")
+    val year = if (isZh) "${parts[0]}年" else parts[0]
+    val month = parts.getOrNull(1)?.toIntOrNull()
+    val day = parts.getOrNull(2)?.toIntOrNull()
+    return when {
+        parts.size >= 3 && month != null && day != null -> {
+            val sec = if (isZh) "${month}月${day}日" else "$month/$day"
+            year to sec
+        }
+        month != null -> {
+            val sec = if (isZh) "${month}月" else String.format(locale, "%02d", month)
+            year to sec
+        }
+        else -> year to null
+    }
+}
+
+private fun languageMetricCode(lang: String): String {
+    val normalized = lang.replace('_', '-').trim()
+    val primary = normalized.substringBefore('-')
+    return primary.uppercase(Locale.ROOT)
+}
+
+private fun formatLanguage(lang: String, locale: Locale): String {
+    val normalized = lang.replace('_', '-').trim()
+    if (normalized.isEmpty()) return lang
+    val lower = normalized.lowercase(Locale.ROOT)
+    return when {
+        lower == "zh-cn" || lower.startsWith("zh-hans") -> "简体中文"
+        lower == "zh-tw" || lower == "zh-hk" || lower.startsWith("zh-hant") -> "繁體中文"
+        lower.startsWith("en") -> "English"
+        lower.startsWith("ja") -> "日本語"
+        else -> {
+            val parsed = Locale.forLanguageTag(normalized)
+            parsed.getDisplayName(locale).takeIf { it.isNotBlank() } ?: lang
+        }
+    }
+}
+
+/**
+ * Extracts dominant hue using 12 hue buckets matching iOS `CoverDominantColorExtractor`.
+ * Low-saturation and extreme-brightness pixels are skipped so expressive cover tones win over margins.
+ */
 private fun extractCoverAccent(bytes: ByteArray): CoverAccent? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    // Sample a fixed grid: changing the pixel count with the encoded dimensions
+    // can flip the winning hue on covers with several similarly weighted colors.
+    val side = 24
     var sampleSize = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > 48) {
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > 540) {
         sampleSize *= 2
     }
-    val bmp = BitmapFactory.decodeByteArray(
+    val source = BitmapFactory.decodeByteArray(
         bytes,
         0,
         bytes.size,
         BitmapFactory.Options().apply { inSampleSize = sampleSize },
     ) ?: return null
+    val bmp = source.scale(side, side, filter = true)
+    if (source !== bmp) source.recycle()
 
-    var sumR = 0.0
-    var sumG = 0.0
-    var sumB = 0.0
-    var weightSum = 0.0
+    val bucketCount = 12
+    val weights = FloatArray(bucketCount)
+    val rSums = FloatArray(bucketCount)
+    val gSums = FloatArray(bucketCount)
+    val bSums = FloatArray(bucketCount)
     val hsv = FloatArray(3)
+
     for (y in 0 until bmp.height) {
         for (x in 0 until bmp.width) {
-            val pixel = bmp.getPixel(x, y)
-            if (AndroidColor.alpha(pixel) < 200) continue
-            AndroidColor.colorToHSV(pixel, hsv)
-            val s = hsv[1]
-            val v = hsv[2]
-            if (v < 0.08f || v > 0.96f) continue
-            val weight = (0.25 + s * 1.6) * (1.0 - kotlin.math.abs(v - 0.55) * 0.5)
-            sumR += AndroidColor.red(pixel) * weight
-            sumG += AndroidColor.green(pixel) * weight
-            sumB += AndroidColor.blue(pixel) * weight
-            weightSum += weight
+            val pixel = bmp[x, y]
+            if (AndroidColor.alpha(pixel) / 255f <= 0.6f) continue
+            val r = AndroidColor.red(pixel) / 255f
+            val g = AndroidColor.green(pixel) / 255f
+            val b = AndroidColor.blue(pixel) / 255f
+            AndroidColor.RGBToHSV(
+                AndroidColor.red(pixel),
+                AndroidColor.green(pixel),
+                AndroidColor.blue(pixel),
+                hsv,
+            )
+            val hueNormalized = (hsv[0] / 360f).coerceIn(0f, 0.9999f)
+            val sat = hsv[1]
+            val bri = hsv[2]
+            if (sat < 0.16f || bri < 0.10f || bri > 0.94f) continue
+            val midLightness = 1f - abs(bri - 0.48f) * 1.15f
+            val weight = sat * max(0.25f, midLightness)
+            val bucket = min(bucketCount - 1, (hueNormalized * bucketCount).toInt())
+            weights[bucket] += weight
+            rSums[bucket] += r * weight
+            gSums[bucket] += g * weight
+            bSums[bucket] += b * weight
         }
     }
     bmp.recycle()
-    if (weightSum <= 0.0) return null
 
-    val avgColor = AndroidColor.rgb(
-        (sumR / weightSum).roundToInt().coerceIn(0, 255),
-        (sumG / weightSum).roundToInt().coerceIn(0, 255),
-        (sumB / weightSum).roundToInt().coerceIn(0, 255),
-    )
-    AndroidColor.colorToHSV(avgColor, hsv)
-    val hue = hsv[0]
-    val sat = hsv[1]
+    var bestIndex = 0
+    for (i in 1 until bucketCount) {
+        if (weights[i] > weights[bestIndex]) bestIndex = i
+    }
+    val w = weights[bestIndex]
+    if (w <= 0.8f) return null
 
-    val ambientLight = Color(AndroidColor.HSVToColor(floatArrayOf(hue, (sat * 0.45f).coerceIn(0.06f, 0.34f), 0.90f)))
-    val ambientDark = Color(AndroidColor.HSVToColor(floatArrayOf(hue, (sat * 0.55f).coerceIn(0.10f, 0.44f), 0.34f)))
-    val buttonBgLight = Color(AndroidColor.HSVToColor(floatArrayOf(hue, (sat * 0.72f).coerceIn(0.08f, 0.56f), 0.28f)))
-    val buttonBgDark = Color(AndroidColor.HSVToColor(floatArrayOf(hue, (sat * 0.32f).coerceIn(0.05f, 0.26f), 0.88f)))
-    val buttonFgLight = if (buttonBgLight.luminance() > 0.45f) Color(0xFF1C1917) else Color.White
-    val buttonFgDark = if (buttonBgDark.luminance() > 0.45f) Color(0xFF1C1917) else Color.White
+    val avgR = ((rSums[bestIndex] / w) * 255f).roundToInt().coerceIn(0, 255)
+    val avgG = ((gSums[bestIndex] / w) * 255f).roundToInt().coerceIn(0, 255)
+    val avgB = ((bSums[bestIndex] / w) * 255f).roundToInt().coerceIn(0, 255)
+    AndroidColor.RGBToHSV(avgR, avgG, avgB, hsv)
+    val h = hsv[0]
+    val s = hsv[1]
+    val b = hsv[2]
+
+    val ambientLight = Color(AndroidColor.HSVToColor(floatArrayOf(h, min(s * 0.40f, 0.28f), 0.96f)))
+    val ambientDark = Color(AndroidColor.HSVToColor(floatArrayOf(h, min(s * 0.62f, 0.46f), (b * 0.42f).coerceIn(0.22f, 0.36f))))
+    val buttonBgLight = Color(AndroidColor.HSVToColor(floatArrayOf(h, (s * 0.90f).coerceIn(0.32f, 0.72f), (b * 0.88f).coerceIn(0.36f, 0.56f))))
+    val buttonBgDark = Color(AndroidColor.HSVToColor(floatArrayOf(h, (s * 0.68f).coerceIn(0.25f, 0.52f), b.coerceIn(0.74f, 0.88f))))
 
     return CoverAccent(
         ambientLight = ambientLight,
         ambientDark = ambientDark,
         buttonBgLight = buttonBgLight,
-        buttonFgLight = buttonFgLight,
+        buttonFgLight = Color.White,
         buttonBgDark = buttonBgDark,
-        buttonFgDark = buttonFgDark,
+        buttonFgDark = Color.Black.copy(alpha = 0.92f),
     )
 }

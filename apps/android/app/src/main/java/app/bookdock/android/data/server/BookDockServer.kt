@@ -46,6 +46,8 @@ import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.MessageDigest
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.resume
@@ -1818,7 +1820,12 @@ class BookDockServer internal constructor(
                 hiddenReason = obj.stringOrNull("hiddenReason"),
                 coverUrl = obj.stringOrNull("coverUrl"),
                 coverKey = obj.stringOrNull("coverKey"),
-                coverVersion = obj.stringOrNull("coverVersion"),
+                // The incremental catalog sends the URL-safe digest instead of the raw detail key.
+                coverVersion = obj.stringOrNull("coverVersion") ?: obj.stringOrNull("coverKey")?.let { key ->
+                    Base64.getUrlEncoder().withoutPadding().encodeToString(
+                        MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8)),
+                    )
+                },
                 coverPaletteKey = obj.stringOrNull("coverPaletteKey"),
                 coverPaletteId = obj.stringOrNull("coverPaletteId"),
                 progressPercent = progressVal.coerceIn(0.0, 100.0),
@@ -1857,6 +1864,9 @@ class BookDockServer internal constructor(
                 wordCount = obj.optInt("wordCount", 0).takeIf { it > 0 },
                 description = obj.stringOrNull("description") ?: bookmeta?.stringOrNull("description"),
                 publisher = obj.stringOrNull("publisher") ?: bookmeta?.stringOrNull("publisher"),
+                subjects = bookmeta?.optJSONArray("subjects")?.let { values ->
+                    (0 until values.length()).mapNotNull { (values.opt(it) as? String)?.takeIf(String::isNotBlank) }
+                }.orEmpty(),
                 language = obj.stringOrNull("language") ?: bookmeta?.stringOrNull("language"),
                 published = obj.stringOrNull("published") ?: bookmeta?.stringOrNull("published"),
                 isbn = obj.stringOrNull("isbn") ?: bookmeta?.stringOrNull("isbn"),
