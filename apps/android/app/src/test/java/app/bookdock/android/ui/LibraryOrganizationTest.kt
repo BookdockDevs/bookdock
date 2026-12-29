@@ -1,5 +1,14 @@
 package app.bookdock.android.ui
 
+import app.bookdock.android.data.device.DeviceCatalogMembership
+import app.bookdock.android.data.device.DeviceCatalogSnapshot
+import app.bookdock.android.data.device.DeviceCatalogStore
+import app.bookdock.android.data.server.CatalogSync
+import app.bookdock.android.model.DirectoryKind
+import app.bookdock.android.model.LibrarySourceFilter
+import app.bookdock.android.model.ServerCategory
+import app.bookdock.android.model.ServerShelf
+import app.bookdock.android.model.ServerTag
 import app.bookdock.android.model.BookSortField
 import app.bookdock.android.model.BookSortOrder
 import app.bookdock.android.model.CatalogVisibility
@@ -15,6 +24,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LibraryOrganizationTest {
+
+    @Test
+    fun `prefetch follows the visible grid even when the most recent book is filtered out`() {
+        val recent = ServerBook("recent", "Recent", format = "epub", revisionId = "r1", readStatus = "reading", lastReadAtMs = 20)
+        val shown = recent.copy(id = "shown", title = "Shown", lastReadAtMs = 10)
+        val state = AppUiState(
+            connectedAccount = ServerAccount("https://example.com", "reader"),
+            serverBooks = listOf(recent, shown),
+            searchQuery = "Shown",
+        )
+        val grid = state.visibleBooks
+        assertEquals("shown", state.recentWarmupCandidate(grid)?.id)
+        assertEquals(null, state.recentWarmupCandidate(emptyList()))
+        assertEquals(null, state.copy(viewingTrash = true).recentWarmupCandidate(grid))
+        assertEquals(null, state.copy(connectedAccount = null).recentWarmupCandidate(grid))
+    }
 
     @Test
     fun `a failed hidden taxonomy fetch preserves cached rules and the server fallback`() {
@@ -50,6 +75,76 @@ class LibraryOrganizationTest {
         )
         assertTrue(state.visibleBooks.isEmpty())
         assertEquals(listOf("device:first"), state.copy(fullLibrarySearch = true).visibleBooks.map { it.stableId })
+    }
+
+    @Test
+    fun `device organization survives reload and corrupt snapshots cannot be overwritten`() {
+        val file = java.io.File.createTempFile("device-catalog", ".json")
+        try {
+            val store = DeviceCatalogStore(file)
+            file.writeText("{invalid")
+            assertTrue(runCatching { store.createShelf("New") }.isFailure)
+            assertEquals("{invalid", file.readText())
+            file.delete()
+            val shelf = store.createShelf("Local")
+            store.setMembership("one", DeviceCatalogMembership(shelf.id, listOf("A", "B"), listOf("X", "X")), emptySet())
+            store.updateCategory(listOf("A", "B"), hidden = true)
+            store.updateCategory(listOf("A"), name = "C")
+            val state = AppUiState(deviceBooks = listOf(dev("one", "Book")), deviceCatalogSnapshot = DeviceCatalogStore(file).load())
+            assertEquals(listOf("C", "B"), state.deviceCatalogSnapshot.membership.getValue("one").categoryPath)
+            assertTrue(state.visibleBooks.isEmpty())
+            assertEquals(1, state.directory(true).tags.single().bookCount)
+            store.deleteShelf(shelf.id)
+            assertEquals(null, store.load().membership.getValue("one").shelfId)
+            store.removeMembership("one")
+            assertTrue(store.load().membership.isEmpty())
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun `mixed directory preserves ownership and hidden branches do not survive selection`() {
+        val root = ServerCategory("""["A"]""", listOf("A"), "A", subtreeBookCount = 1, hidden = true)
+        val leaf = ServerCategory("""["A","B"]""", listOf("A", "B"), "B", parentId = root.id, subtreeBookCount = 1)
+        val base = AppUiState(
+            connectedAccount = ServerAccount("https://example.org", "alice"),
+            deviceBooks = listOf(dev("one", "One")),
+            directoryCategories = listOf(root, leaf),
+            directoryShelves = listOf(ServerShelf("s", "Shelf", bookCount = 2)),
+            directoryTags = listOf(ServerTag("T", 2), ServerTag("Hidden books only", 1, visibleCount = 0)),
+            selectedCategoryPath = leaf.path,
+        )
+        val state = base.copy(deviceCatalogSnapshot = DeviceCatalogSnapshot(membership = mapOf(
+            "one" to DeviceCatalogMembership(base.accountShelfKey("s"), tags = listOf("T")),
+        )))
+        assertTrue(state.directory().categories.isEmpty())
+        assertEquals(null, state.reconcileDirectory().selectedCategoryPath)
+        assertEquals(listOf(root.id, leaf.id), state.directoryOrderGroups(DirectoryKind.CATEGORY).flatMap { it.rows }.map { it.orderKey })
+        assertEquals(3, state.directory().tags.single().bookCount)
+        assertEquals(3, state.directory().shelves.single().bookCount)
+        assertEquals(1, state.copy(sourceFilter = LibrarySourceFilter.DEVICE).directory().tags.single().bookCount)
+        assertEquals(2, state.copy(sourceFilter = LibrarySourceFilter.SERVER).directory().tags.single().bookCount)
+        assertEquals(2, state.copy(sourceFilter = LibrarySourceFilter.DOWNLOADED).directory().tags.single().bookCount)
+        assertEquals(2, state.directory(true).tags.size)
+        assertTrue(state.copy(activeLibrary = ServerLibrary("shared", "Shared", "shared")).withoutDirectory().directory(true).tags.isEmpty())
+        assertEquals(2, state.copy(connectedAccount = ServerAccount("https://example.org", "bob")).directory().shelves.single().bookCount)
+    }
+
+    @Test
+    fun `directory cache preserves visible counts and is removed with a revoked catalog`() {
+        val root = java.nio.file.Files.createTempDirectory("bookdock-directory").toFile()
+        try {
+            val catalog = CatalogSync(root)
+            val account = ServerAccount("https://example.org", "alice")
+            val tag = ServerTag("T", 4, visibleCount = 1)
+            catalog.saveDirectorySnapshot(account, "library", emptyList(), emptyList(), listOf(tag))
+            assertEquals(tag, catalog.loadDirectorySnapshot(account, "library")?.tags?.single())
+            catalog.discardLibrary(account, "library") { true }
+            assertEquals(null, catalog.loadDirectorySnapshot(account, "library"))
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     private fun dev(

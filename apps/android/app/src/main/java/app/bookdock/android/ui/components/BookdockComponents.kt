@@ -43,22 +43,28 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import androidx.compose.ui.semantics.Role
@@ -274,6 +280,21 @@ fun BookdockSheet(
     showDragHandle: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val listBoundary = remember(sheetState) {
+        object : NestedScrollConnection {
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                // Material settles the sheet with the child's remaining velocity, even at
+                // the expanded anchor. An upward fling there can overshoot and scale the sheet.
+                return if (available.y < 0f && sheetState.currentValue == SheetValue.Expanded &&
+                    sheetState.targetValue == SheetValue.Expanded && !sheetState.isAnimationRunning
+                ) {
+                    Velocity(0f, available.y)
+                } else {
+                    Velocity.Zero
+                }
+            }
+        }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
@@ -288,8 +309,10 @@ fun BookdockSheet(
         } else {
             null
         },
-        content = content,
-    )
+    ) {
+        // The connection must sit inside Material's own nested scroll parent.
+        Column(Modifier.fillMaxWidth().nestedScroll(listBoundary), content = content)
+    }
 }
 
 /**
@@ -781,6 +804,61 @@ fun BookdockDialogActionRow(
             destructive = trailingDestructive,
             enabled = trailingEnabled,
             modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/**
+ * Lightweight single-line text input styled after iOS alert text fields, with optional auto-focus.
+ */
+@Composable
+fun BookdockDialogTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    isPassword: Boolean = false,
+    autoFocus: Boolean = true,
+) {
+    val colors = BookdockTheme.colors
+    val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(autoFocus) {
+        if (autoFocus) {
+            focusRequester.requestFocus()
+        }
+    }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .background(colors.groupedCanvas, BookdockShapeTokens.control)
+            .border(0.5.dp, colors.hairline, BookdockShapeTokens.control)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+    ) {
+        androidx.compose.foundation.text.BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = androidx.compose.ui.text.TextStyle(color = colors.ink, fontSize = 14.5.sp),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.ink),
+            visualTransformation = if (isPassword) {
+                androidx.compose.ui.text.input.PasswordVisualTransformation()
+            } else {
+                androidx.compose.ui.text.input.VisualTransformation.None
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(focusRequester),
+            decorationBox = { inner ->
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        color = colors.inkTertiary,
+                        fontSize = 14.5.sp,
+                    )
+                }
+                inner()
+            },
         )
     }
 }

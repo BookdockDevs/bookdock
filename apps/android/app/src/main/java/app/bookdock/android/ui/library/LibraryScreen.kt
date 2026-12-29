@@ -10,11 +10,12 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateTo
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -64,6 +65,8 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
@@ -71,8 +74,12 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.PeopleOutline
+import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Sell
+import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -89,8 +96,9 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -106,7 +114,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -129,10 +136,16 @@ import app.bookdock.android.R
 import app.bookdock.android.model.BookSortField
 import app.bookdock.android.model.BookSortOrder
 import app.bookdock.android.model.CoverDisplayMode
+import app.bookdock.android.model.DirectoryKind
+import app.bookdock.android.model.DirectoryOrderGroup
+import app.bookdock.android.model.DirectoryRow
+import app.bookdock.android.model.DirectorySortPreference
 import app.bookdock.android.model.GridColumnsMode
 import app.bookdock.android.model.LibraryBookItem
+import app.bookdock.android.model.LibraryInvitePreview
 import app.bookdock.android.model.LibrarySourceFilter
 import app.bookdock.android.model.ServerLibrary
+import app.bookdock.android.model.ServerShelf
 import app.bookdock.android.ui.AppUiState
 import app.bookdock.android.ui.components.bookdockFrostStyle
 import app.bookdock.android.ui.components.BookdockCloseButton
@@ -151,10 +164,32 @@ import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.theme.BookdockTheme
 import java.util.Date
 
+// Drag deltas must take effect before nested scroll reports them as consumed.
+internal class HeaderOffset(initial: Float) {
+    var value by mutableFloatStateOf(initial)
+        private set
+    private var animation: AnimationState<Float, *>? = null
+
+    fun snapTo(target: Float) {
+        animation = null
+        value = target
+    }
+
+    suspend fun animateTo(target: Float) {
+        val current = AnimationState(value)
+        animation = current
+        current.animateTo(target, spring(stiffness = Spring.StiffnessMediumLow)) {
+            if (animation === current) this@HeaderOffset.value = value else cancelAnimation()
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     state: AppUiState,
+    visibleBooks: List<LibraryBookItem>,
+    active: Boolean,
     gridState: LazyGridState = rememberLazyGridState(),
     peekCover: (LibraryBookItem) -> ByteArray? = { null },
     loadCover: suspend (LibraryBookItem) -> ByteArray?,
@@ -184,6 +219,32 @@ fun LibraryScreen(
     onRestoreBookFromTrash: (LibraryBookItem) -> Unit,
     onPurgeBookFromTrash: (LibraryBookItem) -> Unit,
     onEmptyTrash: () -> Unit,
+    onRefreshDirectory: () -> Unit = {},
+    onSelectShelf: (String?) -> Unit = {},
+    onSelectCategory: (List<String>?) -> Unit = {},
+    onCategoryScope: (Boolean) -> Unit = {},
+    onOrganizeDevice: (String, DirectoryKind) -> Unit = { _, _ -> },
+    onSelectTag: (String?) -> Unit = {},
+    onSetDirectoryModuleEnabled: (DirectoryKind, Boolean) -> Unit = { _, _ -> },
+    onSetDirectorySort: (DirectoryKind, DirectorySortPreference) -> Unit = { _, _ -> },
+    onRenamePersonalLibrary: suspend (String) -> String? = { null },
+    onCreateShelf: suspend (String) -> String? = { null },
+    onUpdateShelf: suspend (ServerShelf, String?, Boolean?, Boolean?) -> String? = { _, _, _, _ -> null },
+    onDeleteShelf: suspend (ServerShelf) -> String? = { null },
+    onApplyDirectoryChange: suspend (
+        rows: List<DirectoryRow>,
+        pinned: Boolean?,
+        hidden: Boolean?,
+        renameTo: String?,
+        parentPath: List<String>?,
+        updateParent: Boolean,
+        clear: Boolean,
+    ) -> String? = { _, _, _, _, _, _, _ -> null },
+    onReorderDirectory: suspend (DirectoryKind, List<DirectoryOrderGroup>) -> String? = { _, _ -> null },
+    onLoadDiscoverableLibraries: suspend () -> Result<List<ServerLibrary>> = { Result.success(emptyList()) },
+    onPreviewLibraryInvite: suspend (String) -> Result<LibraryInvitePreview> = { Result.failure(IllegalStateException()) },
+    onJoinLibraryByInvite: suspend (String, LibraryInvitePreview) -> Result<ServerLibrary> = { _, _ -> Result.failure(IllegalStateException()) },
+    onJoinLibrary: suspend (ServerLibrary, String?) -> Result<ServerLibrary> = { _, _ -> Result.failure(IllegalStateException()) },
     modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
@@ -192,7 +253,7 @@ fun LibraryScreen(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val coroutineScope = rememberCoroutineScope()
-    var showLibrarySheet by remember { mutableStateOf(false) }
+    var showLibrarySheet by remember(state.directorySession, state.sourceFilter) { mutableStateOf(false) }
     var showFilterMenu by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
     var pendingTrashTarget by remember { mutableStateOf<LibraryBookItem?>(null) }
@@ -205,9 +266,9 @@ fun LibraryScreen(
     val maxSearchRevealPx = with(density) { 44.dp.toPx() }
     val titleCollapsePx = remember {
         val alreadyScrolled = gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0
-        Animatable(if (alreadyScrolled) maxTitleHeightPx else 0f)
+        HeaderOffset(if (alreadyScrolled) maxTitleHeightPx else 0f)
     }
-    val searchRevealPx = remember { Animatable(0f) }
+    val searchRevealPx = remember { HeaderOffset(0f) }
 
     val titleCollapseFraction = (titleCollapsePx.value / maxTitleHeightPx).coerceIn(0f, 1f)
     val largeTitleAlpha = (1f - titleCollapseFraction * 1.6f).coerceIn(0f, 1f)
@@ -217,22 +278,22 @@ fun LibraryScreen(
         if (state.viewingTrash) {
             searchRevealPx.snapTo(0f)
         } else if (searchActive) {
-            searchRevealPx.animateTo(
-                targetValue = maxSearchRevealPx,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-            )
+            searchRevealPx.animateTo(maxSearchRevealPx)
         }
     }
 
-    val headerScopeKey = state.viewingTrash to state.activeLibrary?.id
+    val headerScopeKey = Triple(
+        state.viewingTrash to state.activeLibrary?.id,
+        state.selectedShelfId to state.selectedTagName,
+        state.selectedCategoryPath to state.categoryDirectOnly,
+    )
     var lastHeaderScopeKey by remember { mutableStateOf(headerScopeKey) }
     LaunchedEffect(headerScopeKey) {
         if (headerScopeKey != lastHeaderScopeKey) {
             lastHeaderScopeKey = headerScopeKey
-            titleCollapsePx.animateTo(
-                targetValue = 0f,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-            )
+            // Reset scroll to top so LazyVerticalGrid does not jump to the previously first keyed book.
+            gridState.scrollToItem(0)
+            titleCollapsePx.animateTo(0f)
         }
     }
 
@@ -247,7 +308,7 @@ fun LibraryScreen(
                 if (!state.viewingTrash && !searchActive && searchRevealPx.value > 0f) {
                     val delta = maxOf(remainingY, -searchRevealPx.value)
                     val target = (searchRevealPx.value + delta).coerceIn(0f, maxSearchRevealPx)
-                    coroutineScope.launch { searchRevealPx.snapTo(target) }
+                    searchRevealPx.snapTo(target)
                     consumedY += delta
                     remainingY -= delta
                 }
@@ -256,7 +317,7 @@ fun LibraryScreen(
                 if (remainingY < 0f && titleCollapsePx.value < maxTitleHeightPx) {
                     val delta = maxOf(remainingY, -(maxTitleHeightPx - titleCollapsePx.value))
                     val target = (titleCollapsePx.value - delta).coerceIn(0f, maxTitleHeightPx)
-                    coroutineScope.launch { titleCollapsePx.snapTo(target) }
+                    titleCollapsePx.snapTo(target)
                     consumedY += delta
                 }
 
@@ -276,7 +337,7 @@ fun LibraryScreen(
                 if (titleCollapsePx.value > 0f) {
                     val delta = minOf(remainingY, titleCollapsePx.value)
                     val target = (titleCollapsePx.value - delta).coerceIn(0f, maxTitleHeightPx)
-                    coroutineScope.launch { titleCollapsePx.snapTo(target) }
+                    titleCollapsePx.snapTo(target)
                     consumedY += delta
                     remainingY -= delta
                 }
@@ -291,7 +352,7 @@ fun LibraryScreen(
                 ) {
                     val delta = minOf(remainingY, maxSearchRevealPx - searchRevealPx.value)
                     val target = (searchRevealPx.value + delta).coerceIn(0f, maxSearchRevealPx)
-                    coroutineScope.launch { searchRevealPx.snapTo(target) }
+                    searchRevealPx.snapTo(target)
                     consumedY += delta
                 }
 
@@ -303,19 +364,13 @@ fun LibraryScreen(
                     val currentSearch = searchRevealPx.value
                     if (currentSearch > 0f && currentSearch < maxSearchRevealPx) {
                         val snapTarget = if (currentSearch >= maxSearchRevealPx * 0.45f) maxSearchRevealPx else 0f
-                        searchRevealPx.animateTo(
-                            targetValue = snapTarget,
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                        )
+                        searchRevealPx.animateTo(snapTarget)
                     }
                 }
                 val currentTitle = titleCollapsePx.value
                 if (currentTitle > 0f && currentTitle < maxTitleHeightPx) {
                     val snapTarget = if (currentTitle >= maxTitleHeightPx * 0.45f) maxTitleHeightPx else 0f
-                    titleCollapsePx.animateTo(
-                        targetValue = snapTarget,
-                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                    )
+                    titleCollapsePx.animateTo(snapTarget)
                 }
                 return Velocity.Zero
             }
@@ -327,14 +382,11 @@ fun LibraryScreen(
         keyboardController?.hide()
         onSetSearchQuery("")
         coroutineScope.launch {
-            searchRevealPx.animateTo(
-                targetValue = 0f,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-            )
+            searchRevealPx.animateTo(0f)
         }
     }
 
-    BackHandler(enabled = state.viewingTrash || searchActive) {
+    BackHandler(enabled = active && (state.viewingTrash || searchActive)) {
         if (searchActive) {
             dismissSearch()
         } else if (state.viewingTrash) {
@@ -348,26 +400,45 @@ fun LibraryScreen(
         if (uris.isNotEmpty()) onImportUris(uris)
     }
 
-    val personalLibraryTitle = state.personalLibrary?.name?.takeIf { it.isNotBlank() }
-        ?: state.restoringPersonalLibraryName?.takeIf { it.isNotBlank() }
-        ?: stringResource(R.string.personal_library)
+    val personalLibraryTitle = when {
+        state.isConnected -> state.personalLibrary?.name?.takeIf { it.isNotBlank() }
+        state.restoringPersonalLibraryName != null -> state.restoringPersonalLibraryName.takeIf { it.isNotBlank() }
+        else -> state.devicePersonalLibraryName?.takeIf { it.isNotBlank() }
+    } ?: stringResource(R.string.personal_library)
     val title = when {
         state.viewingTrash -> stringResource(R.string.recently_deleted)
         state.activeLibrary != null -> state.activeLibrary.name
         else -> personalLibraryTitle
     }
-    val visibleBooks = state.visibleBooks
     val canOrganizePersonal = !state.viewingTrash && state.activeLibrary == null
     val topBarHazeState = rememberHazeState()
     val pullToRefreshState = rememberPullToRefreshState()
     val statusTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val restingHeaderHeight = statusTopPadding + 48.dp + 40.dp
-    var measuredHeaderHeightPx by remember { mutableIntStateOf(0) }
-    val headerHeightDp = if (measuredHeaderHeightPx > 0) {
-        with(density) { measuredHeaderHeightPx.toDp() }
-    } else {
-        restingHeaderHeight
+    val contentUnderBar by remember(gridState) {
+        derivedStateOf { gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0 }
     }
+    val dividerAlpha by animateFloatAsState(
+        targetValue = if (contentUnderBar && centerTitleAlpha > 0f) 1f else 0f,
+        animationSpec = tween(150),
+        label = "topBarDividerAlpha",
+    )
+    val showSourceChip = !state.viewingTrash && state.isConnected &&
+        state.activeLibrary == null && state.sourceFilter != LibrarySourceFilter.ALL
+    val hasDirectoryChip = state.selectedShelfId != null ||
+        state.selectedCategoryPath != null ||
+        state.selectedTagName != null
+    val hasVisibleFilterChips = !state.viewingTrash && (
+        state.activeLibrary != null || showSourceChip || state.authorFilter != null ||
+            state.seriesFilter != null || hasDirectoryChip
+    )
+    val showTrashSummary = state.viewingTrash && visibleBooks.isNotEmpty()
+    // Use the same offsets for the grid and header in this frame, without a measurement round trip.
+    val largeTitleHeight = with(density) { (maxTitleHeightPx - titleCollapsePx.value).toDp() }
+    val revealHeight = if (state.viewingTrash) 0.dp else with(density) { searchRevealPx.value.toDp() }
+    val trashSummaryHeight = if (showTrashSummary) 28.dp else 0.dp
+    val filterChipsHeight = if (hasVisibleFilterChips) 38.dp else 0.dp
+    val headerHeightDp = statusTopPadding + 48.dp + largeTitleHeight + revealHeight +
+        trashSummaryHeight + filterChipsHeight + (if (dividerAlpha > 0f) 0.5.dp else 0.dp)
 
     Box(
         modifier = modifier
@@ -428,7 +499,7 @@ fun LibraryScreen(
                             if (state.viewingTrash) {
                                 TrashEmptyState()
                             } else {
-                                val isFiltered = state.activeLibrary != null || state.hasActiveFilters
+                                val isFiltered = state.activeLibrary != null || hasDirectoryChip || state.hasActiveFilters
                                 LibraryEmptyState(
                                     isFiltered = isFiltered,
                                     canImport = state.activeLibrary == null,
@@ -498,6 +569,9 @@ fun LibraryScreen(
                                             onOpenBookDetail(item)
                                         }
                                     } else null,
+                                    onOrganize = if (canOrganizePersonal && item is LibraryBookItem.Device) {
+                                        { kind -> onOrganizeDevice(item.book.id, kind) }
+                                    } else null,
                                     onTogglePin = if (canOrganizePersonal) {
                                         { onToggleBookPinned(item) }
                                     } else null,
@@ -549,7 +623,6 @@ fun LibraryScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .onSizeChanged { measuredHeaderHeightPx = it.height }
                 .hazeEffect(
                     state = topBarHazeState,
                     style = bookdockFrostStyle(tintAlpha = headerTintAlpha),
@@ -564,19 +637,12 @@ fun LibraryScreen(
                     .padding(horizontal = 10.dp),
             ) {
                 Box(modifier = Modifier.align(Alignment.CenterStart)) {
-                    if (state.viewingTrash) {
-                        BookdockIconButton(
-                            icon = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back),
-                            onClick = { onSetViewingTrash(false) },
-                        )
-                    } else {
-                        BookdockIconButton(
-                            icon = Icons.AutoMirrored.Outlined.LibraryBooks,
-                            contentDescription = stringResource(R.string.switch_library),
-                            onClick = { showLibrarySheet = true },
-                        )
-                    }
+                    // Always expose the directory sheet trigger, even in Recently Deleted (mirrors iOS LibraryView).
+                    BookdockIconButton(
+                        icon = Icons.AutoMirrored.Outlined.LibraryBooks,
+                        contentDescription = stringResource(R.string.switch_library),
+                        onClick = { showLibrarySheet = true },
+                    )
                 }
 
                 Text(
@@ -664,12 +730,6 @@ fun LibraryScreen(
                 }
             }
 
-            val contentUnderBar = gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0
-            val dividerAlpha by animateFloatAsState(
-                targetValue = if (contentUnderBar && centerTitleAlpha > 0f) 1f else 0f,
-                animationSpec = tween(150),
-                label = "topBarDividerAlpha",
-            )
             if (dividerAlpha > 0f) {
                 HorizontalDivider(
                     thickness = 0.5.dp,
@@ -677,7 +737,6 @@ fun LibraryScreen(
                 )
             }
 
-            val largeTitleHeight = with(density) { (maxTitleHeightPx - titleCollapsePx.value).toDp() }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -700,7 +759,6 @@ fun LibraryScreen(
             }
 
             if (!state.viewingTrash) {
-                val revealHeight = with(density) { searchRevealPx.value.toDp() }
                 val revealFraction = (searchRevealPx.value / maxSearchRevealPx).coerceIn(0f, 1f)
                 Box(
                     modifier = Modifier
@@ -851,31 +909,106 @@ fun LibraryScreen(
                 }
             }
 
-            // Trash summary line (mirrors iOS LibraryView activeFilterChips)
-            if (state.viewingTrash && visibleBooks.isNotEmpty()) {
+            // Trash summary line (mirrors iOS LibraryView activeFilterChips; accounted for in headerHeightDp).
+            if (showTrashSummary) {
                 val totalBytes = visibleBooks.sumOf { it.fileSize }
                 val summaryParts = buildList {
                     add(stringResource(R.string.library_book_count_fmt, visibleBooks.size))
                     if (totalBytes > 0L) add(Formatter.formatShortFileSize(context, totalBytes))
                 }
-                Text(
-                    text = summaryParts.joinToString(" · "),
-                    fontSize = 12.5.sp,
-                    color = colors.inkSecondary,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(28.dp)
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        text = summaryParts.joinToString(" · "),
+                        fontSize = 12.5.sp,
+                        color = colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
 
-            // Active filter chip (source filter only; mirrors iOS — showsHiddenBooks never displays a top chip).
-            val showSourceChip = !state.viewingTrash && state.isConnected &&
-                state.activeLibrary == null && state.sourceFilter != LibrarySourceFilter.ALL
-            if (!state.viewingTrash && (showSourceChip || state.authorFilter != null || state.seriesFilter != null)) {
+            // Active filter chips matching iOS LibraryView.filterChips (accounted for in headerHeightDp).
+            if (hasVisibleFilterChips) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .height(38.dp)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    state.activeLibrary?.let { lib ->
+                        LibraryFilterChip(
+                            label = lib.name,
+                            leadingIcon = Icons.Outlined.PeopleOutline,
+                            onClear = { onSelectLibrary(null) },
+                        )
+                    }
+                    state.selectedShelfId?.let { shelfId ->
+                        val shelfName = state.directory().shelves.firstOrNull { it.id == shelfId }?.name ?: shelfId
+                        LibraryFilterChip(
+                            label = shelfName,
+                            leadingIcon = Icons.AutoMirrored.Outlined.ViewList,
+                            onClear = { onSelectShelf(null) },
+                        )
+                    }
+                    state.selectedCategoryPath?.let { path ->
+                        val catLabel = if (path.isEmpty()) stringResource(R.string.directory_uncategorized) else path.joinToString(" / ")
+                        LibraryFilterChip(
+                            label = catLabel,
+                            leadingIcon = Icons.Outlined.Folder,
+                            onClear = { onSelectCategory(null) },
+                        )
+                        if (state.activeLibrary != null && path.size == 1 &&
+                            state.directory().categories.any { it.path.dropLast(1) == path }
+                        ) {
+                            var expanded by remember { mutableStateOf(false) }
+                            Box {
+                                Text(
+                                    stringResource(if (state.categoryDirectOnly) R.string.directory_direct else R.string.directory_subtree),
+                                    modifier = Modifier.clickable { expanded = true }.padding(6.dp),
+                                    fontSize = 13.sp, color = colors.ink,
+                                )
+                                BookdockPopupMenu(expanded, { expanded = false }) {
+                                    for (direct in listOf(false, true)) {
+                                        BookdockMenuItem(
+                                            text = stringResource(if (direct) R.string.directory_direct else R.string.directory_subtree),
+                                            selected = state.categoryDirectOnly == direct,
+                                            onClick = { expanded = false; onCategoryScope(direct) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    state.selectedTagName?.let { tagName ->
+                        LibraryFilterChip(
+                            label = tagName,
+                            leadingIcon = Icons.Outlined.Sell,
+                            onClear = { onSelectTag(null) },
+                        )
+                    }
+                    state.authorFilter?.let {
+                        LibraryFilterChip(
+                            label = it,
+                            leadingIcon = Icons.Outlined.PersonOutline,
+                            onClear = { onSetAuthorFilter(null) },
+                        )
+                    }
+                    state.seriesFilter?.let {
+                        LibraryFilterChip(
+                            label = it,
+                            leadingIcon = Icons.AutoMirrored.Outlined.LibraryBooks,
+                            onClear = { onSetSeriesFilter(null) },
+                        )
+                    }
                     if (showSourceChip) {
                         val label = when (state.sourceFilter) {
                             LibrarySourceFilter.ALL -> stringResource(R.string.source_all)
@@ -885,11 +1018,10 @@ fun LibraryScreen(
                         }
                         LibraryFilterChip(
                             label = label,
+                            leadingIcon = Icons.Outlined.Storage,
                             onClear = { onSetSourceFilter(LibrarySourceFilter.ALL) },
                         )
                     }
-                    state.authorFilter?.let { LibraryFilterChip(label = it, onClear = { onSetAuthorFilter(null) }) }
-                    state.seriesFilter?.let { LibraryFilterChip(label = it, onClear = { onSetSeriesFilter(null) }) }
                 }
             }
         }
@@ -926,107 +1058,30 @@ fun LibraryScreen(
         } else {
             state.personalLibrary?.workCount ?: state.deviceBooks.size
         }
-        BookdockSheet(
-            onDismissRequest = { showLibrarySheet = false },
-            containerColor = colors.groupedCanvas,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Box(
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = stringResource(R.string.library_directory),
-                        fontSize = 16.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.ink,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
-                    BookdockCloseButton(
-                        contentDescription = stringResource(R.string.action_close),
-                        onClick = { showLibrarySheet = false },
-                        modifier = Modifier.align(Alignment.CenterEnd),
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(
-                        text = stringResource(R.string.library_sheet_section_libraries),
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.inkSecondary,
-                        modifier = Modifier.padding(start = 14.dp),
-                    )
-                    BookdockGroupedCard {
-                        LibrarySheetRow(
-                            title = personalLibraryTitle,
-                            trailingCount = personalBookCount,
-                            selected = !state.viewingTrash && state.activeLibrary == null,
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.LibraryBooks,
-                                    contentDescription = null,
-                                    tint = colors.ink,
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            },
-                            onClick = {
-                                showLibrarySheet = false
-                                onSelectLibrary(null)
-                            },
-                        )
-                        if (state.isConnected && state.sharedLibraries.isNotEmpty()) {
-                            state.sharedLibraries.forEach { lib ->
-                                BookdockInsetDivider(startIndent = 47.dp)
-                                LibrarySheetRow(
-                                    title = lib.name,
-                                    trailingCount = lib.workCount,
-                                    selected = !state.viewingTrash && state.activeLibrary?.id == lib.id,
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.PeopleOutline,
-                                            contentDescription = null,
-                                            tint = colors.ink,
-                                            modifier = Modifier.size(19.dp),
-                                        )
-                                    },
-                                    onClick = {
-                                        showLibrarySheet = false
-                                        onSelectLibrary(lib)
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Recently Deleted (Trash) entry mirrors iOS LibraryDirectorySheet
-                BookdockGroupedCard {
-                    LibrarySheetRow(
-                        title = stringResource(R.string.recently_deleted),
-                        trailingCount = state.trashCount,
-                        selected = state.viewingTrash,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.DeleteOutline,
-                                contentDescription = null,
-                                tint = colors.ink,
-                                modifier = Modifier.size(19.dp),
-                            )
-                        },
-                        onClick = {
-                            showLibrarySheet = false
-                            onSetViewingTrash(true)
-                        },
-                    )
-                }
-            }
-        }
+        LibraryDirectorySheet(
+            state = state,
+            personalLibraryTitle = personalLibraryTitle,
+            personalBookCount = personalBookCount,
+            onDismiss = { showLibrarySheet = false },
+            onRefreshDirectory = onRefreshDirectory,
+            onSelectLibrary = onSelectLibrary,
+            onSetViewingTrash = onSetViewingTrash,
+            onSelectShelf = onSelectShelf,
+            onSelectCategory = onSelectCategory,
+            onSelectTag = onSelectTag,
+            onSetModuleEnabled = onSetDirectoryModuleEnabled,
+            onSetDirectorySort = onSetDirectorySort,
+            onRenamePersonalLibrary = onRenamePersonalLibrary,
+            onCreateShelf = onCreateShelf,
+            onUpdateShelf = onUpdateShelf,
+            onDeleteShelf = onDeleteShelf,
+            onApplyDirectoryChange = onApplyDirectoryChange,
+            onReorderDirectory = onReorderDirectory,
+            onLoadDiscoverableLibraries = onLoadDiscoverableLibraries,
+            onPreviewLibraryInvite = onPreviewLibraryInvite,
+            onJoinLibraryByInvite = onJoinLibraryByInvite,
+            onJoinLibrary = onJoinLibrary,
+        )
     }
 
     val trashTarget = pendingTrashTarget
@@ -1146,30 +1201,38 @@ fun LibraryScreen(
 @Composable
 private fun LibraryFilterChip(
     label: String,
+    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector,
     onClear: () -> Unit,
 ) {
     val colors = BookdockTheme.colors
     Surface(
         shape = CircleShape,
-        color = colors.surfaceMuted,
-        border = BorderStroke(0.5.dp, colors.cardBorder),
+        color = colors.ink.copy(alpha = 0.08f),
         modifier = Modifier
             .clip(CircleShape)
             .clickable(role = Role.Button, onClick = onClear),
     ) {
         Row(
-            modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = colors.ink,
+                modifier = Modifier.size(13.dp),
+            )
             Text(
                 text = label,
-                fontSize = 12.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Icon(
-                imageVector = Icons.Outlined.Close,
+                imageVector = Icons.Filled.Cancel,
                 contentDescription = stringResource(R.string.clear_filters),
                 tint = colors.inkSecondary,
                 modifier = Modifier.size(14.dp),

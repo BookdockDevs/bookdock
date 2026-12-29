@@ -5,7 +5,10 @@ import app.bookdock.android.model.AccountProfile
 import app.bookdock.android.model.CatalogVisibility
 import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.model.ServerBook
+import app.bookdock.android.model.ServerCategory
 import app.bookdock.android.model.ServerLibrary
+import app.bookdock.android.model.ServerShelf
+import app.bookdock.android.model.ServerTag
 import app.bookdock.android.model.sha256Hex
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -42,6 +45,7 @@ class CatalogSync internal constructor(private val rootDir: File) {
         if (!canPublish()) return@synchronized
         snapshotFile(account, libraryId).delete()
         visibilityFile(account, libraryId).delete()
+        directoryFile(account, libraryId).delete()
     }
 
     suspend fun refreshVisibility(
@@ -62,11 +66,11 @@ class CatalogSync internal constructor(private val rootDir: File) {
         return current to cached
     }
 
-    private fun saveVisibility(
+    internal fun saveVisibility(
         account: ServerAccount,
         libraryId: String,
         visibility: CatalogVisibility,
-        canPublish: () -> Boolean,
+        canPublish: () -> Boolean = { true },
     ) {
         val target = visibilityFile(account, libraryId)
         val tmp = File(rootDir, "${target.name}.tmp")
@@ -147,6 +151,130 @@ class CatalogSync internal constructor(private val rootDir: File) {
     private fun visibilityFile(account: ServerAccount, libraryId: String): File {
         val libHash = sha256Hex(libraryId).take(16)
         return File(rootDir, "${account.scopeKey}_${libHash}.visibility.json")
+    }
+
+    data class DirectorySnapshot(
+        val shelves: List<ServerShelf>,
+        val categories: List<ServerCategory>,
+        val tags: List<ServerTag>,
+    )
+
+    fun saveDirectorySnapshot(
+        account: ServerAccount,
+        libraryId: String,
+        shelves: List<ServerShelf>,
+        categories: List<ServerCategory>,
+        tags: List<ServerTag>,
+        canPublish: () -> Boolean = { true },
+    ) {
+        val target = directoryFile(account, libraryId)
+        val tmp = File(rootDir, "${target.name}.tmp")
+        val root = JSONObject().apply {
+            put(
+                "shelves",
+                JSONArray().apply {
+                    for (s in shelves) {
+                        put(
+                            JSONObject()
+                                .put("id", s.id)
+                                .put("name", s.name)
+                                .put("bookCount", s.bookCount)
+                                .put("visibleCount", s.visibleCount)
+                                .put("pinned", s.pinned)
+                                .put("hidden", s.hidden)
+                                .put("sortOrder", s.sortOrder)
+                                .put("createdAt", s.createdAtMs)
+                                .put("updatedAt", s.updatedAtMs),
+                        )
+                    }
+                },
+            )
+            put(
+                "categories",
+                JSONArray().apply {
+                    for (c in categories) {
+                        put(
+                            JSONObject()
+                                .put("id", c.id)
+                                .put("path", JSONArray(c.path))
+                                .put("name", c.name)
+                                .put("parentId", c.parentId ?: JSONObject.NULL)
+                                .put("bookCount", c.bookCount)
+                                .put("visibleCount", c.visibleCount)
+                                .put("subtreeBookCount", c.subtreeBookCount)
+                                .put("visibleSubtreeCount", c.visibleSubtreeCount)
+                                .put("pinned", c.pinned)
+                                .put("hidden", c.hidden)
+                                .put("sortOrder", c.sortOrder)
+                                .put("createdAt", c.createdAtMs)
+                                .put("updatedAt", c.updatedAtMs),
+                        )
+                    }
+                },
+            )
+            put(
+                "tags",
+                JSONArray().apply {
+                    for (t in tags) {
+                        put(
+                            JSONObject()
+                                .put("name", t.name)
+                                .put("bookCount", t.bookCount)
+                                .put("visibleCount", t.visibleCount)
+                                .put("pinned", t.pinned)
+                                .put("hidden", t.hidden)
+                                .put("sortOrder", t.sortOrder)
+                                .put("createdAt", t.createdAtMs)
+                                .put("updatedAt", t.updatedAtMs),
+                        )
+                    }
+                },
+            )
+        }
+        try {
+            tmp.writeText(root.toString(), Charsets.UTF_8)
+            if (canPublish()) {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            }
+        } catch (_: Exception) {
+            // Non-fatal directory cache write error.
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    fun loadDirectorySnapshot(account: ServerAccount, libraryId: String): DirectorySnapshot? = synchronized(lock) {
+        val file = directoryFile(account, libraryId)
+        if (!file.exists()) return null
+        return try {
+            val obj = JSONObject(file.readText(Charsets.UTF_8))
+            val shelves = buildList {
+                val arr = obj.optJSONArray("shelves") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { add(BookDockServer.parseShelf(it).copy(visibleCount = it.optInt("visibleCount", 0))) }
+                }
+            }
+            val categories = buildList {
+                val arr = obj.optJSONArray("categories") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { add(BookDockServer.parseCategory(it).copy(visibleCount = it.optInt("visibleCount", 0), visibleSubtreeCount = it.optInt("visibleSubtreeCount", 0))) }
+                }
+            }
+            val tags = buildList {
+                val arr = obj.optJSONArray("tags") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { add(BookDockServer.parseTag(it).copy(visibleCount = it.optInt("visibleCount", 0))) }
+                }
+            }
+            DirectorySnapshot(shelves = shelves, categories = categories, tags = tags)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun directoryFile(account: ServerAccount, libraryId: String): File {
+        val libHash = sha256Hex(libraryId).take(16)
+        return File(rootDir, "${account.scopeKey}_${libHash}.directory.json")
     }
 
     fun discardAccount(account: ServerAccount) = synchronized(lock) {

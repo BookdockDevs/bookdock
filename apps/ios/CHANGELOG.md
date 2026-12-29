@@ -4,6 +4,8 @@
 
 ### English
 
+- The library now reuses filtered and sorted books when switching tabs or updating unrelated settings.
+- Opening a partially cached server book now decodes its resource list off the main thread to keep the interface responsive.
 - Selecting the exact range of an existing highlight now opens its editing controls, so you can change its style or color, or delete it.
 - Moved the reader's theme and layout code into the shared native reader module used by iOS and Android.
 - Removed trailing full stops from selected Simplified Chinese empty-state descriptions and short notices.
@@ -13,6 +15,8 @@
 
 ### 中文
 
+- 切换标签页或修改与书库无关的设置时，复用已有的筛选和排序结果，减少书库重复计算。
+- 打开已缓存部分内容的服务器书籍时，改在后台解析资源清单，减少界面卡顿。
 - 重新选中一条已有划线的完整范围时，会直接打开划线编辑气泡，可以改样式、换颜色或删除划线。
 - 阅读器的主题与排版改用 iOS 和 Android 共用的原生阅读器模块。
 - 去掉了部分简体中文空态说明和短提示末尾的句号。

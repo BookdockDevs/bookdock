@@ -814,7 +814,7 @@ class RemoteReadingStore internal constructor(
     }
 
     /**
-     * Fetches an entry for an online/cached manifest publication, consulting bounded auto-cache first.
+     * Fetches an entry for an online/cached manifest publication, consulting the auto-cache first.
      */
     suspend fun readManifestEntry(
         server: BookDockServer,
@@ -1648,7 +1648,7 @@ class RemoteReadingStore internal constructor(
         }
     }
 
-    // --- Bounded Auto-Cache helpers (mirrors iOS ReaderContentCache.swift) ---
+    // --- Auto-Cache helpers (mirrors iOS ReaderContentCache.swift) ---
 
     private fun autoCacheScopeDir(account: ServerAccount): File =
         File(autoCacheRoot, account.scopeKey)
@@ -1665,10 +1665,13 @@ class RemoteReadingStore internal constructor(
 
     private fun clearAutoCacheForBook(account: ServerAccount, bookId: String) {
         synchronized(autoCacheLock) {
-            val directory = autoCacheBookRootDir(account, bookId)
-            cacheGenerations[directory] = (cacheGenerations[directory] ?: 0L) + 1
-            directory.deleteRecursively()
+            removeCachedDirectory(autoCacheBookRootDir(account, bookId))
         }
+    }
+
+    private fun removeCachedDirectory(directory: File) {
+        cacheGenerations[directory] = (cacheGenerations[directory] ?: 0L) + 1
+        directory.deleteRecursively()
     }
 
     private fun readCachedManifest(account: ServerAccount, bookId: String, revisionId: String): String? = synchronized(autoCacheLock) {
@@ -1698,7 +1701,7 @@ class RemoteReadingStore internal constructor(
             if (child.name != revDirName) child.deleteRecursively()
         }
         val dir = File(bookRoot, revDirName)
-        if (!ensureCacheSpace(bytes.size.toLong(), protectedBookDir = bookRoot)) return
+        if (!ensureCacheSpace(account, bookId, bytes.size.toLong())) return
         dir.mkdirs()
         writeAtomically(File(dir, "manifest.json"), bytes)
         bookRoot.setLastModified(System.currentTimeMillis())
@@ -1740,7 +1743,7 @@ class RemoteReadingStore internal constructor(
         // A late entry cannot recreate an evicted or revoked revision.
         if (!File(dir, "manifest.json").isFile) return
         val header = "$mime\n".toByteArray(Charsets.UTF_8)
-        if (!ensureCacheSpace(bytes.size.toLong() + header.size, protectedBookDir = bookRoot)) return
+        if (!ensureCacheSpace(account, bookId, bytes.size.toLong() + header.size)) return
         val file = File(dir, "${sha256Hex(path).take(24)}.entry")
         val combined = ByteArray(header.size + bytes.size)
         System.arraycopy(header, 0, combined, 0, header.size)
@@ -1763,20 +1766,22 @@ class RemoteReadingStore internal constructor(
         }
     }
 
-    private fun ensureCacheSpace(neededBytes: Long, protectedBookDir: File): Boolean {
-        return try {
-            evictCacheIfNeeded(
-                cacheRoot = autoCacheRoot,
-                neededBytes = neededBytes,
-                maxTotalBytes = MAX_AUTO_CACHE_TOTAL_BYTES,
-                protectedBookDir = protectedBookDir,
-                availableDiskBytes = availableCacheBytes,
-                minFreeDiskBytes = MIN_FREE_SPACE_BYTES,
-            )
-        } catch (_: Exception) {
-            false
+    internal fun ensureCacheSpace(account: ServerAccount, bookId: String, neededBytes: Long): Boolean =
+        synchronized(autoCacheLock) {
+            try {
+                if (availableCacheBytes() >= MIN_FREE_SPACE_BYTES + neededBytes) return true
+
+                // Match iOS: reclaim at most one sibling and leave this write to a future fetch.
+                val active = autoCacheBookRootDir(account, bookId)
+                autoCacheScopeDir(account).listFiles()
+                    ?.filter { it != active && it.isDirectory }
+                    ?.minByOrNull { it.lastModified() }
+                    ?.let(::removeCachedDirectory)
+                false
+            } catch (_: Exception) {
+                false
+            }
         }
-    }
 
     // --- State file persistence ---
 
@@ -1828,45 +1833,8 @@ class RemoteReadingStore internal constructor(
 
     companion object {
         private const val MIN_FREE_SPACE_BYTES = 64L * 1024L * 1024L
-        private const val MAX_AUTO_CACHE_TOTAL_BYTES = 256L * 1024L * 1024L
         private const val MAX_AUTO_CACHE_ENTRY_BYTES = 4 * 1024 * 1024
         private const val SHARED_GRANT_TTL_MS = 30L * 60L * 1000L
-
-        internal fun evictCacheIfNeeded(
-            cacheRoot: File,
-            neededBytes: Long,
-            maxTotalBytes: Long,
-            protectedBookDir: File,
-            availableDiskBytes: () -> Long,
-            minFreeDiskBytes: Long,
-        ): Boolean {
-            val protectedCanonical = runCatching { protectedBookDir.canonicalFile }.getOrElse { protectedBookDir }
-            fun allBookDirs(): List<File> = cacheRoot.listFiles().orEmpty()
-                .filter { it.isDirectory }
-                .flatMap { scopeDir -> scopeDir.listFiles().orEmpty().filter { it.isDirectory } }
-            fun dirBytes(file: File): Long {
-                if (!file.exists()) return 0L
-                if (file.isFile) return file.length()
-                return file.listFiles()?.sumOf { dirBytes(it) } ?: 0L
-            }
-
-            val bookDirs = allBookDirs()
-            var totalBytes = bookDirs.sumOf { dirBytes(it) }
-            val candidates = bookDirs
-                .filter { dir -> runCatching { dir.canonicalFile }.getOrElse { dir } != protectedCanonical }
-                .sortedBy { it.lastModified() }
-
-            fun hasSpace(): Boolean = availableDiskBytes() >= neededBytes + minFreeDiskBytes &&
-                totalBytes + neededBytes <= maxTotalBytes
-
-            for (dir in candidates) {
-                if (hasSpace()) return true
-                val freed = dirBytes(dir)
-                dir.deleteRecursively()
-                totalBytes -= freed - dirBytes(dir)
-            }
-            return hasSpace()
-        }
 
         /**
          * Matches `packages/shared/src/reading-sync-failures.json`.

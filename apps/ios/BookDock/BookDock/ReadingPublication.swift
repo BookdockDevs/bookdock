@@ -139,7 +139,7 @@ nonisolated struct ReadingPublication: Identifiable {
 }
 
 nonisolated struct ServerPublicationManifest: Sendable {
-    struct Metadata: Decodable {
+    nonisolated struct Metadata: Decodable, Sendable {
         let formatVersion: Int
         let bookId: String
         let revisionId: String

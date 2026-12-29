@@ -3,6 +3,7 @@ package app.bookdock.android.data.server
 import app.bookdock.android.model.AccountProfile
 import app.bookdock.android.model.CatalogUndoReceipt
 import app.bookdock.android.model.CatalogVisibility
+import app.bookdock.android.model.LibraryInvitePreview
 import app.bookdock.android.model.ReaderContentImage
 import app.bookdock.android.model.ReaderIdeaSharing
 import app.bookdock.android.model.ReaderMark
@@ -14,8 +15,11 @@ import app.bookdock.android.model.ReadingPositionAnchor
 import app.bookdock.android.model.ReadingProgress
 import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.model.ServerBook
+import app.bookdock.android.model.ServerCategory
 import app.bookdock.android.model.ServerLibrary
 import app.bookdock.android.model.ServerSession
+import app.bookdock.android.model.ServerShelf
+import app.bookdock.android.model.ServerTag
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -248,6 +252,173 @@ class BookDockServer internal constructor(
                 add(parseLibrary(obj))
             }
         }
+    }
+
+    suspend fun renameLibrary(libraryId: String, name: String): ServerLibrary = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("name", name)
+        val data = patchJson(apiUrl("libraries", libraryId), body.toString()).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        parseLibrary(data)
+    }
+
+    suspend fun previewLibraryInvite(token: String): LibraryInvitePreview = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("token", token)
+        val data = postJson(apiUrl("libraries", "invites", "preview"), body.toString()).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        parseInvitePreview(data)
+    }
+
+    suspend fun joinLibraryByInvite(token: String, preview: LibraryInvitePreview): ServerLibrary = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("token", token)
+        val data = postJson(apiUrl("libraries", "invites", "join"), body.toString()).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        joinedLibrary(data, preview.library(), invite = true)
+    }
+
+    suspend fun joinLibrary(library: ServerLibrary, accessPassword: String? = null): ServerLibrary =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject()
+            if (!accessPassword.isNullOrEmpty()) {
+                body.put("accessPassword", accessPassword)
+            }
+            val data = postJson(apiUrl("libraries", library.id, "join"), body.toString()).optJSONObject("data")
+                ?: throw ServerException.InvalidResponse()
+            joinedLibrary(data, library, invite = false)
+        }
+
+    suspend fun listShelves(showHidden: Boolean = true): List<ServerShelf> = withContext(Dispatchers.IO) {
+        val url = apiUrl("shelves").newBuilder().apply {
+            if (showHidden) addQueryParameter("showHidden", "1")
+        }.build()
+        val arr = getJson(url).optJSONArray("data") ?: throw ServerException.InvalidResponse()
+        buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                add(parseShelf(obj))
+            }
+        }
+    }
+
+    suspend fun createShelf(name: String): ServerShelf = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("name", name)
+        val data = postJson(apiUrl("shelves"), body.toString()).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        parseShelf(data)
+    }
+
+    suspend fun updateShelf(
+        id: String,
+        name: String? = null,
+        pinned: Boolean? = null,
+        hidden: Boolean? = null,
+    ): ServerShelf = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            if (name != null) put("name", name)
+            if (pinned != null) put("pinned", pinned)
+            if (hidden != null) put("hidden", hidden)
+        }
+        val data = putJson(apiUrl("shelves", id), body.toString()).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        parseShelf(data)
+    }
+
+    suspend fun deleteShelf(id: String) = withContext(Dispatchers.IO) {
+        deleteJson(apiUrl("shelves", id))
+    }
+
+    suspend fun reorderShelves(shelfIds: List<String>) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("shelfIds", JSONArray(shelfIds))
+        putJson(apiUrl("shelves", "order"), body.toString())
+    }
+
+    suspend fun listCategories(libraryId: String, showHidden: Boolean = true): List<ServerCategory> =
+        withContext(Dispatchers.IO) {
+            val url = apiUrl("libraries", libraryId, "categories").newBuilder().apply {
+                if (showHidden) addQueryParameter("showHidden", "1")
+            }.build()
+            val arr = getJson(url).optJSONArray("data") ?: throw ServerException.InvalidResponse()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(parseCategory(obj))
+                }
+            }
+        }
+
+    suspend fun updateCategory(
+        libraryId: String,
+        path: List<String>,
+        name: String? = null,
+        parentPath: List<String>? = null,
+        updateParent: Boolean = false,
+        pinned: Boolean? = null,
+        hidden: Boolean? = null,
+    ) = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("path", JSONArray(path))
+            if (name != null) put("name", name)
+            if (updateParent) {
+                put("parentPath", if (parentPath == null) JSONObject.NULL else JSONArray(parentPath))
+            }
+            if (pinned != null) put("pinned", pinned)
+            if (hidden != null) put("hidden", hidden)
+        }
+        patchJson(apiUrl("libraries", libraryId, "categories"), body.toString())
+    }
+
+    suspend fun clearCategory(libraryId: String, path: List<String>) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("path", JSONArray(path))
+        postJson(apiUrl("libraries", libraryId, "categories", "clear"), body.toString())
+    }
+
+    suspend fun reorderCategories(libraryId: String, keys: List<String>) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("keys", JSONArray(keys))
+        putJson(apiUrl("libraries", libraryId, "categories", "order"), body.toString())
+    }
+
+    suspend fun listTags(libraryId: String, isPersonal: Boolean, showHidden: Boolean = true): List<ServerTag> =
+        withContext(Dispatchers.IO) {
+            val baseUrl = if (isPersonal) apiUrl("tags") else apiUrl("libraries", libraryId, "tags")
+            val url = baseUrl.newBuilder().apply {
+                if (showHidden) addQueryParameter("showHidden", "1")
+            }.build()
+            val arr = getJson(url).optJSONArray("data") ?: throw ServerException.InvalidResponse()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(parseTag(obj))
+                }
+            }
+        }
+
+    suspend fun updateTag(
+        libraryId: String,
+        isPersonal: Boolean,
+        name: String,
+        renamedTo: String? = null,
+        pinned: Boolean? = null,
+        hidden: Boolean? = null,
+    ) = withContext(Dispatchers.IO) {
+        val url = if (isPersonal) apiUrl("tags") else apiUrl("libraries", libraryId, "tags")
+        val body = JSONObject().apply {
+            put("name", name)
+            if (renamedTo != null) put("renamedTo", renamedTo)
+            if (pinned != null) put("pinned", pinned)
+            if (hidden != null) put("hidden", hidden)
+        }
+        patchJson(url, body.toString())
+    }
+
+    suspend fun clearTag(libraryId: String, isPersonal: Boolean, name: String) = withContext(Dispatchers.IO) {
+        val url = if (isPersonal) apiUrl("tags", "clear") else apiUrl("libraries", libraryId, "tags", "clear")
+        val body = JSONObject().put("name", name)
+        postJson(url, body.toString())
+    }
+
+    suspend fun reorderTags(libraryId: String, isPersonal: Boolean, names: List<String>) = withContext(Dispatchers.IO) {
+        val url = if (isPersonal) apiUrl("tags", "order") else apiUrl("libraries", libraryId, "tags", "order")
+        val body = JSONObject().put("names", JSONArray(names))
+        putJson(url, body.toString())
     }
 
     suspend fun fetchCatalogVisibility(libraryId: String, isPersonal: Boolean): CatalogVisibility =
@@ -1515,10 +1686,79 @@ class BookDockServer internal constructor(
             id = obj.getString("id"),
             name = obj.optString("name", ""),
             type = obj.optString("type", "private"),
+            description = obj.stringOrNull("description"),
             visibility = obj.stringOrNull("visibility"),
             relation = obj.stringOrNull("relation"),
             workCount = obj.optInt("workCount", 0),
             ownerUsername = obj.stringOrNull("ownerUsername"),
+        )
+
+        internal fun parseInvitePreview(obj: JSONObject) = LibraryInvitePreview(
+            libraryId = obj.getString("libraryId"),
+            libraryName = obj.getString("name"),
+            description = obj.stringOrNull("description"),
+            workCount = obj.optInt("workCount"),
+            memberCount = obj.optInt("memberCount"),
+            relation = obj.stringOrNull("relation"),
+        )
+
+        internal fun joinedLibrary(data: JSONObject, library: ServerLibrary, invite: Boolean): ServerLibrary {
+            if (invite && data.getString("libraryId") != library.id) throw ServerException.InvalidResponse()
+            val joined = library.copy(relation = data.getString("relation"))
+            if (!joined.isJoined) throw ServerException.InvalidResponse()
+            return joined
+        }
+
+        internal fun parseShelf(obj: JSONObject): ServerShelf = ServerShelf(
+            id = obj.getString("id"),
+            name = obj.optString("name", ""),
+            bookCount = obj.optInt("bookCount", obj.optInt("count", 0)),
+            pinned = obj.optBoolean("pinned", false),
+            hidden = obj.optBoolean("hidden", false),
+            sortOrder = obj.optInt("sortOrder", 0),
+            createdAtMs = obj.optLong("createdAt", 0L),
+            updatedAtMs = obj.optLong("updatedAt", 0L),
+        )
+
+        internal fun parseCategory(obj: JSONObject): ServerCategory {
+            val pathArr = obj.optJSONArray("path")
+            val path = if (pathArr != null) {
+                buildList {
+                    for (i in 0 until pathArr.length()) {
+                        val s = pathArr.optString(i)
+                        if (s.isNotBlank()) add(s)
+                    }
+                }
+            } else {
+                emptyList()
+            }
+            val name = obj.stringOrNull("name") ?: path.lastOrNull().orEmpty()
+            val id = obj.getString("id")
+            if (path.size !in 1..2 || id.isBlank()) throw ServerException.InvalidResponse()
+            val bookCount = obj.optInt("bookCount", obj.optInt("count", 0))
+            return ServerCategory(
+                id = id,
+                path = path,
+                name = name,
+                parentId = obj.stringOrNull("parentId"),
+                bookCount = bookCount,
+                subtreeBookCount = obj.optInt("subtreeBookCount", bookCount),
+                pinned = obj.optBoolean("pinned", false),
+                hidden = obj.optBoolean("hidden", false),
+                sortOrder = obj.optInt("sortOrder", 0),
+                createdAtMs = obj.optLong("createdAt", 0L),
+                updatedAtMs = obj.optLong("updatedAt", 0L),
+            )
+        }
+
+        internal fun parseTag(obj: JSONObject): ServerTag = ServerTag(
+            name = obj.optString("name", ""),
+            bookCount = obj.optInt("bookCount", obj.optInt("count", 0)),
+            pinned = obj.optBoolean("pinned", false),
+            hidden = obj.optBoolean("hidden", false),
+            sortOrder = obj.optInt("sortOrder", 0),
+            createdAtMs = obj.optLong("createdAt", 0L),
+            updatedAtMs = obj.optLong("updatedAt", 0L),
         )
 
         internal fun parseServerBook(obj: JSONObject, sharedLibraryIdOverride: String? = null): ServerBook {

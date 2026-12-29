@@ -9,6 +9,10 @@ import android.util.LruCache
 import androidx.core.content.ContextCompat
 import app.bookdock.android.R
 import app.bookdock.android.data.device.DeviceBookImporter
+import app.bookdock.android.data.device.DeviceCatalogMembership
+import app.bookdock.android.data.device.DeviceCatalogProjection
+import app.bookdock.android.data.device.DeviceCatalogSnapshot
+import app.bookdock.android.data.device.DeviceCatalogStore
 import app.bookdock.android.data.device.DevicePreferences
 import app.bookdock.android.data.device.DeviceVaultDatabase
 import app.bookdock.android.data.device.ImportException
@@ -30,9 +34,14 @@ import app.bookdock.android.model.BookSortOrder
 import app.bookdock.android.model.CatalogVisibility
 import app.bookdock.android.model.CoverDisplayMode
 import app.bookdock.android.model.DeviceBook
+import app.bookdock.android.model.DirectoryKind
+import app.bookdock.android.model.DirectoryOrderGroup
+import app.bookdock.android.model.DirectoryRow
+import app.bookdock.android.model.DirectorySortPreference
 import app.bookdock.android.model.GridColumnsMode
 import app.bookdock.android.model.HiddenServerLookup
 import app.bookdock.android.model.LibraryBookItem
+import app.bookdock.android.model.LibraryInvitePreview
 import app.bookdock.android.model.LibrarySourceFilter
 import app.bookdock.android.model.ReaderAppearanceConfig
 import app.bookdock.android.model.ReaderOverrideGroup
@@ -41,10 +50,16 @@ import app.bookdock.android.model.ReadingContent
 import app.bookdock.android.model.ReadingProgress
 import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.model.ServerBook
+import app.bookdock.android.model.ServerCategory
 import app.bookdock.android.model.ServerLibrary
+import app.bookdock.android.model.ServerShelf
+import app.bookdock.android.model.ServerTag
 import app.bookdock.android.model.SyncStatusSummary
 import app.bookdock.android.model.ThemeMode
 import app.bookdock.android.model.sha256Hex
+import app.bookdock.android.model.sortDirectoryCategories
+import app.bookdock.android.model.sortDirectoryShelves
+import app.bookdock.android.model.sortDirectoryTags
 import app.bookdock.android.reader.PublicationSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -53,6 +68,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -89,6 +105,8 @@ data class ActiveReaderSession(
     val displayedProgressVersion: Long? = null,
     val pendingRemoteSync: RemotePositionUpdate? = null,
     val remountKey: Int = 0,
+    val ready: Boolean = false,
+    val needsBackgroundRevalidate: Boolean = false,
     val viewport: ReaderViewport = ReaderViewport(),
 ) {
     val resumeProgress: ReadingProgress? get() = viewport.progress ?: initialProgress
@@ -157,6 +175,8 @@ data class AppUiState(
     val accountProfile: AccountProfile? = null,
     val libraries: List<ServerLibrary> = emptyList(),
     val restoringPersonalLibraryName: String? = null,
+    val devicePersonalLibraryName: String? = null,
+    val deviceCatalogSnapshot: DeviceCatalogSnapshot = DeviceCatalogSnapshot(),
     val activeLibrary: ServerLibrary? = null, // null = Personal Library
     val syncStatus: SyncStatusSummary = SyncStatusSummary(),
     val connecting: Boolean = false,
@@ -171,6 +191,19 @@ data class AppUiState(
     val catalogVisibility: CatalogVisibility? = null,
     val cachedCatalogVisibility: CatalogVisibility? = null,
     val visibilityLoadedLibraryId: String? = null,
+    val directoryShelves: List<ServerShelf> = emptyList(),
+    val directoryCategories: List<ServerCategory> = emptyList(),
+    val directoryTags: List<ServerTag> = emptyList(),
+    val directoryLoading: Boolean = false,
+    val directoryError: String? = null,
+    val selectedShelfId: String? = null,
+    val categoryDirectOnly: Boolean = false,
+    val directorySession: Long = 0,
+    val deviceCatalogUnavailable: Boolean = false,
+    val selectedCategoryPath: List<String>? = null,
+    val selectedTagName: String? = null,
+    val enabledDirectoryModules: Set<DirectoryKind> = DirectoryKind.entries.toSet(),
+    val directorySorts: Map<DirectoryKind, DirectorySortPreference> = emptyMap(),
     val localServerProgress: Map<String, LocalCatalogProgress> = emptyMap(),
     val downloadedBookIds: Set<String> = emptySet(),
     val downloadingBookIds: Set<String> = emptySet(),
@@ -212,9 +245,179 @@ data class AppUiState(
     val trashCount: Int
         get() = trashedDeviceBooks.size + if (isConnected) trashedServerBooks.size else 0
 
+    // Directory selection (shelf/category/tag) is library context, not a filter-menu filter (mirrors iOS AppModel.hasActiveFilters).
     val hasActiveFilters: Boolean
-        get() = searchQuery.isNotBlank() || authorFilter != null || seriesFilter != null ||
+        get() = (!viewingTrash && searchQuery.isNotBlank()) || authorFilter != null || seriesFilter != null ||
             (isConnected && activeLibrary == null && sourceFilter != LibrarySourceFilter.ALL)
+
+    val canManageClassification: Boolean
+        get() = !isConnected || activeLibrary == null || activeLibrary.canManage
+
+    fun deviceCatalogProjection(showHidden: Boolean = true): DeviceCatalogProjection {
+        val visibleBooks = if (showHidden) deviceBooks else deviceBooks.filterNot(::deviceHidden)
+        val shelfCounts = mutableMapOf<String, Int>()
+        val directCatCounts = mutableMapOf<List<String>, Int>()
+        val subtreeCatCounts = mutableMapOf<List<String>, Int>()
+        val allCatPaths = mutableSetOf<List<String>>()
+        val tagCounts = mutableMapOf<String, Int>()
+        for (book in visibleBooks) {
+            val m = deviceCatalogSnapshot.membership[book.id] ?: continue
+            m.shelfId?.let { shelfCounts[it] = (shelfCounts[it] ?: 0) + 1 }
+            if (m.categoryPath.isNotEmpty()) {
+                directCatCounts[m.categoryPath] = (directCatCounts[m.categoryPath] ?: 0) + 1
+                for (len in 1..m.categoryPath.size) {
+                    val prefix = m.categoryPath.subList(0, len)
+                    allCatPaths.add(prefix)
+                    subtreeCatCounts[prefix] = (subtreeCatCounts[prefix] ?: 0) + 1
+                }
+            }
+            for (tag in m.tags.distinct()) {
+                tagCounts[tag] = (tagCounts[tag] ?: 0) + 1
+            }
+        }
+        val catStates = deviceCatalogSnapshot.valueStates.filter { it.kind == DirectoryKind.CATEGORY }.associateBy { it.value }
+        val tagStates = deviceCatalogSnapshot.valueStates.filter { it.kind == DirectoryKind.TAG }.associateBy { it.value }
+        val shelves = deviceCatalogSnapshot.shelves
+            .filter { showHidden || !it.hidden }
+            .map { s ->
+                ServerShelf(
+                    id = s.id, name = s.name, bookCount = shelfCounts[s.id] ?: 0,
+                    pinned = s.pinned, hidden = s.hidden, sortOrder = s.sortOrder,
+                    createdAtMs = s.createdAtMs, updatedAtMs = s.updatedAtMs,
+                )
+            }
+        val categories = allCatPaths.mapIndexed { idx, path ->
+            val key = path.joinToString(DeviceCatalogStore.CATEGORY_SEP)
+            val st = catStates[key]
+            val parentId = if (path.size > 1) path.dropLast(1).joinToString(DeviceCatalogStore.CATEGORY_SEP) else null
+            ServerCategory(
+                id = key, path = path, name = path.last(), parentId = parentId,
+                bookCount = directCatCounts[path] ?: 0, subtreeBookCount = subtreeCatCounts[path] ?: 0,
+                pinned = st?.pinned ?: false, hidden = st?.hidden ?: false,
+                sortOrder = st?.sortOrder ?: idx, createdAtMs = st?.createdAtMs ?: 0L, updatedAtMs = st?.updatedAtMs ?: 0L,
+            )
+        }.filter { showHidden || !it.hidden }
+        val tags = tagCounts.entries.mapIndexed { idx, (name, count) ->
+            val st = tagStates[name]
+            ServerTag(
+                name = name, bookCount = count,
+                pinned = st?.pinned ?: false, hidden = st?.hidden ?: false,
+                sortOrder = st?.sortOrder ?: idx, createdAtMs = st?.createdAtMs ?: 0L, updatedAtMs = st?.updatedAtMs ?: 0L,
+            )
+        }.filter { showHidden || !it.hidden }
+        return DeviceCatalogProjection(
+            shelves = shelves,
+            categories = categories,
+            tags = tags,
+            shelfCounts = shelfCounts,
+        )
+    }
+
+    val usesDeviceDirectory get() = activeLibrary == null && (!isConnected || sourceFilter == LibrarySourceFilter.ALL || sourceFilter == LibrarySourceFilter.DEVICE)
+    val usesServerDirectory get() = activeLibrary != null || (isConnected && sourceFilter != LibrarySourceFilter.DEVICE)
+
+    fun accountShelfKey(id: String): String = connectedAccount?.let { "account:${it.scopeKey}:$id" } ?: id
+
+    private val hiddenDeviceShelves by lazy {
+        deviceCatalogSnapshot.shelves.filter { it.hidden }.map { it.id }.toSet() +
+            makeHiddenServerLookup().hiddenShelfIds.map(::accountShelfKey)
+    }
+    private val hiddenDeviceValues by lazy {
+        deviceCatalogSnapshot.valueStates.filter { it.hidden }.map { it.kind to it.value }.toSet()
+    }
+
+    fun deviceHidden(book: DeviceBook): Boolean {
+        if (book.hidden || deviceCatalogUnavailable) return true
+        val m = deviceCatalogSnapshot.membership[book.id] ?: return false
+        if (m.shelfId in hiddenDeviceShelves) return true
+        if (m.tags.any { DirectoryKind.TAG to it in hiddenDeviceValues }) return true
+        return m.categoryPath.indices.any {
+            DirectoryKind.CATEGORY to m.categoryPath.take(it + 1).joinToString(DeviceCatalogStore.CATEGORY_SEP) in hiddenDeviceValues
+        }
+    }
+
+    fun directory(includeHidden: Boolean = showsHiddenBooks): DeviceCatalogProjection {
+        val local = if (usesDeviceDirectory) deviceCatalogProjection(includeHidden) else DeviceCatalogProjection()
+        val account = if (activeLibrary != null) emptyList() else directoryShelves
+            .filter { includeHidden || !it.hidden }
+            .map { shelf ->
+                val count = local.shelfCounts[accountShelfKey(shelf.id)] ?: 0
+                val remoteCount = if (includeHidden) shelf.bookCount else shelf.visibleCount
+                shelf.copy(bookCount = count + if (usesServerDirectory) remoteCount else 0)
+            }
+        val cats = local.categories.associateBy { it.path }.toMutableMap()
+        val tags = local.tags.associateBy { it.name }.toMutableMap()
+        if (usesServerDirectory) {
+            val visibleOnly = !includeHidden && activeLibrary == null
+            for (row in directoryCategories) {
+                if (visibleOnly && row.visibleSubtreeCount == 0) continue
+                val match = cats[row.path]
+                cats[row.path] = row.copy(
+                    bookCount = (if (visibleOnly) row.visibleCount else row.bookCount) + (match?.bookCount ?: 0),
+                    subtreeBookCount = (if (visibleOnly) row.visibleSubtreeCount else row.subtreeBookCount) + (match?.subtreeBookCount ?: 0),
+                )
+            }
+            for (row in directoryTags) {
+                if (visibleOnly && row.visibleCount == 0) continue
+                val count = if (visibleOnly) row.visibleCount else row.bookCount
+                tags[row.name] = row.copy(bookCount = count + (tags[row.name]?.bookCount ?: 0))
+            }
+        }
+        val visibleCategories = cats.values.filter { row ->
+            includeHidden || row.path.indices.none { cats[row.path.take(it + 1)]?.hidden == true }
+        }.map { row ->
+            row.copy(parentId = cats[row.path.dropLast(1)]?.id)
+        }
+        return DeviceCatalogProjection(
+            shelves = account + local.shelves,
+            categories = visibleCategories,
+            tags = tags.values.filter { includeHidden || !it.hidden },
+        )
+    }
+
+    fun directoryOrderGroups(kind: DirectoryKind): List<DirectoryOrderGroup> {
+        val device = if (usesDeviceDirectory) deviceCatalogProjection() else DeviceCatalogProjection()
+        val manual = DirectorySortPreference()
+        return listOf(false, true).flatMap { local ->
+            val rows = when (kind) {
+                DirectoryKind.SHELF -> sortDirectoryShelves(
+                    if (local) device.shelves else directoryShelves, manual,
+                ).map { DirectoryRow.Shelf(it) }
+                DirectoryKind.CATEGORY -> sortDirectoryCategories(
+                    if (local) device.categories else if (usesServerDirectory) directoryCategories else emptyList(), manual,
+                ).map { DirectoryRow.Category(it) }
+                DirectoryKind.TAG -> sortDirectoryTags(
+                    if (local) device.tags else if (usesServerDirectory) directoryTags else emptyList(), manual,
+                ).map { DirectoryRow.Tag(it) }
+            }
+            rows.groupBy { row ->
+                val parent = (row as? DirectoryRow.Category)?.category?.path?.dropLast(1)?.firstOrNull()
+                parent to row.pinned
+            }.map { (key, siblings) -> DirectoryOrderGroup(local, key.first, key.second, siblings) }
+        }
+    }
+
+    fun withoutDirectory() = copy(
+        directoryShelves = emptyList(), directoryCategories = emptyList(), directoryTags = emptyList(),
+        selectedShelfId = null, selectedCategoryPath = null, selectedTagName = null, categoryDirectOnly = false,
+        directoryLoading = false, directorySession = directorySession + 1,
+        catalogVisibility = null, cachedCatalogVisibility = null, visibilityLoadedLibraryId = null,
+    )
+
+    fun reconcileDirectory(): AppUiState {
+        if (selectedShelfId == null && selectedCategoryPath == null && selectedTagName == null) return this
+        val rows = directory()
+        val path = selectedCategoryPath?.takeIf { path -> path.isEmpty() || rows.categories.any { it.path == path } }
+        return copy(
+            selectedShelfId = selectedShelfId?.takeIf { id -> rows.shelves.any { it.id == id } },
+            selectedTagName = selectedTagName?.takeIf { name -> rows.tags.any { it.name == name } },
+            selectedCategoryPath = path,
+            categoryDirectOnly = categoryDirectOnly && path != null && rows.categories.any { it.path.dropLast(1) == path },
+        )
+    }
+
+    fun directorySort(kind: DirectoryKind): DirectorySortPreference =
+        directorySorts[kind] ?: DirectorySortPreference()
 
     private fun applyLocalProgress(book: ServerBook): ServerBook {
         val local = localServerProgress[book.id] ?: return book
@@ -288,7 +491,7 @@ data class AppUiState(
     }
 
     fun isBookEffectivelyHidden(item: LibraryBookItem): Boolean = when (item) {
-        is LibraryBookItem.Device -> item.book.hidden
+        is LibraryBookItem.Device -> deviceHidden(item.book)
         is LibraryBookItem.Server -> item.book.hidden || makeHiddenServerLookup().isHidden(item.book)
     }
 
@@ -305,14 +508,14 @@ data class AppUiState(
             (book.effectiveHidden != true && book.versionStatus != "unlisted"))
     }
 
-    internal fun readerWarmupCandidate(): ServerBook? {
+    internal fun detailWarmupCandidate(): ServerBook? {
         if (viewingTrash || !isConnected) return null
-        val detail = detailBookId
-        if (detail != null) {
-            val item = resolveBookByStableId(detail)?.let(::detailItem) as? LibraryBookItem.Server
-            return item?.book?.takeIf { canReadDetail(it) }
-        }
-        if (activeLibrary != null || sourceFilter == LibrarySourceFilter.DEVICE) return null
+        val item = detailBookId?.let(::resolveBookByStableId)?.let(::detailItem) as? LibraryBookItem.Server
+        return item?.book?.takeIf { canReadDetail(it) }
+    }
+
+    internal fun recentWarmupCandidate(visibleBooks: List<LibraryBookItem>): ServerBook? {
+        if (viewingTrash || !isConnected || activeLibrary != null || sourceFilter == LibrarySourceFilter.DEVICE) return null
         return visibleBooks.asSequence()
             .filterIsInstance<LibraryBookItem.Server>()
             .map { it.book }
@@ -323,9 +526,40 @@ data class AppUiState(
     val effectiveSortField: BookSortField get() = if (activeLibrary == null) sortField else sharedSortField
     val effectiveSortOrder: BookSortOrder get() = if (activeLibrary == null) sortOrder else sharedSortOrder
 
-    private fun matchesMetadataFilters(item: LibraryBookItem): Boolean =
-        (authorFilter == null || item.authorNames.any { it.equals(authorFilter, ignoreCase = true) }) &&
-            (seriesFilter == null || item.seriesName.equals(seriesFilter, ignoreCase = true))
+    private fun matchesMetadataFilters(item: LibraryBookItem): Boolean {
+        if (authorFilter != null && item.authorNames.none { it.equals(authorFilter, ignoreCase = true) }) return false
+        if (seriesFilter != null && !item.seriesName.equals(seriesFilter, ignoreCase = true)) return false
+        if (selectedShelfId != null) {
+            val shelf = when (item) {
+                is LibraryBookItem.Server -> item.book.shelfId
+                is LibraryBookItem.Device -> deviceCatalogSnapshot.membership[item.book.id]?.shelfId
+            }
+            val expected = if (item is LibraryBookItem.Device && !DeviceCatalogStore.isDeviceShelfId(selectedShelfId)) {
+                accountShelfKey(selectedShelfId)
+            } else selectedShelfId
+            if (shelf != expected) return false
+        }
+        if (selectedCategoryPath != null) {
+            val path = when (item) {
+                is LibraryBookItem.Server -> item.book.categoryPath
+                is LibraryBookItem.Device -> deviceCatalogSnapshot.membership[item.book.id]?.categoryPath.orEmpty()
+            }
+            if (categoryDirectOnly && activeLibrary != null && path != selectedCategoryPath) return false
+            if (selectedCategoryPath.isEmpty()) {
+                if (path.isNotEmpty()) return false
+            } else if (path.size < selectedCategoryPath.size || path.subList(0, selectedCategoryPath.size) != selectedCategoryPath) {
+                return false
+            }
+        }
+        if (selectedTagName != null) {
+            val tags = when (item) {
+                is LibraryBookItem.Server -> item.book.tags
+                is LibraryBookItem.Device -> deviceCatalogSnapshot.membership[item.book.id]?.tags.orEmpty()
+            }
+            if (selectedTagName !in tags) return false
+        }
+        return true
+    }
 
     val visibleBooks: List<LibraryBookItem>
         get() {
@@ -380,7 +614,7 @@ data class AppUiState(
             }
 
             val deviceItems = deviceBooks
-                .filter { showsHiddenBooks || !it.hidden }
+                .filter { showsHiddenBooks || !deviceHidden(it) }
                 .map { LibraryBookItem.Device(it) }
             val serverItems = if (isConnected) {
                 availableServerBooks
@@ -493,6 +727,7 @@ class AppViewModel(context: Context) {
     val sessionStore = SessionStore(appContext)
     val catalogSync = CatalogSync(appContext)
     val remoteStore = RemoteReadingStore(appContext)
+    private val deviceCatalog = DeviceCatalogStore(appContext)
     private val importer = DeviceBookImporter(appContext, vault)
 
     private val _state = MutableStateFlow(
@@ -509,6 +744,9 @@ class AppViewModel(context: Context) {
             sharedSortField = prefs.loadSharedSortField(),
             sharedSortOrder = prefs.loadSharedSortOrder(prefs.loadSharedSortField()),
             restoringPersonalLibraryName = prefs.loadRestoringPersonalLibraryName(),
+            devicePersonalLibraryName = prefs.loadDevicePersonalLibraryName(),
+            enabledDirectoryModules = prefs.loadEnabledDirectoryModules(),
+            directorySorts = DirectoryKind.entries.associateWith { prefs.loadDirectorySort(it) },
         )
     )
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -813,7 +1051,7 @@ class AppViewModel(context: Context) {
 
     fun setSourceFilter(filter: LibrarySourceFilter) {
         prefs.saveSourceFilter(filter)
-        _state.update { it.copy(sourceFilter = filter) }
+        _state.update { it.copy(sourceFilter = filter).reconcileDirectory() }
         refreshLibrarySearch()
     }
 
@@ -833,7 +1071,7 @@ class AppViewModel(context: Context) {
 
     fun setShowsHiddenBooks(show: Boolean) {
         // Memory-only privacy visibility toggle (mirrors iOS AppModel.showsHiddenBooks).
-        _state.update { it.copy(showsHiddenBooks = show, serverSearchBooks = null) }
+        _state.update { it.copy(showsHiddenBooks = show, serverSearchBooks = null).reconcileDirectory() }
         refreshLibrarySearch()
     }
 
@@ -920,6 +1158,438 @@ class AppViewModel(context: Context) {
         _state.update { it.copy(seriesFilter = series) }
     }
 
+    fun selectShelf(shelfId: String?) {
+        _state.update {
+            it.copy(
+                viewingTrash = false,
+                selectedShelfId = shelfId,
+            )
+        }
+    }
+
+    fun setCategoryDirectOnly(value: Boolean) {
+        _state.update { it.copy(categoryDirectOnly = value) }
+    }
+
+    fun selectCategory(path: List<String>?) {
+        _state.update {
+            it.copy(
+                viewingTrash = false,
+                selectedCategoryPath = path,
+                categoryDirectOnly = false,
+            )
+        }
+    }
+
+    fun selectTag(name: String?) {
+        _state.update {
+            it.copy(
+                viewingTrash = false,
+                selectedTagName = name,
+            )
+        }
+    }
+
+    fun setDirectoryModuleEnabled(kind: DirectoryKind, enabled: Boolean) {
+        val current = _state.value.enabledDirectoryModules
+        if (!enabled && current.size <= 1 && kind in current) return
+        val next = if (enabled) current + kind else current - kind
+        prefs.saveEnabledDirectoryModules(next)
+        _state.update { it.copy(enabledDirectoryModules = next) }
+    }
+
+    fun setDirectorySort(kind: DirectoryKind, pref: DirectorySortPreference) {
+        prefs.saveDirectorySort(kind, pref)
+        _state.update { it.copy(directorySorts = it.directorySorts + (kind to pref)) }
+    }
+
+    private var directoryRequest = 0L
+
+    private fun checkDirectory(origin: AppUiState) {
+        val current = _state.value
+        if (origin.directorySession != current.directorySession || origin.activeLibrary?.id != current.activeLibrary?.id ||
+            origin.connectedAccount != current.connectedAccount || origin.personalLibrary?.id != current.personalLibrary?.id ||
+            origin.sourceFilter != current.sourceFilter || origin.viewingTrash != current.viewingTrash
+        ) throw CancellationException("Library context changed")
+    }
+
+    private fun directoryMessage(e: Exception): String {
+        if (e is CancellationException) throw e
+        return if (e is ServerException) formatServerError(e)
+        else e.localizedMessage ?: localizedContext.getString(R.string.directory_write_error)
+    }
+
+    fun refreshDirectory() {
+        scope.launch {
+            if (_state.value.deviceCatalogUnavailable) reloadDeviceBooks()
+            loadDirectory()
+        }
+    }
+
+    private suspend fun loadDirectory(): String? {
+        val server = activeServer ?: return null
+        val origin = _state.value
+        val account = origin.connectedAccount ?: return null
+        val isPersonal = origin.activeLibrary == null
+        val targetLibraryId = origin.activeLibrary?.id ?: origin.personalLibrary?.id ?: return null
+        val request = ++directoryRequest
+        _state.update { it.copy(directoryLoading = true, directoryError = null) }
+        val currentState = _state.value
+        val canPublish: () -> Boolean = {
+            request == directoryRequest && origin.directorySession == _state.value.directorySession &&
+                activeServer === server && _state.value.connectedAccount == account &&
+                (_state.value.activeLibrary?.id ?: _state.value.personalLibrary?.id) == targetLibraryId
+        }
+        var firstError: String? = null
+        var denied = false
+        suspend fun <T> readRows(previous: List<T>, fetch: suspend () -> List<T>): List<T> = try {
+            fetch()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            if (e is ServerException && e.isPermissionOrMissing && !isPersonal) denied = true
+            firstError = firstError ?: directoryMessage(e)
+            previous
+        }
+        // Private counts exclude books hidden through any rule. Management still needs every row.
+        val (shelves, categories, tags) = coroutineScope {
+            val shelfRows = async {
+                if (!isPersonal) emptyList() else readRows(currentState.directoryShelves) {
+                    val full = server.listShelves()
+                    val visible = if (full.isEmpty()) emptyMap() else server.listShelves(false).associateBy { it.id }
+                    full.map { it.copy(visibleCount = visible[it.id]?.bookCount ?: 0) }
+                }
+            }
+            val categoryRows = async {
+                readRows(currentState.directoryCategories) {
+                    val full = server.listCategories(targetLibraryId)
+                    if (!isPersonal || full.isEmpty()) return@readRows full
+                    val visible = server.listCategories(targetLibraryId, false).associateBy { it.id }
+                    full.map { it.copy(
+                        visibleCount = visible[it.id]?.bookCount ?: 0,
+                        visibleSubtreeCount = visible[it.id]?.subtreeBookCount ?: 0,
+                    ) }
+                }
+            }
+            val tagRows = async {
+                readRows(currentState.directoryTags) {
+                    val full = server.listTags(targetLibraryId, isPersonal)
+                    if (!isPersonal || full.isEmpty()) return@readRows full
+                    val visible = server.listTags(targetLibraryId, true, false).associateBy { it.name }
+                    full.map { it.copy(visibleCount = visible[it.name]?.bookCount ?: 0) }
+                }
+            }
+            Triple(shelfRows.await(), categoryRows.await(), tagRows.await())
+        }
+        if (denied && canPublish()) {
+            catalogSync.discardLibrary(account, targetLibraryId, canPublish)
+            _state.update { it.withoutDirectory().copy(directoryError = firstError, serverBooks = emptyList(), serverSearchBooks = null) }
+            return firstError
+        }
+        if (canPublish()) {
+            val visibility = CatalogVisibility(
+                hiddenShelfIds = shelves.filter { it.hidden }.map { it.id }.toSet(),
+                hiddenCategoryPaths = categories.filter { it.hidden }.map { it.path },
+                hiddenTagNames = tags.filter { it.hidden }.map { it.name }.toSet(),
+                shelvesKnown = !isPersonal || firstError == null,
+                classificationsKnown = firstError == null,
+            )
+            if (firstError == null) {
+                catalogSync.saveVisibility(account, targetLibraryId, visibility, canPublish)
+                catalogSync.saveDirectorySnapshot(account, targetLibraryId, shelves, categories, tags, canPublish)
+            }
+            _state.update {
+                it.copy(
+                    directoryShelves = shelves,
+                    directoryCategories = categories,
+                    directoryTags = tags,
+                    directoryLoading = false,
+                    directoryError = firstError,
+                    catalogVisibility = if (firstError == null) visibility else it.catalogVisibility,
+                    cachedCatalogVisibility = if (firstError == null) visibility else it.cachedCatalogVisibility,
+                    visibilityLoadedLibraryId = if (firstError == null) targetLibraryId else it.visibilityLoadedLibraryId,
+                ).let { next -> if (firstError == null) next.reconcileDirectory() else next }
+            }
+        }
+        return firstError
+    }
+
+    private fun removeDeviceMembership(bookId: String) {
+        try {
+            deviceCatalog.removeMembership(bookId)
+        } catch (e: Exception) {
+            scope.launch { showToast(directoryMessage(e)) }
+        }
+    }
+
+    private suspend fun reloadOrganization() {
+        val snapshot = withContext(Dispatchers.IO) { deviceCatalog.load() }
+        _state.update {
+            if (snapshot.version < it.deviceCatalogSnapshot.version) it
+            else it.copy(deviceCatalogSnapshot = snapshot, deviceCatalogUnavailable = false).reconcileDirectory()
+        }
+    }
+
+    suspend fun createAndAssignShelf(bookId: String, name: String): String? {
+        val origin = _state.value
+        val server = activeServer
+        val created = try {
+            if (server == null) {
+                withContext(Dispatchers.IO) { deviceCatalog.createShelf(name).id }
+            } else {
+                val shelf = server.createShelf(name)
+                checkDirectory(origin)
+                _state.update { state -> state.copy(directoryShelves = state.directoryShelves.filterNot { it.id == shelf.id } + shelf) }
+                origin.accountShelfKey(shelf.id)
+            }
+        } catch (e: Exception) {
+            return directoryMessage(e)
+        }
+        checkDirectory(origin)
+        val current = origin.deviceCatalogSnapshot.membership[bookId] ?: DeviceCatalogMembership()
+        val failure = saveDeviceMembership(bookId, current.copy(shelfId = created))
+        if (failure != null) {
+            reloadDeviceBooks()
+            return localizedContext.getString(R.string.directory_created_not_moved, failure)
+        }
+        if (server != null) refreshDirectory()
+        return null
+    }
+
+    suspend fun saveDeviceMembership(bookId: String, value: DeviceCatalogMembership): String? {
+        val origin = _state.value
+        return try {
+            val shelves = origin.directoryShelves.map { origin.accountShelfKey(it.id) }.toSet()
+            withContext(Dispatchers.IO) {
+                checkDirectory(origin)
+                requireNotNull(vault.getBook(bookId))
+                deviceCatalog.setMembership(bookId, value, shelves)
+            }
+            reloadOrganization()
+            null
+        } catch (e: Exception) {
+            directoryMessage(e)
+        }
+    }
+
+    suspend fun renamePersonalLibrary(name: String): String? {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return null
+        val server = activeServer
+        if (server == null) {
+            prefs.saveDevicePersonalLibraryName(trimmed)
+            _state.update { it.copy(devicePersonalLibraryName = trimmed) }
+            return null
+        }
+        val personal = _state.value.personalLibrary ?: return "未找到个人书库"
+        return try {
+            val origin = _state.value
+            val updated = server.renameLibrary(personal.id, trimmed)
+            checkDirectory(origin)
+            prefs.saveRestoringPersonalLibraryName(updated.name)
+            _state.update { st ->
+                st.copy(
+                    restoringPersonalLibraryName = updated.name,
+                    libraries = st.libraries.map { if (it.id == updated.id) updated else it },
+                )
+            }
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e is ServerException) formatServerError(e) else e.localizedMessage
+        }
+    }
+
+    suspend fun createShelf(name: String): String? {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return null
+        val origin = _state.value
+        val server = activeServer
+        return try {
+            if (server == null || origin.sourceFilter == LibrarySourceFilter.DEVICE) {
+                withContext(Dispatchers.IO) { checkDirectory(origin); deviceCatalog.createShelf(trimmed) }
+                reloadOrganization()
+                null
+            } else {
+                server.createShelf(trimmed)
+                checkDirectory(origin)
+                refreshAfterWrite(origin, false)
+            }
+        } catch (e: Exception) {
+            directoryMessage(e)
+        }
+    }
+
+    suspend fun updateShelf(shelf: ServerShelf, name: String?, pinned: Boolean?, hidden: Boolean?) =
+        applyDirectoryChange(listOf(DirectoryRow.Shelf(shelf)), pinned, hidden, name)
+
+    suspend fun deleteShelf(shelf: ServerShelf) =
+        applyDirectoryChange(listOf(DirectoryRow.Shelf(shelf)), clear = true)
+
+    private suspend fun refreshAfterWrite(origin: AppUiState, booksChanged: Boolean): String? {
+        checkDirectory(origin)
+        val error = loadDirectory()
+        checkDirectory(origin)
+        val refreshed = !booksChanged || refreshServerState(userInitiated = false)
+        checkDirectory(origin)
+        return if (error == null && refreshed) null else localizedContext.getString(
+            R.string.directory_saved_refresh_failed, error ?: _state.value.libraryLoadError.orEmpty(),
+        )
+    }
+
+    suspend fun applyDirectoryChange(
+        rows: List<DirectoryRow>,
+        pinned: Boolean? = null,
+        hidden: Boolean? = null,
+        renameTo: String? = null,
+        parentPath: List<String>? = null,
+        updateParent: Boolean = false,
+        clear: Boolean = false,
+    ): String? {
+        val origin = _state.value
+        val server = activeServer
+        val personal = origin.activeLibrary == null
+        val libraryId = origin.activeLibrary?.id ?: origin.personalLibrary?.id
+        val local = if (origin.usesDeviceDirectory) origin.deviceCatalogProjection() else DeviceCatalogProjection()
+        val errors = mutableListOf<String>()
+        var remoteChanged = false
+        var localChanged = false
+        val ordered = if (clear) rows.sortedByDescending { (it as? DirectoryRow.Category)?.category?.path?.size ?: 0 } else rows
+        for (row in ordered) {
+            checkDirectory(origin)
+            var deviceWritten = false
+            try {
+                require(if (row is DirectoryRow.Shelf) personal else origin.canManageClassification)
+                val onDevice = when (row) {
+                    is DirectoryRow.Shelf -> DeviceCatalogStore.isDeviceShelfId(row.shelf.id)
+                    is DirectoryRow.Category -> local.categories.any { it.path == row.category.path }
+                    is DirectoryRow.Tag -> local.tags.any { it.name == row.tag.name }
+                }
+                val remote = when (row) {
+                    is DirectoryRow.Shelf -> !onDevice
+                    is DirectoryRow.Category -> origin.usesServerDirectory && origin.directoryCategories.any { it.path == row.category.path }
+                    is DirectoryRow.Tag -> origin.usesServerDirectory && origin.directoryTags.any { it.name == row.tag.name }
+                }
+                require(onDevice || remote)
+                if (onDevice) {
+                    withContext(Dispatchers.IO) {
+                        checkDirectory(origin)
+                        when (row) {
+                            is DirectoryRow.Shelf -> if (clear) deviceCatalog.deleteShelf(row.shelf.id)
+                                else deviceCatalog.updateShelf(row.shelf.id, renameTo, pinned, hidden)
+                            is DirectoryRow.Category -> deviceCatalog.updateCategory(
+                                row.category.path, renameTo, parentPath, updateParent, pinned, hidden, clear,
+                            )
+                            is DirectoryRow.Tag -> deviceCatalog.updateTag(row.tag.name, renameTo, pinned, hidden, clear)
+                        }
+                    }
+                    localChanged = true
+                    deviceWritten = true
+                }
+                if (remote) {
+                    checkDirectory(origin)
+                    requireNotNull(server)
+                    requireNotNull(libraryId)
+                    when (row) {
+                        is DirectoryRow.Shelf -> if (clear) {
+                            server.deleteShelf(row.shelf.id)
+                            remoteChanged = true
+                            checkDirectory(origin)
+                            withContext(Dispatchers.IO) { deviceCatalog.clearShelf(origin.accountShelfKey(row.shelf.id)) }
+                            localChanged = true
+                        } else server.updateShelf(row.shelf.id, renameTo, pinned, hidden)
+                        is DirectoryRow.Category -> if (clear) server.clearCategory(libraryId, row.category.path)
+                            else server.updateCategory(libraryId, row.category.path, renameTo, parentPath, updateParent, pinned, hidden)
+                        is DirectoryRow.Tag -> if (clear) server.clearTag(libraryId, personal, row.tag.name)
+                            else server.updateTag(libraryId, personal, row.tag.name, renameTo, pinned, hidden)
+                    }
+                    remoteChanged = true
+                }
+            } catch (e: Exception) {
+                val error = directoryMessage(e)
+                val detail = if (deviceWritten) localizedContext.getString(R.string.directory_local_saved, error) else error
+                errors += "${row.title} · $detail"
+            }
+        }
+        checkDirectory(origin)
+        if (localChanged) {
+            try { reloadOrganization() } catch (e: Exception) { errors += directoryMessage(e) }
+        }
+        if (remoteChanged) refreshAfterWrite(origin, clear || renameTo != null || updateParent)?.let { errors += it }
+        return errors.takeIf { it.isNotEmpty() }?.joinToString("\n")
+    }
+
+    suspend fun reorderDirectory(kind: DirectoryKind, groups: List<DirectoryOrderGroup>): String? {
+        val origin = _state.value
+        val server = activeServer
+        val local = groups.filter { it.device }.flatMap { it.rows }.map { it.orderKey }
+        val remote = groups.filterNot { it.device }.flatMap { it.rows }.map { it.orderKey }
+        var deviceWritten = false
+        return try {
+            require(if (kind == DirectoryKind.SHELF) origin.activeLibrary == null else origin.canManageClassification)
+            if (local.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    checkDirectory(origin)
+                    if (kind == DirectoryKind.SHELF) deviceCatalog.reorderShelves(local)
+                    else deviceCatalog.reorderValues(kind, local)
+                }
+                reloadOrganization()
+                setDirectorySort(kind, DirectorySortPreference())
+                deviceWritten = true
+            }
+            if (remote.isEmpty()) return null
+            checkDirectory(origin)
+            requireNotNull(server)
+            val libraryId = requireNotNull(origin.activeLibrary?.id ?: origin.personalLibrary?.id)
+            when (kind) {
+                DirectoryKind.SHELF -> server.reorderShelves(remote)
+                DirectoryKind.CATEGORY -> server.reorderCategories(libraryId, remote)
+                DirectoryKind.TAG -> server.reorderTags(libraryId, origin.activeLibrary == null, remote)
+            }
+            checkDirectory(origin)
+            setDirectorySort(kind, DirectorySortPreference())
+            refreshAfterWrite(origin, false)
+        } catch (e: Exception) {
+            val error = directoryMessage(e)
+            if (deviceWritten) localizedContext.getString(R.string.directory_local_saved, error) else error
+        }
+    }
+
+    private suspend fun <T> discover(block: suspend (BookDockServer) -> T): Result<T> {
+        val origin = _state.value
+        return try {
+            val result = block(requireNotNull(activeServer))
+            checkDirectory(origin)
+            Result.success(result)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            checkDirectory(origin)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun listDiscoverableLibraries() = discover { server ->
+        server.listLibraries().filter { it.isShared && it.visibility != "private" }
+    }
+
+    suspend fun previewLibraryInvite(token: String) = discover { it.previewLibraryInvite(token) }
+
+    private suspend fun join(request: suspend (BookDockServer) -> ServerLibrary): Result<ServerLibrary> {
+        val result = discover(request)
+        result.onSuccess { joined ->
+            _state.update { state ->
+                state.copy(libraries = state.libraries.filterNot { it.id == joined.id } + joined)
+            }
+        }
+        return result
+    }
+
+    suspend fun joinLibraryByInvite(token: String, preview: LibraryInvitePreview) =
+        join { it.joinLibraryByInvite(token, preview) }
+
+    suspend fun joinLibrary(library: ServerLibrary, password: String?) =
+        join { it.joinLibrary(library, password) }
+
     fun resetLibraryFilters() {
         librarySearchJob?.cancel()
         prefs.saveSourceFilter(LibrarySourceFilter.ALL)
@@ -931,6 +1601,9 @@ class AppViewModel(context: Context) {
                 serverSearchLoading = false,
                 authorFilter = null,
                 seriesFilter = null,
+                selectedShelfId = null,
+                selectedCategoryPath = null,
+                selectedTagName = null,
             )
         }
     }
@@ -1270,7 +1943,7 @@ class AppViewModel(context: Context) {
         when (item) {
             is LibraryBookItem.Device -> {
                 scope.launch {
-                    withContext(Dispatchers.IO) { vault.permanentlyDeleteBook(item.book.id) }
+                    withContext(Dispatchers.IO) { vault.permanentlyDeleteBook(item.book.id); removeDeviceMembership(item.book.id) }
                     reloadDeviceBooks()
                     refreshStorageSummary()
                     showToast(localizedContext.getString(R.string.permanently_deleted_toast))
@@ -1308,7 +1981,7 @@ class AppViewModel(context: Context) {
             for (item in targets) {
                 when (item) {
                     is LibraryBookItem.Device -> {
-                        withContext(Dispatchers.IO) { vault.permanentlyDeleteBook(item.book.id) }
+                        withContext(Dispatchers.IO) { vault.permanentlyDeleteBook(item.book.id); removeDeviceMembership(item.book.id) }
                     }
                     is LibraryBookItem.Server -> {
                         val deletedAt = item.deletedAtMs
@@ -1438,6 +2111,7 @@ class AppViewModel(context: Context) {
         prefs.saveRestoringPersonalLibraryName(null)
         _state.update {
             it.copy(
+                directorySession = it.directorySession + 1,
                 connectedAccount = null,
                 accountReaderTheme = null,
                 accountProfile = null,
@@ -1453,6 +2127,14 @@ class AppViewModel(context: Context) {
                 catalogVisibility = null,
                 cachedCatalogVisibility = null,
                 visibilityLoadedLibraryId = null,
+                directoryShelves = emptyList(),
+                directoryCategories = emptyList(),
+                directoryTags = emptyList(),
+                directoryLoading = false,
+                directoryError = null,
+                selectedShelfId = null,
+                selectedCategoryPath = null,
+                selectedTagName = null,
                 serverBookDetails = emptyMap(),
                 sharedDetailVersions = emptyList(),
                 selectedDetailVersion = null,
@@ -1499,11 +2181,22 @@ class AppViewModel(context: Context) {
         }
         val cachedBooks = cachedPersonalId?.let { catalogSync.loadCachedBooks(account, it) }
         val cachedVis = cachedPersonalId?.let { catalogSync.loadVisibility(account, it) }
+        val cachedDir = cachedPersonalId?.let { catalogSync.loadDirectorySnapshot(account, it) }
         _state.update {
             it.copy(
+                directorySession = it.directorySession + 1,
                 connectedAccount = account,
                 accountReaderTheme = prefs.loadAccountTheme(account),
-                accountProfile = profile ?: cachedMeta?.first ?: it.accountProfile,
+                accountProfile = profile ?: cachedMeta?.first ?: it.accountProfile.takeUnless { switchingAccount },
+                directoryLoading = false,
+                directoryError = null,
+                selectedShelfId = null,
+                selectedCategoryPath = null,
+                selectedTagName = null,
+                categoryDirectOnly = false,
+                directoryShelves = cachedDir?.shelves ?: if (switchingAccount || it.activeLibrary != null) emptyList() else it.directoryShelves,
+                directoryCategories = cachedDir?.categories ?: if (switchingAccount || it.activeLibrary != null) emptyList() else it.directoryCategories,
+                directoryTags = cachedDir?.tags ?: if (switchingAccount || it.activeLibrary != null) emptyList() else it.directoryTags,
                 libraries = if (cachedLibs.isNotEmpty() || switchingAccount) cachedLibs else it.libraries,
                 restoringPersonalLibraryName = cachedPersonalLib?.name?.takeIf { name -> name.isNotBlank() }
                     ?: if (switchingAccount) null else it.restoringPersonalLibraryName,
@@ -1530,7 +2223,18 @@ class AppViewModel(context: Context) {
     fun selectLibrary(library: ServerLibrary?) {
         val current = _state.value
         if (current.activeLibrary?.id == library?.id) {
-            if (current.viewingTrash) setViewingTrash(false)
+            if (current.viewingTrash) {
+                setViewingTrash(false)
+            }
+            if (current.selectedShelfId != null || current.selectedCategoryPath != null || current.selectedTagName != null) {
+                _state.update {
+                    it.copy(
+                        selectedShelfId = null,
+                        selectedCategoryPath = null,
+                        selectedTagName = null,
+                    )
+                }
+            }
             return
         }
         val account = current.connectedAccount
@@ -1545,14 +2249,28 @@ class AppViewModel(context: Context) {
         } else {
             null
         }
+        val cachedDir = if (account != null && targetLibId != null) {
+            catalogSync.loadDirectorySnapshot(account, targetLibId)
+        } else {
+            null
+        }
         _state.update {
             it.copy(
                 viewingTrash = false,
+                directorySession = it.directorySession + 1,
+                directoryLoading = false,
                 activeLibrary = library,
                 serverSearchBooks = null,
                 authorFilter = null,
                 seriesFilter = null,
+                selectedShelfId = null,
+                selectedCategoryPath = null,
+                selectedTagName = null,
                 serverBooks = cached ?: emptyList(),
+                directoryShelves = cachedDir?.shelves.orEmpty(),
+                directoryCategories = cachedDir?.categories.orEmpty(),
+                directoryTags = cachedDir?.tags.orEmpty(),
+                directoryError = null,
                 catalogVisibility = null,
                 cachedCatalogVisibility = cachedVis,
                 visibilityLoadedLibraryId = null,
@@ -1593,12 +2311,17 @@ class AppViewModel(context: Context) {
     }
 
     private suspend fun reloadDeviceBooks() {
+        val snapshot = withContext(Dispatchers.IO) { runCatching { deviceCatalog.load() } }
+        if (snapshot.isFailure) showToast(localizedContext.getString(R.string.directory_read_error))
         val (books, trashed) = withContext(Dispatchers.IO) {
             vault.listBooks(includeHidden = true) to vault.listTrashedBooks()
         }
         _state.update {
             it.copy(
                 deviceBooks = books,
+                deviceCatalogUnavailable = snapshot.isFailure,
+                deviceCatalogSnapshot = snapshot.getOrNull()?.takeIf { loaded -> loaded.version >= it.deviceCatalogSnapshot.version }
+                    ?: it.deviceCatalogSnapshot,
                 trashedDeviceBooks = trashed,
             )
         }
@@ -1686,6 +2409,10 @@ class AppViewModel(context: Context) {
                     accountProfile = profile,
                     libraries = libs,
                     restoringPersonalLibraryName = null,
+                    directorySession = if (targetLib?.id != it.activeLibrary?.id) it.directorySession + 1 else it.directorySession,
+                    directoryShelves = if (targetLib?.id == it.activeLibrary?.id) it.directoryShelves else emptyList(),
+                    directoryCategories = if (targetLib?.id == it.activeLibrary?.id) it.directoryCategories else emptyList(),
+                    directoryTags = if (targetLib?.id == it.activeLibrary?.id) it.directoryTags else emptyList(),
                     activeLibrary = targetLib,
                     serverBooks = fetchedBooks,
                     catalogVisibility = fetchedVisibility,
@@ -1726,7 +2453,7 @@ class AppViewModel(context: Context) {
             if (e.isPermissionOrMissing) {
                 targetLibraryId?.let { catalogSync.discardLibrary(account, it, ::isCurrentRequest) }
                 _state.update {
-                    it.copy(
+                    it.withoutDirectory().copy(
                         serverBooks = emptyList(),
                         serverSearchBooks = null,
                         catalogVisibility = null,
@@ -1844,7 +2571,7 @@ class AppViewModel(context: Context) {
 
     fun deleteDeviceBook(book: DeviceBook, clearReadingData: Boolean) {
         scope.launch {
-            withContext(Dispatchers.IO) { vault.deleteBook(book.id, clearReadingData) }
+            withContext(Dispatchers.IO) { vault.deleteBook(book.id, clearReadingData); removeDeviceMembership(book.id) }
             reloadDeviceBooks()
             refreshStorageSummary()
         }
@@ -1855,7 +2582,7 @@ class AppViewModel(context: Context) {
         scope.launch {
             withContext(Dispatchers.IO) {
                 for (book in books) {
-                    vault.deleteBook(book.id, clearReadingData)
+                    vault.deleteBook(book.id, clearReadingData); removeDeviceMembership(book.id)
                 }
             }
             reloadDeviceBooks()
@@ -2187,11 +2914,10 @@ class AppViewModel(context: Context) {
                                     opening = false,
                                     openError = null,
                                     displayedProgressVersion = opened.progress?.updatedAtMs,
+                                    ready = false,
+                                    needsBackgroundRevalidate = opened.needsBackgroundRevalidate,
                                 )
                             )
-                        }
-                        if (opened.needsBackgroundRevalidate) {
-                            refreshOpenServerReader(server, account, resolvedContent, gen)
                         }
                     } catch (e: IOException) {
                         if (_state.value.activeReader?.generation != gen) return@launch
@@ -2310,7 +3036,7 @@ class AppViewModel(context: Context) {
                 targetLibId?.let { catalogSync.discardLibrary(account, it, ::isCurrentSession) }
                 recentVisibleRefresh = null
                 _state.update {
-                    it.copy(
+                    it.withoutDirectory().copy(
                         serverBooks = emptyList(),
                         serverSearchBooks = null,
                         catalogVisibility = null,
@@ -2445,6 +3171,30 @@ class AppViewModel(context: Context) {
         }
     }
 
+    fun onReaderReady(generation: Long) {
+        var shouldRevalidate = false
+        var serverContent: ReadingContent.Server? = null
+        _state.update { st ->
+            val reader = st.activeReader ?: return@update st
+            if (reader.generation != generation) return@update st
+            shouldRevalidate = reader.needsBackgroundRevalidate && appForegrounded
+            serverContent = reader.content as? ReadingContent.Server
+            st.copy(
+                activeReader = reader.copy(
+                    ready = true,
+                    needsBackgroundRevalidate = false,
+                )
+            )
+        }
+        if (shouldRevalidate) {
+            val content = serverContent ?: return
+            val server = activeServer ?: return
+            val account = _state.value.connectedAccount ?: return
+            if (content.account != account || activeServer !== server) return
+            scope.launch { refreshOpenServerReader(server, account, content, generation) }
+        }
+    }
+
     fun consumePendingRemoteSync(generation: Long, updatedAtMs: Long?) {
         _state.update { st ->
             if (st.activeReader?.generation != generation ||
@@ -2499,7 +3249,7 @@ class AppViewModel(context: Context) {
             return retryWrites || retryCatalog
         }
         val content = reader.content as? ReadingContent.Server ?: return retryWrites
-        if (content.account != account || reader.source == null) return retryWrites
+        if (content.account != account || reader.source == null || !reader.ready) return retryWrites
         val retryReader = refreshOpenServerReader(server, account, content, reader.generation)
         return retryWrites || retryReader
     }

@@ -1422,7 +1422,31 @@ final class AppModel {
         )
     }
 
+    @ObservationIgnored private var cachedVisibleBooks: [LibraryBookItem]?
+
     var visibleBooks: [LibraryBookItem] {
+        // A cache hit must still subscribe the view to the next invalidation.
+        access(keyPath: \.visibleBooks)
+        if let cachedVisibleBooks { return cachedVisibleBooks }
+        let books = withObservationTracking {
+            // Switching connections also invalidates a device-only or empty projection.
+            _ = server
+            return buildVisibleBooks()
+        } onChange: { [weak self] in
+            // AppModel mutates on MainActor. Invalidate synchronously so another read
+            // in the same turn sees the new filters, membership or reading progress.
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.withMutation(keyPath: \.visibleBooks) {
+                    self.cachedVisibleBooks = nil
+                }
+            }
+        }
+        cachedVisibleBooks = books
+        return books
+    }
+
+    private func buildVisibleBooks() -> [LibraryBookItem] {
         if viewingRecentlyDeleted {
             let trash = recentlyDeleted.filter {
                 switch sourceFilter {

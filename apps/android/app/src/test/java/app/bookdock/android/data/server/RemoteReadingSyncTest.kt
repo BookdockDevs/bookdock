@@ -20,6 +20,7 @@ import org.junit.Test
 
 import app.bookdock.android.model.ReadingProgress
 import app.bookdock.android.model.ReadingSyncFailureKind
+import app.bookdock.android.model.sha256Hex
 import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.model.ServerBook
 
@@ -136,12 +137,17 @@ class RemoteReadingSyncTest {
     }
 
     @Test
-    fun `refuses cache writes if the protected book alone would exceed quota`() {
+    fun `permits writes at the free space boundary and protects the current book below it`() {
         val root = Files.createTempDirectory("bookdock-cache-test").toFile()
         try {
-            val active = File(root, "scope-a/book-active").apply { mkdirs() }
+            val account = ServerAccount("https://bookdock.example", "account")
+            val active = File(File(root, account.scopeKey), sha256Hex("active").take(16)).apply { mkdirs() }
             File(active, "a.entry").writeBytes(ByteArray(80))
-            assertFalse(RemoteReadingStore.evictCacheIfNeeded(root, 30, 100, active, { 1_000 }, 0))
+            var available = 64L * 1024 * 1024 + 30
+            val store = RemoteReadingStore(File(root, "reading"), root) { available }
+            assertTrue(store.ensureCacheSpace(account, "active", 30))
+            available--
+            assertFalse(store.ensureCacheSpace(account, "active", 30))
             assertTrue(active.isDirectory)
         } finally {
             root.deleteRecursively()
@@ -398,10 +404,13 @@ class RemoteReadingSyncTest {
     }
 
     @Test
-    fun `evicts oldest sibling auto-cache directories under quota while protecting active book`() {
+    fun `low space skips the write and evicts only the oldest sibling in the same account`() {
         val root = Files.createTempDirectory("bookdock-cache-test").toFile()
         try {
-            val scopeDir = File(root, "scope-a").apply { mkdirs() }
+            val account = ServerAccount("https://bookdock.example", "account")
+            val scopeDir = File(root, account.scopeKey).apply { mkdirs() }
+            val other = File(root, "other-account/older").apply { mkdirs() }
+            other.setLastModified(100L)
             val oldest = File(scopeDir, "book-old").apply { mkdirs() }
             File(oldest, "a.entry").writeBytes(ByteArray(60))
             oldest.setLastModified(1_000L)
@@ -410,20 +419,17 @@ class RemoteReadingSyncTest {
             File(middle, "b.entry").writeBytes(ByteArray(60))
             middle.setLastModified(2_000L)
 
-            val active = File(scopeDir, "book-active").apply { mkdirs() }
+            val active = File(scopeDir, sha256Hex("active").take(16)).apply { mkdirs() }
             File(active, "c.entry").writeBytes(ByteArray(60))
             active.setLastModified(500L) // Even if older, active book must never be evicted.
 
-            val ok = RemoteReadingStore.evictCacheIfNeeded(
-                cacheRoot = root,
-                neededBytes = 50L,
-                maxTotalBytes = 180L,
-                protectedBookDir = active,
-                availableDiskBytes = { 500L * 1024L * 1024L },
-                minFreeDiskBytes = 64L * 1024L * 1024L,
-            )
-
-            assertTrue(ok)
+            var available = Long.MAX_VALUE
+            val store = RemoteReadingStore(File(root, "reading"), root) { available }
+            assertTrue(store.ensureCacheSpace(account, "active", 50))
+            assertTrue(oldest.exists())
+            available = 0
+            assertFalse(store.ensureCacheSpace(account, "active", 50))
+            assertTrue(other.exists())
             assertFalse(oldest.exists())
             assertTrue(middle.exists())
             assertTrue(active.exists())

@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
 import app.bookdock.android.model.CoverDisplayMode
+import app.bookdock.android.model.DirectoryKind
 import app.bookdock.android.model.LibraryBookItem
 import app.bookdock.android.model.MorandiPalette
 import androidx.compose.foundation.layout.ColumnScope
@@ -431,6 +432,7 @@ fun BookGridCard(
     loadCover: suspend (LibraryBookItem) -> ByteArray?,
     onOpen: () -> Unit,
     onOpenDetail: (() -> Unit)? = null,
+    onOrganize: ((DirectoryKind) -> Unit)? = null,
     onTogglePin: (() -> Unit)? = null,
     onToggleHide: (() -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
@@ -461,6 +463,7 @@ fun BookGridCard(
             runAction = runAction,
             onOpen = onOpen,
             onOpenDetail = onOpenDetail,
+            onOrganize = onOrganize,
             onTogglePin = onTogglePin,
             onToggleHide = onToggleHide,
             onDownload = onDownload,
@@ -614,6 +617,7 @@ private fun ColumnScope.BookCardMenuContent(
     runAction: (() -> Unit) -> Unit,
     onOpen: () -> Unit,
     onOpenDetail: (() -> Unit)?,
+    onOrganize: ((DirectoryKind) -> Unit)?,
     onTogglePin: (() -> Unit)?,
     onToggleHide: (() -> Unit)?,
     onDownload: (() -> Unit)?,
@@ -685,6 +689,7 @@ private fun ColumnScope.BookCardMenuContent(
         }
         if (canOrganize && (onTogglePin != null || onToggleHide != null)) {
             BookdockMenuDivider()
+            if (onOrganize != null) DeviceOrganizationActions { kind -> runAction { onOrganize(kind) } }
             if (onTogglePin != null) {
                 BookdockMenuItem(
                     text = stringResource(if (item.pinned) R.string.book_unpin else R.string.book_pin),

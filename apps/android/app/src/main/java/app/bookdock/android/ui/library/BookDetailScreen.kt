@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
 import app.bookdock.android.model.CoverDisplayMode
+import app.bookdock.android.model.DirectoryKind
 import app.bookdock.android.model.LibraryBookItem
 import app.bookdock.android.model.ServerBook
 import app.bookdock.android.model.MorandiPalette
@@ -145,6 +146,7 @@ fun BookDetailScreen(
     onOpenBook: () -> Unit,
     onSearchAuthor: (String) -> Unit,
     onFilterSeries: (String) -> Unit,
+    onOrganize: ((DirectoryKind) -> Unit)? = null,
     onTogglePin: () -> Unit,
     onToggleHide: () -> Unit,
     onDownload: (() -> Unit)?,
@@ -729,6 +731,10 @@ fun BookDetailScreen(
                             onDismissRequest = { menuExpanded = false },
                         ) {
                             if (canOrganize) {
+                                if (onOrganize != null) DeviceOrganizationActions { kind ->
+                                    menuExpanded = false
+                                    onOrganize(kind)
+                                }
                                 BookdockMenuItem(
                                     text = stringResource(if (item.pinned) R.string.book_unpin else R.string.book_pin),
                                     leadingIcon = {

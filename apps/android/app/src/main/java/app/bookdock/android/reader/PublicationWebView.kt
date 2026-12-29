@@ -248,9 +248,13 @@ class PublicationWebView(
     @Volatile
     private var activeSearchGeneration: Int = 0
 
-    private val manifestEntryPaths: List<String> = when (source) {
-        is PublicationSource.ManifestStream -> parseManifestEntryPaths(source.manifestJson)
-        else -> emptyList()
+    // Only the WebView's background request interceptors need this index.
+    // Concurrent first requests share one parse, scoped to this publication.
+    private val manifestEntryPaths: List<String> by lazy {
+        when (source) {
+            is PublicationSource.ManifestStream -> parseManifestEntryPaths(source.manifestJson)
+            else -> emptyList()
+        }
     }
 
     init {

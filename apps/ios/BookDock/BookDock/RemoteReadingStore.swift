@@ -362,7 +362,7 @@ final class RemoteReadingStore: ObservableObject {
            book.revisionId == nil || book.revisionId == cached.revision,
            local.observedRevision == nil || local.observedRevision == cached.revision,
            let content = try? server.readingContent(for: saved, accountID: account.id),
-           let manifest = server.cachedPublicationManifest(cached.manifest, content: content) {
+           let manifest = server.cachedPublicationManifest(cached, content: content) {
             return ReadingPublication(title: saved.title, author: saved.displayAuthor, content: content, readStatus: saved.readStatus, format: saved.format,
                 coverKey: saved.coverKey, manifest: manifest, cacheGeneration: generation,
                 replacements: ReadingRules.cachedReplacements(for: content, server: server),
@@ -389,7 +389,7 @@ final class RemoteReadingStore: ObservableObject {
                 return publication
             }
             if download == nil, cached?.revision == content.revisionID, let cached,
-               let manifest = server.cachedPublicationManifest(cached.manifest, content: content) {
+               let manifest = server.cachedPublicationManifest(cached, content: content) {
                 return ReadingPublication(title: detail.title, author: detail.displayAuthor, content: content, readStatus: detail.readStatus, format: detail.format,
                     coverKey: detail.coverKey, manifest: manifest, cacheGeneration: generation,
                     replacements: ReadingRules.cachedReplacements(for: content, server: server),
@@ -456,7 +456,7 @@ final class RemoteReadingStore: ObservableObject {
         if let download, downloadedPublication(download, offline: false) != nil { return download.book.revisionId }
         guard let partial, let book = try? JSONDecoder().decode(ServerBook.self, from: partial.book),
               let content = try? server.readingContent(for: book, accountID: account.id),
-              server.cachedPublicationManifest(partial.manifest, content: content) != nil else { return nil }
+              server.cachedPublicationManifest(partial, content: content) != nil else { return nil }
         return partial.revision
     }
 

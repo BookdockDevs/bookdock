@@ -157,6 +157,7 @@ fun ReaderScreen(
     loadThemeResource: suspend (String, String, Boolean) -> PublicationEntryBytes?,
     fontController: ReaderFontController? = null,
     onRelocate: (Long, String, Double?, String, String, String) -> Unit,
+    onReady: (Long) -> Unit = {},
     onRenderProcessGone: (Long) -> Unit,
     onConsumeRemoteSync: (Long, Long?) -> Unit,
     loadSearchHistory: (String) -> List<String>,
@@ -666,6 +667,7 @@ fun ReaderScreen(
                                         rtl = event.rtl
                                         ready = true
                                         localFailure = null
+                                        onReady(gen)
                                     }
                                     is ReaderBridgeEvent.Relocate -> {
                                         currentFraction = event.fraction

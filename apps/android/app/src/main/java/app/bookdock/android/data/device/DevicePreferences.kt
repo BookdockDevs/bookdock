@@ -6,6 +6,10 @@ import app.bookdock.android.model.BookNoteSort
 import app.bookdock.android.model.BookSortField
 import app.bookdock.android.model.BookSortOrder
 import app.bookdock.android.model.CoverDisplayMode
+import app.bookdock.android.model.DirectoryKind
+import app.bookdock.android.model.DirectorySortDirection
+import app.bookdock.android.model.DirectorySortMode
+import app.bookdock.android.model.DirectorySortPreference
 import app.bookdock.android.model.GridColumnsMode
 import app.bookdock.android.model.LibrarySourceFilter
 import app.bookdock.android.model.PageTurnStyle
@@ -190,6 +194,17 @@ class DevicePreferences(context: Context) {
         }
     }
 
+    fun loadDevicePersonalLibraryName(): String? =
+        prefs.getString(KEY_DEVICE_PERSONAL_LIBRARY_NAME, null)?.takeIf { it.isNotBlank() }
+
+    fun saveDevicePersonalLibraryName(name: String?) {
+        val trimmed = name?.trim()?.takeIf { it.isNotEmpty() }
+        prefs.edit {
+            if (trimmed == null) remove(KEY_DEVICE_PERSONAL_LIBRARY_NAME)
+            else putString(KEY_DEVICE_PERSONAL_LIBRARY_NAME, trimmed)
+        }
+    }
+
     fun loadHighlightMemory(): ReaderHighlightMemory =
         ReaderHighlightMemory.fromJson(prefs.getString(KEY_HIGHLIGHT_MEMORY, null))
 
@@ -256,6 +271,34 @@ class DevicePreferences(context: Context) {
         }
     }
 
+    fun loadEnabledDirectoryModules(): Set<DirectoryKind> {
+        val raw = prefs.getStringSet(KEY_DIRECTORY_MODULES, null) ?: return DirectoryKind.entries.toSet()
+        val parsed = raw.mapNotNull { DirectoryKind.fromId(it) }.toSet()
+        return parsed.ifEmpty { DirectoryKind.entries.toSet() }
+    }
+
+    fun saveEnabledDirectoryModules(modules: Set<DirectoryKind>) {
+        val normalized = modules.ifEmpty { DirectoryKind.entries.toSet() }
+        prefs.edit { putStringSet(KEY_DIRECTORY_MODULES, normalized.map { it.id }.toSet()) }
+    }
+
+    fun loadDirectorySort(kind: DirectoryKind): DirectorySortPreference {
+        val mode = DirectorySortMode.fromId(prefs.getString("$KEY_DIRECTORY_SORT_PREFIX.${kind.id}.mode", null))
+        val dir = DirectorySortDirection.fromId(prefs.getString("$KEY_DIRECTORY_SORT_PREFIX.${kind.id}.dir", null))
+        return DirectorySortPreference(mode = mode, dir = dir)
+    }
+
+    fun saveDirectorySort(kind: DirectoryKind, pref: DirectorySortPreference) {
+        prefs.edit {
+            putString("$KEY_DIRECTORY_SORT_PREFIX.${kind.id}.mode", pref.mode.id)
+            if (pref.dir == null) {
+                remove("$KEY_DIRECTORY_SORT_PREFIX.${kind.id}.dir")
+            } else {
+                putString("$KEY_DIRECTORY_SORT_PREFIX.${kind.id}.dir", pref.dir.id)
+            }
+        }
+    }
+
     // All non-account fonts (both device-imported and built-in downloads) use device-global keys
     // so renames and visibility survive sign-out and account switches, matching iOS.
     private fun fontPrefKey(scope: String, id: String, isServer: Boolean): String =
@@ -280,8 +323,11 @@ class DevicePreferences(context: Context) {
         const val KEY_SHARED_SORT_ORDER = "shared_library_sort_order"
         const val KEY_SAMPLE_LOCATION = "bookdock-ios-sample-v1"
         const val KEY_RESTORING_PERSONAL_LIBRARY_NAME = "library_restoring_personal_name"
+        const val KEY_DEVICE_PERSONAL_LIBRARY_NAME = "library_device_personal_name"
         const val KEY_HIGHLIGHT_MEMORY = "bookdock.reader.highlightMemory"
         const val KEY_NOTE_SORT = "bookdock.notes.sort"
         const val KEY_DEVICE_FONT_ORDER = "bookdock.reader.deviceFontOrder"
+        const val KEY_DIRECTORY_MODULES = "library_directory_modules"
+        const val KEY_DIRECTORY_SORT_PREFIX = "library_directory_sort"
     }
 }

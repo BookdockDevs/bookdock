@@ -162,7 +162,8 @@ class ReadingRecoveryTest {
         val root = Files.createTempDirectory("bookdock-temporary-reading").toFile()
         try {
             val cache = File(root, "cache")
-            val bookCache = File(cache, "scope/book").apply { mkdirs() }
+            val account = ServerAccount("https://bookdock.example", "account")
+            val bookCache = File(cache, "${account.scopeKey}/book").apply { mkdirs() }
             File(bookCache, "entry").writeText("evictable")
             val temporaryDirectory = File(root, "temporary").apply { mkdirs() }
             val abandoned = File(temporaryDirectory, "publication-orphan.epub").apply { writeText("orphan") }
@@ -177,7 +178,8 @@ class ReadingRecoveryTest {
             }
             assertTrue(interrupted.exceptionOrNull() is ServerException.InvalidResponse)
             assertEquals(listOf(publication), temporaryDirectory.listFiles()?.toList())
-            assertTrue(RemoteReadingStore.evictCacheIfNeeded(cache, 1, 1, File(cache, "scope/other"), { 1_000 }, 0))
+            val store = RemoteReadingStore(File(root, "reading"), cache) { 0L }
+            assertFalse(store.ensureCacheSpace(account, "other", 1))
             assertFalse(bookCache.exists())
             assertEquals("publication", publication.readText())
             temporary.release(publication)

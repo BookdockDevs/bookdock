@@ -6,7 +6,12 @@ actor ReaderContentCache {
     struct Record: Sendable {
         let book: Data
         let manifest: Data
+        let manifestMetadata: ServerPublicationManifest.Metadata
         let revision: String
+    }
+
+    private nonisolated struct ManifestEnvelope: Decodable {
+        let data: ServerPublicationManifest.Metadata
     }
 
     struct Listing: Sendable {
@@ -28,8 +33,10 @@ actor ReaderContentCache {
         guard let metadata = metadata(in: directory),
               let manifest = try? Data(contentsOf: directory.appending(component: "manifest.json")),
               let files = try? FileManager.default.contentsOfDirectory(atPath: directory.path),
-              files.contains(where: { $0.hasSuffix(".entry") }) else { return nil }
-        return Record(book: metadata.book, manifest: manifest, revision: metadata.revision)
+              files.contains(where: { $0.hasSuffix(".entry") }),
+              !Task.isCancelled,
+              let decoded = try? JSONDecoder().decode(ManifestEnvelope.self, from: manifest) else { return nil }
+        return Record(book: metadata.book, manifest: manifest, manifestMetadata: decoded.data, revision: metadata.revision)
     }
 
     func generation(scope: String, book: String) -> UUID {

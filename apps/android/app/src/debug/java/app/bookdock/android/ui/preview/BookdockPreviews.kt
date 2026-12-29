@@ -110,6 +110,8 @@ private fun LibraryPreview(state: AppUiState) {
         CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner) {
             LibraryScreen(
                 state = state,
+                visibleBooks = state.visibleBooks,
+                active = true,
                 loadCover = { null },
                 onImportUris = {},
                 onSelectLibrary = {},

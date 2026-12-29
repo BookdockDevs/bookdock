@@ -32,11 +32,11 @@ extension BookDockServer {
                                   ideaLibraryID: book.ideaLibraryID, ideaListingID: book.ideaListingID)
     }
 
-    func cachedPublicationManifest(_ data: Data, content: ReadingContent) -> ServerPublicationManifest? {
+    func cachedPublicationManifest(_ record: ReaderContentCache.Record, content: ReadingContent) -> ServerPublicationManifest? {
+        let metadata = record.manifestMetadata
         guard let scope = try? readingScope(content),
-              let metadata = try? JSONDecoder().decode(Envelope<ServerPublicationManifest.Metadata>.self, from: data).data,
               metadata.bookId == scope.book, metadata.revisionId == scope.revision, metadata.formatVersion == 1 else { return nil }
-        return ServerPublicationManifest(data: data, entries: metadata.entries, size: metadata.size)
+        return ServerPublicationManifest(data: record.manifest, entries: metadata.entries, size: metadata.size)
     }
 
     struct ReaderOpening: Sendable {

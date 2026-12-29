@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
+import android.os.Looper
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
@@ -13,6 +14,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.IntentCompat
 import androidx.core.os.LocaleListCompat
+import androidx.core.view.doOnPreDraw
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewStartUpConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import app.bookdock.android.model.AppLanguage
 import app.bookdock.android.ui.AppViewModel
 import app.bookdock.android.ui.RootScreen
@@ -33,6 +39,30 @@ class MainActivity : AppCompatActivity() {
                 onSetAppLanguage = ::changeAppLanguage,
             )
         }
+        window.decorView.doOnPreDraw {
+            Looper.myQueue().addIdleHandler {
+                if (!isFinishing && !isDestroyed && !webViewStartupRequested) {
+                    webViewStartupRequested = true
+                    warmUpWebView()
+                }
+                false
+            }
+        }
+    }
+
+    @androidx.annotation.OptIn(WebViewCompat.ExperimentalAsyncStartUp::class)
+    private fun warmUpWebView() {
+        // Start the provider without keeping an Activity or a spare reader alive.
+        val config = WebViewStartUpConfig.Builder(Dispatchers.IO.asExecutor()).build()
+        try {
+            WebViewCompat.startUpWebView(applicationContext, config) {}
+        } catch (_: RuntimeException) {
+            // A missing or updating WebView provider must not prevent library access.
+        }
+    }
+
+    private companion object {
+        var webViewStartupRequested = false
     }
 
     override fun onNewIntent(intent: Intent) {

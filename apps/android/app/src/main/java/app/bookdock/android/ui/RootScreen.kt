@@ -52,6 +52,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -70,6 +72,8 @@ import app.bookdock.android.ui.components.bookdockFrostStyle
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import app.bookdock.android.ui.library.BookDetailScreen
+import app.bookdock.android.model.DirectoryKind
+import app.bookdock.android.ui.library.DeviceMembershipSheet
 import app.bookdock.android.ui.library.LibraryScreen
 import app.bookdock.android.ui.reader.ReaderScreen
 import app.bookdock.android.ui.settings.ServerConnectSheet
@@ -85,6 +89,19 @@ internal enum class RootTab(val route: String) {
 private const val ROUTE_STORAGE = "storage"
 private const val ROUTE_BOOK_DETAIL = "book_detail"
 
+// Keep the projection alive across tabs, without keying it on unrelated settings or sync status.
+@Composable
+private fun rememberVisibleBooks(state: AppUiState): List<LibraryBookItem> = with(state) {
+    remember(
+        connectedAccount, activeLibrary, personalLibrary?.id, viewingTrash,
+        deviceBooks, serverBooks, trashedDeviceBooks, trashedServerBooks, serverSearchBooks,
+        deviceCatalogSnapshot, deviceCatalogUnavailable, categoryDirectOnly, selectedShelfId, selectedCategoryPath, selectedTagName,
+        catalogVisibility, cachedCatalogVisibility, visibilityLoadedLibraryId, showsHiddenBooks,
+        localServerProgress, downloadedBookIds, sourceFilter, searchQuery, fullLibrarySearch,
+        authorFilter, seriesFilter, effectiveSortField, effectiveSortOrder,
+    ) { visibleBooks }
+}
+
 @Composable
 fun RootScreen(
     viewModel: AppViewModel,
@@ -95,6 +112,10 @@ fun RootScreen(
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: RootTab.LIBRARY.route
+    val visibleEntries by navController.visibleEntries.collectAsState()
+    val libraryActive = currentRoute == RootTab.LIBRARY.route
+    val showLibrary = libraryActive || visibleEntries.any { it.destination.route == RootTab.LIBRARY.route }
+    val focusManager = LocalFocusManager.current
     val selectedTab = when (currentRoute) {
         RootTab.SETTINGS.route, ROUTE_STORAGE -> RootTab.SETTINGS
         else -> RootTab.LIBRARY
@@ -104,6 +125,12 @@ fun RootScreen(
     val contextMenuHazeState = rememberHazeState()
     val contextMenuController = remember { BookdockContextMenuController() }
     var showConnectSheet by rememberSaveable { mutableStateOf(false) }
+    var organizing by remember(state.directorySession, state.sourceFilter, state.viewingTrash) { mutableStateOf<Pair<String, DirectoryKind>?>(null) }
+    organizing?.let { (id, kind) ->
+        DeviceMembershipSheet(state, id, kind, viewModel::refreshDirectory, viewModel::saveDeviceMembership, viewModel::createAndAssignShelf) {
+            organizing = null
+        }
+    }
     val libraryGridState = rememberLazyGridState()
     SideEffect { viewModel.onRootTabChanged(selectedTab) }
     LaunchedEffect(currentRoute, state.activeReader != null) {
@@ -122,11 +149,13 @@ fun RootScreen(
         }
     }
 
-    val warmupBook = remember(state, selectedTab, currentRoute, showConnectSheet) {
-        if (state.activeReader == null && currentRoute == RootTab.LIBRARY.route && !showConnectSheet) {
-            state.readerWarmupCandidate()
-        } else null
+    val visibleBooks = rememberVisibleBooks(state)
+    val recentCandidate = remember(visibleBooks, state.connectedAccount, state.activeLibrary, state.sourceFilter, state.viewingTrash) {
+        state.recentWarmupCandidate(visibleBooks)
     }
+    val warmupBook = if (state.activeReader == null && libraryActive && !showConnectSheet) {
+        if (state.detailBookId != null) state.detailWarmupCandidate() else recentCandidate
+    } else null
     LaunchedEffect(state.connectedAccount, state.activeReader != null, warmupBook?.id, warmupBook?.revisionId) {
         // Keep any matching in-flight warmup alive while an explicit open joins it.
         if (state.activeReader == null) viewModel.setReaderWarmupCandidate(warmupBook)
@@ -145,13 +174,78 @@ fun RootScreen(
                     .then(if (contextMenuController.activeRequest != null) Modifier.clearAndSetSemantics {} else Modifier)
                     .hazeSource(contextMenuHazeState),
             ) {
-            NavHost(
-                navController = navController,
-                startDestination = RootTab.LIBRARY.route,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .hazeSource(hazeState),
-                enterTransition = {
+            Box(Modifier.fillMaxSize().hazeSource(hazeState)) {
+                // Keep cover painters and grid state across tabs. An unplaced subtree cannot
+                // draw or receive pointer events while settings covers the library.
+                Box(
+                    Modifier
+                        .then(if (libraryActive) Modifier else Modifier.clearAndSetSemantics {})
+                        .layout { measurable, constraints ->
+                            val page = if (showLibrary) measurable.measure(constraints) else null
+                            layout(constraints.maxWidth, constraints.maxHeight) { page?.place(0, 0) }
+                        },
+                ) {
+                    LibraryScreen(
+                        state = state,
+                        visibleBooks = visibleBooks,
+                        active = libraryActive && state.activeReader == null,
+                        gridState = libraryGridState,
+                        peekCover = viewModel::peekCoverBytes,
+                        loadCover = { item -> viewModel.loadCoverBytes(item) },
+                        onImportUris = viewModel::importDeviceUris,
+                        onSelectLibrary = viewModel::selectLibrary,
+                        onSetViewingTrash = viewModel::setViewingTrash,
+                        onSetSearchQuery = viewModel::setSearchQuery,
+                        onSetAuthorFilter = viewModel::setAuthorFilter,
+                        onSetSeriesFilter = viewModel::setSeriesFilter,
+                        onSetFullLibrarySearch = viewModel::setFullLibrarySearch,
+                        onRecordLibrarySearch = viewModel::recordLibrarySearch,
+                        onClearLibrarySearchHistory = viewModel::clearLibrarySearchHistory,
+                        onSetSourceFilter = viewModel::setSourceFilter,
+                        onSelectSort = viewModel::selectSort,
+                        onSetShowsHiddenBooks = viewModel::setShowsHiddenBooks,
+                        onResetFilters = viewModel::resetLibraryFilters,
+                        onSetGridColumns = viewModel::setGridColumns,
+                        onSetCoverDisplayMode = viewModel::setCoverDisplayMode,
+                        onRefresh = {
+                            if (state.viewingTrash) viewModel.refreshTrash()
+                            else viewModel.refreshLibrary(userInitiated = true)
+                        },
+                        onOpenBook = viewModel::openBook,
+                        onOpenBookDetail = viewModel::openBookDetail,
+                        onToggleBookPinned = viewModel::toggleBookPinned,
+                        onToggleBookHidden = viewModel::toggleBookHidden,
+                        onDownloadBook = { viewModel.downloadServerBook(it.book) },
+                        onRemoveDownload = { viewModel.removeServerDownload(it.book) },
+                        onMoveBookToTrash = viewModel::moveBookToTrash,
+                        onRestoreBookFromTrash = viewModel::restoreBookFromTrash,
+                        onPurgeBookFromTrash = viewModel::permanentlyDeleteBookFromTrash,
+                        onEmptyTrash = viewModel::emptyTrash,
+                        onRefreshDirectory = viewModel::refreshDirectory,
+                        onSelectShelf = viewModel::selectShelf,
+                        onSelectCategory = viewModel::selectCategory,
+                        onCategoryScope = viewModel::setCategoryDirectOnly,
+                        onOrganizeDevice = { id, kind -> organizing = id to kind },
+                        onSelectTag = viewModel::selectTag,
+                        onSetDirectoryModuleEnabled = viewModel::setDirectoryModuleEnabled,
+                        onSetDirectorySort = viewModel::setDirectorySort,
+                        onRenamePersonalLibrary = viewModel::renamePersonalLibrary,
+                        onCreateShelf = viewModel::createShelf,
+                        onUpdateShelf = viewModel::updateShelf,
+                        onDeleteShelf = viewModel::deleteShelf,
+                        onApplyDirectoryChange = viewModel::applyDirectoryChange,
+                        onReorderDirectory = viewModel::reorderDirectory,
+                        onLoadDiscoverableLibraries = viewModel::listDiscoverableLibraries,
+                        onPreviewLibraryInvite = viewModel::previewLibraryInvite,
+                        onJoinLibraryByInvite = viewModel::joinLibraryByInvite,
+                        onJoinLibrary = viewModel::joinLibrary,
+                    )
+                }
+                NavHost(
+                    navController = navController,
+                    startDestination = RootTab.LIBRARY.route,
+                    modifier = Modifier.fillMaxSize(),
+                    enterTransition = {
                         val target = targetState.destination.route
                         if (target == ROUTE_STORAGE || target == ROUTE_BOOK_DETAIL) {
                             slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(200))
@@ -184,43 +278,8 @@ fun RootScreen(
                         }
                     },
                 ) {
-                    composable(RootTab.LIBRARY.route) {
-                        LibraryScreen(
-                            state = state,
-                            gridState = libraryGridState,
-                            peekCover = viewModel::peekCoverBytes,
-                            loadCover = { item -> viewModel.loadCoverBytes(item) },
-                            onImportUris = viewModel::importDeviceUris,
-                            onSelectLibrary = viewModel::selectLibrary,
-                            onSetViewingTrash = viewModel::setViewingTrash,
-                            onSetSearchQuery = viewModel::setSearchQuery,
-                            onSetAuthorFilter = viewModel::setAuthorFilter,
-                            onSetSeriesFilter = viewModel::setSeriesFilter,
-                            onSetFullLibrarySearch = viewModel::setFullLibrarySearch,
-                            onRecordLibrarySearch = viewModel::recordLibrarySearch,
-                            onClearLibrarySearchHistory = viewModel::clearLibrarySearchHistory,
-                            onSetSourceFilter = viewModel::setSourceFilter,
-                            onSelectSort = viewModel::selectSort,
-                            onSetShowsHiddenBooks = viewModel::setShowsHiddenBooks,
-                            onResetFilters = viewModel::resetLibraryFilters,
-                            onSetGridColumns = viewModel::setGridColumns,
-                            onSetCoverDisplayMode = viewModel::setCoverDisplayMode,
-                            onRefresh = {
-                                if (state.viewingTrash) viewModel.refreshTrash()
-                                else viewModel.refreshLibrary(userInitiated = true)
-                            },
-                            onOpenBook = viewModel::openBook,
-                            onOpenBookDetail = viewModel::openBookDetail,
-                            onToggleBookPinned = viewModel::toggleBookPinned,
-                            onToggleBookHidden = viewModel::toggleBookHidden,
-                            onDownloadBook = { viewModel.downloadServerBook(it.book) },
-                            onRemoveDownload = { viewModel.removeServerDownload(it.book) },
-                            onMoveBookToTrash = viewModel::moveBookToTrash,
-                            onRestoreBookFromTrash = viewModel::restoreBookFromTrash,
-                            onPurgeBookFromTrash = viewModel::permanentlyDeleteBookFromTrash,
-                            onEmptyTrash = viewModel::emptyTrash,
-                        )
-                    }
+                    // The retained grid below the host supplies this destination.
+                    composable(RootTab.LIBRARY.route) {}
 
                     composable(RootTab.SETTINGS.route) {
                         SettingsScreen(
@@ -299,6 +358,9 @@ fun RootScreen(
                                     viewModel.closeBookDetail()
                                     viewModel.setSeriesFilter(series)
                                 },
+                                onOrganize = if (canOrganize && detailItem is LibraryBookItem.Device) {
+                                    { kind -> organizing = detailItem.book.id to kind }
+                                } else null,
                                 onTogglePin = { viewModel.toggleBookPinned(detailItem) },
                                 onToggleHide = { viewModel.toggleBookHidden(detailItem) },
                                 onDownload = if (detailItem is LibraryBookItem.Server && canRead) {
@@ -318,6 +380,7 @@ fun RootScreen(
                             }
                         }
                     }
+                }
             }
 
             if (showBottomBar) {
@@ -326,6 +389,7 @@ fun RootScreen(
                     hazeState = hazeState,
                     onSelectTab = { tab ->
                         if (currentRoute != tab.route) {
+                            focusManager.clearFocus(force = true)
                             navController.navigate(tab.route) {
                                 popUpTo(RootTab.LIBRARY.route) {
                                     saveState = true
@@ -456,6 +520,7 @@ fun RootScreen(
                         )
                     },
                     onRelocate = viewModel::onReaderRelocate,
+                    onReady = viewModel::onReaderReady,
                     onRenderProcessGone = viewModel::onRenderProcessGone,
                     onConsumeRemoteSync = viewModel::consumePendingRemoteSync,
                     loadSearchHistory = viewModel.prefs::loadReaderSearchHistory,

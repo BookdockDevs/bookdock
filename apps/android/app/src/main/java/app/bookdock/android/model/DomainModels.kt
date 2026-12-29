@@ -36,6 +36,7 @@ data class ServerLibrary(
     val id: String,
     val name: String,
     val type: String, // "private" | "shared"
+    val description: String? = null,
     val visibility: String? = null,
     val relation: String? = null, // "owner" | "admin" | "member"
     val workCount: Int = 0,
